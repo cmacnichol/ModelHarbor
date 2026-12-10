@@ -294,7 +294,8 @@ class Setting(Base):
 
 
 class JobState(StrEnum):
-    queued = "queued"        # waiting for an agent on the right host
+    proposed = "proposed"    # an automation rule proposes it; waits for the user's approval
+    queued = "queued"        # approved; waiting for an agent on the right host
     running = "running"
     done = "done"
     failed = "failed"        # needs a retry from the user
@@ -331,6 +332,35 @@ class TransferJob(Base):
     artifact: Mapped[Artifact] = relationship()
     tier: Mapped[Tier] = relationship(foreign_keys=[tier_id])
     source_tier: Mapped[Tier | None] = relationship(foreign_keys=[source_tier_id])
+
+
+class MoveState(StrEnum):
+    pending = "pending"      # waits for the user's approval
+    approved = "approved"    # being carried out by transfer jobs
+    done = "done"
+    cancelled = "cancelled"
+
+
+class MoveRequest(Base):
+    """A request to move one artifact to a tier, from the UI, an API client, an agent or an
+    MCP client. `assign` makes it a tier assignment; otherwise it is a one-time move."""
+
+    __tablename__ = "move_request"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    source: Mapped[str] = mapped_column(String(20))  # ui | api | agent | mcp
+    assign: Mapped[bool] = mapped_column(default=False)
+    remove_hotter: Mapped[bool] = mapped_column(default=False)
+    state: Mapped[str] = mapped_column(String(20), default=MoveState.pending.value)
+    note: Mapped[str | None] = mapped_column(String(300))    # the requester's reason
+    detail: Mapped[str | None] = mapped_column(String(300))  # how it ended
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+
+    artifact: Mapped[Artifact] = relationship()
+    tier: Mapped[Tier] = relationship()
 
 
 class UsageEvent(Base):

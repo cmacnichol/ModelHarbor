@@ -11,7 +11,10 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Op = Literal["copy", "remove"]
-TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment"]
+TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment",
+                      "automation"]
+# Rules the user switches on for the automation pass; the assignment rules always run in it.
+AUTOMATION_RULES = ("demand", "idle", "pressure", "protected")
 Policy = Literal["pinned", "cached", "nas-only", "archived"]
 State = Literal["verified", "transferring", "partial", "missing"]
 
@@ -49,11 +52,26 @@ class ArtifactView:
 
 
 @dataclass(frozen=True)
+class Move:
+    """An approved move request: get the artifact onto `tier`; when the tier is colder than
+    where the artifact was, also remove its copies on hotter tiers once that copy verifies."""
+
+    alias: str
+    tier: str
+    remove_hotter: bool = False
+    asked_by: str = ""
+
+
+@dataclass(frozen=True)
 class Trigger:
     kind: TriggerKind
-    aliases: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()  # demand and automation: artifacts wanted on the serving tier
     op: Literal["promote", "demote"] | None = None  # manual only
     tier: str | None = None  # manual demote target; defaults to the hottest tier
+    # automation only
+    rules: frozenset[str] = frozenset()  # which of AUTOMATION_RULES to evaluate
+    moves: tuple[Move, ...] = ()         # approved move requests
+    evict: bool = True                   # may a promotion remove other artifacts to fit?
 
 
 @dataclass
@@ -109,7 +127,7 @@ class _Planner:
                     self.present[tier].add(a.alias)
         self.adding: set[tuple[str, str]] = set()  # (alias, tier) copies planned this run
         # An assignment approves moving that artifact only, so it never evicts others.
-        self.may_evict = trigger.kind != "assignment"
+        self.may_evict = trigger.kind != "assignment" and trigger.evict
         self.in_use = self._in_use_closure()
         self.p.usage_before = self._usage_all()
 
@@ -292,7 +310,7 @@ class _Planner:
                 self._block("copy", alias, self.hot, "demand",
                             "archived; promote with a manual trigger")
             else:
-                self.promote(alias, self.hot, self.p.trigger.kind, "requested")
+                self.promote(alias, self.hot, "demand", "requested")
 
     def rule_policy_mismatch(self) -> None:
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
@@ -329,6 +347,26 @@ class _Planner:
                 for t in self.tiers:
                     if t.level < level and a.alias in self.present[t.name]:
                         self.remove(a.alias, t.name, "assigned", f"assigned to {a.home}")
+
+    def rule_requests(self, moves: tuple[Move, ...]) -> None:
+        """Approved move requests. Same shape as an assignment, for one move: copy to the
+        tier; a move to a colder tier then removes the hotter copies. Guards apply."""
+        for m in moves:
+            a = self.arts.get(m.alias)
+            if a is None or m.tier not in self.tier:
+                self.p.warnings.append(f"move request for {m.alias}: artifact or tier is gone")
+                continue
+            why = f"move requested by {m.asked_by}" if m.asked_by else "move requested"
+            if self._state(m.alias, m.tier) != "verified":
+                if m.tier == self.hot:
+                    self.promote(m.alias, m.tier, "request", why)
+                else:
+                    self._copy_to(a, m.tier, "request", why)
+            elif m.remove_hotter:
+                level = self.tier[m.tier].level
+                for t in self.tiers:
+                    if t.level < level and m.alias in self.present[t.name]:
+                        self.remove(m.alias, t.name, "request", why)
 
     def rule_pressure(self) -> None:
         for t in self.tiers:
@@ -447,6 +485,20 @@ def evaluate(
         pl.rule_policy_mismatch()
         pl.rule_home()
         pl.rule_archive()
+    elif k == "automation":
+        # What runs in the background: the assignments, approved move requests, and the
+        # rules the user switched on. Who may run unattended is decided by the caller.
+        pl.rule_pinned()
+        pl.rule_policy_mismatch()
+        pl.rule_home()
+        pl.rule_archive()
+        pl.rule_requests(trigger.moves)
+        if "demand" in trigger.rules:
+            pl.rule_demand(trigger.aliases)
+        if "idle" in trigger.rules:
+            pl.rule_idle()
+        if "protected" in trigger.rules:
+            pl.rule_protected()
     else:  # schedule, or manual without aliases: full evaluation
         pl.rule_pinned()
         pl.rule_policy_mismatch()
@@ -454,7 +506,7 @@ def evaluate(
         pl.rule_idle()
         pl.rule_archive()
         pl.rule_protected()
-    if k != "assignment":
+    if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):
         pl.rule_pressure()
     pl.p.usage_after = pl._usage_all()
     return pl.p

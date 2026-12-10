@@ -1,0 +1,129 @@
+"""MCP server: lets an MCP client (usually a model) see the tiers and ask for a move.
+
+It is a thin client of the ModelHarbor HTTP API and holds no state. Every move it asks for
+goes through `POST /api/moves` with source "mcp", so the mode the user set for MCP requests
+decides what happens: by default the request waits for the user's approval, because a
+model must not approve a transfer.
+
+    modelharbor-mcp                         # stdio, for a local MCP client
+    modelharbor-mcp --transport streamable-http --port 8766
+    MODELHARBOR_URL=http://127.0.0.1:8765   # where the service is
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from typing import Any
+
+import httpx
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+INSTRUCTIONS = (
+    "ModelHarbor manages local LLM model files across storage tiers. Tier 1 is the hottest "
+    "(the serving tier, where inference reads); higher levels are colder. Use list_models "
+    "and list_tiers to see what exists, then request_move to ask for a model to be moved. "
+    "A request may come back 'pending': that means the user has to approve it in "
+    "ModelHarbor, and nothing has moved yet. Do not retry a pending request."
+)
+
+
+def _check(response: httpx.Response) -> Any:
+    if response.status_code >= 400:
+        try:
+            detail = response.json().get("detail")
+        except ValueError:
+            detail = response.text
+        # A deliberate refusal: ToolError's text reaches the client, unlike a crash's.
+        raise ToolError(f"ModelHarbor refused ({response.status_code}): {detail}")
+    return response.json() if response.content else None
+
+
+def build(client: httpx.Client) -> MCPServer:
+    """The server, talking to ModelHarbor through `client` (whose base_url is the service)."""
+    server = MCPServer("modelharbor", instructions=INSTRUCTIONS)
+
+    @server.tool()
+    def list_tiers() -> list[dict]:
+        """List the storage tiers, hottest first: name, level, role (serving, ready or
+        archive), host, and how full each is."""
+        return [
+            {"name": t["name"], "level": t["level"], "role": t["role"], "host": t["host"],
+             "used_gb": round(t["used_bytes"] / 1e9, 1), "budget_gb": t["budget_gb"],
+             "copies": t["copies"]}
+            for t in _check(client.get("/api/tiers"))
+        ]
+
+    @server.tool()
+    def list_models(query: str = "") -> list[dict]:
+        """List the models in the registry with the tiers that hold a copy of each.
+        `query` filters by alias or repository (case-insensitive substring)."""
+        q = query.lower()
+        return [
+            {"alias": a["label"], "repo": a["repo"], "quantization": a["quantization"],
+             "size_gb": round((a["total_bytes"] or 0) / 1e9, 1),
+             "assigned_tier": a["assigned_tier"] or "automatic",
+             "copies": {c["tier"]: c["state"] for c in a["copies"]}}
+            for a in _check(client.get("/api/catalog/artifacts"))
+            if not a["superseded"] and (q in a["label"].lower() or q in a["repo"].lower())
+        ]
+
+    @server.tool()
+    def request_move(model: str, tier: str, keep: bool = False, reason: str = "") -> dict:
+        """Ask ModelHarbor to move a model to a tier.
+
+        model: the alias from list_models. tier: the tier name from list_tiers.
+        keep=False moves it once: it is copied to the tier, and if that tier is colder than
+        where the model is now, the hotter copies are removed after the new copy verifies.
+        keep=True assigns the model to the tier so it stays there.
+        reason: one sentence the user will read when deciding.
+
+        Returns the request with its state: "pending" (waits for the user's approval),
+        "approved" (transfers are running or waiting on a guard) or "done".
+        """
+        return _check(client.post("/api/moves", json={
+            "artifact": model, "tier": tier, "assign": keep, "source": "mcp",
+            "note": reason[:300] or None,
+        }))
+
+    @server.tool()
+    def list_moves() -> dict:
+        """Show recent move requests and the transfer jobs carrying them out, with their
+        states and any reason a job is waiting."""
+        jobs = _check(client.get("/api/jobs"))
+        return {
+            "requests": _check(client.get("/api/moves")),
+            "jobs": [{k: j[k] for k in ("id", "op", "artifact", "tier", "source_tier", "state",
+                                        "rule", "reason", "detail")} for j in jobs["jobs"]],
+            "waiting": jobs["waiting"],
+        }
+
+    @server.tool()
+    def report_usage(model: str, engine: str = "unknown") -> str:
+        """Tell ModelHarbor a model was just used for inference. It updates "last used",
+        which the idle and demand rules read."""
+        _check(client.post("/api/usage", json={"artifact": model, "engine": engine}))
+        return f"recorded a use of {model}"
+
+    return server
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="ModelHarbor MCP server")
+    p.add_argument("--url", default=os.environ.get("MODELHARBOR_URL", "http://127.0.0.1:8765"),
+                   help="the ModelHarbor service (default: MODELHARBOR_URL or localhost:8765)")
+    p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    p.add_argument("--host", default="127.0.0.1", help="for streamable-http")
+    p.add_argument("--port", type=int, default=8766, help="for streamable-http")
+    a = p.parse_args()
+    with httpx.Client(base_url=a.url, timeout=30) as client:
+        server = build(client)
+        if a.transport == "stdio":
+            server.run("stdio")
+        else:
+            server.run("streamable-http", host=a.host, port=a.port)
+
+
+if __name__ == "__main__":
+    main()

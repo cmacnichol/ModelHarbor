@@ -31,6 +31,7 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     JobState,
+    MoveRequest,
     Tier,
     TransferJob,
     utcnow,
@@ -38,6 +39,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers import moves
 
 log = logging.getLogger("modelharbor.agent")
 
@@ -57,6 +59,14 @@ class LocalAgent:
         self.hosts = hosts
         self.fetch = fetch
         self.staging_dir = staging_dir
+
+    def request_move(self, session: Session, artifact: str | int, tier: str | int,
+                     assign: bool = False, note: str | None = None) -> MoveRequest:
+        """Ask for an artifact to be moved to a tier, as the agent (for example when an
+        engine on this host asks for a model that is not on the serving tier). Whether it
+        runs at once or waits for the user is the user's setting for agent requests. An
+        agent on another host makes the same request with POST /api/moves, source "agent"."""
+        return moves.request_move(session, artifact, tier, "agent", assign=assign, note=note)
 
     def staging(self, job: TransferJob) -> Path:
         """Download staging for one job: on the destination tier's filesystem, outside the

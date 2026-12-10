@@ -29,7 +29,7 @@ Budgets are soft limits for weights only; the values below are the template defa
 
 Each artifact is assigned to a tier or left on automatic; the storage policy follows from that (serving tier → `pinned`, a ready tier → `nas-only`, archive tier → `archived`, automatic → `cached`). The registry's `storage_policy` places an artifact once, when it is first imported; after that only the user changes the assignment.
 
-Assigning is the approval for moving that artifact. An `assignment` evaluation runs rules 1, 5 and 7 only and its actions are queued as transfer jobs at once (`tiers/jobs.py`); it never evicts another artifact to make room, and idle, pressure and protected actions still wait for manual approval.
+Assigning is the approval for moving that artifact. An `assignment` evaluation runs rules 1, 5 and 7 only and its actions are queued as transfer jobs at once (`tiers/jobs.py`); it never evicts another artifact to make room. The background pass adds approved move requests and the automation rules that are not off; see "Automation".
 
 - **Assigned hotter**: the artifact is copied to the assigned tier; colder copies stay.
 - **Assigned colder**: it is copied, the copy is verified, and only then are hotter copies removed.
@@ -67,24 +67,51 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 | Dependency | Removing a dependency (draft, projector) while a dependent artifact stays on that tier |
 | Protected | Removing the `nas-archive` copy of a protected artifact |
 
-## Triggers
+## Automation
 
-| Trigger | Fires when | Phase |
+Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rules always run. Four rules are the user's to switch, each **off**, **propose** (the default) or **automatic**, in Settings:
+
+| Rule | Does | Reads |
 |---|---|---|
-| `manual` | The user asks in the UI or CLI | 0 |
-| `schedule` | Cron expression in config (default nightly 03:00) | 4 |
-| `watermark` | An agent reports a tier above high water | 3 |
-| `demand` | A workload resolves to an artifact without a `mac-ssd` copy | 4 |
-| `idle` | Evaluated by `schedule` | 4 |
+| `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`) |
+| `idle` | Removes the serving copy of an automatic artifact unused for `idle_days` | `last_used`, or when the serving copy was verified |
+| `pressure` | Removes least-recently-used serving copies while the serving tier is above high water | Copy sizes against the tier budget |
+| `protected` | Copies a protected artifact to the archive tier | The `protected` flag |
 
-## Execution (phase 3)
+- A rule in **propose** mode leaves a transfer job in state `proposed`. The user approves it (it becomes `queued`) or dismisses it; a dismissed proposal is not raised again for `dismiss_days`. A proposed job nobody wants any more is withdrawn.
+- A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure` and `protected` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
+- A promotion pushes other artifacts off the serving tier only when `pressure` is automatic and the window is open. Otherwise it waits for room.
+- Guards apply to every rule in every mode, and are checked again when the job runs.
 
-Each action is a job owned by the agent on the destination host:
+The settings are stored in the database (`setting` key `automation`), not the config file; `policy.idle_days` in the config is only the default.
 
-1. Lock the artifact (one owner for mutations).
-2. Promote: copy to `<tier root>/.harbor-tmp/<job>/`, verify every sha256 against the model manifest, rename into place, report `verified`.
-3. Demote: re-check guards at execution time, then remove; report `missing`.
-4. A failed or interrupted job leaves only the temp dir, which the next run resumes or clears. A partial directory is never visible to an engine.
-5. If the NAS mount is missing, the agent refuses rather than writing under the empty mount point.
+## Move requests
+
+A move request asks for one artifact to be moved to one tier. Every caller uses the same entry point:
+
+| Caller | How | Source |
+|---|---|---|
+| The user | Library, "Move once" | `ui` |
+| A script or service | `POST /api/moves {artifact, tier, assign?, note?}` | `api` |
+| An agent | `LocalAgent.request_move(...)`; a host agent posts to `/api/moves` | `agent` |
+| An MCP client | `modelharbor-mcp`, tool `request_move` | `mcp` |
+
+- A **one-time move** (`assign: false`) copies the artifact to the tier. If the tier is colder than a tier that holds it, those hotter copies are removed after the new copy verifies. It applies only to automatic artifacts, and never targets the archive tier. Rules may move the artifact again later.
+- With `assign: true` the request assigns the artifact to the tier, which lasts.
+- Each source has a mode: **automatic** (approved at once), **propose** (waits as `pending` for the user) or **off** (refused). `mcp` defaults to propose because the client is usually a model, and a model does not approve a transfer. The others default to automatic.
+- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. A newer request for the same artifact replaces an open one.
+
+The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, `request_move`, `list_moves`, `report_usage`. It runs over stdio by default (`modelharbor-mcp`), or `--transport streamable-http`; `MODELHARBOR_URL` says where the service is.
+
+## Execution
+
+Each action is a transfer job run by an agent that can reach every tier the job touches (the local agent: its own host and `local_agent.also_hosts`):
+
+1. Copy or download into `<tier root>/<downloads.staging_dir>/job<id>` on the destination tier, verify every file's size and sha256 against the lock, rename into `<tier root>/hf/<owner>/<repo>`, and record the copy as `verified`.
+2. Remove: re-check that the action is still wanted and unblocked, then remove the files and the copy record.
+3. A failed or interrupted job leaves only its staging folder, which is cleared; the user retries a failed job. A partial folder is never visible to an engine.
+4. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
+
+Not built: refusing to write under an empty mount point when a share is not mounted.
 
 Acceptance checks (from the handoff): interrupted transfer recovery, missing NAS mount, insufficient space, duplicate revisions, broken snapshot links, dependency completeness, no eviction of loaded or pinned models, verified archive recovery, stable workload after promotion. Phase 0 tests cover the ones the pure engine can.

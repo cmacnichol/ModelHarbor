@@ -1,0 +1,104 @@
+"""Automation settings: which rules run on their own, and who may ask for a move.
+
+The user owns these. A rule set to "auto" is the user's approval for that rule's actions; a
+rule set to "propose" leaves proposed jobs that wait for approval; "off" is not evaluated.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.orm import Session
+
+from modelharbor.catalog.models import Setting
+
+KEY = "automation"
+Mode = Literal["off", "propose", "auto"]
+Source = Literal["ui", "api", "agent", "mcp"]
+
+# Rules whose actions come from the user's own explicit choice and so are queued at once.
+APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "archive", "request"})
+# Rules that tidy up; an "auto" one starts jobs only inside the time window, if one is set.
+HOUSEKEEPING = frozenset({"idle", "pressure", "protected"})
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class Requests(BaseModel):
+    """What a move request from each kind of requester does."""
+
+    ui: Mode = "auto"      # the user, in the app
+    api: Mode = "auto"     # a script or another service
+    agent: Mode = "auto"   # an agent on a host (for example on a model an engine asks for)
+    mcp: Mode = "propose"  # an MCP client, usually a model: it suggests, the user approves
+
+
+class Automation(BaseModel):
+    demand: Mode = "propose"     # promote a used artifact that is not on the serving tier
+    idle: Mode = "propose"       # demote an automatic artifact unused for idle_days
+    pressure: Mode = "propose"   # demote least-recently-used when a tier is over high water
+    protected: Mode = "propose"  # copy a protected artifact to the archive tier
+    idle_days: int | None = Field(default=None, ge=1, le=3650)  # None: the config default
+    demand_uses: int = Field(default=1, ge=1, le=1000)  # uses within demand_days that count
+    demand_days: int = Field(default=7, ge=1, le=365)
+    # Housekeeping rules start automatic jobs only between these local times ("HH:MM").
+    window_start: str | None = None
+    window_end: str | None = None
+    dismiss_days: int = Field(default=7, ge=0, le=365)  # a dismissed proposal stays quiet
+    requests: Requests = Field(default_factory=Requests)
+
+    @field_validator("window_start", "window_end")
+    @classmethod
+    def _clock(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return None
+        if not _CLOCK.match(v):
+            raise ValueError("a time is HH:MM, 24-hour")
+        return v
+
+    def mode(self, rule: str) -> Mode:
+        return getattr(self, rule)
+
+    def enabled(self) -> frozenset[str]:
+        """Rules to evaluate: everything not off."""
+        return frozenset(r for r in ("demand", "idle", "pressure", "protected")
+                         if self.mode(r) != "off")
+
+    def in_window(self, now: dt.datetime | None = None) -> bool:
+        """Whether housekeeping jobs may start now. No window, or half a window: always."""
+        if not self.window_start or not self.window_end:
+            return True
+        clock = (now or dt.datetime.now()).strftime("%H:%M")
+        if self.window_start <= self.window_end:
+            return self.window_start <= clock < self.window_end
+        return clock >= self.window_start or clock < self.window_end  # spans midnight
+
+    def decide(self, rule: str, now: dt.datetime | None = None) -> Literal["queue", "propose",
+                                                                           "hold"]:
+        """What becomes of an action a rule produced."""
+        if rule in APPROVED_RULES:
+            return "queue"
+        if self.mode(rule) != "auto":
+            return "propose"
+        return "queue" if rule not in HOUSEKEEPING or self.in_window(now) else "hold"
+
+    def may_evict(self, now: dt.datetime | None = None) -> bool:
+        """A promotion may push other artifacts out only when pressure runs on its own."""
+        return self.pressure == "auto" and self.in_window(now)
+
+
+def load(session: Session) -> Automation:
+    row = session.get(Setting, KEY)
+    return Automation(**row.value) if row is not None else Automation()
+
+
+def save(session: Session, value: Automation) -> Automation:
+    row = session.get(Setting, KEY)
+    if row is None:
+        session.add(Setting(key=KEY, value=value.model_dump()))
+    else:
+        row.value = value.model_dump()
+    session.commit()
+    return value

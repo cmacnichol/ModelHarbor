@@ -1,0 +1,143 @@
+"""Automation settings, move requests and usage reports.
+
+Nothing here copies or removes a file: a request or a rule ends as transfer jobs for agents.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from modelharbor.api import deps
+from modelharbor.api.jobs import wake
+from modelharbor.catalog.models import MoveRequest, UsageEvent, utcnow
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.tiers import automation as auto
+from modelharbor.tiers import moves
+
+router = APIRouter(prefix="/api", tags=["automation"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+
+
+class AutomationOut(BaseModel):
+    settings: auto.Automation
+    default_idle_days: int  # from the config file; used while settings.idle_days is unset
+    in_window: bool         # whether housekeeping jobs may start right now
+
+
+@router.get("/automation", response_model=AutomationOut)
+def get_automation(session: SessionDep, cfg: SettingsDep) -> AutomationOut:
+    settings = auto.load(session)
+    return AutomationOut(settings=settings, default_idle_days=cfg.policy.idle_days,
+                         in_window=settings.in_window())
+
+
+@router.put("/automation", response_model=AutomationOut)
+def set_automation(body: auto.Automation, request: Request, session: SessionDep,
+                   cfg: SettingsDep) -> AutomationOut:
+    """Saving a rule as "auto" is the user's approval for that rule's actions."""
+    if bool(body.window_start) != bool(body.window_end):
+        raise HTTPException(422, "a time window needs both a start and an end")
+    auto.save(session, body)
+    wake(request)
+    return get_automation(session, cfg)
+
+
+# ------------------------------------------------------------------ move requests
+class MoveIn(BaseModel):
+    artifact: str | int  # an alias or an artifact id
+    tier: str | int      # a tier name or id
+    assign: bool = False  # True: assign the artifact to the tier; False: move it once
+    source: auto.Source = "api"
+    note: str | None = Field(default=None, max_length=300)  # why, shown to the user
+
+
+class MoveOut(BaseModel):
+    id: int
+    artifact: str
+    artifact_id: int
+    tier: str
+    source: str
+    assign: bool
+    remove_hotter: bool
+    state: str  # pending (needs approval) | approved (in progress) | done | cancelled
+    note: str | None
+    detail: str | None
+
+
+def _move_out(r: MoveRequest) -> MoveOut:
+    return MoveOut(id=r.id, artifact=r.artifact.label, artifact_id=r.artifact_id,
+                   tier=r.tier.name, source=r.source, assign=r.assign,
+                   remove_hotter=r.remove_hotter, state=r.state, note=r.note, detail=r.detail)
+
+
+def _move(session: Session, move_id: int) -> MoveRequest:
+    req = session.get(MoveRequest, move_id)
+    if req is None:
+        raise HTTPException(404, f"no move request {move_id}")
+    return req
+
+
+@router.post("/moves", response_model=MoveOut, status_code=201)
+def request_move(body: MoveIn, request: Request, session: SessionDep) -> MoveOut:
+    """Ask for an artifact to be moved to a tier. Depending on the mode the user gave this
+    kind of requester, the request is approved at once or waits as `pending`."""
+    try:
+        req = moves.request_move(session, body.artifact, body.tier, body.source,
+                                 assign=body.assign, note=body.note)
+    except moves.MoveError as e:
+        raise HTTPException(e.status, str(e)) from e
+    wake(request)
+    return _move_out(req)
+
+
+@router.get("/moves", response_model=list[MoveOut])
+def list_moves(session: SessionDep, limit: int = 30) -> list[MoveOut]:
+    return [_move_out(r) for r in moves.list_moves(session, limit)]
+
+
+@router.post("/moves/{move_id}/approve", response_model=MoveOut)
+def approve_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
+    req = _move(session, move_id)
+    try:
+        moves.approve(session, req)
+    except moves.MoveError as e:
+        raise HTTPException(e.status, str(e)) from e
+    wake(request)
+    return _move_out(req)
+
+
+@router.post("/moves/{move_id}/cancel", response_model=MoveOut)
+def cancel_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
+    req = _move(session, move_id)
+    try:
+        moves.cancel(session, req)
+    except moves.MoveError as e:
+        raise HTTPException(e.status, str(e)) from e
+    wake(request)
+    return _move_out(req)
+
+
+# ------------------------------------------------------------------ usage
+class UsageIn(BaseModel):
+    artifact: str | int
+    engine: str = Field(default="unknown", max_length=40)
+
+
+@router.post("/usage", status_code=204)
+def report_usage(body: UsageIn, request: Request, session: SessionDep) -> None:
+    """Report one successful inference use of an artifact (from an agent or the LLM
+    gateway). It sets "last used", which the idle and demand rules read."""
+    try:
+        art = moves.find_artifact(session, body.artifact)
+    except moves.MoveError as e:
+        raise HTTPException(e.status, str(e)) from e
+    art.last_used = utcnow()
+    session.add(UsageEvent(artifact_id=art.id, engine=body.engine))
+    session.commit()
+    wake(request)

@@ -1,0 +1,167 @@
+"""Move requests: one way for anything to ask that an artifact be moved to a tier.
+
+The UI, an API client, an agent and the MCP server all call `request_move`. What happens
+next depends on the mode the user gave that kind of requester (tiers/automation.py):
+"auto" approves the request at once, "propose" leaves it pending for the user, "off"
+refuses it. An approved request is carried out by transfer jobs like an assignment is.
+Nothing here touches a file.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from modelharbor.catalog.models import (
+    Artifact,
+    Copy,
+    CopyState,
+    MoveRequest,
+    MoveState,
+    Tier,
+    TierRole,
+    utcnow,
+)
+from modelharbor.tiers import automation as auto
+from modelharbor.tiers.policy import OCCUPYING, Move
+
+OPEN = (MoveState.pending.value, MoveState.approved.value)
+
+
+class MoveError(ValueError):
+    """A request that cannot be accepted. `status` is the HTTP status it maps to."""
+
+    def __init__(self, message: str, status: int = 409):
+        super().__init__(message)
+        self.status = status
+
+
+def find_artifact(session: Session, ref: str | int) -> Artifact:
+    """An artifact by id, or the current artifact of an alias."""
+    art = None
+    if isinstance(ref, int) or str(ref).isdigit():
+        art = session.get(Artifact, int(ref))
+    if art is None:
+        art = session.scalars(select(Artifact).where(
+            Artifact.alias == str(ref), Artifact.superseded_by_id.is_(None))).first()
+    if art is None:
+        raise MoveError(f"no artifact {ref!r}", 404)
+    return art
+
+
+def find_tier(session: Session, ref: str | int) -> Tier:
+    tier = None
+    if isinstance(ref, int) or str(ref).isdigit():
+        tier = session.get(Tier, int(ref))
+    if tier is None:
+        tier = session.scalars(select(Tier).where(Tier.name == str(ref))).first()
+    if tier is None:
+        raise MoveError(f"no tier {ref!r}", 404)
+    return tier
+
+
+def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
+    req.state, req.detail, req.finished = state.value, detail, utcnow()
+
+
+def _apply(session: Session, req: MoveRequest) -> None:
+    """Approve a request. An assignment is done at once (its transfers follow from the
+    assignment rules); a one-time move stays approved until its copies are in place."""
+    if req.assign:
+        req.artifact.assigned_tier = req.tier
+        _finish(req, MoveState.done, f"assigned to {req.tier.name}")
+    else:
+        req.state = MoveState.approved.value
+
+
+def request_move(session: Session, artifact: str | int, tier: str | int, source: auto.Source,
+                 assign: bool = False, note: str | None = None) -> MoveRequest:
+    """Ask for `artifact` to be moved to `tier`.
+
+    assign=False is a one-time move: the artifact is copied to the tier, and if the tier is
+    colder than a tier that holds it, those hotter copies are removed once the new copy is
+    verified. assign=True assigns the artifact to the tier, which lasts.
+    """
+    settings = auto.load(session)
+    mode = getattr(settings.requests, source)
+    if mode == "off":
+        raise MoveError(f"move requests from {source} are turned off in Settings", 403)
+    art, dest = find_artifact(session, artifact), find_tier(session, tier)
+    if art.superseded:
+        raise MoveError(f"{art.label} is superseded by a newer revision")
+    if assign:
+        if art.assigned_tier_id == dest.id:
+            raise MoveError(f"{art.alias} is already assigned to {dest.name}")
+    else:
+        if dest.role == TierRole.archive:
+            raise MoveError("moving to the archive tier retires the artifact: "
+                            "ask for an assignment (assign) instead", 422)
+        if art.assigned_tier is not None:
+            raise MoveError(f"{art.alias} is assigned to {art.assigned_tier.name}; a one-time "
+                            "move would be undone. Ask for an assignment (assign) instead")
+    copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
+                             .options(selectinload(Copy.tier))).all()
+    here = next((c for c in copies if c.tier_id == dest.id), None)
+    hotter = any(c.tier.level < dest.level and c.state.value in OCCUPYING for c in copies)
+    if not assign and here is not None and here.state == CopyState.verified and not hotter:
+        raise MoveError(f"{art.alias} is already on {dest.name}")
+
+    for old in session.scalars(select(MoveRequest).where(
+            MoveRequest.artifact_id == art.id, MoveRequest.state.in_(OPEN))):
+        _finish(old, MoveState.cancelled, "replaced by a newer request")
+    req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
+                      remove_hotter=hotter and not assign, note=(note or None))
+    session.add(req)
+    session.flush()
+    if mode == "auto":
+        _apply(session, req)
+    session.commit()
+    return req
+
+
+def approve(session: Session, req: MoveRequest) -> None:
+    if req.state != MoveState.pending.value:
+        raise MoveError(f"a {req.state} request cannot be approved")
+    _apply(session, req)
+    session.commit()
+
+
+def cancel(session: Session, req: MoveRequest) -> None:
+    if req.state not in OPEN:
+        raise MoveError(f"a {req.state} request cannot be cancelled")
+    _finish(req, MoveState.cancelled, "cancelled by the user")
+    session.commit()
+
+
+def approved_moves(session: Session) -> list[tuple[MoveRequest, Move]]:
+    """One-time moves in progress, as the policy engine reads them."""
+    rows = session.scalars(
+        select(MoveRequest).where(MoveRequest.state == MoveState.approved.value)
+        .options(selectinload(MoveRequest.artifact), selectinload(MoveRequest.tier))
+        .order_by(MoveRequest.id)
+    ).all()
+    return [(r, Move(r.artifact.label, r.tier.name, r.remove_hotter, r.source)) for r in rows]
+
+
+def settle(session: Session) -> None:
+    """Close approved one-time moves whose copies are now where they were asked to be."""
+    for req, _ in approved_moves(session):
+        art = req.artifact
+        if art.superseded or art.assigned_tier_id is not None:
+            _finish(req, MoveState.cancelled, "the artifact was superseded or assigned since")
+            continue
+        copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
+                                 .options(selectinload(Copy.tier))).all()
+        there = any(c.tier_id == req.tier_id and c.state == CopyState.verified for c in copies)
+        hotter = any(c.tier.level < req.tier.level and c.state.value in OCCUPYING
+                     for c in copies)
+        if there and not (req.remove_hotter and hotter):
+            _finish(req, MoveState.done, f"on {req.tier.name}")
+
+
+def list_moves(session: Session, limit: int = 30) -> list[MoveRequest]:
+    return list(session.scalars(
+        select(MoveRequest)
+        .options(selectinload(MoveRequest.artifact), selectinload(MoveRequest.tier))
+        .order_by(MoveRequest.id.desc()).limit(limit)
+    ))

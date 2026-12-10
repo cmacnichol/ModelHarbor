@@ -1,6 +1,6 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { useEffect, useState } from "react";
-import { api, gb, type Artifact, type Jobs, type Tier } from "../api";
+import { api, gb, type Artifact, type Jobs, type Move, type Tier } from "../api";
 
 export default function Library() {
   const [rows, setRows] = useState<Artifact[] | null>(null);
@@ -8,16 +8,21 @@ export default function Library() {
   const [note, setNote] = useState<string | null>(null);
 
   const [jobs, setJobs] = useState<Jobs | null>(null);
+  const [moves, setMoves] = useState<Move[]>([]);
 
   const load = () => {
     api.artifacts().then(setRows).catch((e) => setNote(String(e)));
     api.tiers().then(setTiers).catch(() => setTiers([]));
     api.jobs().then(setJobs).catch(() => setJobs(null));
+    api.moves().then(setMoves).catch(() => setMoves([]));
   };
   useEffect(load, []);
 
   // While transfers are open, refresh so copy states and progress stay current.
-  const busy = !!jobs?.jobs.some((j) => j.state === "queued" || j.state === "running");
+  const busy =
+    !!jobs?.jobs.some((j) => j.state === "queued" || j.state === "running") ||
+    moves.some((m) => m.state === "approved");
+  const openMoves = moves.filter((m) => m.state === "pending" || m.state === "approved");
   useEffect(() => {
     if (!busy) return;
     const timer = setInterval(load, 3000);
@@ -28,6 +33,17 @@ export default function Library() {
     setNote(null);
     try {
       await api.assignTier(a.id, value === "" ? null : Number(value));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
+    load();
+  }
+
+  async function moveOnce(a: Artifact, value: string) {
+    if (value === "") return;
+    setNote(null);
+    try {
+      await api.requestMove(a.id, Number(value));
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     }
@@ -79,6 +95,7 @@ export default function Library() {
               <th title="Assign a tier and the model is moved there in the background when it is not in use">
                 Assigned tier
               </th>
+              <th title="Move an automatic model to a tier once; rules may move it again later">Move once</th>
               {tiers.map((t) => (
                 <th key={t.name}>{t.name}</th>
               ))}
@@ -126,6 +143,27 @@ export default function Library() {
                     </select>
                   )}
                 </td>
+                <td>
+                  {a.superseded || a.assigned_tier_id !== null ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <select
+                      className="assign"
+                      value=""
+                      aria-label={`Move ${a.label} once`}
+                      onChange={(e) => moveOnce(a, e.target.value)}
+                    >
+                      <option value="">Move to…</option>
+                      {tiers
+                        .filter((t) => t.role !== "archive")
+                        .map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                </td>
                 {tiers.map((t) => {
                   const c = a.copies.find((x) => x.tier === t.name);
                   return (
@@ -143,8 +181,36 @@ export default function Library() {
       <p className="muted small">
         Assigning a tier moves the model there in the background once it is not in use. Assigned hotter,
         the colder copy stays; assigned colder, the hotter copy is removed after the new one verifies.
-        Automatic models are promoted on demand and demoted when idle.
+        Automatic models follow the automation rules in Settings. Move once copies an automatic model to a
+        tier; moved colder, its hotter copies are removed after the new one verifies.
       </p>
+
+      {openMoves.length > 0 && (
+        <>
+          <h3>Move requests</h3>
+          <ul className="jobs">
+            {openMoves.map((m) => (
+              <li key={m.id}>
+                <span className={`op ${m.state === "pending" ? "job-proposed" : "job-queued"}`}>
+                  {m.state === "pending" ? "needs approval" : "in progress"}
+                </span>{" "}
+                {m.assign ? "assign" : "move"} <span className="mono">{m.artifact}</span> to {m.tier} ·{" "}
+                <span className="muted">
+                  asked by {m.source}
+                  {m.remove_hotter && " · removes hotter copies"}
+                  {m.note && ` · ${m.note}`}
+                </span>{" "}
+                {m.state === "pending" && (
+                  <button className="primary" onClick={() => jobAction(api.approveMove(m.id))}>Approve</button>
+                )}
+                <button onClick={() => jobAction(api.cancelMove(m.id))}>
+                  {m.state === "pending" ? "Dismiss" : "Cancel"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
 
       {jobs && (jobs.jobs.length > 0 || jobs.waiting.length > 0) && (
         <>
@@ -162,7 +228,7 @@ export default function Library() {
           <ul className="jobs">
             {jobs.jobs.map((j) => (
               <li key={j.id}>
-                <span className={`op job-${j.state}`}>{j.state}</span> {j.op}{" "}
+                <span className={`op job-${j.state}`}>{j.state === "proposed" ? "proposed" : j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
                 {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : `from ${j.tier}`} ·{" "}
                 {gb(j.bytes_total)}
@@ -172,7 +238,14 @@ export default function Library() {
                 {j.state === "queued" && !j.has_agent && (
                   <span className="muted"> · no agent on that host yet</span>
                 )}
+                {j.state === "proposed" && <span className="muted"> · {j.rule}: {j.reason}</span>}
                 {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
+                {j.state === "proposed" && (
+                  <>
+                    <button className="primary" onClick={() => jobAction(api.approveJob(j.id))}>Approve</button>
+                    <button onClick={() => jobAction(api.cancelJob(j.id))}>Dismiss</button>
+                  </>
+                )}
                 {(j.state === "queued" || (j.op === "download" && (j.state === "running" || j.state === "failed"))) && (
                   <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>
                 )}

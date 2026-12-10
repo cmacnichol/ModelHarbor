@@ -73,13 +73,13 @@ def wake(request: Request) -> None:
 
 @router.get("", response_model=JobsOut)
 def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
-    proposal = jobq.assignment_proposal(session, cfg.policy.idle_days)
+    proposal = jobq.current_proposal(session, cfg.policy.idle_days)
     return JobsOut(
         jobs=[_out(j, cfg) for j in jobq.list_jobs(session, limit)],
         waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=b.reason)
                  for b in (proposal.blocked if proposal else [])],
         warnings=(proposal.warnings if proposal
-                  else ["no serving tier: assignments are not carried out"]),
+                  else ["no serving tier: nothing is moved"]),
         local_agent=", ".join(sorted(cfg.local_agent.hosts)) or None,
     )
 
@@ -99,6 +99,18 @@ def cancel(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     wake(request)  # the agent clears a cancelled download's staging folder
+    return _out(job, cfg)
+
+
+@router.post("/{job_id}/approve", response_model=JobOut)
+def approve(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep) -> JobOut:
+    """Approve a job an automation rule proposed. Dismiss one with /cancel."""
+    job = _get(session, job_id)
+    try:
+        jobq.approve(session, job)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    wake(request)
     return _out(job, cfg)
 
 

@@ -9,9 +9,10 @@ Nothing here touches a file. Agents run the jobs (see modelharbor.agent).
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog.models import (
@@ -22,9 +23,12 @@ from modelharbor.catalog.models import (
     JobState,
     Tier,
     TransferJob,
+    UsageEvent,
     utcnow,
 )
 from modelharbor.config import GB
+from modelharbor.tiers import automation as auto
+from modelharbor.tiers import moves
 from modelharbor.tiers.policy import OCCUPYING, Action, Blocked, Proposal, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
 
@@ -32,6 +36,7 @@ from modelharbor.tiers.state import artifact_views, tier_specs
 @dataclass
 class Reconciled:
     queued: list[TransferJob] = field(default_factory=list)
+    proposed: list[TransferJob] = field(default_factory=list)  # wait for the user's approval
     cancelled: list[TransferJob] = field(default_factory=list)
     waiting: list[Blocked] = field(default_factory=list)  # guarded for now; retried later
     warnings: list[str] = field(default_factory=list)
@@ -114,12 +119,42 @@ def queue_download(session: Session, artifact: Artifact, tier: Tier,
     return job
 
 
-def assignment_proposal(session: Session, idle_days: int = 14) -> Proposal | None:
-    """What the current tier assignments ask for, or None when no tier serves."""
+def demand_aliases(session: Session, settings: auto.Automation,
+                   now: dt.datetime | None = None) -> tuple[str, ...]:
+    """Automatic artifacts used often enough lately to be wanted on the serving tier."""
+    since = (now or utcnow()) - dt.timedelta(days=settings.demand_days)
+    counts = session.execute(
+        select(UsageEvent.artifact_id, func.count()).where(UsageEvent.at >= since)
+        .group_by(UsageEvent.artifact_id)
+    ).all()
+    wanted_ids = {i for i, n in counts if n >= settings.demand_uses}
+    if not wanted_ids:
+        return ()
+    arts = session.scalars(select(Artifact).where(
+        Artifact.id.in_(wanted_ids), Artifact.superseded_by_id.is_(None),
+        Artifact.assigned_tier_id.is_(None)))
+    return tuple(sorted(a.label for a in arts))
+
+
+def current_proposal(session: Session, idle_days: int = 14,
+                     now: dt.datetime | None = None) -> Proposal | None:
+    """Everything that should happen in the background right now: the tier assignments,
+    approved move requests and the automation rules that are not off. None when no tier
+    serves. `idle_days` is the config default, used until the user saves their own."""
     specs = tier_specs(session)
     if not any(t.role == "serving" for t in specs):
         return None
-    return evaluate(specs, artifact_views(session), Trigger("assignment"), idle_days=idle_days)
+    settings = auto.load(session)
+    rules = settings.enabled()
+    trigger = Trigger(
+        "automation",
+        aliases=demand_aliases(session, settings, now) if "demand" in rules else (),
+        rules=rules,
+        moves=tuple(m for _, m in moves.approved_moves(session)),
+        evict=settings.may_evict(),
+    )
+    return evaluate(specs, artifact_views(session), trigger, now=now,
+                    idle_days=settings.idle_days or idle_days)
 
 
 def _ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
@@ -133,49 +168,81 @@ def _key(action: Action | Blocked, arts: dict[str, int], tiers: dict[str, int]) 
 
 
 def wanted(session: Session, idle_days: int = 14) -> tuple[dict[Key, Action], Proposal | None]:
-    """Actions the assignments call for right now, keyed for matching against jobs."""
-    proposal = assignment_proposal(session, idle_days)
+    """Actions wanted right now, keyed for matching against jobs. Whether each may run
+    without the user is a separate question (Automation.decide)."""
+    proposal = current_proposal(session, idle_days)
     if proposal is None:
         return {}, None
     arts, tiers = _ids(session)
     return {_key(a, arts, tiers): a for a in proposal.actions}, proposal
 
 
+def _snoozed(last: TransferJob | None, settings: auto.Automation, rule: str) -> bool:
+    """The user dismissed or cancelled this rule's last job recently: leave it alone."""
+    if last is None or rule in auto.APPROVED_RULES or last.state != JobState.cancelled:
+        return False
+    if not (last.detail or "").endswith("by the user") or last.finished is None:
+        return False
+    return utcnow() - last.finished < dt.timedelta(days=settings.dismiss_days)
+
+
 def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
-    """Queue a job for each wanted action that has none, and cancel queued jobs that are
-    no longer wanted (the assignment changed, or a guard now blocks the action)."""
+    """Bring the job list in line with what is wanted: propose or queue a job for each
+    wanted action that has none, and withdraw proposed and queued jobs nobody wants any
+    more (the assignment changed, a rule was switched off, or a guard now blocks them)."""
     out = Reconciled()
+    moves.settle(session)
+    session.flush()
     actions, proposal = wanted(session, idle_days)
     if proposal is None:
-        out.warnings.append("no serving tier: assignments are not carried out")
+        out.warnings.append("no serving tier: nothing is moved")
+        session.commit()
         return out
     out.waiting, out.warnings = proposal.blocked, proposal.warnings
+    settings = auto.load(session)
     _, tiers = _ids(session)
 
     jobs = session.scalars(select(TransferJob).order_by(TransferJob.id)).all()
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
     for job in jobs:
-        key = (job.op, job.artifact_id, job.tier_id)
-        if job.op != DOWNLOAD and job.state == JobState.queued and key not in actions:
+        if job.op == DOWNLOAD or job.state not in (JobState.queued, JobState.proposed):
+            continue
+        action = actions.get((job.op, job.artifact_id, job.tier_id))
+        if action is None:
             job.state, job.finished = JobState.cancelled, utcnow()
             job.detail = "no longer needed, or blocked by a guard"
             out.cancelled.append(job)
+        elif job.state == JobState.proposed and settings.decide(action.rule) == "queue":
+            job.state = JobState.queued  # the user has since set this rule to automatic
+            out.queued.append(job)
 
     for key, action in actions.items():
         last = latest.get(key)
-        if last is not None and last.state in OPEN_JOB_STATES:
+        if last is not None and last.state in (*OPEN_JOB_STATES, JobState.proposed):
             continue
         if last is not None and last.state == JobState.failed:
             continue  # a failed job is retried by the user, not in a loop
+        decision = settings.decide(action.rule)
+        if decision == "hold" or _snoozed(last, settings, action.rule):
+            continue
         job = TransferJob(
             op=action.op, artifact_id=key[1], tier_id=key[2],
             source_tier_id=tiers.get(action.source_tier) if action.source_tier else None,
             rule=action.rule, reason=action.reason, bytes_total=action.bytes,
+            state=JobState.queued if decision == "queue" else JobState.proposed,
         )
         session.add(job)
-        out.queued.append(job)
+        (out.queued if decision == "queue" else out.proposed).append(job)
     session.commit()
     return out
+
+
+def approve(session: Session, job: TransferJob) -> None:
+    """The user approves a proposed job; an agent may now run it."""
+    if job.state != JobState.proposed:
+        raise ValueError(f"a {job.state.value} job cannot be approved")
+    job.state, job.detail = JobState.queued, None
+    session.commit()
 
 
 def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
@@ -191,15 +258,17 @@ def cancel(session: Session, job: TransferJob) -> None:
     """Cancel a queued job. A download may also be cancelled while running (its agent stops
     at the next file and cleans up) or after it failed (which gives up its partial copy)."""
     allowed = ((JobState.queued, JobState.running, JobState.failed) if job.op == DOWNLOAD
-               else (JobState.queued,))
+               else (JobState.queued, JobState.proposed))
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
+    dismissed = job.state == JobState.proposed
     if job.op == DOWNLOAD and job.state != JobState.running:
         # Only the record goes here. Staged files are deleted by the agent, never a request.
         row = _copy_row(session, job)
         if row is not None and row.state != CopyState.verified:
             session.delete(row)
-    job.state, job.finished, job.detail = JobState.cancelled, utcnow(), "cancelled by the user"
+    job.state, job.finished = JobState.cancelled, utcnow()
+    job.detail = "dismissed by the user" if dismissed else "cancelled by the user"
     session.commit()
 
 

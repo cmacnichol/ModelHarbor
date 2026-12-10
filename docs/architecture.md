@@ -33,10 +33,13 @@ flowchart LR
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
-| `tiers/triggers.py` | Trigger types and when they fire | 0 (types), 4 (scheduler) |
+| `tiers/triggers.py` | Trigger constructors for the evaluate endpoint | 0 |
+| `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
+| `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
+| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage) | 4 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
-| `tiers/jobs.py` | Transfer jobs: queue the actions tier assignments call for, cancel, retry | 0 |
+| `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
 | `agent/` | `transfer.py` copy-to-temp, sha256, rename, remove; `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
 
 ## Data flow for one model

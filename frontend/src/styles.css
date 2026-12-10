@@ -192,4 +192,7 @@ table.variants tr.selected { background: var(--panel-2); }
 .job-done { color: var(--ok); }
 .job-failed { color: var(--bad); }
 .job-running, .job-queued { color: var(--accent); }
+.job-proposed { color: var(--warn, #b7791f); }
+.auto-grid { display: grid; grid-template-columns: max-content max-content 1fr; gap: 6px 14px; align-items: center; }
+.auto-grid .muted { font-size: 12px; }
 .job-cancelled { color: var(--muted); }

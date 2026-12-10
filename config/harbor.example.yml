@@ -40,8 +40,8 @@ tiers:
     low_water: 0.80
 
 policy:
-  idle_days: 14
-  schedule: '0 3 * * *'          # phase 4
+  idle_days: 14                  # default; the user changes it in Settings, Automation
+  schedule: '0 3 * * *'          # unused: rules run on every worker pass
 
 sources:
   huggingface:

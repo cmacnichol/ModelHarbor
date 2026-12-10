@@ -98,7 +98,7 @@ export interface Job {
   artifact_id: number;
   tier: string;
   source_tier: string | null;
-  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  state: "proposed" | "queued" | "running" | "done" | "failed" | "cancelled";
   rule: string;
   reason: string;
   detail: string | null;
@@ -130,6 +130,42 @@ export interface DownloadRequest {
   tier_id: number | null;
   assignment: number | "automatic" | null;
   personal_use: boolean | null;
+}
+
+export type Mode = "off" | "propose" | "auto";
+export type MoveSource = "ui" | "api" | "agent" | "mcp";
+
+export interface Automation {
+  demand: Mode;
+  idle: Mode;
+  pressure: Mode;
+  protected: Mode;
+  idle_days: number | null; // null: the config default
+  demand_uses: number;
+  demand_days: number;
+  window_start: string | null; // "HH:MM"
+  window_end: string | null;
+  dismiss_days: number;
+  requests: Record<MoveSource, Mode>;
+}
+
+export interface AutomationState {
+  settings: Automation;
+  default_idle_days: number;
+  in_window: boolean;
+}
+
+export interface Move {
+  id: number;
+  artifact: string;
+  artifact_id: number;
+  tier: string;
+  source: MoveSource;
+  assign: boolean;
+  remove_hotter: boolean;
+  state: "pending" | "approved" | "done" | "cancelled";
+  note: string | null;
+  detail: string | null;
 }
 
 export interface Jobs {
@@ -247,6 +283,15 @@ export const api = {
     ),
   startDownload: (body: DownloadRequest) =>
     req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
+  approveJob: (id: number) => req<Job>(`/api/jobs/${id}/approve`, { method: "POST" }),
+  automation: () => req<AutomationState>("/api/automation"),
+  setAutomation: (body: Automation) =>
+    req<AutomationState>("/api/automation", { method: "PUT", body: JSON.stringify(body) }),
+  moves: () => req<Move[]>("/api/moves"),
+  requestMove: (artifact: number, tier: number) =>
+    req<Move>("/api/moves", { method: "POST", body: JSON.stringify({ artifact, tier, source: "ui" }) }),
+  approveMove: (id: number) => req<Move>(`/api/moves/${id}/approve`, { method: "POST" }),
+  cancelMove: (id: number) => req<Move>(`/api/moves/${id}/cancel`, { method: "POST" }),
   cancelJob: (id: number) => req<Job>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: number) => req<Job>(`/api/jobs/${id}/retry`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),

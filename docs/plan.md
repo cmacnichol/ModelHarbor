@@ -24,7 +24,9 @@ One interface to:
 | Package managers | `uv` (backend), `npm` (frontend) | |
 | Registry ownership | ModelHarbor owns the registry and resolves locks; it exports `models.yml` and the lock into the provisioning repo as a commit for review. [ADR 0001](adr/0001-modelharbor-owns-the-registry.md) | A browser that can't add a model is half a tool; the Git export keeps the reviewable record the provisioning scripts use |
 | Tier assignment | Each artifact is assigned to a tier or left automatic; this replaces a separately stored storage policy. Assigning approves that artifact's transfers, which run in the background when it is not in use. Assigned hotter keeps colder copies; assigned colder removes hotter copies after verification | One setting instead of two that can disagree; the user's explicit choice is the approval |
-| Approval | Apart from tier assignments, the user approves every proposal. The goal is rule-based automation (approval rules decide which actions run unattended), shipped later as its own feature | Start safe; automate once transfer behaviour is measured |
+| Approval | Four things approve an action: a tier assignment (that artifact's transfers), a click on Download (that download), an automation rule the user has set to run automatically (that rule's actions), and the user approving a proposed action or a move request. Everything else waits as a proposal | The user's explicit choices are the approvals; nothing else moves a file |
+| Automation | Each automation rule (idle, pressure, demand, protected) has a mode the user sets: off, propose or automatic. The default is propose. Rules are evaluated on every worker pass; housekeeping rules can be limited to a time window. [tiering.md](tiering.md), "Automation" | Automation is opt-in per rule, so each can be trusted separately |
+| Move requests | Anything may ask for an artifact to be moved to a tier: the UI, an API client, an agent or an MCP client. Each kind of requester has a mode (automatic, propose, off). MCP clients default to propose, because a model must not approve a transfer | One entry point for every caller; the assistant-authority rule still holds |
 | In-use guard | An artifact is in use if an engine reports it loaded or an active engine profile or workload points to it, plus its dependencies | Splash cannot report load state and frees memory when idle, so "not in memory" is not "safe to remove" |
 | Inference hosts | One inference host in v1; tiers and agents carry a host so a second host is configuration, not a redesign | A second host's runtime (for example LM Studio) is a separate integration |
 | Archive tier | Reached only by retirement, which the user chooses; no trigger retires an artifact | Flash has headroom; snapshots on the archive share make automatic shuffling costly |
@@ -40,7 +42,7 @@ One interface to:
 | Sources | Hugging Face only in v1. ModelScope is next, added when a wanted model is not on Hugging Face. Ollama's format needs extraction and LM Studio's catalog is mostly Hugging Face repos, so neither is planned | Every registry model comes from Hugging Face; the source interface makes another an addition |
 | Protected artifacts | Always keep a verified `nas-archive` copy; a rule proposes it when missing and a guard stops its removal. Scheduled checksum re-checks of that copy come later | Only artifacts that cannot be downloaded again need it |
 | New upstream revisions | The alias moves to the new artifact; the old one is superseded and is replaced in place on each tier after the new files verify, never while in use. Library folders keep `<owner>/<repo>` without a revision | Keeps the provisioning repo's layout; the swap is visible, not silent |
-| Triggers while approval is manual | Schedule, watermark and demand triggers run and queue proposals for review; a newer proposal supersedes an older one it covers | Shows what rules would do before any are trusted to run unattended |
+| Triggers | Rules are evaluated on every worker pass (`jobs.interval_s`), not by a cron schedule. A rule in propose mode leaves proposed jobs for review; a job no longer wanted is withdrawn. A dismissed proposal is not raised again for `dismiss_days` | One loop for assignments, automation and requests; no scheduler dependency |
 | Playground | Low priority: a chat screen to try a model on the inference host before a workload points to it. ModelHarbor does not route client traffic | One front door for clients: the LLM gateway |
 | Tier names | `mac-ssd`, `nas-flash`, `nas-archive` | Names say where, not how hot |
 | Execution model | Policy engine is pure and only proposes; agents on each host execute approved actions | Transfers run where the bytes are; a web request never copies 50 GB; dry-run first |
@@ -54,11 +56,11 @@ One interface to:
 | Phase | Scope | Status |
 |---|---|---|
 | 0. Scaffold | Docs, backend skeleton, HF browser API, catalog schema, policy engine with tests, LLM client, frontend Discover screen | **Done (2026-12-10)** |
-| 1. Read-only inventory | Import the registry + lock; scan the flash share's `manifests/` and the archive share; Library screen with the copy matrix; inference-host agent (read-only) reporting loaded state, active engine profiles and usage from its engine endpoints; workload and engine-profile records | Not started |
+| 1. Read-only inventory | Import the registry + lock; scan the flash share's `manifests/` and the archive share; Library screen with the copy matrix; inference-host agent (read-only) reporting loaded state, active engine profiles and usage from its engine endpoints; workload and engine-profile records | Partly built: registry import, Library screen, workload and engine-profile tables, usage reports over the API. Not started: the share scan, the inference-host agent, any way to create workloads or engine profiles |
 | 2. Downloads | Download in the browser adds to the registry, locks and starts a download job; registry export to the provisioning repo checkout | Download built (2026-12-10), run by the local agent; the download-host agent and the registry export are not started |
-| 3. Agents and tiering | `harbor-agent` on the inference host (promote/demote with verify, replaces the staging script) and on the download host (NAS-side retirement); manual approval of every proposal; job progress | Not started |
-| 4. Triggers | Scheduled and watermark triggers queue proposals; demand promotion from workload requests; benchmark records | Not started |
-| Later | Approval rules (rule-based automation of proposals); applying workload and engine-profile changes; playground | Not started |
+| 3. Agents and tiering | `harbor-agent` on the inference host (promote/demote with verify, replaces the staging script) and on the download host (NAS-side retirement); approval of proposals; job progress | Partly built: transfer jobs with progress, the local agent (copy, remove, download), proposed jobs with approve and dismiss. Not started: agents on other hosts |
+| 4. Triggers | Automation rules: idle, pressure, demand and protected, each off, proposing or automatic; move requests from the UI, API, agents and MCP; benchmark records | Built (2026-12-10) except benchmark records and watermark reports from measured free space |
+| Later | Applying workload and engine-profile changes; playground | Not started |
 
 ## Phase 0 checklist
 
@@ -98,16 +100,18 @@ One interface to:
 
 Not yet built or decided; each needs doing before the phase named.
 
-- **Registry ownership** (phase 1): no API to create workloads and engine profiles.
+- **In-use data** (phase 1): no API or agent creates workloads or engine profiles, and nothing reports loaded models, so the in-use guard only sees rows written by hand. Until then an automatic idle or pressure rule can remove the serving copy of a model an engine is using; the colder copy always survives.
+- **Usage data**: `last_used` is set only by `POST /api/usage`. Nothing calls it yet (the inference-host agent or the LLM gateway should), so every artifact looks unused and the demand rule never fires on its own.
+- **Requester identity**: the API has no authentication, so the `source` of a move request (api, agent, mcp) is whatever the caller says it is.
 - **PostgreSQL** (phase 1): no driver dependency, no migrations, no Postgres test run; SQLite runs with foreign keys off.
 - **Packaging** (phase 2): no Dockerfile; config and the built UI are found relative to the source tree, so an installed package finds neither.
 - **Access control** (before any non-localhost deployment): the admin token and per-agent tokens are not built.
-- **Proposals** (phase 3): proposals and their approvals have no tables (transfer jobs do).
 - **Host agents** (phase 3): only the local agent runs jobs; a job for a tier on another host stays queued. That includes downloads, so a deployment with the local agent off cannot download yet.
 - **Registry export and model manifests** (phase 2): a download writes neither; the registry entry text on the model page is the bridge to the provisioning repo's scripts.
 - **Registry entries cannot be removed** in the UI; a cancelled download leaves its entry without copies. Jobs are run one at a time, and nothing yet marks a copy verified except a finished job, so copies made outside ModelHarbor need the phase 1 scan.
 - **Measured free space** (phase 3): budgets use catalog arithmetic; agents should report real free space on shared volumes.
-- **Policy**: when a dependency sorts before its dependent and both are idle, the dependency is blocked for one run; colder tiers above high water only warn.
+- **Policy**: when a dependency sorts before its dependent and both are idle, the dependency is blocked for one run; colder tiers above high water only warn; idle and pressure rules act on the serving tier only, so nothing demotes automatically between ready tiers.
+- **Config**: `policy.schedule` is read but unused (rules run on every worker pass).
 - **Project hygiene**: no licence file, no CI (tests, lint, leak scan), no frontend tests or lint; Hugging Face calls are uncached and the repo name in the card URL is not validated.
 
 ## What changed
@@ -118,6 +122,7 @@ Not yet built or decided; each needs doing before the phase named.
 | 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
 | 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
 | 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Review of the code against this plan. Found: no way to approve a proposal, so only assignments and downloads could ever move a file; nothing recorded usage; `policy.schedule` unused; phase statuses and the tiering spec's execution section out of date. Then built: automation rules with modes, proposed jobs with approve and dismiss, usage reports, move requests (`/api/moves`, `LocalAgent.request_move`, the `modelharbor-mcp` server). The approval decision is rewritten: an automation rule set to automatic is an approval. |
 | 2026-12-10 | Download built: `POST /api/downloads` writes the registry entry and lock and queues a `download` transfer job to the chosen tier (default: hottest ready tier); the agent fetches into download staging, verifies and renames. A variant already in the registry is reused, which differs from the spec's "conflict" so that imported entries can be downloaded. Checked end to end against the live source with a 12 MB test repo. |
 | 2026-12-10 | Sibling repos that differ only in quantization are one search entry and one model page. The memory budget is a saved setting (new `setting` table, `/api/settings`, Settings page) that overrides the config default; automatic detection is still to build. |
 | 2026-12-10 | Model detail page replaces Discover's right-hand pane; the source reports parameters, architecture, context length, capabilities and the best-fit variant; `GET /api/catalog/by-repo/<repo>`. |

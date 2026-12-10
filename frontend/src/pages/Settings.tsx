@@ -1,7 +1,136 @@
 // Settings: values the user changes at run time. Today: the inference host's memory, which
 // decides the fit badge on every model page.
-import { useEffect, useState } from "react";
-import { api, type AppSettings } from "../api";
+import { Fragment, useEffect, useState } from "react";
+import { api, type AppSettings, type Automation, type AutomationState, type Mode, type MoveSource } from "../api";
+
+const RULES: { key: "demand" | "idle" | "pressure" | "protected"; label: string; help: string }[] = [
+  { key: "demand", label: "Demand", help: "Promote a recently used automatic model to the serving tier" },
+  { key: "idle", label: "Idle", help: "Remove the serving copy of an automatic model nobody has used lately" },
+  { key: "pressure", label: "Pressure", help: "Remove least recently used serving copies when the tier is over its high-water mark" },
+  { key: "protected", label: "Protected", help: "Copy protected models to the archive tier" },
+];
+const SOURCES: { key: MoveSource; label: string; help: string }[] = [
+  { key: "ui", label: "This app", help: "Move once in the Library" },
+  { key: "api", label: "API clients", help: "POST /api/moves" },
+  { key: "agent", label: "Agents", help: "An agent asking on behalf of an engine on its host" },
+  { key: "mcp", label: "MCP clients", help: "Usually a model; it should not approve its own request" },
+];
+
+function ModeSelect({ value, onChange, label }: { value: Mode; onChange: (m: Mode) => void; label: string }) {
+  return (
+    <select value={value} aria-label={label} onChange={(e) => onChange(e.target.value as Mode)}>
+      <option value="off">Off</option>
+      <option value="propose">Propose (I approve)</option>
+      <option value="auto">Automatic</option>
+    </select>
+  );
+}
+
+function AutomationBox() {
+  const [state, setState] = useState<AutomationState | null>(null);
+  const [form, setForm] = useState<Automation | null>(null);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const show = (s: AutomationState) => {
+    setState(s);
+    setForm(s.settings);
+  };
+  useEffect(() => {
+    api.automation().then(show).catch((e) => setNote({ ok: false, text: String(e) }));
+  }, []);
+  if (!state || !form) return note ? <p className="error">{note.text}</p> : null;
+
+  const set = (patch: Partial<Automation>) => setForm({ ...form, ...patch });
+  const windowOk = !!form.window_start === !!form.window_end;
+  const changed = JSON.stringify(form) !== JSON.stringify(state.settings);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setNote(null);
+    try {
+      show(await api.setAutomation(form!));
+      setNote({ ok: true, text: "Saved. Rules are evaluated on the next pass." });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return (
+    <section className="side-box">
+      <h3>Automation</h3>
+      <p className="muted small">
+        What may move automatic models between tiers without you. <em>Propose</em> lists the action in the
+        Library and waits for your approval; <em>Automatic</em> runs it. A rule never removes the last
+        verified copy, a pinned copy or a copy in use.
+      </p>
+      <form onSubmit={save}>
+        <div className="auto-grid">
+          {RULES.map((r) => (
+            <Fragment key={r.key}>
+              <strong>{r.label}</strong>
+              <ModeSelect label={`${r.label} rule`} value={form[r.key]} onChange={(m) => set({ [r.key]: m })} />
+              <span className="muted">{r.help}</span>
+            </Fragment>
+          ))}
+        </div>
+        <div className="tier-form">
+          <label>
+            Idle after (days)
+            <input type="number" min={1} max={3650} placeholder={String(state.default_idle_days)}
+                   value={form.idle_days ?? ""}
+                   onChange={(e) => set({ idle_days: e.target.value === "" ? null : Number(e.target.value) })} />
+          </label>
+          <label>
+            Demand: uses needed
+            <input type="number" min={1} max={1000} required value={form.demand_uses}
+                   onChange={(e) => set({ demand_uses: Number(e.target.value) })} />
+          </label>
+          <label>
+            Demand: within (days)
+            <input type="number" min={1} max={365} required value={form.demand_days}
+                   onChange={(e) => set({ demand_days: Number(e.target.value) })} />
+          </label>
+          <label>
+            Keep a dismissed proposal quiet (days)
+            <input type="number" min={0} max={365} required value={form.dismiss_days}
+                   onChange={(e) => set({ dismiss_days: Number(e.target.value) })} />
+          </label>
+          <label>
+            Housekeeping window start
+            <input type="time" value={form.window_start ?? ""}
+                   onChange={(e) => set({ window_start: e.target.value || null })} />
+          </label>
+          <label>
+            Housekeeping window end
+            <input type="time" value={form.window_end ?? ""}
+                   onChange={(e) => set({ window_end: e.target.value || null })} />
+          </label>
+          <p className="small muted wide">
+            Automatic idle, pressure and protected jobs start only inside the window; leave both times empty
+            to run at any time.{" "}
+            {form.window_start && form.window_end && (state.in_window ? "The window is open now." : "The window is closed now.")}
+          </p>
+        </div>
+        <h3>Move requests</h3>
+        <div className="auto-grid">
+          {SOURCES.map((s) => (
+            <Fragment key={s.key}>
+              <strong>{s.label}</strong>
+              <ModeSelect label={`Requests from ${s.label}`} value={form.requests[s.key]}
+                          onChange={(m) => set({ requests: { ...form.requests, [s.key]: m } })} />
+              <span className="muted">{s.help}</span>
+            </Fragment>
+          ))}
+        </div>
+        {!windowOk && <p className="error">A window needs both a start and an end.</p>}
+        {note && <p className={note.ok ? "note" : "error"}>{note.text}</p>}
+        <div className="row">
+          <button type="submit" className="primary" disabled={!changed || !windowOk}>Save</button>
+        </div>
+      </form>
+    </section>
+  );
+}
 
 const SOURCE: Record<string, string> = {
   manual: "Set here",
@@ -104,6 +233,8 @@ export default function SettingsPage() {
           </div>
         </form>
       </section>
+
+      <AutomationBox />
 
       <section className="side-box">
         <h3>Detect automatically</h3>
