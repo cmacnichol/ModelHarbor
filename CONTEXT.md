@@ -26,6 +26,12 @@ The Discover screen: search a source, read a model card, pick a variant, add it 
 **Variant**:
 One downloadable choice inside a source repository: a GGUF quantization (with all its shards), or a whole MLX/safetensors repo. A repo can hold many variants; an artifact is exactly one.
 
+**Model family**:
+Source repositories by one author that differ only in quantization. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
+
+**Memory budget**:
+How much of the inference host's memory (VRAM or unified memory) weights and KV cache may use together. The user sets it; it decides whether a variant fits.
+
 **Artifact**:
 One exact, reproducible model: source repo, 40-character commit, format, quantization, file list with sizes and sha256. Q4 and Q8 of the same model, or MLX and GGUF, are different artifacts, never duplicates.
 _Avoid_: "model" when the exact revision and variant matter

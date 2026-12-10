@@ -63,6 +63,19 @@ def mlx_quant(repo: str) -> str | None:
     return m[-1].lower().replace("-", "") if m else None
 
 
+_FAMILY_QUANT = re.compile(
+    r"[-_.](?:\d{1,2}-?bit|bf16|fp16|mxfp4|mxfp8|nvfp4)(?:[-_.]dwq)?(?=$|[-_.])", re.IGNORECASE
+)
+
+
+def family(repo: str) -> str:
+    """The repo id with a quantization suffix removed, so sibling repos that differ only in
+    quantization share one key: ``org/Model-MLX-4bit`` and ``org/Model-MLX-8bit`` are both
+    ``org/Model-MLX``. Repos of different authors never share a family."""
+    author, _, name = repo.partition("/")
+    return f"{author}/{_FAMILY_QUANT.sub('', name) or name}"
+
+
 def is_projector(path: str) -> bool:
     return "mmproj" in path.rsplit("/", 1)[-1].lower()
 
@@ -104,11 +117,15 @@ def group_variants(
     return variants
 
 
-def fit(total_bytes: int, memory_budget_gb: float, overhead: float = 1.1) -> str:
+FIT_OVERHEAD = 1.1  # runtime overhead on top of the weights
+FITS_BELOW = 0.85   # share of the budget that still leaves room for the KV cache
+
+
+def fit(total_bytes: int, memory_budget_gb: float, overhead: float = FIT_OVERHEAD) -> str:
     """Fit badge for the browser: fits | tight | too-large (docs/model-browser.md)."""
     need = total_bytes * overhead
     budget = memory_budget_gb * 1e9
-    if need <= 0.85 * budget:
+    if need <= FITS_BELOW * budget:
         return "fits"
     if need <= budget:
         return "tight"

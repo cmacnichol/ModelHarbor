@@ -14,6 +14,9 @@ export interface ModelSummary {
   formats: string[];
   gated: boolean | string | null;
   tags: string[];
+  family: string; // repo id without its quantization suffix
+  members: string[]; // sibling repos folded into this entry, itself included
+  quantizations: string[];
 }
 
 export interface FileInfo {
@@ -23,6 +26,9 @@ export interface FileInfo {
 }
 
 export interface Variant {
+  id: string; // unique on a model page
+  repo: string; // the repository this variant downloads from
+  revision: string | null;
   key: string;
   format: string;
   quantization: string | null;
@@ -45,7 +51,21 @@ export interface ModelDetail {
   context_length: number | null;
   capabilities: string[];
   languages: string[];
-  best_fit: string | null;
+  best_fit: string | null; // a variant id
+  repos: string[];
+}
+
+export interface Hardware {
+  memory_gb: number;
+  memory_budget_gb: number;
+  source: "manual" | "config" | "detected";
+}
+
+export interface AppSettings {
+  hardware: Hardware;
+  host: string;
+  fit_overhead: number;
+  fits_below: number;
 }
 
 export interface Artifact {
@@ -181,6 +201,13 @@ export const api = {
       "/api/catalog/import/registry",
       { method: "POST" },
     ),
+  settings: () => req<AppSettings>("/api/settings"),
+  setHardware: (memory_gb: number, memory_budget_gb: number) =>
+    req<Hardware>("/api/settings/hardware", {
+      method: "PUT",
+      body: JSON.stringify({ memory_gb, memory_budget_gb }),
+    }),
+  resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {

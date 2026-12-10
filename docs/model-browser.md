@@ -16,9 +16,18 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | Staff picks | Later: curated collections from `config/harbor.yml` |
 | Download button | **Download** (phase 2): adds the variant to the registry, resolves the lock and starts the download at once. Until then the panel shows the YAML entry to paste into the registry (`storage/models.yml`). |
 
+## Model families
+
+Many publishers put each quantization in its own repository (`<name>-4bit`, `<name>-8bit`). Repositories by the same author whose names differ only in a quantization suffix (`4bit`…`8bit`, `bf16`, `fp16`, `mxfp4`, with an optional `DWQ`) form one **family**:
+
+- Search results show one entry per family, named without the suffix, with a chip per quantization. Downloads are summed.
+- The model page lists the variants of every repository in the family as download options, smallest first, and marks the best fit across all of them. Each variant keeps its own repository and commit, so the registry entry it prepares names the right one.
+- The header, model card and details come from the repository that was opened. A page opened at a pinned revision shows that repository alone.
+- Grouping is by name only. Sibling repositories that fail to load are left out; at most 11 siblings are loaded.
+
 ## Model detail page
 
-One page per source repository, with a link that can be shared or bookmarked.
+One page per model family (usually one source repository), with a link that can be shared or bookmarked.
 
 | Part | Shows |
 |---|---|
@@ -40,7 +49,7 @@ Capabilities are read from repo metadata (pipeline tag, tags, a projector file, 
 
 ## Fit badge
 
-`variant_bytes × 1.1` (runtime overhead) compared with the memory budget from `config/harbor.yml` (`hardware.memory_budget_gb`, template default 96 for a 128 GB Mac; see plan open question 6):
+`variant_bytes × 1.1` (runtime overhead) compared with the **memory budget**. The user sets the installed memory and the budget on the **Settings** page (`PUT /api/settings/hardware`); the saved value is kept in the database and wins over the default in `config/harbor.yml` (`hardware.memory_budget_gb`, template default 96 for a 128 GB Mac; see plan open question 6). "Reset to default" removes the saved value. Detecting memory from the local machine or an agent is not built; a detected value will be offered on the same page and a value set by hand keeps priority.
 
 | Badge | Rule |
 |---|---|

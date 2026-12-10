@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -19,9 +20,11 @@ from modelharbor.sources.variants import (
     RepoFile,
     best_fit,
     capabilities,
+    family,
     fit,
     group_variants,
     is_projector,
+    mlx_quant,
 )
 
 _SORT = {
@@ -71,6 +74,32 @@ def _chat_template(gguf: dict, config: dict) -> str:
     return str(template)
 
 
+MAX_SIBLINGS = 11
+
+
+def group_families(results: list[ModelSummary]) -> list[ModelSummary]:
+    """Fold search results that differ only in quantization into one entry, keeping the
+    best-ranked member as the entry and the order of first appearance."""
+    groups: dict[str, ModelSummary] = {}
+    for m in results:
+        key = family(m.repo)
+        head = groups.get(key)
+        if head is None:
+            m.family, m.members = key, [m.repo]
+            m.quantizations = [q] if (q := mlx_quant(m.repo)) else []
+            groups[key] = m
+            continue
+        head.members.append(m.repo)
+        if (q := mlx_quant(m.repo)) and q not in head.quantizations:
+            head.quantizations.append(q)
+        head.downloads = (head.downloads or 0) + (m.downloads or 0)
+        head.likes = max(head.likes or 0, m.likes or 0)
+        if m.last_modified and (not head.last_modified or m.last_modified > head.last_modified):
+            head.last_modified = m.last_modified
+        head.formats = sorted(set(head.formats) | set(m.formats))
+    return list(groups.values())
+
+
 class HuggingFaceSource:
     name = "huggingface"
 
@@ -91,9 +120,43 @@ class HuggingFaceSource:
             kwargs["filter"] = fmt
         if _SORT[sort]:
             kwargs["sort"] = _SORT[sort]
-        return [_summary(m) for m in self.api.list_models(**kwargs)]
+        return group_families([_summary(m) for m in self.api.list_models(**kwargs)])
+
+    def siblings(self, repo: str) -> list[str]:
+        """Other repos by the same author that differ from `repo` only in quantization."""
+        author, _, _ = repo.partition("/")
+        fam = family(repo)
+        if fam == repo:
+            return []  # no quantization in the name, so nothing to group with
+        found = self.api.list_models(author=author, search=fam.split("/", 1)[1], limit=100)
+        return sorted(m.id for m in found if m.id != repo and family(m.id) == fam)[:MAX_SIBLINGS]
 
     def detail(
+        self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
+    ) -> ModelDetail:
+        """One model page: the repo's own detail, plus the variants of its sibling repos."""
+        own = self._single(repo, revision, memory_budget_gb)
+        others = self.siblings(repo) if revision is None else []
+        if not others:
+            return own
+
+        def load(other: str) -> ModelDetail | None:
+            try:
+                return self._single(other, None, memory_budget_gb)
+            except Exception:  # a gated or broken sibling must not hide the page
+                return None
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            loaded = [d for d in pool.map(load, others) if d is not None]
+        variants = sorted((v for d in [own, *loaded] for v in d.variants),
+                          key=lambda v: v.total_bytes)
+        own.variants = variants
+        own.repos = [own.summary.repo, *(d.summary.repo for d in loaded)]
+        own.summary.family, own.summary.members = family(repo), list(own.repos)
+        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
+        return own
+
+    def _single(
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
     ) -> ModelDetail:
         info = self.api.model_info(repo, revision=revision, files_metadata=True)
@@ -135,7 +198,7 @@ class HuggingFaceSource:
                 any(is_projector(f.path) for f in files),
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
-            best_fit=best_fit([(v.key, v.total_bytes, v.fit) for v in variants]),
+            best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit) for v in variants]),
             summary=_summary(info),
             revision=info.sha,
             license=card.get("license") or next(

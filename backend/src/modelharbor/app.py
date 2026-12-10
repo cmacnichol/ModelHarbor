@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from modelharbor import __version__
 from modelharbor.agent.local import Worker
 from modelharbor.api import assistant, catalog, jobs, sources, tiers
+from modelharbor.api import settings as settings_api
 from modelharbor.config import REPO_ROOT, Settings, get_settings
 from modelharbor.db import init_db, new_session
 from modelharbor.llm.client import LLMClient
@@ -43,7 +44,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled}
 
-    for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router):
+    for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router,
+              settings_api.router):
         app.include_router(r)
 
     dist = REPO_ROOT / "frontend" / "dist"

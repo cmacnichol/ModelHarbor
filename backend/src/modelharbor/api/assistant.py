@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from modelharbor.api import deps
+from modelharbor.api.settings import HardwareDep
 from modelharbor.config import Settings
 from modelharbor.llm import tasks
 from modelharbor.llm.client import LLMClient, LLMUnavailable
@@ -50,10 +51,9 @@ def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
 
 
 @router.post("/recommend")
-def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, cfg: SettingsDep) -> dict:
-    detail = src.detail(body.repo, body.revision, cfg.hardware.memory_budget_gb)
-    return _call(tasks.recommend_variant, llm, detail, cfg.hardware.memory_gb,
-                 cfg.hardware.memory_budget_gb)
+def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep) -> dict:
+    detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
+    return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb)
 
 
 @router.post("/search")

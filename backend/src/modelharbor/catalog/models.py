@@ -282,6 +282,17 @@ class EngineProfile(Base):
     artifact: Mapped[Artifact | None] = relationship()
 
 
+class Setting(Base):
+    """A value the user changes at run time (for example the memory budget). Config files
+    hold defaults; a row here overrides one."""
+
+    __tablename__ = "setting"
+
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+    updated: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
 class JobState(StrEnum):
     queued = "queued"        # waiting for an agent on the right host
     running = "running"

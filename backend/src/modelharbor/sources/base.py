@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 SortKey = Literal["best", "downloads", "likes", "updated", "trending"]
 FormatFilter = Literal["any", "gguf", "mlx", "safetensors"]
@@ -22,6 +22,11 @@ class ModelSummary(BaseModel):
     formats: list[str] = []
     gated: bool | str | None = None
     tags: list[str] = []
+    # Sibling repos that differ only in quantization are shown as one model. `repo` is the
+    # best-ranked member; `members` lists every member found, itself included.
+    family: str = ""
+    members: list[str] = []
+    quantizations: list[str] = []
 
 
 class FileInfo(BaseModel):
@@ -31,6 +36,9 @@ class FileInfo(BaseModel):
 
 
 class VariantInfo(BaseModel):
+    id: str = ""        # unique on a model page: "<repo>#<key>"
+    repo: str = ""      # the repository this variant downloads from
+    revision: str | None = None
     key: str
     format: str
     quantization: str | None
@@ -54,7 +62,18 @@ class ModelDetail(BaseModel):
     context_length: int | None = None   # tokens the model was trained for
     capabilities: list[str] = []        # vision, tools, reasoning, embedding
     languages: list[str] = []
-    best_fit: str | None = None         # key of the largest variant that fits the memory budget
+    best_fit: str | None = None         # id of the largest variant that fits the memory budget
+    repos: list[str] = []               # every repository whose variants are listed
+
+    @model_validator(mode="after")
+    def _fill_variant_ids(self) -> ModelDetail:
+        for v in self.variants:
+            v.repo = v.repo or self.summary.repo
+            v.revision = v.revision or self.revision
+            v.id = v.id or f"{v.repo}#{v.key}"
+        if not self.repos:
+            self.repos = [self.summary.repo]
+        return self
 
 
 class Source(Protocol):

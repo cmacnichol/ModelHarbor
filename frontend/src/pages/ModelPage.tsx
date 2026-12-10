@@ -53,15 +53,18 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
       .detail(repo)
       .then((d) => {
         setDetail(d);
-        setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].key : null));
+        setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null));
+        // The library box covers every repository on the page.
+        Promise.all(d.repos.map((r) => api.byRepo(r)))
+          .then((rows) => setLibrary(rows.flat()))
+          .catch(() => setLibrary([]));
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     api.card(repo).then(setCard).catch(() => setCard(""));
-    api.byRepo(repo).then(setLibrary).catch(() => setLibrary([]));
   }, [repo]);
 
   const chosenVariant = useMemo(
-    () => detail?.variants.find((v) => v.key === chosen) ?? null,
+    () => detail?.variants.find((v) => v.id === chosen) ?? null,
     [detail, chosen],
   );
 
@@ -97,10 +100,16 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
     );
 
   const s = detail.summary;
-  const [author, name] = repo.split("/");
+  const combined = detail.repos.length > 1;
+  const [author, name] = (combined ? s.family || repo : repo).split("/");
   const current = library.filter((a) => !a.superseded);
+  const perRepo = (r: string) => detail.variants.filter((v) => v.repo === r).length;
   const inLibrary = (v: Variant) =>
-    current.find((a) => (a.quantization ?? "default") === (v.quantization ?? "default") || detail.variants.length === 1);
+    current.find(
+      (a) =>
+        a.repo === v.repo &&
+        (perRepo(v.repo) === 1 || (a.quantization ?? "default") === (v.quantization ?? "default")),
+    );
   // Long quantization lists start folded to the usual choices, the best fit, the selection
   // and anything already in the library.
   const foldable = detail.variants.length > 8;
@@ -109,8 +118,8 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
       ? detail.variants.filter(
           (v) =>
             (COMMON.has(v.key) && v.fit !== "too-large") ||
-            v.key === detail.best_fit ||
-            v.key === chosen ||
+            v.id === detail.best_fit ||
+            v.id === chosen ||
             inLibrary(v),
         )
       : detail.variants;
@@ -149,7 +158,7 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
           <span title="downloads">↓ {compact(s.downloads)}</span>
           <span title="likes">♥ {compact(s.likes)}</span>
           <span>updated {ago(s.last_modified)}</span>
-          {detail.revision && (
+          {!combined && detail.revision && (
             <span className="mono" title="The commit a lock would pin">@{detail.revision.slice(0, 10)}</span>
           )}
           <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer">
@@ -171,7 +180,9 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                       setChosen(r.variant);
                       setYaml(null);
                     }
-                    setAdvice(r.valid ? `Assistant suggests ${r.variant}: ${r.reason}` : `No valid pick: ${r.reason}`);
+                    const pick = detail.variants.find((v) => v.id === r.variant);
+                    const label = pick ? (pick.quantization ?? pick.key) : r.variant;
+                    setAdvice(r.valid ? `Assistant suggests ${label}: ${r.reason}` : `No valid pick: ${r.reason}`);
                   })
                 }
               >
@@ -185,18 +196,18 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 const have = inLibrary(v);
                 return (
                   <button
-                    key={v.key}
+                    key={v.id}
                     role="radio"
-                    aria-checked={chosen === v.key}
-                    className={`option ${chosen === v.key ? "selected" : ""}`}
+                    aria-checked={chosen === v.id}
+                    className={`option ${chosen === v.id ? "selected" : ""}`}
                     onClick={() => {
-                      setChosen(v.key);
+                      setChosen(v.id);
                       setYaml(null);
                     }}
                   >
                     <span className="mono option-name">{v.quantization ?? v.key}</span>
                     <span className="option-tags">
-                      {detail.best_fit === v.key && detail.variants.length > 1 && (
+                      {detail.best_fit === v.id && detail.variants.length > 1 && (
                         <span className="badge lib" title="The largest option that fits the memory budget">best fit</span>
                       )}
                       {have && <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>}
@@ -216,7 +227,8 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
               </button>
             )}
             <p className="muted small">
-              Fit compares size × 1.1 with the inference host's memory budget; context length changes the real need.
+              {combined && `Combined from ${detail.repos.length} repositories that differ only in quantization. `}
+              Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need.
             </p>
 
             {chosenVariant && (
@@ -224,13 +236,16 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 <div className="row">
                   <strong className="mono">{chosenVariant.quantization ?? chosenVariant.key}</strong>
                   <span className="muted">
+                    {combined && <span className="mono">{chosenVariant.repo} · </span>}
                     {chosenVariant.format} · {gb(chosenVariant.total_bytes)} ·{" "}
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                   <button
                     className="primary"
                     disabled={busy !== null}
-                    onClick={() => run("yaml", () => api.registryEntry(repo, chosenVariant.key), setYaml)}
+                    onClick={() =>
+                      run("yaml", () => api.registryEntry(chosenVariant.repo, chosenVariant.key), setYaml)
+                    }
                   >
                     Prepare registry entry
                   </button>

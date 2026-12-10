@@ -11,7 +11,7 @@ database_url: sqlite:///data/modelharbor.db
 hardware:
   host: ai-01                    # inference host name
   memory_gb: 128
-  memory_budget_gb: 96           # usable for weights + KV cache; drives the browser's fit hint
+  memory_budget_gb: 96           # default only: the Settings page overrides it
 
 tiers:
   - name: mac-ssd

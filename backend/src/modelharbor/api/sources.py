@@ -10,6 +10,7 @@ from fastapi.responses import PlainTextResponse
 from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
 from modelharbor.api import deps
+from modelharbor.api.settings import HardwareDep
 from modelharbor.config import Settings
 from modelharbor.sources.base import FormatFilter, ModelDetail, ModelSummary, SortKey, Source
 
@@ -37,9 +38,9 @@ def search(
 
 
 @router.get("/models/{repo:path}", response_model=ModelDetail)
-def detail(repo: str, src: SourceDep, cfg: SettingsDep, revision: str | None = None) -> ModelDetail:
+def detail(repo: str, src: SourceDep, hw: HardwareDep, revision: str | None = None) -> ModelDetail:
     try:
-        return src.detail(repo, revision, cfg.hardware.memory_budget_gb)
+        return src.detail(repo, revision, hw.memory_budget_gb)
     except (RepositoryNotFoundError, GatedRepoError) as e:
         raise _not_found(e, repo) from e
 
@@ -51,12 +52,12 @@ def card(repo: str, src: SourceDep, revision: str | None = None) -> str:
 
 @router.get("/registry-entry/{repo:path}", response_class=PlainTextResponse)
 def registry_entry(
-    repo: str, src: SourceDep, cfg: SettingsDep, variant: str = "default",
+    repo: str, src: SourceDep, hw: HardwareDep, variant: str = "default",
     alias: str | None = None, revision: str | None = None,
 ) -> str:
     """YAML to paste into the registry (storage/models.yml) (phase-0 stand-in for "add")."""
-    d = src.detail(repo, revision, cfg.hardware.memory_budget_gb)
-    v = next((x for x in d.variants if x.key == variant), None)
+    d = src.detail(repo, revision, hw.memory_budget_gb)
+    v = next((x for x in d.variants if x.key == variant and x.repo in ("", repo)), None)
     if v is None:
         raise HTTPException(404, f"variant {variant} not in {repo}")
     name = alias or repo.split("/")[-1].lower().replace("_", "-")

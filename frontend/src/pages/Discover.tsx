@@ -39,7 +39,7 @@ export default function Discover({ repo, onOpen }: { repo: string | null; onOpen
         const r = await api.search(query, format, sort);
         if (id !== seq.current) return;
         setResults(r);
-        api.lookup(r.map((m) => m.repo)).then(setInLibrary).catch(() => setInLibrary({}));
+        api.lookup(r.flatMap((m) => m.members)).then(setInLibrary).catch(() => setInLibrary({}));
       } catch (e) {
         if (id === seq.current) setError(String(e));
       } finally {
@@ -123,8 +123,10 @@ export default function Discover({ repo, onOpen }: { repo: string | null; onOpen
           {loading && results.length === 0 && <div className="muted pad">Searching…</div>}
           {!loading && !error && results.length === 0 && <div className="muted pad">No models found.</div>}
           {results.map((m) => {
-            const [author, name] = m.repo.split("/");
-            const lib = inLibrary[m.repo];
+            // Sibling repos that differ only in quantization are one entry.
+            const [author, name] = (m.family || m.repo).split("/");
+            const lib = m.members.flatMap((r) => inLibrary[r] ?? []);
+            const grouped = m.members.length > 1;
             return (
               <button
                 key={m.repo}
@@ -133,7 +135,7 @@ export default function Discover({ repo, onOpen }: { repo: string | null; onOpen
               >
                 <div className="result-title">
                   <span className="name">{name}</span>
-                  {lib && <span className="badge lib" title={lib.join(", ")}>in library</span>}
+                  {lib.length > 0 && <span className="badge lib" title={lib.join(", ")}>in library</span>}
                 </div>
                 <div className="result-meta">
                   <span className="author">{author}</span>
@@ -145,6 +147,11 @@ export default function Discover({ repo, onOpen }: { repo: string | null; onOpen
                   {m.formats.map((f) => (
                     <span key={f} className={`badge fmt-${f}`}>{f}</span>
                   ))}
+                  {grouped
+                    ? m.quantizations.map((q) => (
+                        <span key={q} className="badge quant">{q}</span>
+                      ))
+                    : null}
                   {m.pipeline_tag && <span className="badge">{m.pipeline_tag}</span>}
                   {m.gated ? <span className="badge warn">gated</span> : null}
                 </div>

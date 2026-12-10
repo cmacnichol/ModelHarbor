@@ -45,7 +45,7 @@ def summarize_card(llm: LLMClient, repo: str, card: str) -> dict[str, Any]:
 def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
                       memory_budget_gb: float) -> dict[str, Any]:
     rows = [
-        {"key": v.key, "quantization": v.quantization, "format": v.format,
+        {"key": v.id, "quantization": v.quantization, "format": v.format,
          "gb": round(v.total_bytes / 1e9, 1), "fit": v.fit}
         for v in detail.variants
     ]
@@ -53,7 +53,7 @@ def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
             f"memory, about {memory_budget_gb:g} GB usable for weights and KV cache.\n"
             f"Variants: {json.dumps(rows)}")
     out = llm.chat_json(RECOMMEND, user)
-    keys = {v.key for v in detail.variants}
+    keys = {v.id for v in detail.variants}
     variant = out.get("variant")
     return {
         "variant": variant if variant in keys else None,

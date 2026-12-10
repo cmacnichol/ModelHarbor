@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import Discover from "./pages/Discover";
 import Library from "./pages/Library";
+import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
 
-type Page = "discover" | "library" | "tiers";
+type Page = "discover" | "library" | "tiers" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "discover", label: "Discover", icon: "⌕" },
   { id: "library", label: "Library", icon: "▤" },
   { id: "tiers", label: "Tiers", icon: "⇅" },
+  { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
 function parse(hash: string): { page: Page; repo: string | null } {
@@ -46,6 +48,7 @@ export default function App() {
         </div>
         {page === "library" && <Library />}
         {page === "tiers" && <Tiers />}
+        {page === "settings" && <SettingsPage />}
       </main>
     </div>
   );

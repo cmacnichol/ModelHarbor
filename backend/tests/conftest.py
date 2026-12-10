@@ -18,8 +18,11 @@ class FakeSource:
         return [ModelSummary(repo=f"org/{query or 'any'}", formats=[fmt])]
 
     def detail(self, repo, revision, memory_budget_gb):
-        v = VariantInfo(key="Q4_K_M", format="gguf", quantization="Q4_K_M", total_bytes=4 * 10**9,
-                        fit="fits", files=[], dependencies=[], include=["m-Q4_K_M.gguf"])
+        from modelharbor.sources.variants import fit
+        size = 4 * 10**9
+        v = VariantInfo(key="Q4_K_M", format="gguf", quantization="Q4_K_M", total_bytes=size,
+                        fit=fit(size, memory_budget_gb), files=[], dependencies=[],
+                        include=["m-Q4_K_M.gguf"])
         return ModelDetail(summary=ModelSummary(repo=repo), revision="a" * 40, license="mit",
                            variants=[v])
 
