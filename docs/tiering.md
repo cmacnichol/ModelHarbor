@@ -25,6 +25,20 @@ Budgets are soft limits for weights only; the values below are the template defa
 | `nas-flash` | 800 GB | 90% / 80% |
 | `nas-archive` | unset until measured | — |
 
+## Assignment and transfer jobs
+
+Each artifact is assigned to a tier or left on automatic; the storage policy follows from that (serving tier → `pinned`, a ready tier → `nas-only`, archive tier → `archived`, automatic → `cached`). The registry's `storage_policy` places an artifact once, when it is first imported; after that only the user changes the assignment.
+
+Assigning is the approval for moving that artifact. An `assignment` evaluation runs rules 1, 5 and 7 only and its actions are queued as transfer jobs at once (`tiers/jobs.py`); it never evicts another artifact to make room, and idle, pressure and protected actions still wait for manual approval.
+
+- **Assigned hotter**: the artifact is copied to the assigned tier; colder copies stay.
+- **Assigned colder**: it is copied, the copy is verified, and only then are hotter copies removed.
+- **Waiting**: an action a guard blocks (for example the serving copy is in use, or the tier has no room) is not queued. It is re-checked every `jobs.interval_s` seconds (default 30) and queued when the guard clears.
+- **Agents run jobs**: a job waits as `queued` until an agent on the right host takes it. The agent checks the guards again before it starts. The built-in local agent takes a job only when every tier it touches has `local_agent.host` as its host.
+- **Copy**: files go to a temp folder on the destination, each is checked against its sha256 and size, then renamed into `<tier root>/hf/<owner>/<repo>`. A failed copy leaves nothing in place; a failed job is retried by the user, not in a loop.
+- **Remove**: only the artifact's own files are deleted, so another variant in the same repo folder keeps its files; emptied folders are pruned up to the tier root.
+- A job that is no longer wanted (the assignment changed) is cancelled while queued. A job left running by a stopped service is marked failed at the next start.
+
 ## Rules, in evaluation order
 
 1. **Pinned present**: a `pinned` artifact without a verified `mac-ssd` copy → promote it (and its dependencies).
@@ -33,6 +47,7 @@ Budgets are soft limits for weights only; the values below are the template defa
 4. **Pressure**: if a tier, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water.
 5. **Retire** (`nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove the flash copy. Only the user sets `archived`; no trigger does.
 6. **Protected**: a `protected` artifact without a verified `nas-archive` copy → copy it to archive, whatever its policy.
+7. **Assigned to a ready tier**: an artifact assigned to a ready tier without a verified copy there → copy it from the nearest verified copy, hotter or colder; once that copy is verified → remove its copies on hotter tiers.
 
 A **superseded** artifact is replaced in place on each tier by its newer revision: the new files are verified in a temp directory, then swapped in. The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact.
 

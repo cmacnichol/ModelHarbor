@@ -87,14 +87,18 @@ Promote is copying an artifact to a hotter tier; the colder copy stays. Demote i
 _Avoid_: "move" (hides whether the source copy survives), "staging" for promotion (that word is the NAS download folder)
 
 **Retire**:
-To demote an artifact to `nas-archive` by the user's choice: copy it there, verify it, then remove the `nas-flash` copy. No trigger retires an artifact.
+To assign an artifact to the archive tier: it is copied there and verified, then its warmer copies are removed. Only the user retires an artifact; no trigger does.
 _Avoid_: "archive" as a verb
 
 **Download staging**:
 `staging/hf/...` on the flash share, where a download sits until checked. Never a tier, never read by the inference host.
 
+**Assign**:
+To give an artifact a tier to live on, or set it to automatic. The assignment is the user's approval for moving that one artifact: the transfers it needs run in the background, without a further approval, once no guard blocks them. Assigned hotter, colder copies stay; assigned colder, hotter copies are removed after the new copy is verified.
+_Avoid_: "move" for this (say which copies stay)
+
 **Storage policy**:
-Per artifact: **pinned** (always on `mac-ssd`), **cached** (promoted on demand, demoted under pressure or idleness), **nas-only** (kept on `nas-flash`, not promoted), **archived** (on `nas-archive`, promoted explicitly). Separately, **protected** marks an artifact that cannot be downloaded again (our own conversions and fine-tunes): it always keeps a verified `nas-archive` copy, which nothing removes.
+Per artifact, and set only by assigning: **pinned** (assigned to the serving tier; always there), **nas-only** (assigned to a ready tier; kept there, not promoted), **archived** (assigned to the archive tier; promoted only explicitly), **cached** (automatic: promoted on demand, demoted under pressure or idleness). Separately, **protected** marks an artifact that cannot be downloaded again (our own conversions and fine-tunes): it always keeps a verified `nas-archive` copy, which nothing removes.
 
 **Personal-use model**:
 An artifact whose licence permits only private use. Route it only to local-only gateway routes.
@@ -103,7 +107,11 @@ An artifact whose licence permits only private use. Route it only to local-only 
 An event that makes the policy engine evaluate: a schedule, a tier crossing its high-water mark, a workload request for an artifact that is not on `mac-ssd`, an idle timeout, or a manual request.
 
 **Proposal**:
-The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent.
+The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself; every other action waits for the user.
+
+**Transfer job**:
+One approved action queued for an agent: copy an artifact to a tier, or remove a copy. States: queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+_Avoid_: "task"
 
 **In use**:
 An artifact an engine reports as loaded, or one an active engine profile or a workload points to, together with its dependencies. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
@@ -116,7 +124,7 @@ A rule no proposal may break: never remove an in-use, transferring or pinned cop
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; nothing connects in to it. Transfers run where the bytes are, not in the web service.
 
 **Local agent**:
-The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. It is what lets a standalone install download and move files; in the homelab it is off.
+The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. It runs a transfer job only when every tier the job touches is on its own host, which is what lets a standalone install download and transfer files; in the homelab it is off.
 
 **Engine endpoint**:
 How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; ModelHarbor polls an engine endpoint directly only for a host without an agent.

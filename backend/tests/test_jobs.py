@@ -1,0 +1,256 @@
+"""Tier assignment -> transfer jobs -> local agent, on real temp folders."""
+
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from modelharbor.agent.local import Worker, copy_dir
+from modelharbor.agent.transfer import FileSpec, TransferError, copy_verified, safe_relative
+from modelharbor.app import create_app
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    Tier,
+    Workload,
+)
+from modelharbor.config import Settings, TierConfig
+from modelharbor.db import new_session
+from modelharbor.tiers.policy import ArtifactView, TierSpec, Trigger, evaluate
+
+GB = 1_000_000_000
+
+
+@pytest.fixture
+def local(tmp_path):
+    """A standalone install: three tiers in temp folders on this machine, local agent on."""
+    s = Settings(
+        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
+                          budget_gb=1)
+               for i, (n, r) in enumerate(
+                   (("ssd", "serving"), ("flash", "ready"), ("archive", "archive")), start=1)],
+    )
+    s.llm.enabled = False
+    s.local_agent.enabled = True
+    client = TestClient(create_app(s))  # no lifespan: the worker is ticked by hand
+    return client, Worker(s), tmp_path
+
+
+def _add(alias: str, on: str = "flash", files: dict[str, bytes] | None = None) -> int:
+    """An artifact with real files and a verified copy on one tier."""
+    files = files or {"model.safetensors": b"w" * 2048, "sub/config.json": b"{}"}
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == on)).one()
+        art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision="a" * 40,
+                       total_bytes=sum(len(b) for b in files.values()))
+        for path, data in files.items():
+            art.files.append(ArtifactFile(path=path, size=len(data),
+                                          sha256=hashlib.sha256(data).hexdigest()))
+            target = copy_dir(tier, art) / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        session.add(Copy(artifact=art, tier=tier, path=str(copy_dir(tier, art)),
+                         state=CopyState.verified))
+        session.commit()
+        return art.id
+
+
+def _tier_id(client, name: str) -> int:
+    return next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == name)
+
+
+def _copies(client, alias: str) -> dict[str, str]:
+    art = next(a for a in client.get("/api/catalog/artifacts").json() if a["label"] == alias)
+    return {c["tier"]: c["state"] for c in art["copies"]}
+
+
+def _jobs(client) -> list[tuple[str, str, str, str]]:
+    return [(j["op"], j["artifact"], j["tier"], j["state"])
+            for j in reversed(client.get("/api/jobs").json()["jobs"])]
+
+
+# ------------------------------------------------------------------ end to end
+def test_assign_hotter_copies_and_keeps_the_colder_copy(local):
+    client, worker, root = local
+    art = _add("m")
+    r = client.patch(f"/api/catalog/artifacts/{art}",
+                     json={"assigned_tier_id": _tier_id(client, "ssd")})
+    assert r.status_code == 200 and r.json()["storage_policy"] == "pinned"
+    assert _jobs(client) == [("copy", "m", "ssd", "queued")]  # queued, not run by the request
+    assert not (root / "ssd").exists()
+
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "ssd", "done")]
+    assert _copies(client, "m") == {"flash": "verified", "ssd": "verified"}
+    assert (root / "ssd/hf/org/m/sub/config.json").read_bytes() == b"{}"
+    assert (root / "flash/hf/org/m/model.safetensors").exists()
+    assert not list((root / "ssd").rglob("*.tmp"))
+
+
+def test_assign_colder_copies_verifies_then_removes_the_hotter_copy(local):
+    client, worker, root = local
+    art = _add("m")
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "archive")})
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "archive", "done"), ("remove", "m", "flash", "done")]
+    assert _copies(client, "m") == {"archive": "verified"}
+    assert (root / "archive/hf/org/m/model.safetensors").exists()
+    assert not (root / "flash/hf").exists()  # emptied folders are pruned
+    assert (root / "flash").exists()         # the tier root stays
+
+
+def test_in_use_copy_waits_and_moves_once_free(local):
+    client, worker, _ = local
+    art = _add("m")
+    with new_session() as session:
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        a = session.get(Artifact, art)
+        session.add(Copy(artifact=a, tier=ssd, path=str(copy_dir(ssd, a)),
+                         state=CopyState.verified))
+        session.add(Workload(name="w", artifact=a, engine="omlx"))
+        session.commit()
+
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "flash")})
+    worker.tick()
+    out = client.get("/api/jobs").json()
+    assert out["jobs"] == []
+    assert out["waiting"] == [{"op": "remove", "artifact": "m", "tier": "ssd",
+                               "reason": "in use"}]
+    assert _copies(client, "m")["ssd"] == "verified"
+
+    with new_session() as session:
+        session.delete(session.scalars(select(Workload)).one())
+        session.commit()
+    worker.tick()
+    assert _jobs(client) == [("remove", "m", "ssd", "done")]
+    assert _copies(client, "m") == {"flash": "verified"}
+
+
+def test_back_to_automatic_cancels_a_queued_job(local):
+    client, worker, _ = local
+    art = _add("m")
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "ssd")})
+    r = client.patch(f"/api/catalog/artifacts/{art}", json={"assigned_tier_id": None})
+    assert r.json()["assigned_tier"] is None and r.json()["storage_policy"] == "cached"
+    assert _jobs(client) == [("copy", "m", "ssd", "cancelled")]
+    worker.tick()
+    assert _copies(client, "m") == {"flash": "verified"}
+
+
+def test_corrupt_source_fails_leaves_nothing_and_is_not_retried_in_a_loop(local):
+    client, worker, root = local
+    art = _add("m")
+    (root / "flash/hf/org/m/model.safetensors").write_bytes(b"x" * 2048)  # same size, bad hash
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "ssd")})
+    worker.tick()
+    worker.tick()
+    jobs = client.get("/api/jobs").json()["jobs"]
+    assert [(j["state"], j["attempts"]) for j in jobs] == [("failed", 1)]
+    assert "sha256 mismatch" in jobs[0]["detail"]
+    assert _copies(client, "m") == {"flash": "verified"}
+    assert not (root / "ssd/hf/org/m/model.safetensors").exists()
+
+    # Fixed source + retry by the user.
+    (root / "flash/hf/org/m/model.safetensors").write_bytes(b"w" * 2048)
+    assert client.post(f"/api/jobs/{jobs[0]['id']}/retry").status_code == 200
+    worker.tick()
+    assert _copies(client, "m")["ssd"] == "verified"
+    assert client.post(f"/api/jobs/{jobs[0]['id']}/cancel").status_code == 409
+
+
+def test_other_hosts_jobs_are_left_for_their_agents(local):
+    client, worker, root = local
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"host": "ai-01"})
+    art = _add("m")
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "ssd")})
+    worker.tick()
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert (job["state"], job["has_agent"]) == ("queued", False)
+    assert not (root / "ssd").exists()
+
+
+def test_assignment_never_evicts_other_models(local):
+    client, worker, _ = local
+    big = {"model.safetensors": b"w" * 2048}
+    first, second = _add("first", files=big), _add("second", files=big)
+    with new_session() as session:  # each model is 0.6 GB on paper; the ssd budget is 1 GB
+        for a in session.scalars(select(Artifact)):
+            a.total_bytes = int(0.6 * GB)
+        session.commit()
+    ssd = _tier_id(client, "ssd")
+    client.patch(f"/api/catalog/artifacts/{first}", json={"assigned_tier_id": ssd})
+    worker.tick()
+    client.patch(f"/api/catalog/artifacts/{second}", json={"assigned_tier_id": ssd})
+    worker.tick()
+    assert _copies(client, "first")["ssd"] == "verified"
+    assert "ssd" not in _copies(client, "second")
+    waiting = client.get("/api/jobs").json()["waiting"]
+    assert waiting[0]["artifact"] == "second" and "not enough room" in waiting[0]["reason"]
+
+
+def test_assignment_api_errors(local):
+    client, _, _ = local
+    art = _add("m")
+    assert client.patch("/api/catalog/artifacts/999", json={"protected": True}).status_code == 404
+    r = client.patch(f"/api/catalog/artifacts/{art}", json={"assigned_tier_id": 999})
+    assert r.status_code == 404
+    r = client.patch(f"/api/catalog/artifacts/{art}", json={"protected": True})
+    assert r.json()["protected"] is True and r.json()["assigned_tier"] is None
+
+
+def test_import_places_new_artifacts_but_never_moves_assigned_ones(client):
+    client.post("/api/catalog/import/registry")
+    arts = {a["label"]: a for a in client.get("/api/catalog/artifacts").json()}
+    assert arts["big"]["assigned_tier"] == "mac-ssd"  # registry said pinned
+    flash = next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == "nas-flash")
+    client.patch(f"/api/catalog/artifacts/{arts['big']['id']}", json={"assigned_tier_id": flash})
+    client.post("/api/catalog/import/registry")
+    arts = {a["label"]: a for a in client.get("/api/catalog/artifacts").json()}
+    assert arts["big"]["assigned_tier"] == "nas-flash"
+
+
+# ------------------------------------------------------------------ policy and file ops
+def test_ready_tier_assignment_rule():
+    tiers = [TierSpec("ssd", 1, 100 * GB, role="serving"), TierSpec("fast", 2, 800 * GB),
+             TierSpec("slow", 3, 800 * GB), TierSpec("cold", 4, None, role="archive")]
+    a = ArtifactView("m", 10 * GB, "nas-only", {"fast": "verified"}, home="slow")
+    p = evaluate(tiers, [a], Trigger("assignment"))
+    assert [(x.op, x.tier, x.source_tier) for x in p.actions] == [("copy", "slow", "fast")]
+    a.copies["slow"] = "verified"
+    p = evaluate(tiers, [a], Trigger("assignment"))
+    assert [(x.op, x.tier) for x in p.actions] == [("remove", "fast")]
+    # Assigned hotter among ready tiers: the colder copy stays.
+    b = ArtifactView("n", 10 * GB, "nas-only", {"fast": "verified", "slow": "verified"},
+                     home="fast")
+    assert evaluate(tiers, [b], Trigger("assignment")).actions == []
+
+
+def test_assignment_trigger_ignores_idle_pressure_and_protected():
+    tiers = [TierSpec("ssd", 1, 10 * GB, role="serving"), TierSpec("nas", 2, None),
+             TierSpec("cold", 3, None, role="archive")]
+    both = {"ssd": "verified", "nas": "verified"}
+    arts = [ArtifactView("idle", 9 * GB, "cached", dict(both)),
+            ArtifactView("own", 1 * GB, "cached", {"nas": "verified"}, protected=True)]
+    assert evaluate(tiers, arts, Trigger("assignment")).actions == []
+    assert len(evaluate(tiers, arts, Trigger("schedule")).actions) == 2
+
+
+def test_unsafe_lock_paths_are_refused(tmp_path):
+    for bad in ("../x", "/etc/passwd", "a/../../b", "C:/x", ""):
+        with pytest.raises(TransferError):
+            safe_relative(bad)
+    with pytest.raises(TransferError):
+        copy_verified(tmp_path, tmp_path / "out", [FileSpec("../evil", 1)], "t")
+    with pytest.raises(TransferError, match="no locked file list"):
+        copy_verified(tmp_path, tmp_path / "out", [], "t")

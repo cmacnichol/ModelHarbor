@@ -60,8 +60,22 @@ class LLMConfig(BaseModel):
     enabled: bool = True
 
 
+class LocalAgentConfig(BaseModel):
+    """The agent built into the service. It runs a job only when every tier the job touches
+    has this host name, so it never reaches for another machine's storage."""
+
+    enabled: bool = False
+    host: str = "local"
+
+
+class JobsConfig(BaseModel):
+    interval_s: float = 30  # how often assignments are re-checked and local jobs run
+
+
 class Settings(BaseModel):
     database_url: str = "sqlite:///data/modelharbor.db"
+    local_agent: LocalAgentConfig = Field(default_factory=LocalAgentConfig)
+    jobs: JobsConfig = Field(default_factory=JobsConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
     tiers: list[TierConfig] = Field(default_factory=list)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)

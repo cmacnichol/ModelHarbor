@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from modelharbor import __version__
-from modelharbor.api import assistant, catalog, sources, tiers
+from modelharbor.agent.local import Worker
+from modelharbor.api import assistant, catalog, jobs, sources, tiers
 from modelharbor.config import REPO_ROOT, Settings, get_settings
 from modelharbor.db import init_db, new_session
 from modelharbor.llm.client import LLMClient
@@ -22,7 +24,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Config only seeds an empty database; afterwards tiers are managed in the UI.
     with new_session() as session:
         seed_from_config(session, settings)
-    app = FastAPI(title="ModelHarbor", version=__version__)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Re-checks tier assignments on a timer and, when the local agent is enabled, runs
+        # this machine's transfer jobs. File work happens on this thread, never in a request.
+        app.state.worker = Worker(settings)
+        app.state.worker.start()
+        yield
+        app.state.worker.stop()
+
+    app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)
@@ -31,7 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled}
 
-    for r in (sources.router, catalog.router, tiers.router, assistant.router):
+    for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router):
         app.include_router(r)
 
     dist = REPO_ROOT / "frontend" / "dist"

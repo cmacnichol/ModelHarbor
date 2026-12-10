@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Op = Literal["copy", "remove"]
-TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle"]
+TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment"]
 Policy = Literal["pinned", "cached", "nas-only", "archived"]
 State = Literal["verified", "transferring", "partial", "missing"]
 
@@ -44,6 +44,8 @@ class ArtifactView:
     # When the serving-tier copy was verified. Idleness counts from the later of this and
     # last_used, so a fresh promotion is not demoted before it has had a chance to be used.
     hot_since: dt.datetime | None = None
+    # The ready tier the user assigned, when policy is nas-only. Unset: any colder copy will do.
+    home: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,8 @@ class _Planner:
                 if tier in self.present and state in OCCUPYING:
                     self.present[tier].add(a.alias)
         self.adding: set[tuple[str, str]] = set()  # (alias, tier) copies planned this run
+        # An assignment approves moving that artifact only, so it never evicts others.
+        self.may_evict = trigger.kind != "assignment"
         self.in_use = self._in_use_closure()
         self.p.usage_before = self._usage_all()
 
@@ -255,7 +259,11 @@ class _Planner:
         high = self._limit(tier, "high_water")
         if high is not None:
             keep = {alias, *a.deps} | {x for x, t in self.adding if t == tier}
-            if not self.make_room(tier, high - a.bytes, keep, "pressure"):
+            if self.may_evict:
+                fits = self.make_room(tier, high - a.bytes, keep, "pressure")
+            else:
+                fits = self._usage(tier) + a.bytes <= high
+            if not fits:
                 self._block("copy", alias, tier, rule,
                             f"not enough room on {tier} below the high-water mark")
                 return False
@@ -307,6 +315,21 @@ class _Planner:
                        else f"never used; on {self.hot} for {days} days")
                 self.remove(a.alias, self.hot, "idle", why)
 
+    def rule_home(self) -> None:
+        """An artifact assigned to a ready tier gets a verified copy there; once it has one,
+        its copies on hotter tiers go. Colder copies stay."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.policy != "nas-only" or a.home not in self.tier or a.superseded:
+                continue
+            state = self._state(a.alias, a.home)
+            if state in (None, "missing"):
+                self._copy_to(a, a.home, "assigned", f"assigned to {a.home}")
+            elif state == "verified":
+                level = self.tier[a.home].level
+                for t in self.tiers:
+                    if t.level < level and a.alias in self.present[t.name]:
+                        self.remove(a.alias, t.name, "assigned", f"assigned to {a.home}")
+
     def rule_pressure(self) -> None:
         for t in self.tiers:
             high, low = self._limit(t.name, "high_water"), self._limit(t.name, "low_water")
@@ -346,17 +369,33 @@ class _Planner:
                         self.remove(a.alias, t.name, "archive", "archive copy verified")
 
     def _copy_to_archive(self, a: ArtifactView, rule: str, reason: str) -> None:
-        if (a.alias, self.archive) in self.adding:
+        self._copy_to(a, self.archive, rule, reason)
+
+    def _copy_to(self, a: ArtifactView, tier: str, rule: str, reason: str) -> None:
+        """Copy to a ready or archive tier from the nearest verified copy, in either direction."""
+        if (a.alias, tier) in self.adding:
             return
-        src = [t.name for t in self.tiers
-               if t.name != self.archive and self._state(a.alias, t.name) == "verified"]
+        if self._transferring(a.alias):
+            self._block("copy", a.alias, tier, rule, "a copy is transferring")
+            return
+        level = self.tier[tier].level
+        src = sorted(
+            (t for t in self.tiers
+             if t.name != tier and self._state(a.alias, t.name) == "verified"),
+            key=lambda t: abs(t.level - level),
+        )
         if not src:
-            self._block("copy", a.alias, self.archive, rule, "no verified source")
+            self._block("copy", a.alias, tier, rule, "no verified source")
             return
-        self.present[self.archive].add(a.alias)
-        self.adding.add((a.alias, self.archive))
-        self.p.actions.append(Action("copy", a.alias, self.archive, a.bytes, rule, reason,
-                                     source_tier=src[-1]))
+        high = self._limit(tier, "high_water")
+        if high is not None and self._usage(tier) + a.bytes > high:
+            self._block("copy", a.alias, tier, rule,
+                        f"not enough room on {tier} below the high-water mark")
+            return
+        self.present[tier].add(a.alias)
+        self.adding.add((a.alias, tier))
+        self.p.actions.append(Action("copy", a.alias, tier, a.bytes, rule, reason,
+                                     source_tier=src[0].name))
 
     def rule_protected(self) -> None:
         """A protected artifact always keeps a verified archive copy."""
@@ -402,12 +441,20 @@ def evaluate(
         pass  # pressure only, below
     elif k == "idle":
         pl.rule_idle()
+    elif k == "assignment":
+        # Only what the user's tier assignments ask for; these run without further approval.
+        pl.rule_pinned()
+        pl.rule_policy_mismatch()
+        pl.rule_home()
+        pl.rule_archive()
     else:  # schedule, or manual without aliases: full evaluation
         pl.rule_pinned()
         pl.rule_policy_mismatch()
+        pl.rule_home()
         pl.rule_idle()
         pl.rule_archive()
         pl.rule_protected()
-    pl.rule_pressure()
+    if k != "assignment":
+        pl.rule_pressure()
     pl.p.usage_after = pl._usage_all()
     return pl.p

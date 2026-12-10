@@ -48,6 +48,16 @@ sources:
     endpoint: https://huggingface.co
     # token: from HF_TOKEN env only
 
+# The built-in agent copies and removes model files for transfer jobs, but only between
+# tiers whose `host` equals this host name. Leave it off when the tiers live on other
+# machines (their own agents do the work).
+local_agent:
+  enabled: false
+  host: local
+
+jobs:
+  interval_s: 30                 # how often assignments are re-checked
+
 registry:
   # Provisioning repo holding storage/models.yml and storage/models.lock.json.
   repo: 'C:\path\to\provisioning-repo'

@@ -1,0 +1,112 @@
+"""Transfer job endpoints. Jobs are run by agents, never by a request."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from modelharbor.api import deps
+from modelharbor.catalog.models import TransferJob
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.tiers import jobs as jobq
+
+router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+
+
+class JobOut(BaseModel):
+    id: int
+    op: str
+    artifact: str
+    tier: str
+    source_tier: str | None
+    state: str
+    rule: str
+    reason: str
+    detail: str | None
+    bytes_total: int
+    bytes_done: int
+    attempts: int
+    has_agent: bool  # an agent that can run it exists; otherwise it waits for a host agent
+
+
+class WaitingOut(BaseModel):
+    op: str
+    artifact: str
+    tier: str
+    reason: str
+
+
+class JobsOut(BaseModel):
+    jobs: list[JobOut]
+    waiting: list[WaitingOut]
+    warnings: list[str]
+    local_agent: str | None  # host name the built-in agent works on, if enabled
+
+
+def _has_agent(job: TransferJob, cfg: Settings) -> bool:
+    if not cfg.local_agent.enabled:
+        return False
+    tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
+    return all(t.host == cfg.local_agent.host for t in tiers)
+
+
+def _out(job: TransferJob, cfg: Settings) -> JobOut:
+    return JobOut(
+        id=job.id, op=job.op, artifact=job.artifact.label, tier=job.tier.name,
+        source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
+        rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
+        bytes_done=job.bytes_done, attempts=job.attempts, has_agent=_has_agent(job, cfg),
+    )
+
+
+def wake(request: Request) -> None:
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None:
+        worker.wake()
+
+
+@router.get("", response_model=JobsOut)
+def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
+    proposal = jobq.assignment_proposal(session, cfg.policy.idle_days)
+    return JobsOut(
+        jobs=[_out(j, cfg) for j in jobq.list_jobs(session, limit)],
+        waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=b.reason)
+                 for b in (proposal.blocked if proposal else [])],
+        warnings=(proposal.warnings if proposal
+                  else ["no serving tier: assignments are not carried out"]),
+        local_agent=cfg.local_agent.host if cfg.local_agent.enabled else None,
+    )
+
+
+def _get(session: Session, job_id: int) -> TransferJob:
+    job = session.get(TransferJob, job_id)
+    if job is None:
+        raise HTTPException(404, f"no job {job_id}")
+    return job
+
+
+@router.post("/{job_id}/cancel", response_model=JobOut)
+def cancel(job_id: int, session: SessionDep, cfg: SettingsDep) -> JobOut:
+    job = _get(session, job_id)
+    try:
+        jobq.cancel(session, job)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return _out(job, cfg)
+
+
+@router.post("/{job_id}/retry", response_model=JobOut)
+def retry(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep) -> JobOut:
+    job = _get(session, job_id)
+    try:
+        jobq.retry(session, job)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    wake(request)
+    return _out(job, cfg)

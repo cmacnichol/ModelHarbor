@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import TIER_LEVELS, Artifact, Copy, Tier, TierRole
@@ -133,9 +133,11 @@ def delete_tier(session: Session, tier: Tier) -> None:
         raise TierError(f"{tier.name} still holds {n} copies; move them first", conflict=True)
     if session.scalar(select(func.count()).select_from(Tier)) == 1:
         raise TierError("at least one tier is required", conflict=True)
-    # Explicit, because SQLite enforces ON DELETE only with foreign keys switched on.
-    session.execute(
-        update(Artifact).where(Artifact.preferred_tier_id == tier.id).values(preferred_tier_id=None)
+    assigned = session.scalar(
+        select(func.count()).select_from(Artifact).where(Artifact.assigned_tier_id == tier.id)
     )
+    if assigned:
+        raise TierError(f"{assigned} models are assigned to {tier.name}; reassign them first",
+                        conflict=True)
     session.delete(tier)
     session.commit()

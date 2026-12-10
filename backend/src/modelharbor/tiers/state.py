@@ -44,6 +44,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
         select(Artifact).options(
             selectinload(Artifact.copies).selectinload(Copy.tier),
             selectinload(Artifact.dependencies),
+            selectinload(Artifact.assigned_tier),
         )
     ).all()
     labels = {a.id: a.label for a in rows}
@@ -53,6 +54,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             alias=a.label,
             bytes=a.total_bytes or 0,
             policy=a.storage_policy.value,  # type: ignore[arg-type]
+            home=a.assigned_tier.name if a.assigned_tier else None,
             copies={c.tier.name: c.state.value for c in a.copies},  # type: ignore[misc]
             deps=[labels[d.requires_id] for d in a.dependencies if d.requires_id in labels],
             in_use=a.id in busy,

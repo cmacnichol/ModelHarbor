@@ -5,16 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.api import deps
+from modelharbor.api.jobs import wake
 from modelharbor.catalog.importer import import_registry
-from modelharbor.catalog.models import Artifact
+from modelharbor.catalog.models import Artifact, Tier
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers.jobs import reconcile
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -27,6 +29,7 @@ class CopyOut(BaseModel):
 
 
 class ArtifactOut(BaseModel):
+    id: int
     alias: str
     label: str  # alias, or alias@revision when superseded
     superseded: bool
@@ -38,7 +41,9 @@ class ArtifactOut(BaseModel):
     quantization: str | None
     role: str
     total_bytes: int | None
-    storage_policy: str
+    storage_policy: str  # derived from the assigned tier
+    assigned_tier: str | None  # None: automatic placement
+    assigned_tier_id: int | None
     personal_use: bool
     engines: list[str]
     purpose: list[str]
@@ -48,11 +53,13 @@ class ArtifactOut(BaseModel):
 
 def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
     return ArtifactOut(
-        alias=a.alias, label=a.label, superseded=a.superseded,
+        id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
         protected=a.protected, repo=a.repo, revision=a.revision, format=a.format,
         quantization=a.quantization, role=a.role, total_bytes=a.total_bytes,
-        storage_policy=a.storage_policy.value, personal_use=a.personal_use,
+        storage_policy=a.storage_policy.value,
+        assigned_tier=a.assigned_tier.name if a.assigned_tier else None,
+        assigned_tier_id=a.assigned_tier_id, personal_use=a.personal_use,
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
@@ -68,6 +75,41 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
     ).all()
     labels = {a.id: a.label for a in rows}
     return [_out(a, labels) for a in rows]
+
+
+class ArtifactPatch(BaseModel):
+    assigned_tier_id: int | None = None  # send null for automatic placement
+    protected: bool | None = None
+
+
+@router.patch("/artifacts/{artifact_id}", response_model=ArtifactOut)
+def change_artifact(
+    artifact_id: int, body: ArtifactPatch, request: Request, session: SessionDep,
+    cfg: Annotated[Settings, Depends(deps.settings)],
+) -> ArtifactOut:
+    """Assign an artifact to a tier (or to automatic placement), or set protected.
+
+    The assignment is the approval for moving this artifact: the transfers it needs are
+    queued at once and run in the background when no guard (such as in use) blocks them.
+    """
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    if "assigned_tier_id" in body.model_fields_set:
+        if art.superseded:
+            raise HTTPException(409, "a superseded artifact cannot be assigned to a tier")
+        if body.assigned_tier_id is not None and session.get(Tier, body.assigned_tier_id) is None:
+            raise HTTPException(404, f"no tier {body.assigned_tier_id}")
+        art.assigned_tier_id = body.assigned_tier_id
+    if body.protected is not None:
+        art.protected = body.protected
+    session.commit()
+    session.expire_all()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
+    labels = {a.id: a.label for a in rows}
+    return _out(session.get(Artifact, artifact_id), labels)
 
 
 @router.get("/lookup")

@@ -1,17 +1,47 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { useEffect, useState } from "react";
-import { api, gb, type Artifact, type Tier } from "../api";
+import { api, gb, type Artifact, type Jobs, type Tier } from "../api";
 
 export default function Library() {
   const [rows, setRows] = useState<Artifact[] | null>(null);
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [note, setNote] = useState<string | null>(null);
 
+  const [jobs, setJobs] = useState<Jobs | null>(null);
+
   const load = () => {
     api.artifacts().then(setRows).catch((e) => setNote(String(e)));
     api.tiers().then(setTiers).catch(() => setTiers([]));
+    api.jobs().then(setJobs).catch(() => setJobs(null));
   };
   useEffect(load, []);
+
+  // While transfers are open, refresh so copy states and progress stay current.
+  const busy = !!jobs?.jobs.some((j) => j.state === "queued" || j.state === "running");
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(load, 3000);
+    return () => clearInterval(timer);
+  }, [busy]);
+
+  async function assign(a: Artifact, value: string) {
+    setNote(null);
+    try {
+      await api.assignTier(a.id, value === "" ? null : Number(value));
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
+    load();
+  }
+
+  async function jobAction(run: Promise<unknown>) {
+    try {
+      await run;
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
+    load();
+  }
 
   async function importRegistry() {
     setNote("Importing…");
@@ -46,7 +76,9 @@ export default function Library() {
               <th>Repository</th>
               <th>Format</th>
               <th className="num">Size</th>
-              <th>Policy</th>
+              <th title="Assign a tier and the model is moved there in the background when it is not in use">
+                Assigned tier
+              </th>
               {tiers.map((t) => (
                 <th key={t.name}>{t.name}</th>
               ))}
@@ -76,7 +108,23 @@ export default function Library() {
                 </td>
                 <td className="num">{gb(a.total_bytes)}</td>
                 <td>
-                  <span className={`policy policy-${a.storage_policy}`}>{a.storage_policy}</span>
+                  {a.superseded ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <select
+                      className="assign"
+                      value={a.assigned_tier_id ?? ""}
+                      aria-label={`Assigned tier for ${a.label}`}
+                      onChange={(e) => assign(a, e.target.value)}
+                    >
+                      <option value="">Automatic</option>
+                      {tiers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </td>
                 {tiers.map((t) => {
                   const c = a.copies.find((x) => x.tier === t.name);
@@ -93,9 +141,44 @@ export default function Library() {
         </table>
       )}
       <p className="muted small">
-        Copy states come from the flash share's model manifests and host agents (phases 1 and 3). Until then
-        every column shows "—".
+        Assigning a tier moves the model there in the background once it is not in use. Assigned hotter,
+        the colder copy stays; assigned colder, the hotter copy is removed after the new one verifies.
+        Automatic models are promoted on demand and demoted when idle.
       </p>
+
+      {jobs && (jobs.jobs.length > 0 || jobs.waiting.length > 0) && (
+        <>
+          <h3>Transfers</h3>
+          {jobs.waiting.length > 0 && (
+            <ul className="jobs">
+              {jobs.waiting.map((w, i) => (
+                <li key={i}>
+                  <span className="op op-blocked">waiting</span> {w.op} <span className="mono">{w.artifact}</span>{" "}
+                  {w.op === "copy" ? "to" : "from"} {w.tier} · <span className="muted">{w.reason}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ul className="jobs">
+            {jobs.jobs.map((j) => (
+              <li key={j.id}>
+                <span className={`op job-${j.state}`}>{j.state}</span> {j.op}{" "}
+                <span className="mono">{j.artifact}</span>{" "}
+                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : `from ${j.tier}`} · {gb(j.bytes_total)}
+                {j.state === "running" && j.bytes_total > 0 && (
+                  <span> · {Math.round((100 * j.bytes_done) / j.bytes_total)}%</span>
+                )}
+                {j.state === "queued" && !j.has_agent && (
+                  <span className="muted"> · no agent on that host yet</span>
+                )}
+                {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
+                {j.state === "queued" && <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>}
+                {j.state === "failed" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

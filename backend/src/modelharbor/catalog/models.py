@@ -58,6 +58,8 @@ class UTCDateTime(TypeDecorator):
 
 
 class StoragePolicy(StrEnum):
+    """Derived from an artifact's assigned tier; never stored."""
+
     pinned = "pinned"
     cached = "cached"
     nas_only = "nas-only"
@@ -148,15 +150,9 @@ class Artifact(Base):
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)
 
-    # Policy
-    storage_policy: Mapped[StoragePolicy] = mapped_column(
-        Enum(StoragePolicy, values_callable=lambda e: [m.value for m in e]),
-        default=StoragePolicy.nas_only,
-    )
+    # Storage policy: the tier the user assigned, or unset for automatic placement.
+    assigned_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
     protected: Mapped[bool] = mapped_column(default=False)
-    preferred_tier_id: Mapped[int | None] = mapped_column(
-        ForeignKey("tier.id", ondelete="SET NULL")
-    )
 
     # Compatibility / validation notes (free-form until benchmarks exist)
     validation: Mapped[dict | None] = mapped_column(JSON)
@@ -168,6 +164,18 @@ class Artifact(Base):
     superseded_by: Mapped[Artifact | None] = relationship(
         remote_side="Artifact.id", foreign_keys=[superseded_by_id]
     )
+
+    assigned_tier: Mapped[Tier | None] = relationship(foreign_keys=[assigned_tier_id])
+
+    @property
+    def storage_policy(self) -> StoragePolicy:
+        """What the assignment means to the policy engine (docs/tiering.md)."""
+        if self.assigned_tier is None:
+            return StoragePolicy.cached
+        return {
+            TierRole.serving: StoragePolicy.pinned,
+            TierRole.archive: StoragePolicy.archived,
+        }.get(self.assigned_tier.role, StoragePolicy.nas_only)
 
     @property
     def superseded(self) -> bool:
@@ -272,6 +280,45 @@ class EngineProfile(Base):
     settings: Mapped[dict | None] = mapped_column(JSON)
 
     artifact: Mapped[Artifact | None] = relationship()
+
+
+class JobState(StrEnum):
+    queued = "queued"        # waiting for an agent on the right host
+    running = "running"
+    done = "done"
+    failed = "failed"        # needs a retry from the user
+    cancelled = "cancelled"
+
+
+OPEN_JOB_STATES = (JobState.queued, JobState.running)
+
+
+class TransferJob(Base):
+    """One approved file action for an agent: copy an artifact to a tier, or remove a copy."""
+
+    __tablename__ = "transfer_job"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    op: Mapped[str] = mapped_column(String(10))  # copy | remove
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    source_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
+    state: Mapped[JobState] = mapped_column(
+        Enum(JobState, values_callable=lambda e: [m.value for m in e]), default=JobState.queued
+    )
+    rule: Mapped[str] = mapped_column(String(40))
+    reason: Mapped[str] = mapped_column(String(300))
+    detail: Mapped[str | None] = mapped_column(String(500))  # why waiting, or the error
+    bytes_total: Mapped[int] = mapped_column(BigInteger, default=0)
+    bytes_done: Mapped[int] = mapped_column(BigInteger, default=0)
+    attempts: Mapped[int] = mapped_column(default=0)
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+
+    artifact: Mapped[Artifact] = relationship()
+    tier: Mapped[Tier] = relationship(foreign_keys=[tier_id])
+    source_tier: Mapped[Tier | None] = relationship(foreign_keys=[source_tier_id])
 
 
 class UsageEvent(Base):

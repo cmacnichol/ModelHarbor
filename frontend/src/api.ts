@@ -53,12 +53,38 @@ export interface Artifact {
   quantization: string | null;
   role: string;
   total_bytes: number | null;
+  id: number;
   storage_policy: string;
+  assigned_tier: string | null; // null: automatic placement
+  assigned_tier_id: number | null;
   personal_use: boolean;
   engines: string[];
   purpose: string[];
   copies: { tier: string; state: string; path: string }[];
   dependencies: string[];
+}
+
+export interface Job {
+  id: number;
+  op: "copy" | "remove";
+  artifact: string;
+  tier: string;
+  source_tier: string | null;
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  rule: string;
+  reason: string;
+  detail: string | null;
+  bytes_total: number;
+  bytes_done: number;
+  attempts: number;
+  has_agent: boolean;
+}
+
+export interface Jobs {
+  jobs: Job[];
+  waiting: { op: string; artifact: string; tier: string; reason: string }[];
+  warnings: string[];
+  local_agent: string | null;
 }
 
 export interface Tier {
@@ -148,6 +174,14 @@ export const api = {
       "/api/catalog/import/registry",
       { method: "POST" },
     ),
+  assignTier: (id: number, tierId: number | null) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ assigned_tier_id: tierId }),
+    }),
+  jobs: () => req<Jobs>("/api/jobs?limit=30"),
+  cancelJob: (id: number) => req<Job>(`/api/jobs/${id}/cancel`, { method: "POST" }),
+  retryJob: (id: number) => req<Job>(`/api/jobs/${id}/retry`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),
   addTier: (body: TierInput) => req<Tier>("/api/tiers", post(body)),
   updateTier: (id: number, body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean }) =>

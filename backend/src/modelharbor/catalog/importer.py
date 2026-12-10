@@ -20,7 +20,8 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Dependency,
     DependencyKind,
-    StoragePolicy,
+    Tier,
+    TierRole,
 )
 from modelharbor.sources.variants import gguf_quant, mlx_quant
 
@@ -32,6 +33,12 @@ class ImportReport:
     unlocked: list[str] = field(default_factory=list)
     superseded: list[str] = field(default_factory=list)  # "alias: old -> new"
     warnings: list[str] = field(default_factory=list)
+
+
+_POLICY_ROLE: dict[str, str | None] = {
+    "pinned": TierRole.serving, "cached": None,
+    "nas-only": TierRole.ready, "archived": TierRole.archive,
+}
 
 
 def _quant(entry: dict) -> str | None:
@@ -53,7 +60,7 @@ def _supersede(session: Session, old: Artifact) -> Artifact:
     # Identity fields are copied so the row is valid at flush; the caller then refreshes
     # every field from the registry and lock.
     new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
-                   protected=old.protected, preferred_tier_id=old.preferred_tier_id)
+                   protected=old.protected, assigned_tier_id=old.assigned_tier_id)
     session.add(new)
     session.flush()
     old.superseded_by_id = new.id
@@ -68,6 +75,11 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
     locked = lock.get("models", {})
     report = ImportReport()
 
+    # Tier each registry storage_policy maps to: the serving tier, the hottest ready tier,
+    # the archive tier. "cached" leaves the artifact on automatic placement.
+    home: dict[str, Tier] = {}
+    for t in session.scalars(select(Tier).order_by(Tier.level.desc())):
+        home[t.role] = t
     # Current artifact per alias; superseded ones keep their rows and copies.
     existing = {
         a.alias: a
@@ -77,6 +89,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         lk = locked.get(alias)
         art = existing.get(alias)
         new_rev = lk.get("revision") if lk else None
+        is_new = art is None
         if art is None:
             art = Artifact(alias=alias)
             session.add(art)
@@ -104,10 +117,18 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         art.purpose = list(entry.get("purpose") or [])
         art.notes = entry.get("notes")
         art.validation = entry.get("validation")
-        try:
-            art.storage_policy = StoragePolicy(entry.get("storage_policy", "nas-only"))
-        except ValueError:
-            report.warnings.append(f"{alias}: unknown storage_policy {entry.get('storage_policy')}")
+        if is_new:
+            # The registry's storage_policy only places a new artifact. After that the
+            # assigned tier is ModelHarbor's to keep (ADR 0001); an import never moves it.
+            policy = entry.get("storage_policy", "nas-only")
+            if policy not in _POLICY_ROLE:
+                report.warnings.append(f"{alias}: unknown storage_policy {policy}")
+            elif _POLICY_ROLE[policy] is not None:
+                art.assigned_tier = home.get(_POLICY_ROLE[policy])
+                if art.assigned_tier is None:
+                    report.warnings.append(
+                        f"{alias}: no {_POLICY_ROLE[policy]} tier for storage_policy {policy}"
+                    )
 
         if lk:
             art.revision = lk.get("revision")

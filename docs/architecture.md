@@ -28,7 +28,7 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
-| `db.py`, `catalog/models.py` | Catalog schema: Artifact, ArtifactFile, Dependency, Copy, Workload, UsageEvent | 0 |
+| `db.py`, `catalog/models.py` | Catalog schema: Tier, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, TransferJob, UsageEvent | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
@@ -36,7 +36,8 @@ flowchart LR
 | `tiers/triggers.py` | Trigger types and when they fire | 0 (types), 4 (scheduler) |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
-| `agent/` | Host agent: job pull, copy-to-temp, sha256, rename, report | 3 |
+| `tiers/jobs.py` | Transfer jobs: queue the actions tier assignments call for, cancel, retry | 0 |
+| `agent/` | `transfer.py` copy-to-temp, sha256, rename, remove; `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
 

@@ -102,7 +102,7 @@ def test_workload_and_active_profile_make_artifacts_in_use(client):
     for a in (big, draft):
         for tier in tiers:
             session.add(Copy(artifact=a, tier=tier, path="/x", state=CopyState.verified))
-        a.storage_policy = a.storage_policy.__class__("cached")
+        a.assigned_tier = None
     session.add(EngineProfile(host="ai-01", engine="splash", name="default",
                               artifact=big, active=True))
     session.commit()

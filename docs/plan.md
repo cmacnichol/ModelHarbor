@@ -23,7 +23,8 @@ One interface to:
 | Frontend | React + TypeScript + Vite, served by the backend in production | Familiar, fast to iterate; no SSR needed |
 | Package managers | `uv` (backend), `npm` (frontend) | |
 | Registry ownership | ModelHarbor owns the registry and resolves locks; it exports `models.yml` and the lock into the provisioning repo as a commit for review. [ADR 0001](adr/0001-modelharbor-owns-the-registry.md) | A browser that can't add a model is half a tool; the Git export keeps the reviewable record the provisioning scripts use |
-| Approval | Phase 3 ships manual approval: the user approves every proposal. The goal is rule-based automation (approval rules decide which actions run unattended), shipped later as its own feature | Start safe; automate once transfer behaviour is measured |
+| Tier assignment | Each artifact is assigned to a tier or left automatic; this replaces a separately stored storage policy. Assigning approves that artifact's transfers, which run in the background when it is not in use. Assigned hotter keeps colder copies; assigned colder removes hotter copies after verification | One setting instead of two that can disagree; the user's explicit choice is the approval |
+| Approval | Apart from tier assignments, the user approves every proposal. The goal is rule-based automation (approval rules decide which actions run unattended), shipped later as its own feature | Start safe; automate once transfer behaviour is measured |
 | In-use guard | An artifact is in use if an engine reports it loaded or an active engine profile or workload points to it, plus its dependencies | Splash cannot report load state and frees memory when idle, so "not in memory" is not "safe to remove" |
 | Inference hosts | One inference host in v1; tiers and agents carry a host so a second host is configuration, not a redesign | A second host's runtime (for example LM Studio) is a separate integration |
 | Archive tier | Reached only by retirement, which the user chooses; no trigger retires an artifact | Flash has headroom; snapshots on the archive share make automatic shuffling costly |
@@ -71,6 +72,7 @@ One interface to:
 - [x] Published as a public GitHub repo — 2026-12-10
 - [x] Environment details moved to gitignored local files; public files use placeholders — 2026-12-10
 - [x] Tiers are user-managed: add, remove, rename, Tier 1–10 levels with swapping; config seeds an empty database — 2026-12-10
+- [x] Tier assignment with background transfers: assigned tier replaces stored policy, transfer job queue, local agent (copy to temp, sha256, rename; remove), Library tier selector and transfer list — 2026-12-10 (66 tests)
 - [x] Review fixes: timestamps are always UTC (idle evaluation crashed on SQLite), idle grace period for fresh promotions, explicit tier roles (serving, ready, archive) — 2026-12-10 (54 tests)
 - [x] Code follows the grilling decisions: in-use guard (workloads, active engine profiles, dependencies), protected rule and guard, superseded artifacts with one current artifact per alias — 2026-12-10 (40 tests)
 
@@ -93,11 +95,12 @@ One interface to:
 
 Not yet built or decided; each needs doing before the phase named.
 
-- **Registry ownership** (phase 1): no API to set an artifact's storage policy or protected flag, or to create workloads and engine profiles; a registry import overwrites storage policy from the provisioning repo, against ADR 0001.
+- **Registry ownership** (phase 1): no API to create workloads and engine profiles.
 - **PostgreSQL** (phase 1): no driver dependency, no migrations, no Postgres test run; SQLite runs with foreign keys off.
 - **Packaging** (phase 2): no Dockerfile; config and the built UI are found relative to the source tree, so an installed package finds neither.
 - **Access control** (before any non-localhost deployment): the admin token and per-agent tokens are not built.
-- **Proposals and jobs** (phase 3): proposals, approvals and transfer jobs have no tables.
+- **Proposals** (phase 3): proposals and their approvals have no tables (transfer jobs do).
+- **Host agents** (phase 3): only the local agent runs jobs; a job for a tier on another host stays queued. Jobs are run one at a time, and nothing yet marks a copy verified except a finished job, so copies made outside ModelHarbor need the phase 1 scan.
 - **Measured free space** (phase 3): budgets use catalog arithmetic; agents should report real free space on shared volumes.
 - **Policy**: when a dependency sorts before its dependent and both are idle, the dependency is blocked for one run; colder tiers above high water only warn.
 - **Project hygiene**: no licence file, no CI (tests, lint, leak scan), no frontend tests or lint; Hugging Face calls are uncached and the repo name in the card URL is not validated.
@@ -110,6 +113,7 @@ Not yet built or decided; each needs doing before the phase named.
 | 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
 | 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
 | 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Tier assignment: `Artifact.assigned_tier` replaces the stored storage policy (import places new artifacts only); assignment approves its own transfers; `TransferJob` queue; built-in local agent and background worker (`local_agent`, `jobs` in config). |
 | 2026-12-10 | Project review. Fixed: naive SQLite timestamps crashed idle evaluation; never-used promotions were demoted at the next schedule run; tier roles were positional and are now explicit (`role` on each tier and in config). Remaining gaps are listed under "Known gaps". |
 | 2026-12-10 | Tiers move from config to the database and the Tiers page: user-managed, levels Tier 1–10 replace rank 0–2; copies and preferred tier refer to tiers by id. `tiers` in config seeds an empty database only. |
 | 2026-12-10 | Code brought in line: `ArtifactView.loaded` replaced by `in_use` (plus dependency closure); protected rule and guard; `Artifact.superseded_by`, alias is no longer unique; `EngineProfile` records. |

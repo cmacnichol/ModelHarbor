@@ -86,11 +86,11 @@ def test_roles_one_serving_one_archive_in_order(client):
 
 
 def test_policy_follows_levels(client):
-    client.post("/api/catalog/import/registry")
     t = _tiers(client)
     client.patch(f"/api/tiers/{t['mac-ssd']['id']}", json={"role": "ready"})
     client.patch(f"/api/tiers/{t['nas-flash']['id']}", json={"level": 1, "swap": True})
     client.patch(f"/api/tiers/{t['nas-flash']['id']}", json={"role": "serving"})
+    client.post("/api/catalog/import/registry")  # pinned: assigned to the serving tier
     session = next(get_session())
     ssd = session.scalars(select(Tier).where(Tier.name == "mac-ssd")).one()
     for a in session.scalars(select(Artifact)):
@@ -112,16 +112,18 @@ def test_remove_rules(client):
     t = _tiers(client)
     session = next(get_session())
     flash = session.get(Tier, t["nas-flash"]["id"])
-    art = Artifact(alias="a", repo="o/a", format="mlx", preferred_tier_id=t["mac-ssd"]["id"])
+    art = Artifact(alias="a", repo="o/a", format="mlx", assigned_tier_id=t["mac-ssd"]["id"])
     session.add(Copy(artifact=art, tier=flash, path="/p", state=CopyState.verified))
     session.commit()
 
     r = client.delete(f"/api/tiers/{flash.id}")
     assert r.status_code == 409 and "holds 1 copies" in r.json()["detail"]
 
+    r = client.delete(f"/api/tiers/{t['mac-ssd']['id']}")
+    assert r.status_code == 409 and "assigned to mac-ssd" in r.json()["detail"]
+    art.assigned_tier_id = None
+    session.commit()
     assert client.delete(f"/api/tiers/{t['mac-ssd']['id']}").status_code == 204
-    session.expire_all()
-    assert session.get(Artifact, art.id).preferred_tier_id is None
     assert client.delete("/api/tiers/999").status_code == 404
 
     session.delete(session.scalars(select(Copy)).one())
@@ -145,15 +147,13 @@ def test_stored_timestamps_are_utc_and_idle_evaluation_works(client):
     """SQLite returns naive datetimes; the idle rule compares them with an aware now."""
     import datetime as dt
 
-    from modelharbor.catalog.models import StoragePolicy
-
     session = next(get_session())
     tiers = session.scalars(select(Tier)).all()
     now = dt.datetime.now(dt.UTC)
     for name, used, landed in (("used", now - dt.timedelta(days=30), now - dt.timedelta(days=40)),
                                ("fresh", None, now - dt.timedelta(hours=1))):
         a = Artifact(alias=name, repo=f"o/{name}", format="mlx", total_bytes=10**9,
-                     storage_policy=StoragePolicy.cached, last_used=used)
+                     last_used=used)
         for t in tiers:
             session.add(Copy(artifact=a, tier=t, path="/p", state=CopyState.verified,
                              verified_at=landed))
