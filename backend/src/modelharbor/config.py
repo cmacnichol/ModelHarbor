@@ -68,6 +68,12 @@ class LocalAgentConfig(BaseModel):
     host: str = "local"
 
 
+class DownloadsConfig(BaseModel):
+    # Download staging: a folder per job, relative to the destination tier's root so the
+    # final move is a rename on one filesystem. Never a folder an engine reads.
+    staging_dir: str = ".modelharbor-staging"
+
+
 class JobsConfig(BaseModel):
     interval_s: float = 30  # how often assignments are re-checked and local jobs run
 
@@ -75,6 +81,7 @@ class JobsConfig(BaseModel):
 class Settings(BaseModel):
     database_url: str = "sqlite:///data/modelharbor.db"
     local_agent: LocalAgentConfig = Field(default_factory=LocalAgentConfig)
+    downloads: DownloadsConfig = Field(default_factory=DownloadsConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
     tiers: list[TierConfig] = Field(default_factory=list)

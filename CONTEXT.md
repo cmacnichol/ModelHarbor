@@ -97,7 +97,7 @@ To assign an artifact to the archive tier: it is copied there and verified, then
 _Avoid_: "archive" as a verb
 
 **Download staging**:
-`staging/hf/...` on the flash share, where a download sits until checked. Never a tier, never read by the inference host.
+A folder on the destination tier's filesystem where a download sits until every file is checked (example: `staging/hf/...` on the flash share). Never a tier, never read by the inference host.
 
 **Assign**:
 To give an artifact a tier to live on, or set it to automatic. The assignment is the user's approval for moving that one artifact: the transfers it needs run in the background, without a further approval, once no guard blocks them. Assigned hotter, colder copies stay; assigned colder, hotter copies are removed after the new copy is verified.
@@ -116,7 +116,7 @@ An event that makes the policy engine evaluate: a schedule, a tier crossing its 
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself; every other action waits for the user.
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, or remove a copy. States: queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, or download an artifact from its source to a tier. Clicking Download approves that one download. States: queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:

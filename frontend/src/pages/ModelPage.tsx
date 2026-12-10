@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import DownloadPanel from "./DownloadPanel";
 import { api, ago, compact, gb, type Artifact, type ModelDetail, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
@@ -54,14 +55,18 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
       .then((d) => {
         setDetail(d);
         setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null));
-        // The library box covers every repository on the page.
-        Promise.all(d.repos.map((r) => api.byRepo(r)))
-          .then((rows) => setLibrary(rows.flat()))
-          .catch(() => setLibrary([]));
+        loadLibrary(d.repos);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     api.card(repo).then(setCard).catch(() => setCard(""));
   }, [repo]);
+
+  // The library box covers every repository on the page.
+  function loadLibrary(repos: string[]) {
+    Promise.all(repos.map((r) => api.byRepo(r)))
+      .then((rows) => setLibrary(rows.flat()))
+      .catch(() => setLibrary([]));
+  }
 
   const chosenVariant = useMemo(
     () => detail?.variants.find((v) => v.id === chosen) ?? null,
@@ -240,16 +245,12 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     {chosenVariant.format} · {gb(chosenVariant.total_bytes)} ·{" "}
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
-                  <button
-                    className="primary"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      run("yaml", () => api.registryEntry(chosenVariant.repo, chosenVariant.key), setYaml)
-                    }
-                  >
-                    Prepare registry entry
-                  </button>
                 </div>
+                <DownloadPanel
+                  variant={chosenVariant}
+                  existing={inLibrary(chosenVariant)}
+                  onChanged={() => loadLibrary(detail.repos)}
+                />
                 <details>
                   <summary>Files</summary>
                   <table className="files">
@@ -263,10 +264,15 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     </tbody>
                   </table>
                 </details>
-                <p className="muted small">
-                  Download arrives in phase 2. Until then, paste this entry into the registry,{" "}
-                  <code>storage/models.yml</code>, and run <code>hfsync.py plan</code>.
-                </p>
+                <button
+                  className="link"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    run("yaml", () => api.registryEntry(chosenVariant.repo, chosenVariant.key), setYaml)
+                  }
+                >
+                  Show the registry entry for the provisioning repo
+                </button>
                 {yaml && (
                   <div className="yaml">
                     <button className="copy" onClick={() => navigator.clipboard.writeText(yaml)}>

@@ -23,6 +23,7 @@ class JobOut(BaseModel):
     id: int
     op: str
     artifact: str
+    artifact_id: int
     tier: str
     source_tier: str | None
     state: str
@@ -49,7 +50,7 @@ class JobsOut(BaseModel):
     local_agent: str | None  # host name the built-in agent works on, if enabled
 
 
-def _has_agent(job: TransferJob, cfg: Settings) -> bool:
+def has_agent(job: TransferJob, cfg: Settings) -> bool:
     if not cfg.local_agent.enabled:
         return False
     tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
@@ -58,10 +59,11 @@ def _has_agent(job: TransferJob, cfg: Settings) -> bool:
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
     return JobOut(
-        id=job.id, op=job.op, artifact=job.artifact.label, tier=job.tier.name,
+        id=job.id, op=job.op, artifact=job.artifact.label, artifact_id=job.artifact_id,
+        tier=job.tier.name,
         source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
         rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
-        bytes_done=job.bytes_done, attempts=job.attempts, has_agent=_has_agent(job, cfg),
+        bytes_done=job.bytes_done, attempts=job.attempts, has_agent=has_agent(job, cfg),
     )
 
 
@@ -92,12 +94,13 @@ def _get(session: Session, job_id: int) -> TransferJob:
 
 
 @router.post("/{job_id}/cancel", response_model=JobOut)
-def cancel(job_id: int, session: SessionDep, cfg: SettingsDep) -> JobOut:
+def cancel(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep) -> JobOut:
     job = _get(session, job_id)
     try:
         jobq.cancel(session, job)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
+    wake(request)  # the agent clears a cancelled download's staging folder
     return _out(job, cfg)
 
 

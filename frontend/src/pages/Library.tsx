@@ -164,7 +164,8 @@ export default function Library() {
               <li key={j.id}>
                 <span className={`op job-${j.state}`}>{j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
-                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : `from ${j.tier}`} · {gb(j.bytes_total)}
+                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : `from ${j.tier}`} ·{" "}
+                {gb(j.bytes_total)}
                 {j.state === "running" && j.bytes_total > 0 && (
                   <span> · {Math.round((100 * j.bytes_done) / j.bytes_total)}%</span>
                 )}
@@ -172,7 +173,9 @@ export default function Library() {
                   <span className="muted"> · no agent on that host yet</span>
                 )}
                 {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
-                {j.state === "queued" && <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>}
+                {(j.state === "queued" || (j.op === "download" && (j.state === "running" || j.state === "failed"))) && (
+                  <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>
+                )}
                 {j.state === "failed" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}
               </li>
             ))}

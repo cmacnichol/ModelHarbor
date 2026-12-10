@@ -51,7 +51,7 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
-def _supersede(session: Session, old: Artifact) -> Artifact:
+def supersede(session: Session, old: Artifact) -> Artifact:
     """Create the alias's new current artifact and mark ``old`` superseded by it."""
     # The partial unique index allows one current artifact per alias, so take the old one
     # out of "current" (a temporary self-reference) before the new row is inserted.
@@ -97,7 +97,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.created.append(alias)
         elif art.revision and new_rev and art.revision != new_rev:
             report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
-            art = _supersede(session, art)
+            art = supersede(session, art)
             existing[alias] = art
         else:
             report.updated.append(alias)

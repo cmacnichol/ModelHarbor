@@ -1,0 +1,214 @@
+// Download one variant: choose the alias, the tier it lands on and its tier assignment, then
+// follow the download job (docs/model-browser.md, "Download").
+import { useEffect, useRef, useState } from "react";
+import { api, gb, type Artifact, type DownloadOptions, type Job, type Variant } from "../api";
+
+const OPEN = ["queued", "running"];
+
+export default function DownloadPanel({
+  variant,
+  existing,
+  onChanged,
+}: {
+  variant: Variant;
+  existing: Artifact | undefined; // this variant's registry entry, when it has one
+  onChanged: () => void; // the catalog changed: reload the library box
+}) {
+  const [options, setOptions] = useState<DownloadOptions | null>(null);
+  const [alias, setAlias] = useState("");
+  const [tierId, setTierId] = useState<number | null>(null);
+  const [assignment, setAssignment] = useState<string>("automatic");
+  const [personal, setPersonal] = useState(false);
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const artifactId = useRef<number | null>(null);
+  const lastState = useRef<string | null>(null); // the job state last seen, to notice it finishing
+
+  // Find this artifact's newest download job, so a download started earlier shows here too.
+  async function refreshJob() {
+    if (artifactId.current === null) return;
+    const all = await api.jobs();
+    const mine = all.jobs.find((j) => j.op === "download" && j.artifact_id === artifactId.current);
+    const before = lastState.current;
+    lastState.current = mine?.state ?? null;
+    setJob(mine ?? null);
+    if (before && mine && OPEN.includes(before) && !OPEN.includes(mine.state)) onChanged();
+  }
+
+  useEffect(() => {
+    setJob(null);
+    setError(null);
+    artifactId.current = existing?.id ?? null;
+    setAlias(existing?.alias ?? "");
+    setAssignment(existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic");
+    setPersonal(existing?.personal_use ?? false);
+    api
+      .downloadOptions(variant.repo, variant.quantization)
+      .then((o) => {
+        setOptions(o);
+        setTierId((old) => (old !== null && o.tiers.some((t) => t.id === old) ? old : o.default_tier_id));
+        if (!existing) setAlias(o.alias);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    refreshJob().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variant.id, existing?.id]);
+
+  const open = job !== null && OPEN.includes(job.state);
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => refreshJob().catch(() => undefined), 2000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  async function act(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      await refreshJob();
+      onChanged();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const start = () =>
+    act(async () => {
+      const out = await api.startDownload({
+        repo: variant.repo,
+        variant: variant.key,
+        revision: variant.revision,
+        alias: alias || null,
+        tier_id: tierId,
+        assignment: assignment === "automatic" ? "automatic" : Number(assignment),
+        personal_use: personal,
+      });
+      artifactId.current = out.artifact.id;
+      lastState.current = out.job.state;
+      setJob(out.job);
+    });
+
+  if (!options) return error ? <div className="error">{error}</div> : <div className="muted small">Loading tiers…</div>;
+  if (options.tiers.length === 0)
+    return <p className="muted small">Add a serving or ready tier on the Tiers page to download.</p>;
+
+  const tier = options.tiers.find((t) => t.id === tierId) ?? options.tiers[0];
+  const have = existing?.copies.find((c) => c.tier === tier.name && c.state === "verified");
+  const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
+  const percent = job && job.bytes_total > 0 ? Math.round((100 * job.bytes_done) / job.bytes_total) : 0;
+
+  return (
+    <div className="download">
+      {!open && (
+        <form
+          className="tier-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            start();
+          }}
+        >
+          <label>
+            Alias
+            <input
+              value={alias}
+              onChange={(e) => setAlias(e.target.value)}
+              readOnly={!!existing}
+              title={existing ? "This variant is already in the registry under this alias" : undefined}
+              pattern="[a-z0-9][a-z0-9._\-]*"
+              maxLength={100}
+              required
+            />
+          </label>
+          <label>
+            Download to
+            <select value={tier.id} onChange={(e) => setTierId(Number(e.target.value))}>
+              {options.tiers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Tier {t.level} · {t.name}
+                  {t.id === options.default_tier_id ? " (default)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Then keep it on
+            <select value={assignment} onChange={(e) => setAssignment(e.target.value)}>
+              <option value="automatic">Automatic</option>
+              {options.tiers.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
+            Personal-use licence (local-only routes)
+          </label>
+          <p className="small muted wide">
+            {gb(variant.total_bytes)} to <span className="mono">{tier.name}</span>
+            {tier.free_bytes !== null && ` · ${gb(Math.max(tier.free_bytes, 0))} free under its budget`}
+            {assignment !== "automatic" && Number(assignment) !== tier.id && " · copied to the assigned tier once verified"}
+          </p>
+          {tooBig && (
+            <p className="small warn-text wide">
+              This does not fit the tier's budget. The download will wait until there is room.
+            </p>
+          )}
+          {!tier.has_agent && (
+            <p className="small warn-text wide">
+              No agent serves <span className="mono">{tier.host}</span> yet. The download will wait in the queue.
+            </p>
+          )}
+          <div className="row wide">
+            <button type="submit" className="primary" disabled={busy || !!have}>
+              {have ? `Already on ${tier.name}` : busy ? "Starting…" : "Download"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {job && job.state !== "done" && (
+        <div className="download-job">
+          <div className="row">
+            <span className={`op job-${job.state}`}>{job.state}</span>
+            <span>
+              to <span className="mono">{job.tier}</span> · {gb(job.bytes_done)} of {gb(job.bytes_total)}
+              {job.state === "running" && ` · ${percent}%`}
+            </span>
+            {job.state !== "cancelled" && (
+              <button disabled={busy} onClick={() => act(() => api.cancelJob(job.id))}>
+                Cancel
+              </button>
+            )}
+            {job.state === "failed" && (
+              <button disabled={busy} onClick={() => act(() => api.retryJob(job.id))}>
+                Retry
+              </button>
+            )}
+          </div>
+          {open && (
+            <div className="bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+              <div className="fill" style={{ width: `${percent}%` }} />
+            </div>
+          )}
+          {job.state === "queued" && !job.has_agent && (
+            <p className="small muted">Waiting: no agent serves that tier's host yet.</p>
+          )}
+          {job.detail && <p className={`small ${job.state === "failed" ? "error" : "muted"}`}>{job.detail}</p>}
+        </div>
+      )}
+      {job?.state === "done" && (
+        <p className="note">
+          Downloaded to <span className="mono">{job.tier}</span> and verified.
+        </p>
+      )}
+      {error && <div className="error">{error}</div>}
+    </div>
+  );
+}

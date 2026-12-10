@@ -93,8 +93,9 @@ export interface Artifact {
 
 export interface Job {
   id: number;
-  op: "copy" | "remove";
+  op: "copy" | "remove" | "download";
   artifact: string;
+  artifact_id: number;
   tier: string;
   source_tier: string | null;
   state: "queued" | "running" | "done" | "failed" | "cancelled";
@@ -105,6 +106,30 @@ export interface Job {
   bytes_done: number;
   attempts: number;
   has_agent: boolean;
+}
+
+export interface DownloadOptions {
+  default_tier_id: number | null;
+  alias: string; // suggested for a new registry entry
+  tiers: {
+    id: number;
+    name: string;
+    level: number;
+    role: TierRole;
+    host: string;
+    free_bytes: number | null; // null: the tier has no budget
+    has_agent: boolean;
+  }[];
+}
+
+export interface DownloadRequest {
+  repo: string;
+  variant: string;
+  revision: string | null;
+  alias: string | null;
+  tier_id: number | null;
+  assignment: number | "automatic" | null;
+  personal_use: boolean | null;
 }
 
 export interface Jobs {
@@ -215,6 +240,13 @@ export const api = {
       body: JSON.stringify({ assigned_tier_id: tierId }),
     }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
+  downloadOptions: (repo: string, quantization: string | null) =>
+    req<DownloadOptions>(
+      `/api/downloads/options?repo=${encodeURIComponent(repo)}` +
+        (quantization ? `&quantization=${encodeURIComponent(quantization)}` : ""),
+    ),
+  startDownload: (body: DownloadRequest) =>
+    req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
   cancelJob: (id: number) => req<Job>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: number) => req<Job>(`/api/jobs/${id}/retry`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),

@@ -28,6 +28,12 @@ class CopyOut(BaseModel):
     path: str
 
 
+class FileOut(BaseModel):
+    path: str
+    size: int
+    sha256: str | None
+
+
 class ArtifactOut(BaseModel):
     id: int
     alias: str
@@ -49,6 +55,7 @@ class ArtifactOut(BaseModel):
     purpose: list[str]
     copies: list[CopyOut]
     dependencies: list[str]
+    files: list[FileOut]  # the lock
 
 
 def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
@@ -63,6 +70,7 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
+        files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
     )
 
 

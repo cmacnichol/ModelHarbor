@@ -163,6 +163,10 @@ table.variants tr.selected { background: var(--panel-2); }
 .tier .tier-actions { justify-content: flex-start; gap: 6px; }
 .tier .tier-actions button { padding: 3px 10px; font-size: 12.5px; }
 .tier .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
+.download .check { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }
+.download-job { display: flex; flex-direction: column; gap: 8px; }
+.download p { margin: 0; }
 .settings { max-width: 760px; display: flex; flex-direction: column; gap: 16px; }
 .settings .side-box h3 { margin: 0 0 6px; }
 .settings .note, .settings .error { margin: 0; }

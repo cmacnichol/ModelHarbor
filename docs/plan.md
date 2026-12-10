@@ -55,7 +55,7 @@ One interface to:
 |---|---|---|
 | 0. Scaffold | Docs, backend skeleton, HF browser API, catalog schema, policy engine with tests, LLM client, frontend Discover screen | **Done (2026-12-10)** |
 | 1. Read-only inventory | Import the registry + lock; scan the flash share's `manifests/` and the archive share; Library screen with the copy matrix; inference-host agent (read-only) reporting loaded state, active engine profiles and usage from its engine endpoints; workload and engine-profile records | Not started |
-| 2. Downloads | Download in the browser adds to the registry, locks and starts a download job on the download host; registry export to the provisioning repo checkout | Not started |
+| 2. Downloads | Download in the browser adds to the registry, locks and starts a download job; registry export to the provisioning repo checkout | Download built (2026-12-10), run by the local agent; the download-host agent and the registry export are not started |
 | 3. Agents and tiering | `harbor-agent` on the inference host (promote/demote with verify, replaces the staging script) and on the download host (NAS-side retirement); manual approval of every proposal; job progress | Not started |
 | 4. Triggers | Scheduled and watermark triggers queue proposals; demand promotion from workload requests; benchmark records | Not started |
 | Later | Approval rules (rule-based automation of proposals); applying workload and engine-profile changes; playground | Not started |
@@ -72,6 +72,7 @@ One interface to:
 - [x] Published as a public GitHub repo — 2026-12-10
 - [x] Environment details moved to gitignored local files; public files use placeholders — 2026-12-10
 - [x] Tiers are user-managed: add, remove, rename, Tier 1–10 levels with swapping; config seeds an empty database — 2026-12-10
+- [x] Download from the model page: registry entry, lock, download job to a chosen tier, verify in download staging, cancel and retry with resume (issue 1 in the issue tracker) — 2026-12-10 (100 tests)
 - [x] Model families (sibling repos that differ only in quantization shown as one model) and a Settings page for the memory budget — 2026-12-10
 - [x] Model detail page (`#model/<owner>/<repo>`): capabilities, parameters, context, download options with best fit, library state — 2026-12-10
 - [x] Tier assignment with background transfers: assigned tier replaces stored policy, transfer job queue, local agent (copy to temp, sha256, rename; remove), Library tier selector and transfer list — 2026-12-10 (66 tests)
@@ -102,7 +103,9 @@ Not yet built or decided; each needs doing before the phase named.
 - **Packaging** (phase 2): no Dockerfile; config and the built UI are found relative to the source tree, so an installed package finds neither.
 - **Access control** (before any non-localhost deployment): the admin token and per-agent tokens are not built.
 - **Proposals** (phase 3): proposals and their approvals have no tables (transfer jobs do).
-- **Host agents** (phase 3): only the local agent runs jobs; a job for a tier on another host stays queued. Jobs are run one at a time, and nothing yet marks a copy verified except a finished job, so copies made outside ModelHarbor need the phase 1 scan.
+- **Host agents** (phase 3): only the local agent runs jobs; a job for a tier on another host stays queued. That includes downloads, so a deployment with the local agent off cannot download yet.
+- **Registry export and model manifests** (phase 2): a download writes neither; the registry entry text on the model page is the bridge to the provisioning repo's scripts.
+- **Registry entries cannot be removed** in the UI; a cancelled download leaves its entry without copies. Jobs are run one at a time, and nothing yet marks a copy verified except a finished job, so copies made outside ModelHarbor need the phase 1 scan.
 - **Measured free space** (phase 3): budgets use catalog arithmetic; agents should report real free space on shared volumes.
 - **Policy**: when a dependency sorts before its dependent and both are idle, the dependency is blocked for one run; colder tiers above high water only warn.
 - **Project hygiene**: no licence file, no CI (tests, lint, leak scan), no frontend tests or lint; Hugging Face calls are uncached and the repo name in the card URL is not validated.
@@ -115,6 +118,7 @@ Not yet built or decided; each needs doing before the phase named.
 | 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
 | 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
 | 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Download built: `POST /api/downloads` writes the registry entry and lock and queues a `download` transfer job to the chosen tier (default: hottest ready tier); the agent fetches into download staging, verifies and renames. A variant already in the registry is reused, which differs from the spec's "conflict" so that imported entries can be downloaded. Checked end to end against the live source with a 12 MB test repo. |
 | 2026-12-10 | Sibling repos that differ only in quantization are one search entry and one model page. The memory budget is a saved setting (new `setting` table, `/api/settings`, Settings page) that overrides the config default; automatic detection is still to build. |
 | 2026-12-10 | Model detail page replaces Discover's right-hand pane; the source reports parameters, architecture, context length, capabilities and the best-fit variant; `GET /api/catalog/by-repo/<repo>`. |
 | 2026-12-10 | Tier assignment: `Artifact.assigned_tier` replaces the stored storage policy (import places new artifacts only); assignment approves its own transfers; `TransferJob` queue; built-in local agent and background worker (`local_agent`, `jobs` in config). |

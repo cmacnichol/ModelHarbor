@@ -55,6 +55,9 @@ local_agent:
   enabled: false
   host: local
 
+downloads:
+  staging_dir: .modelharbor-staging   # download staging, relative to the destination tier's root
+
 jobs:
   interval_s: 30                 # how often assignments are re-checked
 

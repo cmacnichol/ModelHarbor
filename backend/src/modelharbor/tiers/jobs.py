@@ -17,12 +17,15 @@ from sqlalchemy.orm import Session, selectinload
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
+    Copy,
+    CopyState,
     JobState,
     Tier,
     TransferJob,
     utcnow,
 )
-from modelharbor.tiers.policy import Action, Blocked, Proposal, Trigger, evaluate
+from modelharbor.config import GB
+from modelharbor.tiers.policy import OCCUPYING, Action, Blocked, Proposal, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
 
 
@@ -35,6 +38,80 @@ class Reconciled:
 
 
 Key = tuple[str, int, int]  # (op, artifact id, tier id)
+
+# A download is approved by the user's click on Download, not by an assignment, so the
+# assignment rules neither queue nor cancel it.
+DOWNLOAD = "download"
+
+
+def free_bytes(session: Session, tier: Tier, excluding: int | None = None) -> int | None:
+    """Room left on a tier under its high-water mark, by catalog arithmetic (the same limit
+    promotion uses). None when the tier has no budget. `excluding` leaves one artifact's own
+    copy out of the count."""
+    if tier.budget_gb is None:
+        return None
+    used = sum(
+        c.artifact.total_bytes or 0
+        for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
+        if c.state.value in OCCUPYING and c.artifact_id != excluding
+    )
+    return int(tier.budget_gb * GB * tier.high_water) - used
+
+
+def replaced_copies(session: Session, artifact: Artifact, tier: Tier) -> list[Copy]:
+    """Copies on `tier` of older revisions of the artifact's alias. They share its folder
+    (the layout has no revision), so a new copy there replaces them in place."""
+    return list(session.scalars(
+        select(Copy).join(Artifact, Copy.artifact_id == Artifact.id).where(
+            Copy.tier_id == tier.id, Artifact.alias == artifact.alias,
+            Artifact.repo == artifact.repo, Artifact.id != artifact.id,
+            Artifact.superseded_by_id.is_not(None))
+    ))
+
+
+def download_blocked(session: Session, job: TransferJob) -> str | None:
+    """Why a queued download must wait, or None when it may start."""
+    from modelharbor.tiers.state import in_use_ids
+
+    busy = in_use_ids(session)
+    if any(c.artifact_id in busy for c in replaced_copies(session, job.artifact, job.tier)):
+        return (f"waiting: the older revision on {job.tier.name} is in use, and this "
+                "download replaces it in place")
+    free = free_bytes(session, job.tier, excluding=job.artifact_id)
+    if free is not None and job.bytes_total > free:
+        return (f"waiting: {job.tier.name} has {max(free, 0) / GB:.1f} GB free under its "
+                f"budget and this needs {job.bytes_total / GB:.1f} GB")
+    return None
+
+
+def _copy_row(session: Session, job: TransferJob) -> Copy | None:
+    return session.scalars(select(Copy).where(Copy.artifact_id == job.artifact_id,
+                                              Copy.tier_id == job.tier_id)).first()
+
+
+def _mark_transferring(session: Session, artifact: Artifact, tier: Tier,
+                       row: Copy | None) -> None:
+    from modelharbor.agent.local import copy_dir  # the one layout rule lives with the agent
+
+    path = str(copy_dir(tier, artifact))
+    if row is None:
+        session.add(Copy(artifact=artifact, tier=tier, path=path,
+                         state=CopyState.transferring))
+    else:
+        row.state, row.path = CopyState.transferring, path
+
+
+def queue_download(session: Session, artifact: Artifact, tier: Tier,
+                   row: Copy | None) -> TransferJob:
+    """Queue a download of `artifact` to `tier` and mark its copy there as transferring.
+    The caller has checked that no download is open and no verified copy exists."""
+    _mark_transferring(session, artifact, tier, row)
+    job = TransferJob(op=DOWNLOAD, artifact=artifact, tier=tier, rule="download",
+                      reason="Download requested in the model browser",
+                      bytes_total=artifact.total_bytes or 0)
+    session.add(job)
+    session.flush()
+    return job
 
 
 def assignment_proposal(session: Session, idle_days: int = 14) -> Proposal | None:
@@ -79,7 +156,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
     for job in jobs:
         key = (job.op, job.artifact_id, job.tier_id)
-        if job.state == JobState.queued and key not in actions:
+        if job.op != DOWNLOAD and job.state == JobState.queued and key not in actions:
             job.state, job.finished = JobState.cancelled, utcnow()
             job.detail = "no longer needed, or blocked by a guard"
             out.cancelled.append(job)
@@ -111,8 +188,17 @@ def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
 
 
 def cancel(session: Session, job: TransferJob) -> None:
-    if job.state != JobState.queued:
+    """Cancel a queued job. A download may also be cancelled while running (its agent stops
+    at the next file and cleans up) or after it failed (which gives up its partial copy)."""
+    allowed = ((JobState.queued, JobState.running, JobState.failed) if job.op == DOWNLOAD
+               else (JobState.queued,))
+    if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
+    if job.op == DOWNLOAD and job.state != JobState.running:
+        # Only the record goes here. Staged files are deleted by the agent, never a request.
+        row = _copy_row(session, job)
+        if row is not None and row.state != CopyState.verified:
+            session.delete(row)
     job.state, job.finished, job.detail = JobState.cancelled, utcnow(), "cancelled by the user"
     session.commit()
 
@@ -120,6 +206,11 @@ def cancel(session: Session, job: TransferJob) -> None:
 def retry(session: Session, job: TransferJob) -> None:
     if job.state != JobState.failed:
         raise ValueError(f"a {job.state.value} job cannot be retried")
+    if job.op == DOWNLOAD:
+        row = _copy_row(session, job)
+        if row is not None and row.state == CopyState.verified:
+            raise ValueError(f"{job.tier.name} already has a verified copy")
+        _mark_transferring(session, job.artifact, job.tier, row)
     job.state, job.detail, job.finished, job.bytes_done = JobState.queued, None, None, 0
     session.commit()
 
@@ -130,5 +221,9 @@ def fail_interrupted(session: Session) -> int:
     for job in stuck:
         job.state, job.finished = JobState.failed, utcnow()
         job.detail = "interrupted: the service stopped while this job was running"
+        if job.op == DOWNLOAD:
+            row = _copy_row(session, job)
+            if row is not None and row.state == CopyState.transferring:
+                row.state = CopyState.partial
     session.commit()
     return len(stuck)

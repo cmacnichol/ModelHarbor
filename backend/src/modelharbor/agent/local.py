@@ -15,8 +15,18 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent.transfer import FileSpec, TransferError, copy_verified, remove_files
+from modelharbor.agent.fetch import Fetch, hf_fetcher
+from modelharbor.agent.transfer import (
+    Cancelled,
+    FileSpec,
+    TransferError,
+    copy_verified,
+    download_verified,
+    remove_files,
+    remove_staging,
+)
 from modelharbor.catalog.models import (
+    OPEN_JOB_STATES,
     Artifact,
     Copy,
     CopyState,
@@ -42,8 +52,16 @@ def _specs(artifact: Artifact) -> list[FileSpec]:
 
 
 class LocalAgent:
-    def __init__(self, host: str):
+    def __init__(self, host: str, fetch: Fetch | None = None,
+                 staging_dir: str = ".modelharbor-staging"):
         self.host = host
+        self.fetch = fetch
+        self.staging_dir = staging_dir
+
+    def staging(self, job: TransferJob) -> Path:
+        """Download staging for one job: on the destination tier's filesystem, outside the
+        folders an engine reads."""
+        return Path(job.tier.root) / self.staging_dir / f"job{job.id}"
 
     def handles(self, job: TransferJob) -> bool:
         tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
@@ -54,18 +72,52 @@ class LocalAgent:
             select(TransferJob).where(TransferJob.state == JobState.queued)
             .order_by(TransferJob.id)
         )
-        return next((j for j in queued if self.handles(j)), None)
+        for job in queued:
+            if not self.handles(job):
+                continue
+            if job.op == jobq.DOWNLOAD:
+                # The budget guard: a download that does not fit waits, with the reason.
+                reason = jobq.download_blocked(session, job)
+                if reason != job.detail:
+                    job.detail = reason
+                    session.commit()
+                if reason:
+                    continue
+            return job
+        return None
+
+    def sweep(self, session: Session) -> None:
+        """Clear what this host's cancelled downloads left: staging folders, and a copy
+        record still marked transferring because the service stopped before the running
+        download saw the cancel."""
+        cancelled = session.scalars(select(TransferJob).where(
+            TransferJob.op == jobq.DOWNLOAD, TransferJob.state == JobState.cancelled)).all()
+        if not cancelled:
+            return
+        open_keys = {(j.artifact_id, j.tier_id) for j in session.scalars(
+            select(TransferJob).where(TransferJob.state.in_(OPEN_JOB_STATES)))}
+        for job in cancelled:
+            if not self.handles(job):
+                continue
+            if self.staging(job).exists():
+                remove_staging(self.staging(job))
+            row = self._copy_row(session, job, job.tier)
+            if (row is not None and row.state == CopyState.transferring
+                    and (job.artifact_id, job.tier_id) not in open_keys):
+                session.delete(row)
+        session.commit()
 
     # ------------------------------------------------------------------ run
     def run(self, session: Session, job: TransferJob, idle_days: int = 14) -> TransferJob:
         """Run one job. Guards are checked again first: the catalog may have changed (the
         artifact came into use, the assignment moved) since the job was queued."""
-        actions, _ = jobq.wanted(session, idle_days)
-        if (job.op, job.artifact_id, job.tier_id) not in actions:
-            job.state, job.finished = JobState.cancelled, utcnow()
-            job.detail = "no longer needed, or blocked by a guard"
-            session.commit()
-            return job
+        if job.op != jobq.DOWNLOAD:
+            actions, _ = jobq.wanted(session, idle_days)
+            if (job.op, job.artifact_id, job.tier_id) not in actions:
+                job.state, job.finished = JobState.cancelled, utcnow()
+                job.detail = "no longer needed, or blocked by a guard"
+                session.commit()
+                return job
 
         job.state, job.started, job.attempts = JobState.running, utcnow(), job.attempts + 1
         job.bytes_done, job.detail = 0, None
@@ -73,9 +125,21 @@ class LocalAgent:
         try:
             if job.op == "copy":
                 self._copy(session, job)
+            elif job.op == jobq.DOWNLOAD:
+                self._download(session, job)
             else:
                 self._remove(session, job)
             job.state = JobState.done
+        except Cancelled:
+            # The user's cancel already set the job's state; only the files and the copy
+            # record are left to clear.
+            session.rollback()
+            remove_staging(self.staging(job))
+            row = self._copy_row(session, job, job.tier)
+            if row is not None and row.state != CopyState.verified:
+                session.delete(row)
+            session.commit()
+            return job
         except (TransferError, OSError) as e:
             session.rollback()
             job.state, job.detail = JobState.failed, str(e)[:500]
@@ -83,6 +147,18 @@ class LocalAgent:
         job.finished = utcnow()
         session.commit()
         return job
+
+    def _replace_superseded(self, session: Session, artifact: Artifact, tier: Tier,
+                            directory: Path) -> None:
+        """A new revision has just verified in the folder it shares with older revisions:
+        delete the files only the older ones had, and their copy records. Without this a
+        later removal of the old copy would delete the new revision's files by name."""
+        keep = {f.path for f in artifact.files}
+        for old in jobq.replaced_copies(session, artifact, tier):
+            stale = [s for s in _specs(old.artifact) if s.path not in keep]
+            if stale:
+                remove_files(directory, stale, Path(tier.root))
+            session.delete(old)
 
     def _copy_row(self, session: Session, job: TransferJob, tier: Tier) -> Copy | None:
         return session.scalar(
@@ -130,6 +206,55 @@ class LocalAgent:
             raise
         row.state, row.verified_at, row.bytes = CopyState.verified, utcnow(), job.bytes_total
         job.bytes_done = job.bytes_total
+        self._replace_superseded(session, artifact, tier, dst_dir)
+
+    def _download(self, session: Session, job: TransferJob) -> None:
+        artifact, tier = job.artifact, job.tier
+        if self.fetch is None:
+            raise TransferError("this agent has no source to download from")
+        if not artifact.revision:
+            raise TransferError("the artifact is not locked to a commit")
+        dst_dir = copy_dir(tier, artifact)
+        row = self._copy_row(session, job, tier)
+        if row is None:
+            row = Copy(artifact_id=artifact.id, tier_id=tier.id, path=str(dst_dir),
+                       state=CopyState.transferring)
+            session.add(row)
+        else:
+            row.state, row.path = CopyState.transferring, str(dst_dir)
+        session.commit()
+        repo, revision, fetch = artifact.repo, artifact.revision, self.fetch
+
+        def checkpoint() -> None:
+            """Save progress and stop if the user cancelled from another session."""
+            session.commit()
+            session.refresh(job, ["state"])
+            if job.state == JobState.cancelled:
+                raise Cancelled
+
+        last = time.monotonic()
+
+        def progress(n: int) -> None:
+            nonlocal last
+            job.bytes_done = min(job.bytes_done + n, job.bytes_total)
+            if time.monotonic() - last >= 1:
+                last = time.monotonic()
+                checkpoint()
+
+        try:
+            hashes = download_verified(
+                lambda path, directory, report: fetch(repo, revision, path, directory, report),
+                self.staging(job), dst_dir, _specs(artifact), progress, checkpoint,
+            )
+        except (TransferError, OSError):
+            row.state = CopyState.partial  # staging is kept so a retry resumes
+            session.commit()
+            raise
+        for f in artifact.files:
+            f.sha256 = f.sha256 or hashes.get(f.path)  # small files the source did not hash
+        row.state, row.verified_at, row.bytes = CopyState.verified, utcnow(), job.bytes_total
+        job.bytes_done = job.bytes_total
+        self._replace_superseded(session, artifact, tier, dst_dir)
 
     def _remove(self, session: Session, job: TransferJob) -> None:
         row = self._copy_row(session, job, job.tier)
@@ -144,10 +269,14 @@ class LocalAgent:
 class Worker:
     """Background loop: re-check assignments, then run this machine's queued jobs."""
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, fetch: Fetch | None = None):
         self.settings = settings
-        self.agent = (LocalAgent(settings.local_agent.host)
-                      if settings.local_agent.enabled else None)
+        self.agent = None
+        if settings.local_agent.enabled:
+            hf = settings.sources.huggingface
+            self.agent = LocalAgent(settings.local_agent.host,
+                                    fetch or hf_fetcher(hf.endpoint, settings.hf_token),
+                                    settings.downloads.staging_dir)
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -170,6 +299,8 @@ class Worker:
         idle_days = self.settings.policy.idle_days
         with new_session() as session:
             jobq.reconcile(session, idle_days)
+            if self.agent:
+                self.agent.sweep(session)
             while self.agent and not self._stop.is_set():
                 job = self.agent.next_job(session)
                 if job is None:

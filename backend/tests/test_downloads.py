@@ -1,0 +1,390 @@
+"""Download from the model page: registry entry -> download job -> local agent -> verified
+copy. Driven through the HTTP API, with a fake source for the lock and a fake fetcher for
+the bytes."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from modelharbor.agent.local import Worker
+from modelharbor.agent.transfer import TransferError
+from modelharbor.app import create_app
+from modelharbor.catalog.models import JobState, TransferJob, Workload
+from modelharbor.config import Settings, TierConfig
+from modelharbor.db import new_session
+from modelharbor.sources.base import FileInfo, ModelDetail, ModelSummary, VariantInfo
+
+REV, REV2 = "a" * 40, "b" * 40
+WEIGHTS, CONFIG, PROJECTOR = b"w" * 4096, b'{"a": 1}', b"p" * 512
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class Hub:
+    """One repo, two GGUF variants; Q4 needs a projector. Also serves the bytes."""
+
+    def __init__(self) -> None:
+        self.revision = REV
+        self.content = {"m-Q4.gguf": WEIGHTS, "m-Q8.gguf": WEIGHTS * 2, "config.json": CONFIG,
+                        "mmproj.gguf": PROJECTOR}
+        self.fetched: list[str] = []
+        self.fail: str | None = None     # path that raises once
+        self.corrupt: str | None = None  # path served with wrong bytes
+        self.lock_path: str | None = None  # replaces the Q4 weights path in the lock
+        self.on_fetch = None
+
+    def _file(self, path: str, hashed: bool = True) -> FileInfo:
+        data = self.content[path]
+        return FileInfo(path=path, size=len(data), sha256=sha(data) if hashed else None)
+
+    def detail(self, repo, revision, memory_budget_gb):
+        q4 = [self._file("m-Q4.gguf"), self._file("config.json", hashed=False)]
+        if self.lock_path:
+            q4[0] = FileInfo(path=self.lock_path, size=1, sha256=None)
+        variants = [
+            VariantInfo(key="Q4", format="gguf", quantization="Q4", fit="fits", files=q4,
+                        dependencies=[self._file("mmproj.gguf")], include=["m-Q4.gguf"],
+                        total_bytes=len(WEIGHTS) + len(CONFIG) + len(PROJECTOR)),
+            VariantInfo(key="Q8", format="gguf", quantization="Q8", fit="fits",
+                        files=[self._file("m-Q8.gguf")], dependencies=[], include=["m-Q8.gguf"],
+                        total_bytes=len(WEIGHTS) * 2),
+        ]
+        return ModelDetail(summary=ModelSummary(repo=repo), revision=revision or self.revision,
+                           license="mit", variants=variants)
+
+    def fetch(self, repo: str, revision: str, path: str, directory: Path, progress) -> None:
+        self.fetched.append(path)
+        if self.on_fetch:
+            self.on_fetch(path)
+        if self.fail == path:
+            self.fail = None
+            raise TransferError(f"connection lost fetching {path}")
+        data = b"x" * len(self.content[path]) if self.corrupt == path else self.content[path]
+        target = directory / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        progress(len(data))
+
+
+def _make(tmp_path, tiers, enabled: bool = True):
+    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}", tiers=tiers)
+    s.llm.enabled = False
+    s.local_agent.enabled = enabled
+    hub = Hub()
+    app = create_app(s)
+    app.state.hf = hub
+    return TestClient(app), Worker(s, fetch=hub.fetch), hub, tmp_path
+
+
+def _tiers(tmp_path, budget_gb: float = 1, host: str = "local"):
+    return [TierConfig(name=n, level=i, role=r, host=host, root=str(tmp_path / n),
+                       budget_gb=budget_gb)
+            for i, (n, r) in enumerate(
+                (("ssd", "serving"), ("flash", "ready"), ("archive", "archive")), start=1)]
+
+
+@pytest.fixture
+def env(tmp_path):
+    return _make(tmp_path, _tiers(tmp_path))
+
+
+def _tier_id(client, name: str) -> int:
+    return next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == name)
+
+
+def _start(client, **body):
+    return client.post("/api/downloads", json={"repo": "org/m-GGUF", "variant": "Q4"} | body)
+
+
+def _job(client, job_id: int) -> dict:
+    return next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == job_id)
+
+
+def _artifact(client, alias: str) -> dict:
+    return next(a for a in client.get("/api/catalog/artifacts").json() if a["label"] == alias)
+
+
+def _copies(client, alias: str) -> dict[str, str]:
+    return {c["tier"]: c["state"] for c in _artifact(client, alias)["copies"]}
+
+
+FOLDER = ("hf", "org", "m-GGUF")
+
+
+# ------------------------------------------------------------------ happy path
+def test_download_adds_a_registry_entry_and_a_verified_copy(env):
+    client, worker, hub, root = env
+    r = _start(client)
+    assert r.status_code == 201, r.text
+    art, job = r.json()["artifact"], r.json()["job"]
+    assert art["alias"] == "m-gguf-q4" and art["revision"] == REV and art["repo"] == "org/m-GGUF"
+    assert art["quantization"] == "Q4" and art["assigned_tier"] is None
+    assert (job["op"], job["tier"], job["state"], job["has_agent"]) == (
+        "download", "flash", "queued", True)   # default: the hottest ready tier
+    assert _copies(client, "m-gguf-q4") == {"flash": "transferring"}
+    assert not (root / "flash").joinpath(*FOLDER).exists()   # the request fetched nothing
+
+    worker.tick()
+    done = _job(client, job["id"])
+    assert done["state"] == "done" and done["bytes_done"] == done["bytes_total"] > 0
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    folder = (root / "flash").joinpath(*FOLDER)
+    assert (folder / "m-Q4.gguf").read_bytes() == WEIGHTS
+    assert (folder / "mmproj.gguf").read_bytes() == PROJECTOR   # the projector comes along
+    assert sorted(hub.fetched) == ["config.json", "m-Q4.gguf", "mmproj.gguf"]
+    assert not (root / "flash" / ".modelharbor-staging").exists()
+
+
+def test_the_destination_tier_can_be_chosen(env):
+    client, worker, _, root = env
+    r = _start(client, tier_id=_tier_id(client, "ssd"))
+    assert r.status_code == 201 and r.json()["job"]["tier"] == "ssd"
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"ssd": "verified"}
+    assert (root / "ssd").joinpath(*FOLDER, "m-Q4.gguf").is_file()
+
+
+def test_default_destination_is_the_serving_tier_when_no_tier_is_ready(tmp_path):
+    client, worker, _, _ = _make(tmp_path, _tiers(tmp_path)[:1])
+    assert _start(client).json()["job"]["tier"] == "ssd"
+
+
+def test_the_archive_tier_and_unknown_tiers_are_refused(env):
+    client, _, _, _ = env
+    r = _start(client, tier_id=_tier_id(client, "archive"))
+    assert r.status_code == 422 and "archive" in r.json()["detail"]
+    assert _start(client, tier_id=999).status_code == 404
+    assert client.get("/api/catalog/artifacts").json() == []
+
+
+def test_unknown_variant_is_refused(env):
+    client, _, _, _ = env
+    assert _start(client, variant="Q2").status_code == 404
+
+
+def test_files_without_a_source_hash_get_the_computed_one(env):
+    client, worker, _, _ = env
+    _start(client)
+    worker.tick()
+    files = {f["path"]: f["sha256"] for f in _artifact(client, "m-gguf-q4")["files"]}
+    assert files["config.json"] == sha(CONFIG) and files["m-Q4.gguf"] == sha(WEIGHTS)
+
+
+# ------------------------------------------------------------------ failures
+def test_a_checksum_mismatch_fails_and_leaves_nothing_in_the_tier(env):
+    client, worker, hub, root = env
+    hub.corrupt = "m-Q4.gguf"
+    job = _start(client).json()["job"]
+    worker.tick()
+    failed = _job(client, job["id"])
+    assert failed["state"] == "failed" and "m-Q4.gguf" in failed["detail"]
+    assert _copies(client, "m-gguf-q4") == {"flash": "partial"}
+    assert not (root / "flash").joinpath(*FOLDER).exists()
+
+
+def test_retry_resumes_the_files_already_fetched(env):
+    client, worker, hub, _ = env
+    hub.fail = "mmproj.gguf"   # fetched last: the lock's files, then its dependencies
+    job = _start(client).json()["job"]
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "failed"
+    worker.tick()              # a failed job is not retried on its own
+    assert _job(client, job["id"])["state"] == "failed"
+
+    hub.fetched.clear()
+    assert client.post(f"/api/jobs/{job['id']}/retry").status_code == 200
+    assert _copies(client, "m-gguf-q4") == {"flash": "transferring"}
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "done"
+    assert hub.fetched == ["mmproj.gguf"]
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_an_unsafe_path_in_the_lock_writes_nothing(env):
+    client, worker, hub, root = env
+    hub.lock_path = "../../escape.gguf"
+    job = _start(client).json()["job"]
+    worker.tick()
+    failed = _job(client, job["id"])
+    assert failed["state"] == "failed" and "unsafe" in failed["detail"]
+    assert hub.fetched == [] and not (root / "escape.gguf").exists()
+
+
+# ------------------------------------------------------------------ cancel
+def test_cancelling_a_queued_download_removes_the_copy_record(env):
+    client, worker, hub, _ = env
+    job = _start(client).json()["job"]
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "cancelled" and hub.fetched == []
+    assert _copies(client, "m-gguf-q4") == {}
+
+
+def test_cancelling_a_running_download_stops_it_and_clears_staging(env):
+    client, worker, hub, root = env
+    job = _start(client).json()["job"]
+
+    def cancel_midway(path: str) -> None:
+        if path == "config.json":
+            assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+
+    hub.on_fetch = cancel_midway
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "cancelled"
+    assert "mmproj.gguf" not in hub.fetched
+    assert _copies(client, "m-gguf-q4") == {}
+    assert not (root / "flash" / ".modelharbor-staging").exists()
+    assert not (root / "flash").joinpath(*FOLDER).exists()
+
+
+def test_a_failed_download_can_be_cancelled_and_started_again(env):
+    client, worker, hub, root = env
+    hub.fail = "m-Q4.gguf"
+    job = _start(client).json()["job"]
+    worker.tick()
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+    worker.tick()
+    assert not (root / "flash" / ".modelharbor-staging").exists()
+    again = _start(client)
+    assert again.status_code == 201 and again.json()["artifact"]["id"] == \
+        _artifact(client, "m-gguf-q4")["id"]
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+# ------------------------------------------------------------------ registry rules
+def test_a_second_download_of_the_same_variant_conflicts(env):
+    client, worker, _, _ = env
+    assert _start(client).status_code == 201
+    busy = _start(client)
+    assert busy.status_code == 409 and "already downloading" in busy.json()["detail"]
+    worker.tick()
+    have = _start(client)
+    assert have.status_code == 409 and "m-gguf-q4" in have.json()["detail"]
+
+
+def test_an_artifact_in_the_registry_can_be_downloaded_to_another_tier(env):
+    client, worker, _, _ = env
+    _start(client)
+    worker.tick()
+    r = _start(client, tier_id=_tier_id(client, "ssd"))
+    assert r.status_code == 201
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
+    assert len(client.get("/api/catalog/artifacts").json()) == 1
+
+
+def test_alias_can_be_chosen_and_a_taken_alias_conflicts(env):
+    client, _, _, _ = env
+    assert _start(client, alias="chat-small").json()["artifact"]["alias"] == "chat-small"
+    taken = _start(client, variant="Q8", alias="chat-small")
+    assert taken.status_code == 409 and "chat-small" in taken.json()["detail"]
+    assert _start(client, alias="Not OK!").status_code == 422
+    # The same variant under a second alias points back to the entry that exists.
+    dup = _start(client, alias="other")
+    assert dup.status_code == 409 and "chat-small" in dup.json()["detail"]
+
+
+def test_a_newer_commit_supersedes_under_the_same_alias(env):
+    client, worker, hub, root = env
+    _start(client)
+    worker.tick()
+    hub.revision, hub.content["m-Q4.gguf"] = REV2, b"n" * 4096
+    r = _start(client)
+    assert r.status_code == 201 and r.json()["artifact"]["revision"] == REV2
+    labels = sorted(a["label"] for a in client.get("/api/catalog/artifacts").json())
+    assert labels == ["m-gguf-q4", f"m-gguf-q4@{REV[:8]}"]
+    assert _start(client).status_code == 409   # one download per alias at a time
+
+    # The new revision replaces the old one in the folder they share.
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == b"n" * 4096
+    assert _copies(client, f"m-gguf-q4@{REV[:8]}") == {}
+
+
+def test_a_newer_commit_waits_while_the_older_revision_is_in_use(env):
+    client, worker, hub, _ = env
+    old = _start(client).json()["artifact"]["id"]
+    worker.tick()
+    with new_session() as session:
+        session.add(Workload(name="chat", artifact_id=old, engine="llama-cpp"))
+        session.commit()
+    hub.revision = REV2
+    job = _start(client).json()["job"]
+    hub.fetched.clear()
+    worker.tick()
+    waiting = _job(client, job["id"])
+    assert waiting["state"] == "queued" and "in use" in waiting["detail"]
+    assert hub.fetched == []
+
+
+def test_a_pinned_revision_is_locked_as_given(env):
+    client, _, _, _ = env
+    assert _start(client, revision=REV2).json()["artifact"]["revision"] == REV2
+
+
+# ------------------------------------------------------------------ guards and agents
+def test_a_download_over_the_tier_budget_waits_with_a_reason(tmp_path):
+    client, worker, hub, _ = _make(tmp_path, _tiers(tmp_path, budget_gb=0.000004))  # 4 kB
+    job = _start(client).json()["job"]
+    worker.tick()
+    waiting = _job(client, job["id"])
+    assert waiting["state"] == "queued" and "budget" in waiting["detail"]
+    assert hub.fetched == []
+
+    tier = _tier_id(client, "flash")
+    assert client.patch(f"/api/tiers/{tier}", json={"budget_gb": 1}).status_code == 200
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "done"
+
+
+def test_no_agent_for_the_host_leaves_the_download_queued(tmp_path):
+    client, worker, hub, _ = _make(tmp_path, _tiers(tmp_path, host="nas"))
+    job = _start(client).json()["job"]
+    assert job["has_agent"] is False
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "queued" and hub.fetched == []
+
+
+def test_assignment_given_with_the_download_runs_after_it_verifies(env):
+    client, worker, _, root = env
+    r = _start(client, assignment=_tier_id(client, "ssd"))
+    assert r.json()["artifact"]["assigned_tier"] == "ssd" and r.json()["job"]["tier"] == "flash"
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
+    assert (root / "ssd").joinpath(*FOLDER, "mmproj.gguf").is_file()
+
+
+def test_personal_use_is_recorded(env):
+    client, _, _, _ = env
+    assert _start(client, personal_use=True).json()["artifact"]["personal_use"] is True
+
+
+def test_options_report_the_default_tier_and_free_budget(env):
+    client, _, _, _ = env
+    out = client.get("/api/downloads/options",
+                     params={"repo": "org/m_GGUF", "quantization": "Q4_K_M"}).json()
+    assert out["alias"] == "m-gguf-q4-k-m"
+    assert out["default_tier_id"] == _tier_id(client, "flash")
+    assert [t["name"] for t in out["tiers"]] == ["ssd", "flash"]   # no archive tier
+    assert out["tiers"][0]["free_bytes"] == 900_000_000 and out["tiers"][0]["has_agent"] is True
+
+
+def test_a_cancelled_download_the_agent_never_saw_is_cleared_on_the_next_pass(env):
+    client, worker, _, _ = env
+    job = _start(client).json()["job"]
+    with new_session() as session:   # the service stopped while the job was running
+        row = session.get(TransferJob, job["id"])
+        row.state = JobState.running
+        session.commit()
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+    assert _copies(client, "m-gguf-q4") == {"flash": "transferring"}
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {}

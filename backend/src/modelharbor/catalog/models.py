@@ -305,12 +305,13 @@ OPEN_JOB_STATES = (JobState.queued, JobState.running)
 
 
 class TransferJob(Base):
-    """One approved file action for an agent: copy an artifact to a tier, or remove a copy."""
+    """One approved file action for an agent: copy an artifact to a tier, remove a copy, or
+    download an artifact from its source to a tier (no source tier)."""
 
     __tablename__ = "transfer_job"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    op: Mapped[str] = mapped_column(String(10))  # copy | remove
+    op: Mapped[str] = mapped_column(String(10))  # copy | remove | download
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
     source_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))

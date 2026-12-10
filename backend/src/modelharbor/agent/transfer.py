@@ -7,6 +7,7 @@ place. A failed copy leaves nothing behind outside the temp directory, which is 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -19,6 +20,10 @@ CHUNK = 8 * 1024 * 1024
 
 class TransferError(RuntimeError):
     pass
+
+
+class Cancelled(Exception):
+    """The user cancelled the job while it was running."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,69 @@ def copy_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec], tag: str,
             os.replace(tmp / rel, final)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _staged_ok(target: Path, spec: FileSpec) -> str | None:
+    """The file's sha256 when it is complete and matches the lock, else None."""
+    if not target.is_file() or target.stat().st_size != spec.size:
+        return None
+    digest = sha256_of(target)
+    return digest if not spec.sha256 or digest == spec.sha256.lower() else None
+
+
+def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], None],
+                      staging: Path, dst_dir: Path, files: list[FileSpec],
+                      progress: Callable[[int], None] = lambda n: None,
+                      checkpoint: Callable[[], None] = lambda: None) -> dict[str, str]:
+    """Fetch `files` into `staging`, check each against the lock, then rename them all into
+    dst_dir. Files a previous attempt left complete in staging are not fetched again.
+    Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
+    stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir."""
+    if not files:
+        raise TransferError("the artifact has no locked file list")
+    rels = [safe_relative(f.path) for f in files]  # every path is checked before any fetch
+    hashes: dict[str, str] = {}
+    for spec, rel in zip(files, rels, strict=True):
+        checkpoint()
+        target = staging / rel
+        digest = _staged_ok(target, spec)
+        if digest is not None:
+            progress(spec.size)
+        else:
+            fetch_one(spec.path, staging, progress)
+            if not target.is_file():
+                raise TransferError(f"the source did not deliver {spec.path}")
+            if target.stat().st_size != spec.size:
+                size = target.stat().st_size
+                target.unlink()
+                raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
+            digest = sha256_of(target)
+            if spec.sha256 and digest != spec.sha256.lower():
+                target.unlink()
+                raise TransferError(f"sha256 mismatch for {spec.path}")
+        hashes[spec.path] = digest
+    checkpoint()
+    for rel in rels:
+        final = dst_dir / rel
+        final.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staging / rel, final)
+    remove_staging(staging)
+    return hashes
+
+
+def remove_staging(staging: Path) -> None:
+    """Delete one job's staging folder, and the staging root when that leaves it empty."""
+    shutil.rmtree(staging, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        staging.parent.rmdir()
 
 
 def remove_files(directory: Path, files: list[FileSpec], stop_at: Path) -> None:

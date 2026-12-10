@@ -14,7 +14,7 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | Model card (README) rendered on the model page | Rendered Markdown with tables, with a **Summarize** button (assistant) |
 | "Download options" list: one row per quantization with size and a full-GPU-offload hint | **Variants** list: GGUF quantizations (shards grouped) or the whole MLX repo; size; fit badge for the inference host; "Recommend" (assistant) picks one |
 | Staff picks | Later: curated collections from `config/harbor.yml` |
-| Download button | **Download** (phase 2): adds the variant to the registry, resolves the lock and starts the download at once. Until then the panel shows the YAML entry to paste into the registry (`storage/models.yml`). |
+| Download button | **Download**: adds the variant to the registry, resolves the lock and starts the download at once, to the tier the user picks (see "Download") |
 
 ## Model families
 
@@ -32,12 +32,42 @@ One page per model family (usually one source repository), with a link that can 
 | Part | Shows |
 |---|---|
 | Header | Name, author, format badges, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
-| Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows its files and the registry entry; **Ask the assistant** picks one |
+| Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows the download form, its files and the registry entry text; **Ask the assistant** picks one |
 | Model card | The README, with **Summarize** |
 | Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
 | In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the source has a newer revision than the lock |
 
 Capabilities are read from repo metadata (pipeline tag, tags, a projector file, and the chat template for tool calls and thinking), so they are hints, not guarantees.
+
+## Download
+
+Selecting a variant shows a form: **Alias** (suggested from the repository name and quantization), **Download to** (the tier the files land on), **Then keep it on** (the tier assignment, default Automatic) and a personal-use checkbox. It shows the size against the tier's free budget.
+
+`POST /api/downloads` does three things in one request and fetches no weights:
+
+1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.
+   - Not in the registry: a new artifact under the alias. A taken alias is refused.
+   - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
+   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded.
+2. **Lock.** The commit and every file's size and sha256 come from the source. A projector the variant needs is part of the artifact's file list. Small files the source does not hash are verified by size, and the agent records the sha256 it computes.
+3. **Download job.** A transfer job with the operation `download` and no source tier. The copy on the destination tier is `transferring` until the job ends.
+
+Rules:
+
+| Rule | Behaviour |
+|---|---|
+| Destination | Any serving or ready tier; never the archive tier. Default: the hottest ready tier, or the serving tier when no tier is ready (`GET /api/downloads/options`) |
+| Assignment | Stored on the artifact. Its transfers are queued by the usual assignment rules once the downloaded copy is verified |
+| Budget | A download larger than the room under the tier's high-water mark stays queued with the reason and starts when there is room |
+| Agent | Only an agent on the destination tier's host runs the job. Without one it stays queued and the page says so. Today that is the local agent only |
+| Staging | `<tier root>/<downloads.staging_dir>/job<id>` (default `.modelharbor-staging`): on the tier's filesystem, outside the folders engines read |
+| Verify | Each file is checked against the lock as it arrives. Files reach the tier only after all of them pass, by rename |
+| Failure | The job fails and names the file; the copy is `partial`; staging is kept, and Retry fetches only what is missing |
+| Cancel | Allowed while queued, running or failed. The copy record goes; the agent deletes staging. A cancel that arrives while the verified files are being renamed into the tier is too late: the download finishes |
+| Duplicates | A second download of an artifact that is downloading, or to a tier with a verified copy, is refused |
+| Token | The agent reads `HF_TOKEN` from its environment. A refusal fails the job with a message saying a token with access is needed |
+
+The model page and the Library's transfer list both show progress, Cancel and Retry.
 
 ## What we add
 
