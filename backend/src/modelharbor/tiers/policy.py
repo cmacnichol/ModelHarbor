@@ -21,10 +21,11 @@ OCCUPYING: tuple[State, ...] = ("verified", "transferring", "partial")
 @dataclass(frozen=True)
 class TierSpec:
     name: str
-    level: int  # 1 = hottest (serving tier); higher is colder
+    level: int  # 1 = hottest; higher is colder
     budget_bytes: int | None = None
     high_water: float = 0.90
     low_water: float = 0.80
+    role: Literal["serving", "ready", "archive"] = "ready"
 
 
 @dataclass
@@ -40,6 +41,9 @@ class ArtifactView:
     protected: bool = False
     superseded: bool = False  # the alias has moved to a newer revision
     last_used: dt.datetime | None = None
+    # When the serving-tier copy was verified. Idleness counts from the later of this and
+    # last_used, so a fresh promotion is not demoted before it has had a chance to be used.
+    hot_since: dt.datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -85,8 +89,12 @@ class _Planner:
                  now: dt.datetime, idle_days: int):
         self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
-        self.hot = self.tiers[0].name
-        self.coldest = self.tiers[-1].name
+        serving = [t.name for t in self.tiers if t.role == "serving"]
+        if len(serving) != 1:
+            raise ValueError("exactly one serving tier is required")
+        self.hot = serving[0]
+        # Explicit: with no archive tier, nothing is retired and no tier is treated as one.
+        self.archive = next((t.name for t in self.tiers if t.role == "archive"), None)
         self.arts = {a.alias: a for a in artifacts}
         self.now = now
         self.idle = dt.timedelta(days=idle_days)
@@ -137,6 +145,12 @@ class _Planner:
             and alias in self.present[t.name]
         ]
 
+    @staticmethod
+    def _last_active(a: ArtifactView) -> dt.datetime | None:
+        """The later of last use and arrival on the serving tier."""
+        times = [t for t in (a.last_used, a.hot_since) if t is not None]
+        return max(times) if times else None
+
     def _transferring(self, alias: str) -> bool:
         return any(s == "transferring" for s in self.arts[alias].copies.values())
 
@@ -159,7 +173,7 @@ class _Planner:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
             return "pinned"
-        if tier == self.coldest and tier != self.hot and a.protected:
+        if tier == self.archive and a.protected:
             return "protected: keeps its archive copy"
         if not self._verified_colder(alias, tier):
             return "no other verified copy on a colder tier"
@@ -182,13 +196,13 @@ class _Planner:
 
     def _evictable(self, tier: str, keep: set[str]) -> list[str]:
         """Cached artifacts on a tier that could be removed, least-recently-used first."""
-        floor = dt.datetime.min.replace(tzinfo=dt.UTC)
         cands = [
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
         ]
-        cands.sort(key=lambda a: a.last_used or floor)
+        floor = dt.datetime.min.replace(tzinfo=dt.UTC)
+        cands.sort(key=lambda a: self._last_active(a) or floor)
         return [a.alias for a in cands]
 
     def make_room(self, tier: str, target: int, keep: set[str], rule: str) -> bool:
@@ -284,10 +298,14 @@ class _Planner:
                 continue
             if (a.alias, self.hot) in self.adding:
                 continue
-            if a.last_used is None or self.now - a.last_used >= self.idle:
-                days = "never used" if a.last_used is None else \
-                    f"unused for {(self.now - a.last_used).days} days"
-                self.remove(a.alias, self.hot, "idle", days)
+            since = self._last_active(a)
+            if since is None:
+                self.remove(a.alias, self.hot, "idle", "never used")
+            elif self.now - since >= self.idle:
+                days = (self.now - since).days
+                why = (f"unused for {days} days" if a.last_used is not None
+                       else f"never used; on {self.hot} for {days} days")
+                self.remove(a.alias, self.hot, "idle", why)
 
     def rule_pressure(self) -> None:
         for t in self.tiers:
@@ -306,40 +324,47 @@ class _Planner:
                     self.remove(alias, t.name, "pressure", f"free space on {t.name}")
                 self.p.warnings.append(f"{t.name} stays above its low-water mark")
 
+    def _no_archive(self, what: str, wanted: bool) -> bool:
+        if self.archive is None and wanted:
+            self.p.warnings.append(f"no archive tier: {what}")
+        return self.archive is None
+
     def rule_archive(self) -> None:
-        if self.coldest == self.hot:
+        if self._no_archive("archived artifacts stay where they are",
+                            any(a.policy == "archived" for a in self.arts.values())):
             return
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if a.policy != "archived":
                 continue
-            state = self._state(a.alias, self.coldest)
+            state = self._state(a.alias, self.archive)
             if state is None or state == "missing":
                 self._copy_to_archive(a, "archive", "archive policy")
             elif state == "verified":
                 # Archive copy confirmed: warmer copies can go (guards still apply).
                 for t in self.tiers:
-                    if t.name != self.coldest and a.alias in self.present[t.name]:
+                    if t.name != self.archive and a.alias in self.present[t.name]:
                         self.remove(a.alias, t.name, "archive", "archive copy verified")
 
     def _copy_to_archive(self, a: ArtifactView, rule: str, reason: str) -> None:
-        if (a.alias, self.coldest) in self.adding:
+        if (a.alias, self.archive) in self.adding:
             return
         src = [t.name for t in self.tiers
-               if t.name != self.coldest and self._state(a.alias, t.name) == "verified"]
+               if t.name != self.archive and self._state(a.alias, t.name) == "verified"]
         if not src:
-            self._block("copy", a.alias, self.coldest, rule, "no verified source")
+            self._block("copy", a.alias, self.archive, rule, "no verified source")
             return
-        self.present[self.coldest].add(a.alias)
-        self.adding.add((a.alias, self.coldest))
-        self.p.actions.append(Action("copy", a.alias, self.coldest, a.bytes, rule, reason,
+        self.present[self.archive].add(a.alias)
+        self.adding.add((a.alias, self.archive))
+        self.p.actions.append(Action("copy", a.alias, self.archive, a.bytes, rule, reason,
                                      source_tier=src[-1]))
 
     def rule_protected(self) -> None:
         """A protected artifact always keeps a verified archive copy."""
-        if self.coldest == self.hot:
+        if self._no_archive("protected artifacts have no archive copy",
+                            any(a.protected for a in self.arts.values())):
             return
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.protected and self._state(a.alias, self.coldest) in (None, "missing"):
+            if a.protected and self._state(a.alias, self.archive) in (None, "missing"):
                 self._copy_to_archive(a, "protected", "protected artifacts keep an archive copy")
 
     # ------------------------------------------------------------ manual

@@ -64,7 +64,7 @@ export interface Artifact {
 export interface Tier {
   id: number;
   name: string;
-  level: number; // Tier 1 (hottest, serving) .. Tier 10 (coldest)
+  level: number; // Tier 1 (hottest) .. Tier 10 (coldest)
   host: string;
   root: string;
   budget_gb: number | null;
@@ -73,12 +73,16 @@ export interface Tier {
   low_water: number;
   used_bytes: number;
   copies: number;
-  role: "serving" | "archive" | "intermediate" | "only";
+  role: TierRole;
 }
+
+export type TierRole = "serving" | "ready" | "archive";
+export const TIER_ROLES: TierRole[] = ["serving", "ready", "archive"];
 
 export interface TierInput {
   name: string;
   level: number;
+  role: TierRole;
   host: string;
   root: string;
   budget_gb: number | null;

@@ -15,13 +15,14 @@ def _tiers(client) -> dict[str, dict]:
 def test_config_seeds_tiers_with_levels_and_roles(client):
     tiers = client.get("/api/tiers").json()
     assert [(t["name"], t["level"], t["role"]) for t in tiers] == [
-        ("mac-ssd", 1, "serving"), ("nas-flash", 2, "archive")]
+        ("mac-ssd", 1, "serving"), ("nas-flash", 2, "ready")]
 
 
 def test_add_tier_and_reject_taken_level_or_name(client):
-    r = client.post("/api/tiers", json={"name": "nas-archive", "level": 7, "budget_gb": 2000})
+    body = {"name": "nas-archive", "level": 7, "role": "archive", "budget_gb": 2000}
+    r = client.post("/api/tiers", json=body)
     assert r.status_code == 201 and r.json()["role"] == "archive"
-    assert _tiers(client)["nas-flash"]["role"] == "intermediate"
+    assert _tiers(client)["nas-flash"]["role"] == "ready"
 
     assert client.post("/api/tiers", json={"name": "x", "level": 7}).status_code == 409
     assert client.post("/api/tiers", json={"name": "nas-flash", "level": 4}).status_code == 409
@@ -48,20 +49,48 @@ def test_rename_keeps_copies(client):
 def test_level_change_conflicts_unless_swapped(client):
     t = _tiers(client)
     ssd, flash = t["mac-ssd"]["id"], t["nas-flash"]["id"]
-    assert client.patch(f"/api/tiers/{flash}", json={"level": 1}).status_code == 409
-    r = client.patch(f"/api/tiers/{flash}", json={"level": 1, "swap": True})
+    extra = client.post("/api/tiers", json={"name": "nas-slow", "level": 3}).json()["id"]
+    assert client.patch(f"/api/tiers/{extra}", json={"level": 2}).status_code == 409
+    r = client.patch(f"/api/tiers/{extra}", json={"level": 2, "swap": True})
     assert r.status_code == 200
     t = _tiers(client)
-    assert (t["nas-flash"]["level"], t["mac-ssd"]["level"]) == (1, 2)
-    assert t["nas-flash"]["role"] == "serving"
+    assert (t["nas-slow"]["level"], t["nas-flash"]["level"]) == (2, 3)
     # A free level needs no swap; gaps are allowed.
-    assert client.patch(f"/api/tiers/{ssd}", json={"level": 9}).json()["level"] == 9
+    assert client.patch(f"/api/tiers/{flash}", json={"level": 9}).json()["level"] == 9
+    # The serving tier must stay the hottest: swapping it away is refused, nothing changes.
+    r = client.patch(f"/api/tiers/{extra}", json={"level": 1, "swap": True})
+    assert r.status_code == 409 and "serving tier" in r.json()["detail"]
+    assert _tiers(client)["mac-ssd"]["level"] == 1 and ssd
+
+
+def test_roles_one_serving_one_archive_in_order(client):
+    t = _tiers(client)
+    ssd, flash = t["mac-ssd"]["id"], t["nas-flash"]["id"]
+    # A second serving tier is refused.
+    r = client.patch(f"/api/tiers/{flash}", json={"role": "serving"})
+    assert r.status_code == 409 and "already the serving tier" in r.json()["detail"]
+    # The archive tier must be the coldest.
+    cold = client.post("/api/tiers", json={"name": "cold", "level": 8}).json()["id"]
+    r = client.patch(f"/api/tiers/{flash}", json={"role": "archive"})
+    assert r.status_code == 409 and "must be the coldest" in r.json()["detail"]
+    assert client.patch(f"/api/tiers/{cold}", json={"role": "archive"}).json()["role"] == "archive"
+    assert client.post("/api/tiers", json={"name": "x", "level": 9}).status_code == 409
+
+    # Handing over serving: release the role, then give it to the new hottest tier.
+    assert client.patch(f"/api/tiers/{ssd}", json={"role": "ready"}).status_code == 200
+    r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
+    assert r.status_code == 400 and "no serving tier" in r.json()["detail"]
+    client.patch(f"/api/tiers/{flash}", json={"level": 1, "swap": True})
+    assert client.patch(f"/api/tiers/{flash}", json={"role": "serving"}).status_code == 200
+    assert client.post("/api/tiers/evaluate", json={"kind": "schedule"}).status_code == 200
 
 
 def test_policy_follows_levels(client):
     client.post("/api/catalog/import/registry")
     t = _tiers(client)
+    client.patch(f"/api/tiers/{t['mac-ssd']['id']}", json={"role": "ready"})
     client.patch(f"/api/tiers/{t['nas-flash']['id']}", json={"level": 1, "swap": True})
+    client.patch(f"/api/tiers/{t['nas-flash']['id']}", json={"role": "serving"})
     session = next(get_session())
     ssd = session.scalars(select(Tier).where(Tier.name == "mac-ssd")).one()
     for a in session.scalars(select(Artifact)):
@@ -110,3 +139,28 @@ def test_seed_only_when_empty(client, settings):
     with new_session() as session:
         assert seed_from_config(session, settings) == 0
     assert set(_tiers(client)) == {"mac-ssd", "renamed"}
+
+
+def test_stored_timestamps_are_utc_and_idle_evaluation_works(client):
+    """SQLite returns naive datetimes; the idle rule compares them with an aware now."""
+    import datetime as dt
+
+    from modelharbor.catalog.models import StoragePolicy
+
+    session = next(get_session())
+    tiers = session.scalars(select(Tier)).all()
+    now = dt.datetime.now(dt.UTC)
+    for name, used, landed in (("used", now - dt.timedelta(days=30), now - dt.timedelta(days=40)),
+                               ("fresh", None, now - dt.timedelta(hours=1))):
+        a = Artifact(alias=name, repo=f"o/{name}", format="mlx", total_bytes=10**9,
+                     storage_policy=StoragePolicy.cached, last_used=used)
+        for t in tiers:
+            session.add(Copy(artifact=a, tier=t, path="/p", state=CopyState.verified,
+                             verified_at=landed))
+    session.commit()
+    session.expire_all()
+    assert session.scalars(select(Artifact)).first().created.tzinfo is not None
+
+    r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
+    assert r.status_code == 200
+    assert [(a["op"], a["alias"]) for a in r.json()["actions"]] == [("remove", "used")]

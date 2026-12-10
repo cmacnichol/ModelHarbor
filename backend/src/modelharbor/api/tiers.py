@@ -30,6 +30,9 @@ SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
 
 
+Role = Literal["serving", "ready", "archive"]
+
+
 class TierOut(BaseModel):
     id: int
     name: str
@@ -42,12 +45,13 @@ class TierOut(BaseModel):
     low_water: float
     used_bytes: int
     copies: int
-    role: Literal["serving", "archive", "intermediate", "only"]
+    role: Role
 
 
 class TierIn(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     level: int = Field(ge=1, le=10)
+    role: Role = "ready"
     host: str = ""
     root: str = ""
     budget_gb: float | None = Field(default=None, gt=0)
@@ -58,6 +62,7 @@ class TierIn(BaseModel):
 class TierPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=40)
     level: int | None = Field(default=None, ge=1, le=10)
+    role: Role | None = None
     host: str | None = None
     root: str | None = None
     budget_gb: float | None = Field(default=None, gt=0)
@@ -90,16 +95,14 @@ def tiers(session: SessionDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
     out = []
-    for i, t in enumerate(rows):
+    for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
-        role = ("only" if len(rows) == 1 else "serving" if i == 0
-                else "archive" if i == len(rows) - 1 else "intermediate")
         out.append(TierOut(
             id=t.id, name=t.name, level=t.level, host=t.host, root=t.root,
             budget_gb=t.budget_gb,
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,
-            copies=copy_count(session, t), role=role,
+            copies=copy_count(session, t), role=t.role,  # type: ignore[arg-type]
         ))
     return out
 
@@ -136,6 +139,8 @@ def evaluate_trigger(body: EvaluateIn, session: SessionDep, cfg: SettingsDep) ->
     specs = tier_specs(session)
     if not specs:
         raise HTTPException(400, "no tiers defined")
+    if not any(t.role == "serving" for t in specs):
+        raise HTTPException(400, "no serving tier: set one tier's role to serving")
     if body.tier and body.tier not in {t.name for t in specs}:
         raise HTTPException(400, f"unknown tier {body.tier}")
     trig = Trigger(body.kind, tuple(body.aliases), body.op, body.tier)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -17,7 +18,9 @@ class TierConfig(BaseModel):
     """Initial tiers, used only to seed an empty database; tiers are managed in the UI."""
 
     name: str
-    level: int = Field(ge=1, le=10)  # 1 = hottest (serving tier)
+    level: int = Field(ge=1, le=10)  # 1 = hottest
+    # serving | ready | archive. Unset: the hottest tier serves, the rest are ready.
+    role: Literal["serving", "ready", "archive"] | None = None
     host: str
     root: str
     budget_gb: float | None = None

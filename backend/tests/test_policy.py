@@ -7,9 +7,9 @@ from modelharbor.tiers.policy import ArtifactView, TierSpec, Trigger, evaluate
 GB = 1_000_000_000
 NOW = dt.datetime(2026, 12, 10, tzinfo=dt.UTC)
 TIERS = [
-    TierSpec("mac-ssd", 1, 100 * GB, 0.90, 0.75),
+    TierSpec("mac-ssd", 1, 100 * GB, 0.90, 0.75, "serving"),
     TierSpec("nas-flash", 2, 800 * GB, 0.90, 0.80),
-    TierSpec("nas-archive", 3, None),
+    TierSpec("nas-archive", 3, None, role="archive"),
 ]
 
 
@@ -189,3 +189,40 @@ def test_superseded_in_use_is_kept():
     old = art("m@abc12345", 20, copies=hot, superseded=True, in_use=True)
     p = evaluate(TIERS, [old], Trigger("manual", ("m@abc12345",), "demote"), NOW)
     assert blocked(p)[("remove", "m@abc12345", "mac-ssd")] == "in use"
+
+
+def test_fresh_promotion_is_not_idle_until_the_grace_period_passes():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    fresh = art("fresh", 10, copies=hot, hot_since=NOW - dt.timedelta(days=2))
+    assert ops(evaluate(TIERS, [fresh], Trigger("schedule"), NOW, idle_days=14)) == []
+    stale = art("stale", 10, copies=hot, hot_since=NOW - dt.timedelta(days=20))
+    p = evaluate(TIERS, [stale], Trigger("schedule"), NOW, idle_days=14)
+    assert ops(p) == [("remove", "stale", "mac-ssd")]
+    assert p.actions[0].reason == "never used; on mac-ssd for 20 days"
+
+
+def test_fresh_promotion_is_not_the_first_eviction_choice():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    arts = [art("fresh", 40, copies=hot, hot_since=NOW),
+            art("old", 40, copies=hot, last_used=NOW - dt.timedelta(days=5)),
+            art("big", 30)]
+    p = evaluate(TIERS, arts, Trigger("demand", ("big",)), NOW)
+    assert ("remove", "old", "mac-ssd") in ops(p) and ("remove", "fresh", "mac-ssd") not in ops(p)
+
+
+def test_roles_are_explicit_not_positional():
+    # Two tiers and no archive: the colder tier is not treated as an archive.
+    two = [TierSpec("ssd", 1, 100 * GB, role="serving"), TierSpec("nas", 2, 800 * GB)]
+    both = {"ssd": "verified", "nas": "verified"}
+    arts = [art("kept", 10, "archived", copies=both, in_use=True),
+            art("own", 5, "nas-only", copies={"nas": "verified"}, protected=True)]
+    p = evaluate(two, arts, Trigger("schedule"), NOW)
+    assert not any(a.tier == "nas" for a in p.actions)
+    assert p.warnings == ["no archive tier: archived artifacts stay where they are",
+                          "no archive tier: protected artifacts have no archive copy"]
+
+
+def test_a_serving_tier_is_required():
+    import pytest
+    with pytest.raises(ValueError, match="serving tier"):
+        evaluate([TierSpec("nas", 2, 800 * GB)], [], Trigger("schedule"), NOW)

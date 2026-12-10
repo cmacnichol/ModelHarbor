@@ -60,13 +60,16 @@ _Avoid_: "alias" for this; alias names an artifact
 ## Storage
 
 **Tier**:
-A storage location with a name, a level, a host, a path and a byte budget. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
+A storage location with a name, a level, a role, a host, a path and a byte budget. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
 
 **Serving tier**:
-The tier with the lowest level. Inference reads from it and only from it.
+The one tier whose role is serving. Inference reads from it and only from it. It must be the hottest tier.
+
+**Ready tier**:
+A tier whose role is ready: it holds ready copies and is a source for promotion. Any number may exist.
 
 **Archive tier**:
-The tier with the highest level, when there is more than one. Retirement copies to it, protected artifacts keep a copy on it, and nothing is served from it.
+The tier whose role is archive, if there is one. Retirement copies to it, protected artifacts keep a copy on it, and nothing is served from it. It must be the coldest tier.
 
 The default tiers:
 

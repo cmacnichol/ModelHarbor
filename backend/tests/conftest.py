@@ -57,7 +57,8 @@ def provisioning_repo(tmp_path):
 def settings(tmp_path, provisioning_repo):
     s = Settings(
         database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
-        tiers=[TierConfig(name="mac-ssd", level=1, host="ai-01", root="/x", budget_gb=300),
+        tiers=[TierConfig(name="mac-ssd", level=1, role="serving", host="ai-01", root="/x",
+                          budget_gb=300),
                TierConfig(name="nas-flash", level=2, host="nas", root="/y", budget_gb=800)],
     )
     s.registry.repo = str(provisioning_repo)

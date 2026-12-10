@@ -1,19 +1,21 @@
 // Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
 import { useEffect, useState } from "react";
-import { api, gb, TIER_LEVELS, type Proposal, type Tier, type TierInput } from "../api";
+import {
+  api, gb, TIER_LEVELS, TIER_ROLES, type Proposal, type Tier, type TierInput, type TierRole,
+} from "../api";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
 
-const ROLE_HINT: Record<Tier["role"], string> = {
-  serving: "serving tier: inference reads here",
-  archive: "archive tier: retirement target, never served from",
-  intermediate: "promotion source",
-  only: "only tier",
+const ROLE_HINT: Record<TierRole, string> = {
+  serving: "inference reads here; must be the hottest tier",
+  ready: "holds ready copies; a source for promotion",
+  archive: "retirement target, never served from; must be the coldest tier",
 };
 
 function blankTier(tiers: Tier[]): TierInput {
   const free = TIER_LEVELS.find((l) => !tiers.some((t) => t.level === l)) ?? 10;
-  return { name: "", level: free, host: "", root: "", budget_gb: null, high_water: 0.9, low_water: 0.8 };
+  const role: TierRole = tiers.some((t) => t.role === "serving") ? "ready" : "serving";
+  return { name: "", level: free, role, host: "", root: "", budget_gb: null, high_water: 0.9, low_water: 0.8 };
 }
 
 function TierForm({
@@ -63,6 +65,20 @@ function TierForm({
               <option key={l} value={l} disabled={!!t && !self}>
                 Tier {l}
                 {taken}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <label>
+        Role
+        <select value={v.role} onChange={(e) => set("role", e.target.value as TierRole)} title={ROLE_HINT[v.role]}>
+          {TIER_ROLES.map((r) => {
+            const holder = r !== "ready" && tiers.find((t) => t.role === r && t.id !== self?.id);
+            return (
+              <option key={r} value={r} disabled={!!holder}>
+                {r}
+                {holder ? ` (${holder.name})` : ""}
               </option>
             );
           })}
@@ -184,10 +200,13 @@ export default function Tiers() {
         </button>
       </div>
       <p className="muted small">
-        Tier 1 is the hottest. The lowest-numbered tier is the serving tier and the highest-numbered
-        tier is the archive; the policy engine reads the order from the levels.
+        Tier 1 is the hottest. Each tier has a role: one serving tier (the hottest, where inference
+        reads), ready tiers, and at most one archive tier (the coldest).
       </p>
       {tierError && <div className="error">{tierError}</div>}
+      {tiers.length > 0 && !tiers.some((t) => t.role === "serving") && (
+        <div className="note">No serving tier: set one tier's role to serving before evaluating.</div>
+      )}
       {editing === "new" && (
         <div className="tier editing">
           <TierForm initial={blankTier(tiers)} tiers={tiers} submitLabel="Add tier"
@@ -201,7 +220,7 @@ export default function Tiers() {
             return (
               <div key={t.id} className="tier editing">
                 <TierForm
-                  initial={{ name: t.name, level: t.level, host: t.host, root: t.root, budget_gb: t.budget_gb,
+                  initial={{ name: t.name, level: t.level, role: t.role, host: t.host, root: t.root, budget_gb: t.budget_gb,
                              high_water: t.high_water, low_water: t.low_water }}
                   tiers={tiers} self={t} submitLabel="Save"
                   onSubmit={(v, swap) => save(t, v, swap)} onCancel={() => setEditing(null)} />

@@ -2,7 +2,9 @@
 # the example hosts and paths. Budgets are soft limits for model weights only.
 #
 # `tiers` seeds an empty database only; after first start, manage tiers on the Tiers page.
-# Levels run from Tier 1 (hottest, the serving tier) to Tier 10 (coldest); one tier per level.
+# Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level. Roles: one
+# `serving` tier (the hottest; inference reads it), `ready` tiers, and at most one `archive`
+# tier (the coldest).
 
 database_url: sqlite:///data/modelharbor.db
 
@@ -14,6 +16,7 @@ hardware:
 tiers:
   - name: mac-ssd
     level: 1
+    role: serving
     host: ai-01
     root: /Users/<service-user>/AI/models
     budget_gb: 300
@@ -21,6 +24,7 @@ tiers:
     low_water: 0.75
   - name: nas-flash
     level: 2
+    role: ready
     host: nas
     root: '\\nas.example.lan\models-flash\models'
     budget_gb: 800
@@ -28,6 +32,7 @@ tiers:
     low_water: 0.80
   - name: nas-archive
     level: 3
+    role: archive
     host: nas
     root: '\\nas.example.lan\models-archive\models\retired'
     budget_gb: null              # unset until capacity is measured

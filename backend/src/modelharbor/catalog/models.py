@@ -23,12 +23,38 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import TypeDecorator
 
 from modelharbor.db import Base
 
 
 def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
+
+
+class UTCDateTime(TypeDecorator):
+    """A timestamp that is always timezone-aware UTC in Python.
+
+    SQLite stores no timezone and returns naive values; comparing those with an aware
+    "now" raises. Values are converted to UTC on the way in and marked UTC on the way out.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: dt.datetime | None, dialect) -> dt.datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=dt.UTC)
+        return value.astimezone(dt.UTC)
+
+    def process_result_value(self, value: dt.datetime | None, dialect) -> dt.datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=dt.UTC)
+        return value.astimezone(dt.UTC)
 
 
 class StoragePolicy(StrEnum):
@@ -53,14 +79,21 @@ class DependencyKind(StrEnum):
     other = "other"
 
 
+class TierRole(StrEnum):
+    serving = "serving"  # inference reads here and only here
+    ready = "ready"      # holds ready copies; a source for promotion
+    archive = "archive"  # retention; never served from
+
+
 TIER_LEVELS = range(1, 11)  # Tier 1 (hottest) .. Tier 10 (coldest)
 
 
 class Tier(Base):
-    """A user-managed storage location. Level 1 is the serving tier; the highest level in
-    use is the archive tier. Each level holds at most one tier (checked in tiers.store, so
-    two tiers can swap levels in one transaction). Everything refers to a tier by id, so a
-    rename is safe."""
+    """A user-managed storage location with an explicit role and a level for ordering.
+    At most one tier is the serving tier (it must be the hottest) and at most one is the
+    archive tier (it must be the coldest). Each level holds at most one tier (checked in
+    tiers.store, so two tiers can swap levels in one transaction). Everything refers to a
+    tier by id, so a rename is safe."""
 
     __tablename__ = "tier"
     __table_args__ = (CheckConstraint("level BETWEEN 1 AND 10", name="ck_tier_level"),)
@@ -68,12 +101,13 @@ class Tier(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(40), unique=True)
     level: Mapped[int] = mapped_column()
+    role: Mapped[str] = mapped_column(String(20), default=TierRole.ready.value)
     host: Mapped[str] = mapped_column(String(100))
     root: Mapped[str] = mapped_column(String(500))
     budget_gb: Mapped[float | None] = mapped_column(Float)
     high_water: Mapped[float] = mapped_column(Float, default=0.90)
     low_water: Mapped[float] = mapped_column(Float, default=0.80)
-    created: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     copies: Mapped[list[Copy]] = relationship(back_populates="tier")
 
@@ -128,8 +162,8 @@ class Artifact(Base):
     validation: Mapped[dict | None] = mapped_column(JSON)
     notes: Mapped[str | None] = mapped_column(String(2000))
 
-    last_used: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-    created: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     superseded_by: Mapped[Artifact | None] = relationship(
         remote_side="Artifact.id", foreign_keys=[superseded_by_id]
@@ -202,7 +236,7 @@ class Copy(Base):
         Enum(CopyState, values_callable=lambda e: [m.value for m in e])
     )
     bytes: Mapped[int | None] = mapped_column(BigInteger)
-    verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
     tier: Mapped[Tier] = relationship(back_populates="copies")
@@ -248,4 +282,4 @@ class UsageEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     engine: Mapped[str] = mapped_column(String(40))
-    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)

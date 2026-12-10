@@ -8,12 +8,12 @@ evaluate(state, trigger, now) -> Proposal(actions=[...], blocked=[...])
 
 ## Tiers and budgets
 
-Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set each to a level from Tier 1 (hottest) to Tier 10 (coldest). Two tiers can swap levels in one step. The policy engine takes the order from the levels: the lowest level is the **serving tier**, the highest is the **archive tier**, and any tiers between are promotion sources.
+Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set each to a level from Tier 1 (hottest) to Tier 10 (coldest). Two tiers can swap levels in one step. Levels give the order; each tier also has an explicit role: one **serving tier** (must be the hottest), any number of **ready tiers** (promotion sources), and at most one **archive tier** (must be the coldest). A change that breaks this is refused; to hand a role over, set the current holder to ready first. With no archive tier, nothing is retired and protected artifacts raise a warning; with no serving tier, evaluation is refused.
 
 - `tiers` in `config/harbor.yml` only seeds an empty database; after that the database is the source of truth.
 - Copies refer to tiers by id, so renaming a tier is safe.
 - A tier can be removed only when it holds no copies, and at least one tier must remain.
-- Changing levels changes which tier is serving or archive. Nothing moves when it does; the next evaluation proposes the moves.
+- Changing a role moves nothing; the next evaluation proposes the moves.
 
 The rules and guards below name the default tiers: read `mac-ssd` as the serving tier and `nas-archive` as the archive tier.
 
@@ -29,7 +29,7 @@ Budgets are soft limits for weights only; the values below are the template defa
 
 1. **Pinned present**: a `pinned` artifact without a verified `mac-ssd` copy → promote it (and its dependencies).
 2. **Demand**: a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
-3. **Idle**: a `cached` artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`.
+3. **Idle**: a `cached` artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`. Idleness counts from the later of the last use and the time the `mac-ssd` copy was verified, so a fresh promotion gets the full period before it can be demoted; pressure eviction uses the same time for its least-recently-used order.
 4. **Pressure**: if a tier, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water.
 5. **Retire** (`nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove the flash copy. Only the user sets `archived`; no trigger does.
 6. **Protected**: a `protected` artifact without a verified `nas-archive` copy → copy it to archive, whatever its policy.

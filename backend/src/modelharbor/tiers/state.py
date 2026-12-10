@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from modelharbor.catalog.models import Artifact, Copy, EngineProfile, Workload
+from modelharbor.catalog.models import Artifact, Copy, EngineProfile, TierRole, Workload
 from modelharbor.config import GB
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
@@ -19,6 +19,7 @@ def tier_specs(session: Session) -> list[TierSpec]:
             budget_bytes=int(t.budget_gb * GB) if t.budget_gb is not None else None,
             high_water=t.high_water,
             low_water=t.low_water,
+            role=t.role,  # type: ignore[arg-type]
         )
         for t in list_tiers(session)
     ]
@@ -58,6 +59,9 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             protected=a.protected,
             superseded=a.superseded,
             last_used=a.last_used,
+            hot_since=next(
+                (c.verified_at for c in a.copies if c.tier.role == TierRole.serving), None
+            ),
         )
         for a in rows
     ]

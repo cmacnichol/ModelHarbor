@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import TIER_LEVELS, Artifact, Copy, Tier
+from modelharbor.catalog.models import TIER_LEVELS, Artifact, Copy, Tier, TierRole
 from modelharbor.config import Settings
 
 
@@ -23,6 +23,7 @@ class TierError(ValueError):
 class TierChange:
     name: str | None = None
     level: int | None = None
+    role: str | None = None
     host: str | None = None
     root: str | None = None
     budget_gb: float | None = None
@@ -40,8 +41,12 @@ def seed_from_config(session: Session, settings: Settings) -> int:
     """Create the configured initial tiers when the database has none. Returns the count."""
     if session.scalar(select(func.count()).select_from(Tier)):
         return 0
+    explicit = any(t.role == "serving" for t in settings.tiers)
+    hottest = min((t.level for t in settings.tiers), default=None)
     for t in settings.tiers:
-        session.add(Tier(name=t.name, level=t.level, host=t.host, root=t.root,
+        # Without an explicit serving tier, the hottest one serves.
+        role = t.role or ("serving" if not explicit and t.level == hottest else "ready")
+        session.add(Tier(name=t.name, level=t.level, role=role, host=t.host, root=t.root,
                          budget_gb=t.budget_gb, high_water=t.high_water, low_water=t.low_water))
     session.commit()
     return len(settings.tiers)
@@ -61,18 +66,32 @@ def _check(session: Session, tier: Tier) -> None:
         raise TierError("water marks must satisfy 0 < low < high <= 1")
     if tier.budget_gb is not None and tier.budget_gb <= 0:
         raise TierError("budget must be positive, or unset")
-    for other in list_tiers(session):
-        if other.id == tier.id:
-            continue
+    if tier.role not in set(TierRole):
+        raise TierError("role must be serving, ready or archive")
+    others = [t for t in list_tiers(session) if t.id != tier.id]
+    for other in others:
         if other.name == tier.name:
             raise TierError(f"a tier named {tier.name} already exists", conflict=True)
         if other.level == tier.level:
             raise TierError(f"Tier {tier.level} is already {other.name}", conflict=True)
+        if other.role == tier.role and tier.role != TierRole.ready:
+            raise TierError(f"{other.name} is already the {tier.role} tier", conflict=True)
+    # Roles are explicit, but the order must agree with them: promotion copies from a
+    # colder tier, and retirement copies to the coldest.
+    everyone = [*others, tier]
+    for t in everyone:
+        if t.role == TierRole.serving and any(o.level < t.level for o in everyone):
+            raise TierError(f"{t.name} is the serving tier and must be the hottest; "
+                            "change its role first", conflict=True)
+        if t.role == TierRole.archive and any(o.level > t.level for o in everyone):
+            raise TierError(f"{t.name} is the archive tier and must be the coldest; "
+                            "change its role first", conflict=True)
 
 
 def create_tier(session: Session, change: TierChange) -> Tier:
     tier = Tier(
-        name=(change.name or "").strip(), level=change.level or 0, host=change.host or "",
+        name=(change.name or "").strip(), level=change.level or 0,
+        role=change.role or TierRole.ready.value, host=change.host or "",
         root=change.root or "", budget_gb=change.budget_gb,
         high_water=0.90 if change.high_water is None else change.high_water,
         low_water=0.80 if change.low_water is None else change.low_water,
@@ -91,7 +110,8 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
             other = session.scalar(select(Tier).where(Tier.level == change.level))
             if other is not None and other.id != tier.id:
                 other.level = old_level
-        for field in ("name", "level", "host", "root", "budget_gb", "high_water", "low_water"):
+        for field in ("name", "level", "role", "host", "root", "budget_gb", "high_water",
+                      "low_water"):
             value = getattr(change, field)
             if value is not None:
                 setattr(tier, field, value.strip() if isinstance(value, str) else value)
