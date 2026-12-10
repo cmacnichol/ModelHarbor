@@ -57,3 +57,20 @@ def test_fit_badges():
     assert fit(50 * 10**9, 96) == "fits"
     assert fit(80 * 10**9, 96) == "tight"
     assert fit(100 * 10**9, 96) == "too-large"
+
+
+def test_best_fit_is_the_largest_variant_that_fits():
+    from modelharbor.sources.variants import best_fit
+    rows = [("Q4", 20, "fits"), ("Q6", 30, "fits"), ("Q8", 40, "tight"), ("F16", 80, "too-large")]
+    assert best_fit(rows) == "Q6"
+    assert best_fit([("F16", 80, "too-large")]) is None
+
+
+def test_capabilities_from_metadata():
+    from modelharbor.sources.variants import capabilities
+    template = "{% if tools %}...{% endif %}<think>"
+    assert capabilities("text-generation", [], template, False) == ["tools", "reasoning"]
+    assert capabilities("image-text-to-text", [], "", False) == ["vision"]
+    assert capabilities("text-generation", [], "", True) == ["vision"]
+    assert capabilities("feature-extraction", [], "", False) == ["embedding"]
+    assert capabilities("text-generation", ["conversational"], "plain", False) == []

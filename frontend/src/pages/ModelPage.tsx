@@ -1,0 +1,366 @@
+// Model detail page: one source repository, modelled on LM Studio's model page
+// (docs/model-browser.md, "Model detail page").
+import { useEffect, useMemo, useState } from "react";
+import Markdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
+import { api, ago, compact, gb, type Artifact, type ModelDetail, type Variant } from "../api";
+
+const CAPABILITY: Record<string, { label: string; hint: string }> = {
+  vision: { label: "Vision", hint: "Accepts images" },
+  tools: { label: "Tool use", hint: "The chat template supports tool calls" },
+  reasoning: { label: "Reasoning", hint: "The chat template has a thinking mode" },
+  embedding: { label: "Embedding", hint: "Produces embeddings or rankings, not chat" },
+};
+
+const COMMON = new Set(["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]);
+
+function params(n: number | null): string | null {
+  if (!n) return null;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B`;
+  return `${Math.round(n / 1e6)}M`;
+}
+
+function tokens(n: number | null): string | null {
+  if (!n) return null;
+  return n >= 1024 ? `${Math.round(n / 1024)}K tokens` : `${n} tokens`;
+}
+
+export default function ModelPage({ repo, onBack }: { repo: string; onBack: () => void }) {
+  const [detail, setDetail] = useState<ModelDetail | null>(null);
+  const [card, setCard] = useState<string | null>(null);
+  const [library, setLibrary] = useState<Artifact[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [yaml, setYaml] = useState<string | null>(null);
+  const [advice, setAdvice] = useState<string | null>(null);
+  const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  useEffect(() => {
+    setDetail(null);
+    setCard(null);
+    setLibrary([]);
+    setError(null);
+    setChosen(null);
+    setYaml(null);
+    setAdvice(null);
+    setSummary(null);
+    setShowAll(false);
+    api
+      .detail(repo)
+      .then((d) => {
+        setDetail(d);
+        setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].key : null));
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    api.card(repo).then(setCard).catch(() => setCard(""));
+    api.byRepo(repo).then(setLibrary).catch(() => setLibrary([]));
+  }, [repo]);
+
+  const chosenVariant = useMemo(
+    () => detail?.variants.find((v) => v.key === chosen) ?? null,
+    [detail, chosen],
+  );
+
+  async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
+    setBusy(label);
+    try {
+      done(await fn());
+    } catch (e) {
+      setAdvice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const back = (
+    <button className="back" onClick={onBack}>
+      ← Results
+    </button>
+  );
+  if (error)
+    return (
+      <div className="model-page">
+        {back}
+        <div className="error">{error}</div>
+      </div>
+    );
+  if (!detail)
+    return (
+      <div className="model-page">
+        {back}
+        <div className="muted">Loading {repo}…</div>
+      </div>
+    );
+
+  const s = detail.summary;
+  const [author, name] = repo.split("/");
+  const current = library.filter((a) => !a.superseded);
+  const inLibrary = (v: Variant) =>
+    current.find((a) => (a.quantization ?? "default") === (v.quantization ?? "default") || detail.variants.length === 1);
+  // Long quantization lists start folded to the usual choices, the best fit, the selection
+  // and anything already in the library.
+  const foldable = detail.variants.length > 8;
+  const visible =
+    foldable && !showAll
+      ? detail.variants.filter(
+          (v) =>
+            (COMMON.has(v.key) && v.fit !== "too-large") ||
+            v.key === detail.best_fit ||
+            v.key === chosen ||
+            inLibrary(v),
+        )
+      : detail.variants;
+  const facts: [string, string | null][] = [
+    ["Parameters", params(detail.parameters)],
+    ["Architecture", detail.architecture],
+    ["Context", tokens(detail.context_length)],
+    ["Format", s.formats.join(", ") || null],
+    ["Task", s.pipeline_tag],
+    ["License", detail.license],
+    ["Languages", detail.languages.slice(0, 6).join(", ") || null],
+    ["Base model", detail.base_model.join(", ") || null],
+    ["Published", s.last_modified || detail.created_at ? ago(detail.created_at ?? s.last_modified) : null],
+    ["Updated", ago(s.last_modified)],
+  ];
+
+  return (
+    <div className="model-page">
+      {back}
+      <header className="model-head">
+        <div className="crumbs">{author}</div>
+        <h1>{name}</h1>
+        <div className="badges">
+          {s.formats.map((f) => (
+            <span key={f} className={`badge fmt-${f}`}>{f}</span>
+          ))}
+          {detail.capabilities.map((c) => (
+            <span key={c} className="badge cap" title={CAPABILITY[c]?.hint}>
+              {CAPABILITY[c]?.label ?? c}
+            </span>
+          ))}
+          {s.gated ? <span className="badge warn" title="Needs HF_TOKEN with access">gated</span> : null}
+          {current.length > 0 && <span className="badge lib">in library</span>}
+        </div>
+        <div className="result-meta">
+          <span title="downloads">↓ {compact(s.downloads)}</span>
+          <span title="likes">♥ {compact(s.likes)}</span>
+          <span>updated {ago(s.last_modified)}</span>
+          {detail.revision && (
+            <span className="mono" title="The commit a lock would pin">@{detail.revision.slice(0, 10)}</span>
+          )}
+          <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer">
+            Hugging Face ↗
+          </a>
+        </div>
+      </header>
+
+      <div className="model-body">
+        <div className="model-main">
+          <section>
+            <div className="row section-head">
+              <h3>Download options</h3>
+              <button
+                disabled={busy !== null}
+                onClick={() =>
+                  run("recommend", () => api.recommend(repo), (r) => {
+                    if (r.variant) {
+                      setChosen(r.variant);
+                      setYaml(null);
+                    }
+                    setAdvice(r.valid ? `Assistant suggests ${r.variant}: ${r.reason}` : `No valid pick: ${r.reason}`);
+                  })
+                }
+              >
+                {busy === "recommend" ? "Thinking…" : "Ask the assistant"}
+              </button>
+            </div>
+            {advice && <div className="note">{advice}</div>}
+            {detail.variants.length === 0 && <p className="muted">This repository has no downloadable weights.</p>}
+            <div className="options" role="radiogroup" aria-label="Download options">
+              {visible.map((v) => {
+                const have = inLibrary(v);
+                return (
+                  <button
+                    key={v.key}
+                    role="radio"
+                    aria-checked={chosen === v.key}
+                    className={`option ${chosen === v.key ? "selected" : ""}`}
+                    onClick={() => {
+                      setChosen(v.key);
+                      setYaml(null);
+                    }}
+                  >
+                    <span className="mono option-name">{v.quantization ?? v.key}</span>
+                    <span className="option-tags">
+                      {detail.best_fit === v.key && detail.variants.length > 1 && (
+                        <span className="badge lib" title="The largest option that fits the memory budget">best fit</span>
+                      )}
+                      {have && <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>}
+                      {v.dependencies.length > 0 && (
+                        <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>+ projector</span>
+                      )}
+                    </span>
+                    <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>
+                    <span className="num option-size">{gb(v.total_bytes)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {foldable && (
+              <button className="link" onClick={() => setShowAll(!showAll)}>
+                {showAll ? "Show fewer options" : `Show all ${detail.variants.length} options`}
+              </button>
+            )}
+            <p className="muted small">
+              Fit compares size × 1.1 with the inference host's memory budget; context length changes the real need.
+            </p>
+
+            {chosenVariant && (
+              <div className="add-panel">
+                <div className="row">
+                  <strong className="mono">{chosenVariant.quantization ?? chosenVariant.key}</strong>
+                  <span className="muted">
+                    {chosenVariant.format} · {gb(chosenVariant.total_bytes)} ·{" "}
+                    {chosenVariant.files.length + chosenVariant.dependencies.length} files
+                  </span>
+                  <button
+                    className="primary"
+                    disabled={busy !== null}
+                    onClick={() => run("yaml", () => api.registryEntry(repo, chosenVariant.key), setYaml)}
+                  >
+                    Prepare registry entry
+                  </button>
+                </div>
+                <details>
+                  <summary>Files</summary>
+                  <table className="files">
+                    <tbody>
+                      {[...chosenVariant.files, ...chosenVariant.dependencies].map((f) => (
+                        <tr key={f.path}>
+                          <td className="mono small">{f.path}</td>
+                          <td className="num small">{gb(f.size)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+                <p className="muted small">
+                  Download arrives in phase 2. Until then, paste this entry into the registry,{" "}
+                  <code>storage/models.yml</code>, and run <code>hfsync.py plan</code>.
+                </p>
+                {yaml && (
+                  <div className="yaml">
+                    <button className="copy" onClick={() => navigator.clipboard.writeText(yaml)}>
+                      Copy
+                    </button>
+                    <pre>{yaml}</pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section>
+            <div className="row section-head">
+              <h3>Model card</h3>
+              <button
+                disabled={busy !== null || !card}
+                onClick={() => run("summarize", () => api.summarize(repo), setSummary)}
+              >
+                {busy === "summarize" ? "Summarizing…" : "Summarize"}
+              </button>
+            </div>
+            {summary && (
+              <div className="summary">
+                <p>{summary.summary}</p>
+                {summary.strengths.length > 0 && <List title="Strengths" items={summary.strengths} />}
+                {summary.use_cases.length > 0 && <List title="Use cases" items={summary.use_cases} />}
+                {summary.cautions.length > 0 && <List title="Cautions" items={summary.cautions} />}
+              </div>
+            )}
+            <article className="card">
+              {card === null ? (
+                <div className="muted">Loading card…</div>
+              ) : card ? (
+                // Cards are untrusted: their HTML is rendered only after sanitizing.
+                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
+                  {stripFrontMatter(card)}
+                </Markdown>
+              ) : (
+                <div className="muted">This repository has no model card.</div>
+              )}
+            </article>
+          </section>
+        </div>
+
+        <aside className="model-side">
+          <section className="side-box">
+            <h4>Details</h4>
+            <dl className="facts">
+              {facts
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <div key={k}>
+                    <dt>{k}</dt>
+                    <dd>{v}</dd>
+                  </div>
+                ))}
+            </dl>
+          </section>
+          <section className="side-box">
+            <h4>In your library</h4>
+            {library.length === 0 && <p className="muted small">Not in the catalog yet.</p>}
+            {library.map((a) => (
+              <div key={a.label} className="lib-entry">
+                <div className="mono">
+                  {a.label}
+                  {a.superseded && <span className="badge">superseded</span>}
+                </div>
+                <div className="small muted">
+                  {a.quantization ?? a.format} · {gb(a.total_bytes)} · {a.assigned_tier ?? "automatic"}
+                </div>
+                {!a.superseded && a.revision && detail.revision && a.revision !== detail.revision && (
+                  <div className="small warn-text" title={`Locked at ${a.revision.slice(0, 10)}`}>
+                    A newer revision is on the source.
+                  </div>
+                )}
+                <div className="small">
+                  {a.copies.length === 0 ? (
+                    <span className="muted">no copies recorded</span>
+                  ) : (
+                    a.copies.map((c) => (
+                      <span key={c.tier} className={`copy copy-${c.state}`} title={c.state}>
+                        {c.tier}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function List({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div>
+      <h4>{title}</h4>
+      <ul>
+        {items.map((i) => (
+          <li key={i}>{i}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function stripFrontMatter(md: string): string {
+  return md.startsWith("---") ? md.replace(/^---[\s\S]*?\n---\s*\n/, "") : md;
+}

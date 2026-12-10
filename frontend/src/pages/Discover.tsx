@@ -1,7 +1,7 @@
 // Discover: LM Studio–style model browser (docs/model-browser.md).
-import { useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import { api, ago, compact, gb, type Format, type ModelDetail, type ModelSummary, type Sort } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, ago, compact, type Format, type ModelSummary, type Sort } from "../api";
+import ModelPage from "./ModelPage";
 
 const FORMATS: { value: Format; label: string }[] = [
   { value: "any", label: "Any" },
@@ -17,7 +17,8 @@ const SORTS: { value: Sort; label: string }[] = [
   { value: "trending", label: "Trending" },
 ];
 
-export default function Discover() {
+// `repo` is the model whose detail page is open (from the URL), or null for the results.
+export default function Discover({ repo, onOpen }: { repo: string | null; onOpen: (repo: string | null) => void }) {
   const [query, setQuery] = useState("");
   const [format, setFormat] = useState<Format>("mlx");
   const [sort, setSort] = useState<Sort>("downloads");
@@ -25,7 +26,6 @@ export default function Discover() {
   const [inLibrary, setInLibrary] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const [askText, setAskText] = useState("");
   const [askNote, setAskNote] = useState<string | null>(null);
   const seq = useRef(0);
@@ -68,10 +68,16 @@ export default function Discover() {
 
   return (
     <div className="discover">
-      <section className="results-pane">
+      {repo && (
+        <section className="detail-pane">
+          <ModelPage repo={repo} onBack={() => onOpen(null)} />
+        </section>
+      )}
+      {/* Kept mounted while a model page is open, so the search and scroll position survive. */}
+      <section className="results-pane" hidden={!!repo}>
         <div className="searchbar">
           <input
-            autoFocus
+            autoFocus={!repo}
             placeholder="Search Hugging Face models…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -122,8 +128,8 @@ export default function Discover() {
             return (
               <button
                 key={m.repo}
-                className={`result ${selected === m.repo ? "selected" : ""}`}
-                onClick={() => setSelected(m.repo)}
+                className="result"
+                onClick={() => onOpen(m.repo)}
               >
                 <div className="result-title">
                   <span className="name">{name}</span>
@@ -147,225 +153,6 @@ export default function Discover() {
           })}
         </div>
       </section>
-      <section className="detail-pane">
-        {selected ? <Detail repo={selected} /> : <Empty />}
-      </section>
     </div>
   );
-}
-
-function Empty() {
-  return (
-    <div className="empty">
-      <h2>Discover models</h2>
-      <p className="muted">
-        Search Hugging Face on the left, pick a result, then choose a variant. MLX and GGUF variants
-        show size and whether they fit the inference host's memory budget.
-      </p>
-    </div>
-  );
-}
-
-function Detail({ repo }: { repo: string }) {
-  const [detail, setDetail] = useState<ModelDetail | null>(null);
-  const [card, setCard] = useState<string | null>(null);
-  const [tab, setTab] = useState<"variants" | "card">("variants");
-  const [error, setError] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const [yaml, setYaml] = useState<string | null>(null);
-  const [advice, setAdvice] = useState<string | null>(null);
-  const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-
-  useEffect(() => {
-    setDetail(null);
-    setCard(null);
-    setError(null);
-    setChosen(null);
-    setYaml(null);
-    setAdvice(null);
-    setSummary(null);
-    api.detail(repo).then(setDetail).catch((e) => setError(String(e)));
-    api.card(repo).then(setCard).catch(() => setCard(""));
-  }, [repo]);
-
-  const chosenVariant = useMemo(
-    () => detail?.variants.find((v) => v.key === chosen) ?? null,
-    [detail, chosen],
-  );
-
-  async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
-    setBusy(label);
-    try {
-      done(await fn());
-    } catch (e) {
-      setAdvice(String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  if (error) return <div className="error pad">{error}</div>;
-  if (!detail) return <div className="muted pad">Loading {repo}…</div>;
-
-  const s = detail.summary;
-  return (
-    <div className="detail">
-      <header>
-        <div className="crumbs">{s.author}</div>
-        <h2>{repo.split("/")[1]}</h2>
-        <div className="result-meta">
-          <span>↓ {compact(s.downloads)}</span>
-          <span>♥ {compact(s.likes)}</span>
-          <span>updated {ago(s.last_modified)}</span>
-          {detail.license && <span className="badge">license: {detail.license}</span>}
-          {detail.revision && (
-            <span className="mono" title="commit a lock would pin">@{detail.revision.slice(0, 10)}</span>
-          )}
-          <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer">
-            Hugging Face ↗
-          </a>
-        </div>
-        {detail.base_model.length > 0 && (
-          <div className="muted small">Base: {detail.base_model.join(", ")}</div>
-        )}
-      </header>
-
-      <div className="tabs">
-        <button className={tab === "variants" ? "on" : ""} onClick={() => setTab("variants")}>
-          Variants ({detail.variants.length})
-        </button>
-        <button className={tab === "card" ? "on" : ""} onClick={() => setTab("card")}>
-          Model card
-        </button>
-      </div>
-
-      {tab === "variants" && (
-        <div>
-          <div className="row toolbar">
-            <button
-              disabled={busy !== null}
-              onClick={() =>
-                run("recommend", () => api.recommend(repo), (r) => {
-                  if (r.variant) setChosen(r.variant);
-                  setAdvice(r.valid ? `Assistant suggests ${r.variant}: ${r.reason}` : `No valid pick: ${r.reason}`);
-                })
-              }
-            >
-              {busy === "recommend" ? "Thinking…" : "Recommend a variant"}
-            </button>
-            <span className="muted small">Fit is against the configured memory budget; context length changes the real need.</span>
-          </div>
-          {advice && <div className="note">{advice}</div>}
-          <table className="variants">
-            <thead>
-              <tr>
-                <th>Variant</th>
-                <th>Format</th>
-                <th className="num">Size</th>
-                <th>Fit</th>
-                <th className="num">Files</th>
-                <th>Dependencies</th>
-              </tr>
-            </thead>
-            <tbody>
-              {detail.variants.map((v) => (
-                <tr
-                  key={v.key}
-                  className={chosen === v.key ? "selected" : ""}
-                  onClick={() => {
-                    setChosen(v.key);
-                    setYaml(null);
-                  }}
-                >
-                  <td className="mono">{v.quantization ?? v.key}</td>
-                  <td>{v.format}</td>
-                  <td className="num">{gb(v.total_bytes)}</td>
-                  <td>
-                    <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>
-                  </td>
-                  <td className="num">{v.files.length}</td>
-                  <td className="small">{v.dependencies.map((d) => d.path).join(", ") || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {chosenVariant && (
-            <div className="add-panel">
-              <div className="row">
-                <strong>{chosenVariant.quantization ?? chosenVariant.key}</strong>
-                <span className="muted">{gb(chosenVariant.total_bytes)}</span>
-                <button
-                  className="primary"
-                  disabled={busy !== null}
-                  onClick={() => run("yaml", () => api.registryEntry(repo, chosenVariant.key), setYaml)}
-                >
-                  Prepare registry entry
-                </button>
-              </div>
-              <p className="muted small">
-                Phase 0: paste this into the registry, <code>storage/models.yml</code>, then run{" "}
-                <code>hfsync.py plan</code>. "Add to registry" arrives in phase 2.
-              </p>
-              {yaml && (
-                <div className="yaml">
-                  <button className="copy" onClick={() => navigator.clipboard.writeText(yaml)}>
-                    Copy
-                  </button>
-                  <pre>{yaml}</pre>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === "card" && (
-        <div>
-          <div className="row toolbar">
-            <button
-              disabled={busy !== null || !card}
-              onClick={() => run("summarize", () => api.summarize(repo), setSummary)}
-            >
-              {busy === "summarize" ? "Summarizing…" : "Summarize"}
-            </button>
-          </div>
-          {summary && (
-            <div className="summary">
-              <p>{summary.summary}</p>
-              {summary.strengths.length > 0 && <List title="Strengths" items={summary.strengths} />}
-              {summary.use_cases.length > 0 && <List title="Use cases" items={summary.use_cases} />}
-              {summary.cautions.length > 0 && <List title="Cautions" items={summary.cautions} />}
-            </div>
-          )}
-          <article className="card">
-            {card === null ? (
-              <div className="muted">Loading card…</div>
-            ) : card ? (
-              <Markdown>{stripFrontMatter(card)}</Markdown>
-            ) : (
-              <div className="muted">This repository has no model card.</div>
-            )}
-          </article>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function List({ title, items }: { title: string; items: string[] }) {
-  return (
-    <div>
-      <h4>{title}</h4>
-      <ul>
-        {items.map((i) => (
-          <li key={i}>{i}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function stripFrontMatter(md: string): string {
-  return md.startsWith("---") ? md.replace(/^---[\s\S]*?\n---\s*\n/, "") : md;
 }

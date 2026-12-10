@@ -39,6 +39,13 @@ export interface ModelDetail {
   license: string | null;
   base_model: string[];
   variants: Variant[];
+  created_at: string | null;
+  parameters: number | null;
+  architecture: string | null;
+  context_length: number | null;
+  capabilities: string[];
+  languages: string[];
+  best_fit: string | null;
 }
 
 export interface Artifact {
@@ -174,6 +181,7 @@ export const api = {
       "/api/catalog/import/registry",
       { method: "POST" },
     ),
+  byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {
       method: "PATCH",

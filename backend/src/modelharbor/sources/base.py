@@ -47,6 +47,14 @@ class ModelDetail(BaseModel):
     license: str | None
     base_model: list[str] = []
     variants: list[VariantInfo]
+    # Facts for the model detail page; each is None or empty when the source does not say.
+    created_at: dt.datetime | None = None
+    parameters: int | None = None       # parameter count
+    architecture: str | None = None     # for example qwen3, gemma3, llama
+    context_length: int | None = None   # tokens the model was trained for
+    capabilities: list[str] = []        # vision, tools, reasoning, embedding
+    languages: list[str] = []
+    best_fit: str | None = None         # key of the largest variant that fits the memory budget
 
 
 class Source(Protocol):

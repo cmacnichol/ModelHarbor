@@ -10,11 +10,23 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "tiers", label: "Tiers", icon: "⇅" },
 ];
 
+function parse(hash: string): { page: Page; repo: string | null } {
+  const h = decodeURIComponent(hash.replace(/^#/, ""));
+  if (h.startsWith("model/") && h.split("/").length === 3) return { page: "discover", repo: h.slice(6) };
+  return { page: PAGES.some((p) => p.id === h) ? (h as Page) : "discover", repo: null };
+}
+
 export default function App() {
-  const [page, setPage] = useState<Page>(() => (location.hash.slice(1) as Page) || "discover");
+  // The URL hash is the route: #discover, #library, #tiers, or #model/<owner>/<repo>.
+  const [route, setRoute] = useState(() => parse(location.hash));
   useEffect(() => {
-    location.hash = page;
-  }, [page]);
+    const onHash = () => setRoute(parse(location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const page = route.page;
+  const setPage = (p: Page) => (location.hash = p);
+  const openModel = (repo: string | null) => (location.hash = repo ? `model/${repo}` : "discover");
 
   return (
     <div className="app">
@@ -28,7 +40,10 @@ export default function App() {
         ))}
       </nav>
       <main>
-        {page === "discover" && <Discover />}
+        {/* Discover stays mounted so its search survives a visit to another page. */}
+        <div hidden={page !== "discover"} className="route">
+          <Discover repo={route.repo} onOpen={openModel} />
+        </div>
         {page === "library" && <Library />}
         {page === "tiers" && <Tiers />}
       </main>

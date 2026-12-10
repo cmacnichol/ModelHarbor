@@ -72,6 +72,7 @@ One interface to:
 - [x] Published as a public GitHub repo — 2026-12-10
 - [x] Environment details moved to gitignored local files; public files use placeholders — 2026-12-10
 - [x] Tiers are user-managed: add, remove, rename, Tier 1–10 levels with swapping; config seeds an empty database — 2026-12-10
+- [x] Model detail page (`#model/<owner>/<repo>`): capabilities, parameters, context, download options with best fit, library state — 2026-12-10
 - [x] Tier assignment with background transfers: assigned tier replaces stored policy, transfer job queue, local agent (copy to temp, sha256, rename; remove), Library tier selector and transfer list — 2026-12-10 (66 tests)
 - [x] Review fixes: timestamps are always UTC (idle evaluation crashed on SQLite), idle grace period for fresh promotions, explicit tier roles (serving, ready, archive) — 2026-12-10 (54 tests)
 - [x] Code follows the grilling decisions: in-use guard (workloads, active engine profiles, dependencies), protected rule and guard, superseded artifacts with one current artifact per alias — 2026-12-10 (40 tests)
@@ -113,6 +114,7 @@ Not yet built or decided; each needs doing before the phase named.
 | 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
 | 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
 | 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Model detail page replaces Discover's right-hand pane; the source reports parameters, architecture, context length, capabilities and the best-fit variant; `GET /api/catalog/by-repo/<repo>`. |
 | 2026-12-10 | Tier assignment: `Artifact.assigned_tier` replaces the stored storage policy (import places new artifacts only); assignment approves its own transfers; `TransferJob` queue; built-in local agent and background worker (`local_agent`, `jobs` in config). |
 | 2026-12-10 | Project review. Fixed: naive SQLite timestamps crashed idle evaluation; never-used promotions were demoted at the next schedule run; tier roles were positional and are now explicit (`role` on each tier and in config). Remaining gaps are listed under "Known gaps". |
 | 2026-12-10 | Tiers move from config to the database and the Tiers page: user-managed, levels Tier 1–10 replace rank 0–2; copies and preferred tier refer to tiers by id. `tiers` in config seeds an empty database only. |

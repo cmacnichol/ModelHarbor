@@ -7,14 +7,28 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | LM Studio | ModelHarbor |
 |---|---|
 | One search box over Hugging Face; results update as you type | Debounced search (300 ms) against `GET /api/sources/hf/models` |
-| Results list on the left, details on the right | Same two-pane layout; the right pane keeps the last selection while you search |
+| Clicking a result opens the model's page | **Model detail page** at `#model/<owner>/<repo>` (see below); **← Results** returns to the search, which keeps its text, filters and scroll position |
 | Result row: name, author, download and like counts, last updated, format badge | Same, plus format and pipeline badges from repo tags |
 | Format toggle (GGUF / MLX) | Format filter: `mlx`, `gguf`, `safetensors`, any; MLX and GGUF default on |
 | Sort by best match, most downloads, most likes, recently updated | Same sort options |
-| Model card (README) rendered in the details pane | Rendered Markdown, with an **Summarize** button (assistant) |
+| Model card (README) rendered on the model page | Rendered Markdown with tables, with a **Summarize** button (assistant) |
 | "Download options" list: one row per quantization with size and a full-GPU-offload hint | **Variants** list: GGUF quantizations (shards grouped) or the whole MLX repo; size; fit badge for the inference host; "Recommend" (assistant) picks one |
 | Staff picks | Later: curated collections from `config/harbor.yml` |
 | Download button | **Download** (phase 2): adds the variant to the registry, resolves the lock and starts the download at once. Until then the panel shows the YAML entry to paste into the registry (`storage/models.yml`). |
+
+## Model detail page
+
+One page per source repository, with a link that can be shared or bookmarked.
+
+| Part | Shows |
+|---|---|
+| Header | Name, author, format badges, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
+| Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows its files and the registry entry; **Ask the assistant** picks one |
+| Model card | The README, with **Summarize** |
+| Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
+| In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the source has a newer revision than the lock |
+
+Capabilities are read from repo metadata (pipeline tag, tags, a projector file, and the chat template for tool calls and thinking), so they are hints, not guarantees.
 
 ## What we add
 

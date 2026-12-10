@@ -112,6 +112,22 @@ def change_artifact(
     return _out(session.get(Artifact, artifact_id), labels)
 
 
+@router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])
+def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
+    """Artifacts in the catalog that come from one source repository (model detail page)."""
+    rows = session.scalars(
+        select(Artifact)
+        .where(Artifact.repo == repo)
+        .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
+        .order_by(Artifact.superseded_by_id.is_not(None), Artifact.alias)
+    ).all()
+    wanted = {a.id for a in rows} | {d.requires_id for a in rows for d in a.dependencies} \
+        | {a.superseded_by_id for a in rows if a.superseded_by_id}
+    labels = {a.id: a.label
+              for a in session.scalars(select(Artifact).where(Artifact.id.in_(wanted)))}
+    return [_out(a, labels) for a in rows]
+
+
 @router.get("/lookup")
 def lookup(session: SessionDep, repos: str = "") -> dict[str, list[str]]:
     """repo -> aliases already in the catalog (browser badges)."""

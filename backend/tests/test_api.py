@@ -122,3 +122,14 @@ def test_workload_and_active_profile_make_artifacts_in_use(client):
                        json={"kind": "manual", "op": "demote", "aliases": ["big", "big-draft"]})
     assert [a["alias"] for a in prop.json()["actions"]] == ["big"]
     assert {b["alias"]: b["reason"] for b in prop.json()["blocked"]} == {"big-draft": "in use"}
+
+
+def test_catalog_by_repo_lists_current_and_superseded(client, provisioning_repo):
+    client.post("/api/catalog/import/registry")
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post("/api/catalog/import/registry")
+    rows = client.get("/api/catalog/by-repo/mlx-community/Big-4bit").json()
+    assert [(a["label"], a["superseded"]) for a in rows] == [("big", False),
+                                                            ("big@bbbbbbbb", True)]
+    assert rows[0]["dependencies"] == ["big-draft"] and rows[1]["superseded_by"] == "big"
+    assert client.get("/api/catalog/by-repo/org/none").json() == []

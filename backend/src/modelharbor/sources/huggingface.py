@@ -15,7 +15,14 @@ from modelharbor.sources.base import (
     SortKey,
     VariantInfo,
 )
-from modelharbor.sources.variants import RepoFile, fit, group_variants
+from modelharbor.sources.variants import (
+    RepoFile,
+    best_fit,
+    capabilities,
+    fit,
+    group_variants,
+    is_projector,
+)
 
 _SORT = {
     "best": None,
@@ -52,6 +59,16 @@ def _summary(m: Any) -> ModelSummary:
         gated=getattr(m, "gated", None),
         tags=tags,
     )
+
+
+def _chat_template(gguf: dict, config: dict) -> str:
+    """The chat template as text, wherever the Hub put it (a string or a list of named ones)."""
+    template = gguf.get("chat_template") or (config.get("tokenizer_config") or {}).get(
+        "chat_template"
+    ) or config.get("chat_template_jinja") or ""
+    if isinstance(template, list):
+        return " ".join(str(t.get("template", "")) for t in template if isinstance(t, dict))
+    return str(template)
 
 
 class HuggingFaceSource:
@@ -104,7 +121,21 @@ class HuggingFaceSource:
         ]
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
         base = card.get("base_model") or []
+        gguf = getattr(info, "gguf", None) or {}
+        config = getattr(info, "config", None) or {}
+        safetensors = getattr(info, "safetensors", None)
+        languages = card.get("language") or []
         return ModelDetail(
+            created_at=getattr(info, "created_at", None),
+            parameters=getattr(safetensors, "total", None) or gguf.get("total") or None,
+            architecture=gguf.get("architecture") or config.get("model_type"),
+            context_length=gguf.get("context_length"),
+            capabilities=capabilities(
+                getattr(info, "pipeline_tag", None), tags, _chat_template(gguf, config),
+                any(is_projector(f.path) for f in files),
+            ),
+            languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
+            best_fit=best_fit([(v.key, v.total_bytes, v.fit) for v in variants]),
             summary=_summary(info),
             revision=info.sha,
             license=card.get("license") or next(

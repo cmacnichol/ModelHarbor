@@ -115,5 +115,30 @@ def fit(total_bytes: int, memory_budget_gb: float, overhead: float = 1.1) -> str
     return "too-large"
 
 
+def best_fit(variants: list[tuple[str, int, str]]) -> str | None:
+    """Key of the largest variant marked ``fits``, from (key, bytes, fit) rows: the highest
+    quality that still leaves room for context. None when nothing fits."""
+    fitting = [(size, key) for key, size, verdict in variants if verdict == "fits"]
+    return max(fitting)[1] if fitting else None
+
+
+def capabilities(pipeline_tag: str | None, tags: list[str], chat_template: str,
+                 has_projector: bool) -> list[str]:
+    """What the model can do, read from repo metadata. A hint: templates vary."""
+    tags = [t.lower() for t in tags]
+    found = []
+    if has_projector or pipeline_tag in ("image-text-to-text", "visual-question-answering") \
+            or "vision" in tags or "multimodal" in tags:
+        found.append("vision")
+    if "tools" in chat_template or "tool_call" in chat_template or "function-calling" in tags:
+        found.append("tools")
+    if "<think>" in chat_template or "enable_thinking" in chat_template \
+            or "reasoning_content" in chat_template or "reasoning" in tags:
+        found.append("reasoning")
+    if pipeline_tag in ("feature-extraction", "sentence-similarity", "text-ranking"):
+        found.append("embedding")
+    return found
+
+
 def has_weights(files: list[RepoFile]) -> bool:
     return any(f.path.lower().endswith(_WEIGHT_SUFFIXES) for f in files)
