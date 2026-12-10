@@ -30,6 +30,7 @@ class ImportReport:
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     unlocked: list[str] = field(default_factory=list)
+    superseded: list[str] = field(default_factory=list)  # "alias: old -> new"
     warnings: list[str] = field(default_factory=list)
 
 
@@ -43,6 +44,22 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
+def _supersede(session: Session, old: Artifact) -> Artifact:
+    """Create the alias's new current artifact and mark ``old`` superseded by it."""
+    # The partial unique index allows one current artifact per alias, so take the old one
+    # out of "current" (a temporary self-reference) before the new row is inserted.
+    old.superseded_by_id = old.id
+    session.flush()
+    # Identity fields are copied so the row is valid at flush; the caller then refreshes
+    # every field from the registry and lock.
+    new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
+                   protected=old.protected, preferred_tier=old.preferred_tier)
+    session.add(new)
+    session.flush()
+    old.superseded_by_id = new.id
+    return new
+
+
 def import_registry(session: Session, repo_root: Path) -> ImportReport:
     reg_path = repo_root / "storage" / "models.yml"
     lock_path = repo_root / "storage" / "models.lock.json"
@@ -51,18 +68,27 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
     locked = lock.get("models", {})
     report = ImportReport()
 
-    existing = {a.alias: a for a in session.scalars(select(Artifact)).all()}
+    # Current artifact per alias; superseded ones keep their rows and copies.
+    existing = {
+        a.alias: a
+        for a in session.scalars(select(Artifact).where(Artifact.superseded_by_id.is_(None)))
+    }
     for alias, entry in registry.get("models", {}).items():
+        lk = locked.get(alias)
         art = existing.get(alias)
+        new_rev = lk.get("revision") if lk else None
         if art is None:
             art = Artifact(alias=alias)
             session.add(art)
             existing[alias] = art
             report.created.append(alias)
+        elif art.revision and new_rev and art.revision != new_rev:
+            report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
+            art = _supersede(session, art)
+            existing[alias] = art
         else:
             report.updated.append(alias)
 
-        lk = locked.get(alias)
         if lk and lk.get("repo") != entry["repo"]:
             report.warnings.append(
                 f"{alias}: lock repo {lk.get('repo')} != registry {entry['repo']}"
@@ -105,6 +131,10 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.warnings.append(f"{alias}: draft {draft} is not in the registry")
             continue
         art, dep = existing[alias], existing[draft]
+        # The draft dependency follows the draft alias to its current artifact.
+        for d in list(art.dependencies):
+            if d.kind == DependencyKind.draft and d.requires_id != dep.id:
+                art.dependencies.remove(d)
         if not any(d.requires_id == dep.id for d in art.dependencies):
             art.dependencies.append(Dependency(requires_id=dep.id, kind=DependencyKind.draft))
 

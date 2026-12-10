@@ -55,9 +55,15 @@ export default function Library() {
           </thead>
           <tbody>
             {rows.map((a) => (
-              <tr key={a.alias}>
+              <tr key={a.label} className={a.superseded ? "superseded" : ""}>
                 <td className="mono">
-                  {a.alias}
+                  {a.label}
+                  {a.superseded && (
+                    <span className="badge" title={`superseded by ${a.superseded_by ?? "a newer revision"}`}>
+                      superseded
+                    </span>
+                  )}
+                  {a.protected && <span className="badge lib" title="keeps an archive copy">protected</span>}
                   {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
                 </td>
                 <td className="small">

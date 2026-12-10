@@ -28,6 +28,10 @@ class CopyOut(BaseModel):
 
 class ArtifactOut(BaseModel):
     alias: str
+    label: str  # alias, or alias@revision when superseded
+    superseded: bool
+    superseded_by: str | None  # label of the newer artifact
+    protected: bool
     repo: str
     revision: str | None
     format: str
@@ -42,14 +46,16 @@ class ArtifactOut(BaseModel):
     dependencies: list[str]
 
 
-def _out(a: Artifact, aliases: dict[int, str]) -> ArtifactOut:
+def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
     return ArtifactOut(
-        alias=a.alias, repo=a.repo, revision=a.revision, format=a.format,
+        alias=a.alias, label=a.label, superseded=a.superseded,
+        superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
+        protected=a.protected, repo=a.repo, revision=a.revision, format=a.format,
         quantization=a.quantization, role=a.role, total_bytes=a.total_bytes,
         storage_policy=a.storage_policy.value, personal_use=a.personal_use,
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier, state=c.state.value, path=c.path) for c in a.copies],
-        dependencies=[aliases.get(d.requires_id, "?") for d in a.dependencies],
+        dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
     )
 
 
@@ -58,10 +64,10 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
     rows = session.scalars(
         select(Artifact)
         .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
-        .order_by(Artifact.alias)
+        .order_by(Artifact.alias, Artifact.superseded_by_id.is_not(None), Artifact.id)
     ).all()
-    aliases = {a.id: a.alias for a in rows}
-    return [_out(a, aliases) for a in rows]
+    labels = {a.id: a.label for a in rows}
+    return [_out(a, labels) for a in rows]
 
 
 @router.get("/lookup")
@@ -71,7 +77,8 @@ def lookup(session: SessionDep, repos: str = "") -> dict[str, list[str]]:
     if not wanted:
         return {}
     rows = session.execute(
-        select(Artifact.repo, Artifact.alias).where(Artifact.repo.in_(wanted))
+        select(Artifact.repo, Artifact.alias)
+        .where(Artifact.repo.in_(wanted), Artifact.superseded_by_id.is_(None))
     ).all()
     out: dict[str, list[str]] = {}
     for repo, alias in rows:

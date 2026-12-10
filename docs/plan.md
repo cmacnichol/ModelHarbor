@@ -18,10 +18,29 @@ One interface to:
 | Topic | Decision | Why |
 |---|---|---|
 | Build vs adopt | Build a narrow service; reuse `huggingface_hub` for acquisition and engines for loading | The handoff found no tool covering cross-host inventory, three-tier policy and safe eviction together. lmm/mdl/modelmap stay candidates to evaluate before duplicating their features. |
-| Backend | Python 3.12+, FastAPI, SQLAlchemy 2, SQLite | Matches the provisioning repo's tooling (`huggingface_hub`); one-file database is enough for a few hundred artifacts |
+| Backend | Python 3.12+, FastAPI, SQLAlchemy 2 | Matches the provisioning repo's tooling (`huggingface_hub`) |
+| Database | SQLite by default (standalone image, tests); the homelab deployment uses the existing PostgreSQL server; tests also run once against a throwaway Postgres container. [ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md) | Standalone needs nothing extra; no SQLite on a network filesystem |
 | Frontend | React + TypeScript + Vite, served by the backend in production | Familiar, fast to iterate; no SSR needed |
 | Package managers | `uv` (backend), `npm` (frontend) | |
-| Relationship to the provisioning repo | Phases 0–1 read its registry, lock and NAS model manifests; they stay authoritative. Write-back is an open question. | One desired state; avoid two registries drifting |
+| Registry ownership | ModelHarbor owns the registry and resolves locks; it exports `models.yml` and the lock into the provisioning repo as a commit for review. [ADR 0001](adr/0001-modelharbor-owns-the-registry.md) | A browser that can't add a model is half a tool; the Git export keeps the reviewable record the provisioning scripts use |
+| Approval | Phase 3 ships manual approval: the user approves every proposal. The goal is rule-based automation (approval rules decide which actions run unattended), shipped later as its own feature | Start safe; automate once transfer behaviour is measured |
+| In-use guard | An artifact is in use if an engine reports it loaded or an active engine profile or workload points to it, plus its dependencies | Splash cannot report load state and frees memory when idle, so "not in memory" is not "safe to remove" |
+| Inference hosts | One inference host in v1; tiers and agents carry a host so a second host is configuration, not a redesign | A second host's runtime (for example LM Studio) is a separate integration |
+| Archive tier | Reached only by retirement, which the user chooses; no trigger retires an artifact | Flash has headroom; snapshots on the archive share make automatic shuffling costly |
+| Deployment | Homelab: a service on the container cluster behind the reverse proxy with SSO. The Docker image must also run standalone with no external services (database included) | Same image for the homelab and for anyone trying it out |
+| Registry export path | The download-host agent writes the exported registry and lock into the provisioning repo checkout as uncommitted changes; the user reviews and commits | The provisioning repo has no remote yet; needs no new credentials |
+| Downloads | Download in the browser adds the variant to the registry, resolves the lock and starts the download at once. No check of which internet link is active | User decision; the provisioning repo's own script keeps its primary-link rule |
+| Workloads and engine profiles | Initially records only: the inference-host agent reports each engine's active profile, and ModelHarbor shows which workload points where. Applying a change (write the profile, restart the engine) ships later with approval rules | The in-use guard needs active-profile data from day one; writing to the inference host can wait |
+| Usage and loaded state | Agents watch their host's engine endpoints over localhost and push loaded state, active profiles and usage events to ModelHarbor (outbound only). For a host without an agent, ModelHarbor can poll an engine endpoint directly | Works wherever ModelHarbor runs; Splash and llama-server activity is only readable locally |
+| Standalone file work | The service has a built-in local agent for its own machine (same agent code, mounted volumes); off in the homelab, where host agents do the work | One container for a standalone install; one code path for file work |
+| Access control | No built-in user accounts. Standalone listens on localhost unless an admin token is set, which the UI then asks for. Behind the reverse proxy the UI trusts the proxy's SSO. Each agent has its own revocable token issued by ModelHarbor | Single-user tool; per-host revocation |
+| Agent packaging | One Python package with two commands, `modelharbor` and `modelharbor-agent`, installed with `uv tool install`; a LaunchDaemon under the service account on macOS (plist kept in the provisioning repo), a scheduled task or service on Windows | Shared copy/verify/report code; native service managers; containers can't reach the inference host's SSD or localhost engines |
+| Assistant route | A local-only gateway route; nothing the assistant sends leaves the LAN. Per-task cloud routes for public-only tasks (card summaries) may come later | Alias names and proposals are private |
+| Sources | Hugging Face only in v1. ModelScope is next, added when a wanted model is not on Hugging Face. Ollama's format needs extraction and LM Studio's catalog is mostly Hugging Face repos, so neither is planned | Every registry model comes from Hugging Face; the source interface makes another an addition |
+| Protected artifacts | Always keep a verified `nas-archive` copy; a rule proposes it when missing and a guard stops its removal. Scheduled checksum re-checks of that copy come later | Only artifacts that cannot be downloaded again need it |
+| New upstream revisions | The alias moves to the new artifact; the old one is superseded and is replaced in place on each tier after the new files verify, never while in use. Library folders keep `<owner>/<repo>` without a revision | Keeps the provisioning repo's layout; the swap is visible, not silent |
+| Triggers while approval is manual | Schedule, watermark and demand triggers run and queue proposals for review; a newer proposal supersedes an older one it covers | Shows what rules would do before any are trusted to run unattended |
+| Playground | Low priority: a chat screen to try a model on the inference host before a workload points to it. ModelHarbor does not route client traffic | One front door for clients: the LLM gateway |
 | Tier names | `mac-ssd`, `nas-flash`, `nas-archive` | Names say where, not how hot |
 | Execution model | Policy engine is pure and only proposes; agents on each host execute approved actions | Transfers run where the bytes are; a web request never copies 50 GB; dry-run first |
 | Atomicity | Copy to a temp dir on the destination filesystem, verify sha256, then rename | Cross-filesystem moves are not atomic (handoff, Safe lifecycle) |
@@ -34,10 +53,11 @@ One interface to:
 | Phase | Scope | Status |
 |---|---|---|
 | 0. Scaffold | Docs, backend skeleton, HF browser API, catalog schema, policy engine with tests, LLM client, frontend Discover screen | **Done (2026-12-10)** |
-| 1. Read-only inventory | Import the registry + lock; scan the flash share's `manifests/` and the archive share; Library screen with the copy matrix; engine `/v1/models` polling for loaded state | Not started |
-| 2. Downloads | "Add to registry" from the browser writes a proposed registry entry; download jobs on the download host replace the provisioning repo's download script (primary-link confirmation kept) | Not started |
-| 3. Agents and tiering | `harbor-agent` on the inference host (promote/demote with verify, replaces the staging script) and on the download host (NAS-side archive); proposal approval UI; job progress | Not started |
-| 4. Triggers and workloads | Scheduled and watermark triggers, demand promotion from workload requests, workload → engine profile switching, benchmark records | Not started |
+| 1. Read-only inventory | Import the registry + lock; scan the flash share's `manifests/` and the archive share; Library screen with the copy matrix; inference-host agent (read-only) reporting loaded state, active engine profiles and usage from its engine endpoints; workload and engine-profile records | Not started |
+| 2. Downloads | Download in the browser adds to the registry, locks and starts a download job on the download host; registry export to the provisioning repo checkout | Not started |
+| 3. Agents and tiering | `harbor-agent` on the inference host (promote/demote with verify, replaces the staging script) and on the download host (NAS-side retirement); manual approval of every proposal; job progress | Not started |
+| 4. Triggers | Scheduled and watermark triggers queue proposals; demand promotion from workload requests; benchmark records | Not started |
+| Later | Approval rules (rule-based automation of proposals); applying workload and engine-profile changes; playground | Not started |
 
 ## Phase 0 checklist
 
@@ -50,16 +70,13 @@ One interface to:
 - [x] Smoke test in a browser: live Hugging Face search and detail, registry import (14 artifacts, drafts linked as dependencies), schedule evaluation (pinned promotions blocked: no verified source copy yet) — 2026-12-10
 - [x] Published as a public GitHub repo — 2026-12-10
 - [x] Environment details moved to gitignored local files; public files use placeholders — 2026-12-10
+- [x] Code follows the grilling decisions: in-use guard (workloads, active engine profiles, dependencies), protected rule and guard, superseded artifacts with one current artifact per alias — 2026-12-10 (40 tests)
 
 ## Open questions
 
-1. **Where does ModelHarbor run?** A workstation for development. Production candidates: a container behind the reverse proxy with SSO, or the inference host itself.
-2. **Registry write-back.** Should the browser's "add" write `models.yml` in the provisioning repo (as a Git change for review), or should ModelHarbor's database become the registry and the provisioning repo keep only provisioning?
-3. **Does an existing tool cover inventory?** Trial modelmap, lmm and mdl against the catalog requirements before building phase 1 scanners.
-4. **Archive tier policy.** Archive capacity is not measured. Is `nas-archive` a demotion target or only for retired models?
-5. **Loaded-state source.** oMLX and llama-server expose `/v1/models`; confirm what Splash reports and whether it distinguishes loaded from available.
+3. **Does an existing tool cover inventory?** Decided: one time-boxed check of mdl and lmm before phase 1 against a fixed list (scans a NAS path, reads model manifests or the HF cache, reports across hosts); build our own scanner if neither passes. Not yet done.
+5. **Loaded-state source.** Checked from docs (2026-12-10): oMLX reports load state and can unload (`/admin/api/models`, `/admin/api/activity`; field names undocumented). Splash reports none: one model per process, loaded at start, memory freed after `--idle-release` and restored on the next request. llama.cpp router mode is unconfirmed. Hence the in-use guard decision.
 6. **Fit threshold.** The GPU wired-memory limit set on the inference host (`iogpu.wired_limit_mb`) decides the browser's "fits" hint (`hardware.memory_budget_gb`).
-7. **Gateway route for the assistant.** Which workload/route should ModelHarbor's own calls use? Prefer a local route so catalog contents stay on the LAN.
 
 ## Still unverified
 
@@ -67,10 +84,17 @@ One interface to:
 - GGUF repos with several projectors (for example F16 and Q8_0 `mmproj`) attach all of them to every variant, which overstates size; pick one projector per variant later.
 - Transfer speeds between tiers (handoff numbers are calculations, not measurements).
 - Assistant tasks are tested against a mocked gateway only.
+- No schema migrations yet: a schema change needs a fresh database (re-import the registry). Add Alembic before phase 1 stores anything that can't be re-imported.
+- The partial unique index (one current artifact per alias) is tested on SQLite only; the Postgres test run from ADR 0002 does not exist yet.
 
 ## What changed
 
 | Date | Change |
 |---|---|
 | 2026-12-10 | Project initialized from the research handoff and the provisioning repo. Introduced Workload (vs Alias), Variant, Copy, Promote/Demote, Proposal and Guard. |
+| 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
+| 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
+| 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Code brought in line: `ArtifactView.loaded` replaced by `in_use` (plus dependency closure); protected rule and guard; `Artifact.superseded_by`, alias is no longer unique; `EngineProfile` records. |
+| 2026-12-10 | Grilling round 5: Hugging Face only in v1 (ModelScope next); protected means a guaranteed archive copy; new revisions supersede in place. Grilling complete. |
 | 2026-12-10 | Public-repo hygiene: real environment values moved to `CONTEXT.local.md` and `config/harbor.yml` (gitignored). Registry import config is `registry.repo`; the endpoint is now `POST /api/catalog/import/registry`. |

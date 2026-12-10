@@ -18,7 +18,7 @@ The machine running the LLM gateway. Example: `gateway.example.lan`.
 ## Sources and catalog
 
 **Source**:
-A place models are discovered and downloaded from. Hugging Face is the only source in phase 0; ModelScope, Ollama and LM Studio Hub are candidates.
+A place models are discovered and downloaded from, such as Hugging Face.
 
 **Model browser**:
 The Discover screen: search a source, read a model card, pick a variant, add it to the registry. Modelled on LM Studio's model search.
@@ -30,14 +30,21 @@ One downloadable choice inside a source repository: a GGUF quantization (with al
 One exact, reproducible model: source repo, 40-character commit, format, quantization, file list with sizes and sha256. Q4 and Q8 of the same model, or MLX and GGUF, are different artifacts, never duplicates.
 _Avoid_: "model" when the exact revision and variant matter
 
+**Superseded**:
+An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
+
 **Alias**:
 The short name of one artifact entry in the registry (examples: `chat-small`, `coder-large`).
 
-**Provisioning repo**:
-A separate Git repo that provisions the inference host and holds the registry and lock. ModelHarbor reads it from the path in `registry.repo`.
+**Registry**:
+The set of artifacts we want, each under an alias with its source repo, format, role, include filters, engines and storage policy. ModelHarbor owns it.
 
-**Registry** / **Lock**:
-`storage/models.yml` in the provisioning repo (what we want: alias, repo, format, role, include filters, engines, storage policy) and `storage/models.lock.json` (each alias resolved to a commit and file list with sizes and sha256). In phase 0 ModelHarbor reads them; it does not write them.
+**Lock**:
+Each alias in the registry resolved to an exact commit and file list with sizes and sha256. Downloads use the lock and nothing else.
+_Avoid_: pin file
+
+**Provisioning repo**:
+A separate Git repo that provisions the inference host. It receives the registry and lock as an export (`storage/models.yml`, `storage/models.lock.json`) so its scripts can use them; it does not own them.
 
 **Model manifest**:
 `manifests/<alias>.yml` and `.sha256` on the flash share: the record of one completed download.
@@ -59,7 +66,7 @@ A storage location with a rank, a host and a byte budget. Rank 0 is hottest.
 |---|---|---|---|
 | `mac-ssd` | 0 | `/Users/<service-user>/AI/models` on the inference host | Inference reads here and only here |
 | `nas-flash` | 1 | `\\nas.example.lan\models-flash\models` | Ready collection; source for promotion |
-| `nas-archive` | 2 | `\\nas.example.lan\models-archive\models\retired` | Retention; never served from |
+| `nas-archive` | 2 | `\\nas.example.lan\models-archive\models\retired` | Retention; reached only by retirement; never served from |
 
 **Copy**:
 One physical placement of an artifact on a tier, with a state: `verified`, `transferring`, `partial` or `missing`. Only a `verified` copy counts for anything.
@@ -68,11 +75,15 @@ One physical placement of an artifact on a tier, with a state: `verified`, `tran
 Promote is copying an artifact to a hotter tier; the colder copy stays. Demote is removing a hotter copy (after confirming a verified colder copy exists), or copying to a colder tier and then removing the warmer copy (archive). Promoting from `nas-flash` to `mac-ssd` is also called **stage**.
 _Avoid_: "move" (hides whether the source copy survives), "staging" for promotion (that word is the NAS download folder)
 
+**Retire**:
+To demote an artifact to `nas-archive` by the user's choice: copy it there, verify it, then remove the `nas-flash` copy. No trigger retires an artifact.
+_Avoid_: "archive" as a verb
+
 **Download staging**:
 `staging/hf/...` on the flash share, where a download sits until checked. Never a tier, never read by the inference host.
 
 **Storage policy**:
-Per artifact: **pinned** (always on `mac-ssd`), **cached** (promoted on demand, demoted under pressure or idleness), **nas-only** (kept on `nas-flash`, not promoted), **archived** (on `nas-archive`, promoted explicitly). Separately, **protected** marks an artifact that must keep an independent backup (fine-tunes, irreplaceable files).
+Per artifact: **pinned** (always on `mac-ssd`), **cached** (promoted on demand, demoted under pressure or idleness), **nas-only** (kept on `nas-flash`, not promoted), **archived** (on `nas-archive`, promoted explicitly). Separately, **protected** marks an artifact that cannot be downloaded again (our own conversions and fine-tunes): it always keeps a verified `nas-archive` copy, which nothing removes.
 
 **Personal-use model**:
 An artifact whose licence permits only private use. Route it only to local-only gateway routes.
@@ -83,19 +94,37 @@ An event that makes the policy engine evaluate: a schedule, a tier crossing its 
 **Proposal**:
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent.
 
+**In use**:
+An artifact an engine reports as loaded, or one an active engine profile or a workload points to, together with its dependencies. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
+_Avoid_: "loaded" for this (loaded is only the part an engine reports)
+
 **Guard**:
-A rule no proposal may break: never remove a loaded, transferring or pinned copy; never remove the last verified copy; never promote without budget headroom.
+A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy; never promote without budget headroom.
 
 **Agent**:
-A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums and reports copy state. Transfers run where the bytes are, not in the web service.
+A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; nothing connects in to it. Transfers run where the bytes are, not in the web service.
+
+**Local agent**:
+The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. It is what lets a standalone install download and move files; in the homelab it is off.
+
+**Engine endpoint**:
+How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; ModelHarbor polls an engine endpoint directly only for a host without an agent.
+_Avoid_: "endpoint profile" (a profile says what an engine serves; see Engine profile)
 
 ## Serving and LLM calls
 
 **Engine**:
 One inference server process on the inference host. Candidates: Splash, oMLX and llama.cpp `llama-server` (example ports 8000–8002). ModelHarbor reads engine state (which models are loaded) to enforce guards.
 
+**Engine profile**:
+The configuration that tells one engine which artifact to serve and with which settings. One active profile per engine.
+
 **LLM gateway**:
 The OpenAI-compatible router clients use to reach the engines and any cloud providers (for example Manifest or LiteLLM). Example: `http://gateway.example.lan:4000/v1`. ModelHarbor's own LLM calls go through it as an ordinary client.
 
 **Assistant**:
 ModelHarbor's LLM features: summarize a model card, recommend a variant for the hardware, turn a plain-language search into filters, explain a proposal. The assistant only reads and suggests; it never approves or executes an action.
+
+**Playground**:
+A chat screen in ModelHarbor for trying a model on the inference host before a workload points to it.
+_Avoid_: "chat" alone (clients chat through workloads, not the playground)

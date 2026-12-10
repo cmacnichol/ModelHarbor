@@ -22,7 +22,10 @@ From `config/harbor.yml`. Budgets are soft limits for weights only; the values b
 2. **Demand**: a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
 3. **Idle**: a `cached` artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`.
 4. **Pressure**: if a tier, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water.
-5. **Archive** (`nas-flash` → `nas-archive`): an artifact whose policy is `archived` but has no verified archive copy → copy to archive, then remove from flash.
+5. **Retire** (`nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove the flash copy. Only the user sets `archived`; no trigger does.
+6. **Protected**: a `protected` artifact without a verified `nas-archive` copy → copy it to archive, whatever its policy.
+
+A **superseded** artifact is replaced in place on each tier by its newer revision: the new files are verified in a temp directory, then swapped in. The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact.
 
 "Last used" is the last successful inference, not file access time.
 
@@ -32,12 +35,13 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 
 | Guard | Blocks |
 |---|---|
-| Loaded | Removing a copy an engine currently has loaded |
+| In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |
 | Last verified copy | Removing a copy unless another `verified` copy exists on a colder tier |
 | Budget | Promoting when the destination would stay above high water even after allowed demotions |
 | Dependency | Removing a dependency (draft, projector) while a dependent artifact stays on that tier |
+| Protected | Removing the `nas-archive` copy of a protected artifact |
 
 ## Triggers
 

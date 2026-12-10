@@ -14,7 +14,7 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | Model card (README) rendered in the details pane | Rendered Markdown, with an **Summarize** button (assistant) |
 | "Download options" list: one row per quantization with size and a full-GPU-offload hint | **Variants** list: GGUF quantizations (shards grouped) or the whole MLX repo; size; fit badge for the inference host; "Recommend" (assistant) picks one |
 | Staff picks | Later: curated collections from `config/harbor.yml` |
-| Download button | **Add to registry** (phase 2). Until then the panel shows the YAML entry to paste into the registry (`storage/models.yml`). |
+| Download button | **Download** (phase 2): adds the variant to the registry, resolves the lock and starts the download at once. Until then the panel shows the YAML entry to paste into the registry (`storage/models.yml`). |
 
 ## What we add
 

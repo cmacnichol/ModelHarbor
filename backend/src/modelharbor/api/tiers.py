@@ -45,6 +45,7 @@ def evaluate_trigger(body: EvaluateIn, session: SessionDep, cfg: SettingsDep) ->
     if body.tier and body.tier not in {t.name for t in specs}:
         raise HTTPException(400, f"unknown tier {body.tier}")
     trig = Trigger(body.kind, tuple(body.aliases), body.op, body.tier)
-    # Phase 1 adds engine polling; until then nothing is reported loaded.
+    # Workloads and active engine profiles already count as in use; agents add the models
+    # engines report loaded in phase 1.
     prop = evaluate(specs, artifact_views(session), trig, idle_days=cfg.policy.idle_days)
     return asdict(prop)

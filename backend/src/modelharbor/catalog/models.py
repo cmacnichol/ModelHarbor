@@ -9,7 +9,17 @@ from __future__ import annotations
 import datetime as dt
 from enum import StrEnum
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from modelharbor.db import Base
@@ -42,10 +52,28 @@ class DependencyKind(StrEnum):
 
 
 class Artifact(Base):
+    """One exact artifact. Several revisions may share an alias; only one is current.
+
+    The current artifact for an alias has ``superseded_by_id`` unset. When the alias moves
+    to a newer revision, the old artifact is superseded and keeps its copies until it is
+    replaced in place or retired.
+    """
+
     __tablename__ = "artifact"
+    __table_args__ = (
+        UniqueConstraint("alias", "revision"),
+        Index(
+            "uq_artifact_current_alias",
+            "alias",
+            unique=True,
+            sqlite_where=text("superseded_by_id IS NULL"),
+            postgresql_where=text("superseded_by_id IS NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    alias: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    alias: Mapped[str] = mapped_column(String(100), index=True)
+    superseded_by_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
     source: Mapped[str] = mapped_column(String(40), default="huggingface")
     repo: Mapped[str] = mapped_column(String(200), index=True)
     revision: Mapped[str | None] = mapped_column(String(64))  # 40-char commit once locked
@@ -73,6 +101,19 @@ class Artifact(Base):
 
     last_used: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     created: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    superseded_by: Mapped[Artifact | None] = relationship(
+        remote_side="Artifact.id", foreign_keys=[superseded_by_id]
+    )
+
+    @property
+    def superseded(self) -> bool:
+        return self.superseded_by_id is not None
+
+    @property
+    def label(self) -> str:
+        """Unique display name: the alias, or alias@revision for a superseded artifact."""
+        return f"{self.alias}@{(self.revision or '?')[:8]}" if self.superseded else self.alias
 
     files: Mapped[list[ArtifactFile]] = relationship(
         back_populates="artifact", cascade="all, delete-orphan"
@@ -150,6 +191,23 @@ class Workload(Base):
     local_only: Mapped[bool] = mapped_column(default=False)
 
     artifact: Mapped[Artifact] = relationship()
+
+
+class EngineProfile(Base):
+    """What one engine on a host serves. Agents report which profile is active."""
+
+    __tablename__ = "engine_profile"
+    __table_args__ = (UniqueConstraint("host", "engine", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    host: Mapped[str] = mapped_column(String(100))
+    engine: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(100))
+    artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
+    active: Mapped[bool] = mapped_column(default=False)
+    settings: Mapped[dict | None] = mapped_column(JSON)
+
+    artifact: Mapped[Artifact | None] = relationship()
 
 
 class UsageEvent(Base):

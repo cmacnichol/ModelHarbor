@@ -76,7 +76,7 @@ export default function Tiers() {
           ))}
         </select>
         {(kind === "manual" || kind === "demand") && (
-          <input placeholder="aliases, e.g. coder-next" value={aliases} onChange={(e) => setAliases(e.target.value)} />
+          <input placeholder="aliases, e.g. coder-large" value={aliases} onChange={(e) => setAliases(e.target.value)} />
         )}
         {kind === "manual" && (
           <select value={op} onChange={(e) => setOp(e.target.value as "promote" | "demote")}>

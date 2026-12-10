@@ -49,10 +49,10 @@ def test_demand_promotes_and_evicts_lru_cached_to_make_room():
     assert p.usage_after["mac-ssd"] == 70 * GB
 
 
-def test_loaded_and_pinned_copies_are_never_evicted():
+def test_in_use_and_pinned_copies_are_never_evicted():
     hot = {"mac-ssd": "verified", "nas-flash": "verified"}
     arts = [
-        art("loaded", 45, copies=hot, loaded=True),
+        art("serving", 45, copies=hot, in_use=True),
         art("pinned", 40, "pinned", copies=hot),
         art("big", 30),
     ]
@@ -128,3 +128,64 @@ def test_already_present_promotion_is_a_noop():
     hot = {"mac-ssd": "verified", "nas-flash": "verified"}
     p = evaluate(TIERS, [art("x", 10, "pinned", copies=hot)], Trigger("schedule"), NOW)
     assert ops(p) == [] and p.blocked == []
+
+
+def test_dependency_of_in_use_artifact_is_in_use():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    arts = [art("target", 30, "cached", copies=hot, deps=["draft"], in_use=True),
+            art("draft", 1, copies=hot, last_used=NOW - dt.timedelta(days=60))]
+    p = evaluate(TIERS, arts, Trigger("idle"), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("remove", "draft", "mac-ssd")] == "in use as a dependency"
+    assert blocked(p)[("remove", "target", "mac-ssd")] == "in use"
+
+
+def test_in_use_does_not_block_removing_a_colder_copy():
+    copies = {"mac-ssd": "verified", "nas-flash": "verified", "nas-archive": "verified"}
+    arts = [art("x", 10, copies=copies, in_use=True)]
+    p = evaluate(TIERS, arts, Trigger("manual", ("x",), "demote", "nas-flash"), NOW)
+    assert ops(p) == [("remove", "x", "nas-flash")]
+
+
+def test_protected_artifact_gets_an_archive_copy():
+    p = evaluate(TIERS, [art("finetune", 8, "nas-only", protected=True)], Trigger("schedule"), NOW)
+    assert ops(p) == [("copy", "finetune", "nas-archive")]
+    assert p.actions[0].rule == "protected"
+
+
+def test_protected_archive_copy_is_never_removed():
+    copies = {"nas-flash": "verified", "nas-archive": "verified"}
+    arts = [art("finetune", 8, "nas-only", copies=copies, protected=True)]
+    p = evaluate(TIERS, arts, Trigger("manual", ("finetune",), "demote", "nas-archive"), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("remove", "finetune", "nas-archive")].startswith("protected")
+
+
+def test_archived_and_protected_copy_once():
+    p = evaluate(TIERS, [art("x", 8, "archived", protected=True)], Trigger("schedule"), NOW)
+    assert ops(p) == [("copy", "x", "nas-archive")]
+
+
+def test_superseded_is_never_promoted():
+    p = evaluate(TIERS, [art("m@abc12345", 10, superseded=True)],
+                 Trigger("demand", ("m@abc12345",)), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("copy", "m@abc12345", "mac-ssd")] == "superseded by a newer revision"
+
+
+def test_superseded_pinned_copy_is_evictable_and_not_repromoted():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    old = art("m@abc12345", 20, "pinned", copies=hot, superseded=True, last_used=NOW)
+    p = evaluate(TIERS, [old], Trigger("idle"), NOW, idle_days=14)
+    assert ops(p) == []  # recently used: idle keeps it
+    p = evaluate(TIERS, [old], Trigger("schedule"), NOW)
+    assert ops(p) == []  # the pinned rule ignores superseded artifacts
+    p = evaluate(TIERS, [old], Trigger("manual", ("m@abc12345",), "demote"), NOW)
+    assert ops(p) == [("remove", "m@abc12345", "mac-ssd")]  # pinned guard does not apply
+
+
+def test_superseded_in_use_is_kept():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    old = art("m@abc12345", 20, copies=hot, superseded=True, in_use=True)
+    p = evaluate(TIERS, [old], Trigger("manual", ("m@abc12345",), "demote"), NOW)
+    assert blocked(p)[("remove", "m@abc12345", "mac-ssd")] == "in use"

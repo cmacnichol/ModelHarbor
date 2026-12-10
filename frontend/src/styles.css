@@ -127,3 +127,4 @@ table.variants tr.selected { background: var(--panel-2); }
 .proposal li { margin: 4px 0; }
 .library td { white-space: nowrap; }
 .library td.small { white-space: normal; }
+.library tr.superseded td { color: var(--muted); }

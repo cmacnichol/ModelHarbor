@@ -34,8 +34,11 @@ class ArtifactView:
     policy: Policy = "cached"
     copies: dict[str, State] = field(default_factory=dict)  # tier -> state
     deps: list[str] = field(default_factory=list)
-    loaded: bool = False
+    # In use: reported loaded by an engine, or pointed to by an active engine profile or a
+    # workload. The planner extends this to dependencies of in-use artifacts.
+    in_use: bool = False
     protected: bool = False
+    superseded: bool = False  # the alias has moved to a newer revision
     last_used: dt.datetime | None = None
 
 
@@ -95,7 +98,20 @@ class _Planner:
                 if tier in self.present and state in OCCUPYING:
                     self.present[tier].add(a.alias)
         self.adding: set[tuple[str, str]] = set()  # (alias, tier) copies planned this run
+        self.in_use = self._in_use_closure()
         self.p.usage_before = self._usage_all()
+
+    def _in_use_closure(self) -> set[str]:
+        """In-use artifacts plus everything they depend on, transitively."""
+        seen: set[str] = set()
+        stack = [a.alias for a in self.arts.values() if a.in_use]
+        while stack:
+            alias = stack.pop()
+            if alias in seen or alias not in self.arts:
+                continue
+            seen.add(alias)
+            stack.extend(self.arts[alias].deps)
+        return seen
 
     # ------------------------------------------------------------ helpers
     def _usage(self, tier: str) -> int:
@@ -139,10 +155,12 @@ class _Planner:
         a = self.arts[alias]
         if self._transferring(alias):
             return "a copy is transferring"
-        if tier == self.hot and a.loaded:
-            return "loaded in an engine"
-        if tier == self.hot and a.policy == "pinned":
+        if tier == self.hot and alias in self.in_use:
+            return "in use" if a.in_use else "in use as a dependency"
+        if tier == self.hot and a.policy == "pinned" and not a.superseded:
             return "pinned"
+        if tier == self.coldest and tier != self.hot and a.protected:
+            return "protected: keeps its archive copy"
         if not self._verified_colder(alias, tier):
             return "no other verified copy on a colder tier"
         deps = self._dependents_staying(alias, tier)
@@ -167,7 +185,7 @@ class _Planner:
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)
         cands = [
             self.arts[a] for a in self.present[tier]
-            if a not in keep and self.arts[a].policy == "cached"
+            if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
         ]
         cands.sort(key=lambda a: a.last_used or floor)
@@ -200,6 +218,9 @@ class _Planner:
             self.p.warnings.append(f"{alias}: not in the catalog")
             return False
         a = self.arts[alias]
+        if a.superseded:
+            self._block("copy", alias, tier, rule, "superseded by a newer revision")
+            return False
         # Dependencies travel first.
         for dep in a.deps:
             if not self.promote(dep, tier, rule, f"dependency of {alias}", seen):
@@ -234,7 +255,8 @@ class _Planner:
     # ------------------------------------------------------------ rules
     def rule_pinned(self) -> None:
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.policy == "pinned" and self._state(a.alias, self.hot) != "verified":
+            if (a.policy == "pinned" and not a.superseded
+                    and self._state(a.alias, self.hot) != "verified"):
                 self.promote(a.alias, self.hot, "pinned", "pinned artifact not on the hot tier")
 
     def rule_demand(self, aliases: tuple[str, ...]) -> None:
@@ -257,7 +279,8 @@ class _Planner:
 
     def rule_idle(self) -> None:
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.policy != "cached" or a.alias not in self.present[self.hot]:
+            idle_eligible = a.policy == "cached" or a.superseded
+            if not idle_eligible or a.alias not in self.present[self.hot]:
                 continue
             if (a.alias, self.hot) in self.adding:
                 continue
@@ -291,20 +314,33 @@ class _Planner:
                 continue
             state = self._state(a.alias, self.coldest)
             if state is None or state == "missing":
-                src = [t.name for t in self.tiers
-                       if t.name != self.coldest and self._state(a.alias, t.name) == "verified"]
-                if not src:
-                    self._block("copy", a.alias, self.coldest, "archive", "no verified source")
-                    continue
-                self.present[self.coldest].add(a.alias)
-                self.adding.add((a.alias, self.coldest))
-                self.p.actions.append(Action("copy", a.alias, self.coldest, a.bytes, "archive",
-                                             "archive policy", source_tier=src[-1]))
+                self._copy_to_archive(a, "archive", "archive policy")
             elif state == "verified":
                 # Archive copy confirmed: warmer copies can go (guards still apply).
                 for t in self.tiers:
                     if t.name != self.coldest and a.alias in self.present[t.name]:
                         self.remove(a.alias, t.name, "archive", "archive copy verified")
+
+    def _copy_to_archive(self, a: ArtifactView, rule: str, reason: str) -> None:
+        if (a.alias, self.coldest) in self.adding:
+            return
+        src = [t.name for t in self.tiers
+               if t.name != self.coldest and self._state(a.alias, t.name) == "verified"]
+        if not src:
+            self._block("copy", a.alias, self.coldest, rule, "no verified source")
+            return
+        self.present[self.coldest].add(a.alias)
+        self.adding.add((a.alias, self.coldest))
+        self.p.actions.append(Action("copy", a.alias, self.coldest, a.bytes, rule, reason,
+                                     source_tier=src[-1]))
+
+    def rule_protected(self) -> None:
+        """A protected artifact always keeps a verified archive copy."""
+        if self.coldest == self.hot:
+            return
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.protected and self._state(a.alias, self.coldest) in (None, "missing"):
+                self._copy_to_archive(a, "protected", "protected artifacts keep an archive copy")
 
     # ------------------------------------------------------------ manual
     def manual(self, trig: Trigger) -> None:
@@ -346,6 +382,7 @@ def evaluate(
         pl.rule_policy_mismatch()
         pl.rule_idle()
         pl.rule_archive()
+        pl.rule_protected()
     pl.rule_pressure()
     pl.p.usage_after = pl._usage_all()
     return pl.p

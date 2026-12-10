@@ -45,7 +45,7 @@ cd frontend; npm install; npm run dev                                       # UI
 - **Ask before any action that changes shared infrastructure**: NAS shares or permissions, the LLM gateway, container orchestration, reverse proxy, the inference host. Reading state is fine.
 - **Model files are moved only by agents executing an approved proposal.** No code path in the web service copies or deletes weights. Every mutating command is dry-run by default.
 - **The assistant (LLM calls) suggests only.** Never let a model's output approve, execute or delete anything.
-- **Downloads** run only on the primary internet link, not a metered backup.
+- **Downloads** start as soon as the user clicks Download; ModelHarbor does not check which internet link is active (decided 2026-12-10, plan "Downloads"). The provisioning repo's own download script keeps its primary-link rule.
 - **Secrets** come from environment variables, never command-line arguments or committed files.
 - **Weights, databases, `config/harbor.yml` and `CONTEXT.local.md`** stay out of Git.
 - **Commit** only when the user asks.

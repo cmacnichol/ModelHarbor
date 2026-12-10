@@ -43,6 +43,10 @@ export interface ModelDetail {
 
 export interface Artifact {
   alias: string;
+  label: string;
+  superseded: boolean;
+  superseded_by: string | null;
+  protected: boolean;
   repo: string;
   revision: string | null;
   format: string;
