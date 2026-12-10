@@ -1,0 +1,351 @@
+"""Policy engine: catalog state + trigger -> proposal. Pure; no I/O.
+
+Rules, guards and triggers are specified in docs/tiering.md. The engine only
+proposes. Agents re-check guards when they execute an approved action.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, field
+from typing import Literal
+
+Op = Literal["copy", "remove"]
+TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle"]
+Policy = Literal["pinned", "cached", "nas-only", "archived"]
+State = Literal["verified", "transferring", "partial", "missing"]
+
+OCCUPYING: tuple[State, ...] = ("verified", "transferring", "partial")
+
+
+@dataclass(frozen=True)
+class TierSpec:
+    name: str
+    rank: int
+    budget_bytes: int | None = None
+    high_water: float = 0.90
+    low_water: float = 0.80
+
+
+@dataclass
+class ArtifactView:
+    alias: str
+    bytes: int
+    policy: Policy = "cached"
+    copies: dict[str, State] = field(default_factory=dict)  # tier -> state
+    deps: list[str] = field(default_factory=list)
+    loaded: bool = False
+    protected: bool = False
+    last_used: dt.datetime | None = None
+
+
+@dataclass(frozen=True)
+class Trigger:
+    kind: TriggerKind
+    aliases: tuple[str, ...] = ()
+    op: Literal["promote", "demote"] | None = None  # manual only
+    tier: str | None = None  # manual demote target; defaults to the hottest tier
+
+
+@dataclass
+class Action:
+    op: Op
+    alias: str
+    tier: str
+    bytes: int
+    rule: str
+    reason: str
+    source_tier: str | None = None  # for copies
+
+
+@dataclass
+class Blocked:
+    op: Op
+    alias: str
+    tier: str
+    rule: str
+    reason: str
+
+
+@dataclass
+class Proposal:
+    trigger: Trigger
+    actions: list[Action] = field(default_factory=list)
+    blocked: list[Blocked] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    usage_before: dict[str, int] = field(default_factory=dict)
+    usage_after: dict[str, int] = field(default_factory=dict)
+
+
+class _Planner:
+    def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
+                 now: dt.datetime, idle_days: int):
+        self.tiers = sorted(tiers, key=lambda t: t.rank)
+        self.tier = {t.name: t for t in self.tiers}
+        self.hot = self.tiers[0].name
+        self.coldest = self.tiers[-1].name
+        self.arts = {a.alias: a for a in artifacts}
+        self.now = now
+        self.idle = dt.timedelta(days=idle_days)
+        self.p = Proposal(trigger=trigger)
+        # Planned state: tier -> set of aliases present (occupying space) after actions.
+        self.present: dict[str, set[str]] = {t.name: set() for t in self.tiers}
+        for a in artifacts:
+            for tier, state in a.copies.items():
+                if tier in self.present and state in OCCUPYING:
+                    self.present[tier].add(a.alias)
+        self.adding: set[tuple[str, str]] = set()  # (alias, tier) copies planned this run
+        self.p.usage_before = self._usage_all()
+
+    # ------------------------------------------------------------ helpers
+    def _usage(self, tier: str) -> int:
+        return sum(self.arts[a].bytes for a in self.present[tier] if a in self.arts)
+
+    def _usage_all(self) -> dict[str, int]:
+        return {t.name: self._usage(t.name) for t in self.tiers}
+
+    def _limit(self, tier: str, water: str) -> int | None:
+        spec = self.tier[tier]
+        if spec.budget_bytes is None:
+            return None
+        return int(spec.budget_bytes * getattr(spec, water))
+
+    def _state(self, alias: str, tier: str) -> State | None:
+        return self.arts[alias].copies.get(tier)
+
+    def _verified_colder(self, alias: str, tier: str) -> list[str]:
+        rank = self.tier[tier].rank
+        return [
+            t.name for t in self.tiers
+            if t.rank > rank and self._state(alias, t.name) == "verified"
+            and alias in self.present[t.name]
+        ]
+
+    def _transferring(self, alias: str) -> bool:
+        return any(s == "transferring" for s in self.arts[alias].copies.values())
+
+    def _dependents_staying(self, alias: str, tier: str) -> list[str]:
+        return sorted(
+            a.alias for a in self.arts.values()
+            if alias in a.deps and a.alias in self.present[tier]
+        )
+
+    def _block(self, op: Op, alias: str, tier: str, rule: str, reason: str) -> None:
+        if not any(b.op == op and b.alias == alias and b.tier == tier for b in self.p.blocked):
+            self.p.blocked.append(Blocked(op, alias, tier, rule, reason))
+
+    # ------------------------------------------------------------ guards
+    def removal_guard(self, alias: str, tier: str) -> str | None:
+        a = self.arts[alias]
+        if self._transferring(alias):
+            return "a copy is transferring"
+        if tier == self.hot and a.loaded:
+            return "loaded in an engine"
+        if tier == self.hot and a.policy == "pinned":
+            return "pinned"
+        if not self._verified_colder(alias, tier):
+            return "no other verified copy on a colder tier"
+        deps = self._dependents_staying(alias, tier)
+        if deps:
+            return f"required by {', '.join(deps)} on {tier}"
+        return None
+
+    # ------------------------------------------------------------ operations
+    def remove(self, alias: str, tier: str, rule: str, reason: str) -> bool:
+        if alias not in self.present[tier]:
+            return False
+        why = self.removal_guard(alias, tier)
+        if why:
+            self._block("remove", alias, tier, rule, why)
+            return False
+        self.present[tier].discard(alias)
+        self.p.actions.append(Action("remove", alias, tier, self.arts[alias].bytes, rule, reason))
+        return True
+
+    def _evictable(self, tier: str, keep: set[str]) -> list[str]:
+        """Cached artifacts on a tier that could be removed, least-recently-used first."""
+        floor = dt.datetime.min.replace(tzinfo=dt.UTC)
+        cands = [
+            self.arts[a] for a in self.present[tier]
+            if a not in keep and self.arts[a].policy == "cached"
+            and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+        ]
+        cands.sort(key=lambda a: a.last_used or floor)
+        return [a.alias for a in cands]
+
+    def make_room(self, tier: str, target: int, keep: set[str], rule: str) -> bool:
+        """Remove LRU cached copies until usage <= target. All-or-nothing."""
+        usage = self._usage(tier)
+        if usage <= target:
+            return True
+        chosen, freed = [], 0
+        for alias in self._evictable(tier, keep):
+            if usage - freed <= target:
+                break
+            chosen.append(alias)
+            freed += self.arts[alias].bytes
+        if usage - freed > target:
+            return False
+        for alias in chosen:
+            self.remove(alias, tier, rule, f"free space on {tier}")
+        return True
+
+    def promote(self, alias: str, tier: str, rule: str, reason: str,
+                _seen: set[str] | None = None) -> bool:
+        seen = _seen if _seen is not None else set()
+        if alias in seen:
+            return True
+        seen.add(alias)
+        if alias not in self.arts:
+            self.p.warnings.append(f"{alias}: not in the catalog")
+            return False
+        a = self.arts[alias]
+        # Dependencies travel first.
+        for dep in a.deps:
+            if not self.promote(dep, tier, rule, f"dependency of {alias}", seen):
+                self._block("copy", alias, tier, rule, f"dependency {dep} cannot be promoted")
+                return False
+        state = self._state(alias, tier)
+        if alias in self.present[tier] and state in ("verified", "transferring"):
+            return True
+        if (alias, tier) in self.adding:
+            return True
+        if self._transferring(alias):
+            self._block("copy", alias, tier, rule, "a copy is transferring")
+            return False
+        sources = self._verified_colder(alias, tier)
+        if not sources:
+            self._block("copy", alias, tier, rule, "no verified source copy on a colder tier")
+            return False
+        high = self._limit(tier, "high_water")
+        if high is not None:
+            keep = {alias, *a.deps} | {x for x, t in self.adding if t == tier}
+            if not self.make_room(tier, high - a.bytes, keep, "pressure"):
+                self._block("copy", alias, tier, rule,
+                            f"not enough room on {tier} below the high-water mark")
+                return False
+        self.present[tier].add(alias)
+        self.adding.add((alias, tier))
+        self.p.actions.append(
+            Action("copy", alias, tier, a.bytes, rule, reason, source_tier=sources[0])
+        )
+        return True
+
+    # ------------------------------------------------------------ rules
+    def rule_pinned(self) -> None:
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.policy == "pinned" and self._state(a.alias, self.hot) != "verified":
+                self.promote(a.alias, self.hot, "pinned", "pinned artifact not on the hot tier")
+
+    def rule_demand(self, aliases: tuple[str, ...]) -> None:
+        for alias in aliases:
+            a = self.arts.get(alias)
+            if a is None:
+                self.p.warnings.append(f"{alias}: not in the catalog")
+            elif a.policy == "nas-only":
+                self._block("copy", alias, self.hot, "demand", "policy is nas-only")
+            elif a.policy == "archived" and self.p.trigger.kind != "manual":
+                self._block("copy", alias, self.hot, "demand",
+                            "archived; promote with a manual trigger")
+            else:
+                self.promote(alias, self.hot, self.p.trigger.kind, "requested")
+
+    def rule_policy_mismatch(self) -> None:
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.policy in ("nas-only", "archived") and a.alias in self.present[self.hot]:
+                self.remove(a.alias, self.hot, "policy", f"policy is {a.policy}")
+
+    def rule_idle(self) -> None:
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.policy != "cached" or a.alias not in self.present[self.hot]:
+                continue
+            if (a.alias, self.hot) in self.adding:
+                continue
+            if a.last_used is None or self.now - a.last_used >= self.idle:
+                days = "never used" if a.last_used is None else \
+                    f"unused for {(self.now - a.last_used).days} days"
+                self.remove(a.alias, self.hot, "idle", days)
+
+    def rule_pressure(self) -> None:
+        for t in self.tiers:
+            high, low = self._limit(t.name, "high_water"), self._limit(t.name, "low_water")
+            if high is None or low is None or self._usage(t.name) <= high:
+                continue
+            if t.name != self.hot:
+                self.p.warnings.append(f"{t.name} is above its high-water mark; "
+                                       "no automatic rule demotes from this tier")
+                continue
+            if not self.make_room(t.name, low, set(), "pressure"):
+                # Free what we can, LRU first, then report.
+                for alias in self._evictable(t.name, set()):
+                    if self._usage(t.name) <= low:
+                        break
+                    self.remove(alias, t.name, "pressure", f"free space on {t.name}")
+                self.p.warnings.append(f"{t.name} stays above its low-water mark")
+
+    def rule_archive(self) -> None:
+        if self.coldest == self.hot:
+            return
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.policy != "archived":
+                continue
+            state = self._state(a.alias, self.coldest)
+            if state is None or state == "missing":
+                src = [t.name for t in self.tiers
+                       if t.name != self.coldest and self._state(a.alias, t.name) == "verified"]
+                if not src:
+                    self._block("copy", a.alias, self.coldest, "archive", "no verified source")
+                    continue
+                self.present[self.coldest].add(a.alias)
+                self.adding.add((a.alias, self.coldest))
+                self.p.actions.append(Action("copy", a.alias, self.coldest, a.bytes, "archive",
+                                             "archive policy", source_tier=src[-1]))
+            elif state == "verified":
+                # Archive copy confirmed: warmer copies can go (guards still apply).
+                for t in self.tiers:
+                    if t.name != self.coldest and a.alias in self.present[t.name]:
+                        self.remove(a.alias, t.name, "archive", "archive copy verified")
+
+    # ------------------------------------------------------------ manual
+    def manual(self, trig: Trigger) -> None:
+        tier = trig.tier or self.hot
+        for alias in trig.aliases:
+            if alias not in self.arts:
+                self.p.warnings.append(f"{alias}: not in the catalog")
+            elif trig.op == "promote":
+                self.promote(alias, tier, "manual", "requested")
+            elif trig.op == "demote":
+                if alias not in self.present[tier]:
+                    self.p.warnings.append(f"{alias}: no copy on {tier}")
+                else:
+                    self.remove(alias, tier, "manual", "requested")
+
+
+def evaluate(
+    tiers: list[TierSpec],
+    artifacts: list[ArtifactView],
+    trigger: Trigger,
+    now: dt.datetime | None = None,
+    idle_days: int = 14,
+) -> Proposal:
+    """Return the proposal for one trigger. See docs/tiering.md for rule order."""
+    if not tiers:
+        raise ValueError("at least one tier is required")
+    pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days)
+    k = trigger.kind
+    if k == "manual" and trigger.aliases:
+        pl.manual(trigger)
+    elif k == "demand":
+        pl.rule_demand(trigger.aliases)
+    elif k == "watermark":
+        pass  # pressure only, below
+    elif k == "idle":
+        pl.rule_idle()
+    else:  # schedule, or manual without aliases: full evaluation
+        pl.rule_pinned()
+        pl.rule_policy_mismatch()
+        pl.rule_idle()
+        pl.rule_archive()
+    pl.rule_pressure()
+    pl.p.usage_after = pl._usage_all()
+    return pl.p

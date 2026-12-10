@@ -1,0 +1,41 @@
+# Weights and model files never go in Git
+*.gguf
+*.safetensors
+*.bin
+*.mlx
+*.npz
+models/
+
+# Local state
+config/harbor.yml
+*.db
+*.sqlite
+*.sqlite3
+data/
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private homelab context and real values (see AGENTS.md, "Local context")
+CONTEXT.local.md
+*.local.md
+local/

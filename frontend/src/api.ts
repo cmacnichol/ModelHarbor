@@ -1,0 +1,157 @@
+// Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
+
+export type Format = "any" | "gguf" | "mlx" | "safetensors";
+export type Sort = "best" | "downloads" | "likes" | "updated" | "trending";
+
+export interface ModelSummary {
+  repo: string;
+  author: string | null;
+  downloads: number | null;
+  likes: number | null;
+  last_modified: string | null;
+  pipeline_tag: string | null;
+  library: string | null;
+  formats: string[];
+  gated: boolean | string | null;
+  tags: string[];
+}
+
+export interface FileInfo {
+  path: string;
+  size: number | null;
+  sha256: string | null;
+}
+
+export interface Variant {
+  key: string;
+  format: string;
+  quantization: string | null;
+  total_bytes: number;
+  fit: "fits" | "tight" | "too-large";
+  files: FileInfo[];
+  dependencies: FileInfo[];
+  include: string[];
+}
+
+export interface ModelDetail {
+  summary: ModelSummary;
+  revision: string | null;
+  license: string | null;
+  base_model: string[];
+  variants: Variant[];
+}
+
+export interface Artifact {
+  alias: string;
+  repo: string;
+  revision: string | null;
+  format: string;
+  quantization: string | null;
+  role: string;
+  total_bytes: number | null;
+  storage_policy: string;
+  personal_use: boolean;
+  engines: string[];
+  purpose: string[];
+  copies: { tier: string; state: string; path: string }[];
+  dependencies: string[];
+}
+
+export interface Tier {
+  name: string;
+  rank: number;
+  budget_bytes: number | null;
+  high_water: number;
+  low_water: number;
+  used_bytes: number;
+}
+
+export interface Proposal {
+  trigger: { kind: string; aliases: string[]; op: string | null; tier: string | null };
+  actions: { op: string; alias: string; tier: string; bytes: number; rule: string;
+             reason: string; source_tier: string | null }[];
+  blocked: { op: string; alias: string; tier: string; rule: string; reason: string }[];
+  warnings: string[];
+  usage_before: Record<string, number>;
+  usage_after: Record<string, number>;
+}
+
+async function req<T>(path: string, init?: RequestInit, text = false): Promise<T> {
+  const r = await fetch(path, {
+    ...init,
+    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+  });
+  if (!r.ok) {
+    let detail = r.statusText;
+    try {
+      detail = (await r.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`${r.status}: ${detail}`);
+  }
+  return (text ? r.text() : r.json()) as Promise<T>;
+}
+
+const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
+const enc = (repo: string) => repo.split("/").map(encodeURIComponent).join("/");
+
+export const api = {
+  search: (q: string, format: Format, sort: Sort, limit = 40) =>
+    req<ModelSummary[]>(
+      `/api/sources/hf/models?${new URLSearchParams({ q, format, sort, limit: String(limit) })}`,
+    ),
+  detail: (repo: string) => req<ModelDetail>(`/api/sources/hf/models/${enc(repo)}`),
+  card: (repo: string) => req<string>(`/api/sources/hf/card/${enc(repo)}`, undefined, true),
+  registryEntry: (repo: string, variant: string) =>
+    req<string>(
+      `/api/sources/hf/registry-entry/${enc(repo)}?${new URLSearchParams({ variant })}`,
+      undefined,
+      true,
+    ),
+  lookup: (repos: string[]) =>
+    req<Record<string, string[]>>(
+      `/api/catalog/lookup?${new URLSearchParams({ repos: repos.join(",") })}`,
+    ),
+  artifacts: () => req<Artifact[]>("/api/catalog/artifacts"),
+  importRegistry: () =>
+    req<{ created: string[]; updated: string[]; unlocked: string[]; warnings: string[] }>(
+      "/api/catalog/import/registry",
+      { method: "POST" },
+    ),
+  tiers: () => req<Tier[]>("/api/tiers"),
+  evaluate: (body: { kind: string; aliases: string[]; op: string | null; tier: string | null }) =>
+    req<Proposal>("/api/tiers/evaluate", post(body)),
+  summarize: (repo: string) =>
+    req<{ summary: string; strengths: string[]; cautions: string[]; use_cases: string[] }>(
+      "/api/assistant/summarize",
+      post({ repo }),
+    ),
+  recommend: (repo: string) =>
+    req<{ variant: string | null; reason: string; valid: boolean }>(
+      "/api/assistant/recommend",
+      post({ repo }),
+    ),
+  parseSearch: (text: string) =>
+    req<{ query: string; format: Format; sort: Sort; max_gb: number | null }>(
+      "/api/assistant/search",
+      post({ text }),
+    ),
+  explain: (proposal: Proposal) =>
+    req<{ explanation: string }>("/api/assistant/explain", post({ proposal })),
+};
+
+export const gb = (bytes: number | null | undefined) =>
+  bytes == null ? "—" : `${(bytes / 1e9).toFixed(bytes < 10e9 ? 2 : 1)} GB`;
+
+export const compact = (n: number | null | undefined) =>
+  n == null ? "—" : Intl.NumberFormat("en", { notation: "compact" }).format(n);
+
+export function ago(iso: string | null): string {
+  if (!iso) return "—";
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  if (days < 1) return "today";
+  if (days < 30) return `${days}d ago`;
+  if (days < 365) return `${Math.floor(days / 30)}mo ago`;
+  return `${Math.floor(days / 365)}y ago`;
+}

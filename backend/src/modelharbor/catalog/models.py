@@ -1,0 +1,163 @@
+"""Catalog schema.
+
+Artifact metadata is kept apart from physical copies (research handoff, Catalog
+requirements). One artifact = one exact repo + commit + variant.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from enum import StrEnum
+
+from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from modelharbor.db import Base
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.UTC)
+
+
+class StoragePolicy(StrEnum):
+    pinned = "pinned"
+    cached = "cached"
+    nas_only = "nas-only"
+    archived = "archived"
+
+
+class CopyState(StrEnum):
+    verified = "verified"
+    transferring = "transferring"
+    partial = "partial"
+    missing = "missing"
+
+
+class DependencyKind(StrEnum):
+    draft = "draft"
+    projector = "projector"
+    tokenizer = "tokenizer"
+    adapter = "adapter"
+    other = "other"
+
+
+class Artifact(Base):
+    __tablename__ = "artifact"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    alias: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    source: Mapped[str] = mapped_column(String(40), default="huggingface")
+    repo: Mapped[str] = mapped_column(String(200), index=True)
+    revision: Mapped[str | None] = mapped_column(String(64))  # 40-char commit once locked
+    format: Mapped[str] = mapped_column(String(20))  # mlx | gguf | safetensors | pytorch
+    quantization: Mapped[str | None] = mapped_column(String(40))
+    role: Mapped[str] = mapped_column(String(20), default="target")
+    license: Mapped[str | None] = mapped_column(String(100))
+    personal_use: Mapped[bool] = mapped_column(default=False)
+    total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    include: Mapped[list[str] | None] = mapped_column(JSON)
+    engines: Mapped[list[str]] = mapped_column(JSON, default=list)
+    purpose: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    # Policy
+    storage_policy: Mapped[StoragePolicy] = mapped_column(
+        Enum(StoragePolicy, values_callable=lambda e: [m.value for m in e]),
+        default=StoragePolicy.nas_only,
+    )
+    protected: Mapped[bool] = mapped_column(default=False)
+    preferred_tier: Mapped[str | None] = mapped_column(String(40))
+
+    # Compatibility / validation notes (free-form until benchmarks exist)
+    validation: Mapped[dict | None] = mapped_column(JSON)
+    notes: Mapped[str | None] = mapped_column(String(2000))
+
+    last_used: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    created: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    files: Mapped[list[ArtifactFile]] = relationship(
+        back_populates="artifact", cascade="all, delete-orphan"
+    )
+    copies: Mapped[list[Copy]] = relationship(
+        back_populates="artifact", cascade="all, delete-orphan"
+    )
+    dependencies: Mapped[list[Dependency]] = relationship(
+        back_populates="artifact",
+        cascade="all, delete-orphan",
+        foreign_keys="Dependency.artifact_id",
+    )
+
+
+class ArtifactFile(Base):
+    __tablename__ = "artifact_file"
+    __table_args__ = (UniqueConstraint("artifact_id", "path"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
+    path: Mapped[str] = mapped_column(String(500))
+    size: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    required: Mapped[bool] = mapped_column(default=True)
+
+    artifact: Mapped[Artifact] = relationship(back_populates="files")
+
+
+class Dependency(Base):
+    __tablename__ = "dependency"
+    __table_args__ = (UniqueConstraint("artifact_id", "requires_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
+    requires_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
+    kind: Mapped[DependencyKind] = mapped_column(
+        Enum(DependencyKind, values_callable=lambda e: [m.value for m in e])
+    )
+
+    artifact: Mapped[Artifact] = relationship(
+        back_populates="dependencies", foreign_keys=[artifact_id]
+    )
+    requires: Mapped[Artifact] = relationship(foreign_keys=[requires_id])
+
+
+class Copy(Base):
+    """One physical placement of an artifact on a tier."""
+
+    __tablename__ = "copy"
+    __table_args__ = (UniqueConstraint("artifact_id", "tier"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
+    tier: Mapped[str] = mapped_column(String(40))
+    path: Mapped[str] = mapped_column(String(500))
+    state: Mapped[CopyState] = mapped_column(
+        Enum(CopyState, values_callable=lambda e: [m.value for m in e])
+    )
+    bytes: Mapped[int | None] = mapped_column(BigInteger)
+    verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    artifact: Mapped[Artifact] = relationship(back_populates="copies")
+
+
+class Workload(Base):
+    """A stable name clients ask for, mapped to one artifact and a serving config."""
+
+    __tablename__ = "workload"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
+    engine: Mapped[str] = mapped_column(String(40))
+    profile: Mapped[dict | None] = mapped_column(JSON)
+    local_only: Mapped[bool] = mapped_column(default=False)
+
+    artifact: Mapped[Artifact] = relationship()
+
+
+class UsageEvent(Base):
+    """Last successful inference use (not filesystem access time)."""
+
+    __tablename__ = "usage_event"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
+    engine: Mapped[str] = mapped_column(String(40))
+    at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

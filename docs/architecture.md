@@ -1,0 +1,56 @@
+# Architecture
+
+```mermaid
+flowchart LR
+  UI[Web UI<br/>Discover · Library · Tiers] --> API
+  subgraph Harbor[ModelHarbor service]
+    API[FastAPI /api] --> SRC[Sources<br/>Hugging Face]
+    API --> CAT[(Catalog<br/>SQLite)]
+    API --> POL[Policy engine<br/>pure, proposes only]
+    API --> AST[Assistant<br/>LLM tasks]
+    TRG[Triggers<br/>schedule · watermark · demand · idle] --> POL
+    POL --> CAT
+  end
+  SRC --> HF[(huggingface.co)]
+  AST --> GW[LLM gateway<br/>OpenAI-compatible]
+  CAT <-- import --> PR[Provisioning repo<br/>models.yml · lock]
+  AgInf[harbor-agent on inference host] -- pull approved jobs, report copies --> API
+  AgDl[harbor-agent on download host] -- pull approved jobs, report copies --> API
+  AgInf --> SSD[(mac-ssd)]
+  AgInf -. read .-> FLASH[(nas-flash)]
+  AgDl --> FLASH
+  AgDl --> ARCH[(nas-archive)]
+  API -. loaded models .-> ENG[Engines]
+```
+
+## Modules (`backend/src/modelharbor/`)
+
+| Module | Owns | Phase |
+|---|---|---|
+| `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (tiers, budgets, registry path, LLM endpoint) | 0 |
+| `db.py`, `catalog/models.py` | Catalog schema: Artifact, ArtifactFile, Dependency, Copy, Workload, UsageEvent | 0 |
+| `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
+| `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
+| `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
+| `tiers/triggers.py` | Trigger types and when they fire | 0 (types), 4 (scheduler) |
+| `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
+| `api/` | HTTP routes | 0 |
+| `agent/` | Host agent: job pull, copy-to-temp, sha256, rename, report | 3 |
+
+## Data flow for one model
+
+1. **Discover**: the browser lists Hugging Face repos; the user opens one and picks a variant.
+2. **Register**: the variant becomes a proposed registry entry (phase 2; until then, paste the generated YAML into the registry by hand).
+3. **Lock**: the exact commit and file list are resolved (the provisioning repo's plan step today).
+4. **Download**: into download staging on the flash share, verify, move into `models/hf/`. The catalog gains a verified `nas-flash` copy.
+5. **Promote**: a trigger or the user asks for the artifact on `mac-ssd`; the policy engine proposes promotions (with dependencies) and any demotions needed for budget; after approval the inference host's agent copies, verifies and reports.
+6. **Serve**: the engine profile or workload is pointed at the artifact. Usage events update `last_used`.
+7. **Demote**: idle or space pressure triggers a proposal; guards stop it if the copy is loaded, pinned, transferring or the last verified copy.
+
+## Security
+
+- The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.
+- Agents authenticate to the service with a per-host token (phase 3).
+- In production the UI sits behind a reverse proxy with SSO.
+- The assistant receives public model cards and catalog names; it never receives secrets.
+- The repository is public: environment details stay in gitignored local files (AGENTS.md, "Local context").

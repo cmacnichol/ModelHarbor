@@ -1,0 +1,62 @@
+# Tiering: policies, triggers, guards
+
+The policy engine (`tiers/policy.py`) is a pure function. It reads catalog state and returns a **proposal**; it never touches a file. Agents execute approved proposals.
+
+```text
+evaluate(state, trigger, now) -> Proposal(actions=[...], blocked=[...])
+```
+
+## Tiers and budgets
+
+From `config/harbor.yml`. Budgets are soft limits for weights only; the values below are the template defaults. Engine caches (for example Splash's persistent KV cache) are budgeted separately and are never a tier.
+
+| Tier | Budget | High / low water |
+|---|---:|---|
+| `mac-ssd` | 300 GB | 90% / 75% |
+| `nas-flash` | 800 GB | 90% / 80% |
+| `nas-archive` | unset until measured | — |
+
+## Rules, in evaluation order
+
+1. **Pinned present**: a `pinned` artifact without a verified `mac-ssd` copy → promote it (and its dependencies).
+2. **Demand**: a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
+3. **Idle**: a `cached` artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`.
+4. **Pressure**: if a tier, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water.
+5. **Archive** (`nas-flash` → `nas-archive`): an artifact whose policy is `archived` but has no verified archive copy → copy to archive, then remove from flash.
+
+"Last used" is the last successful inference, not file access time.
+
+## Guards
+
+A guarded action is moved to `blocked` with a reason; it is never silently dropped.
+
+| Guard | Blocks |
+|---|---|
+| Loaded | Removing a copy an engine currently has loaded |
+| Transferring | Any action on an artifact with a copy in `transferring` |
+| Pinned | Removing the `mac-ssd` copy of a pinned artifact |
+| Last verified copy | Removing a copy unless another `verified` copy exists on a colder tier |
+| Budget | Promoting when the destination would stay above high water even after allowed demotions |
+| Dependency | Removing a dependency (draft, projector) while a dependent artifact stays on that tier |
+
+## Triggers
+
+| Trigger | Fires when | Phase |
+|---|---|---|
+| `manual` | The user asks in the UI or CLI | 0 |
+| `schedule` | Cron expression in config (default nightly 03:00) | 4 |
+| `watermark` | An agent reports a tier above high water | 3 |
+| `demand` | A workload resolves to an artifact without a `mac-ssd` copy | 4 |
+| `idle` | Evaluated by `schedule` | 4 |
+
+## Execution (phase 3)
+
+Each action is a job owned by the agent on the destination host:
+
+1. Lock the artifact (one owner for mutations).
+2. Promote: copy to `<tier root>/.harbor-tmp/<job>/`, verify every sha256 against the model manifest, rename into place, report `verified`.
+3. Demote: re-check guards at execution time, then remove; report `missing`.
+4. A failed or interrupted job leaves only the temp dir, which the next run resumes or clears. A partial directory is never visible to an engine.
+5. If the NAS mount is missing, the agent refuses rather than writing under the empty mount point.
+
+Acceptance checks (from the handoff): interrupted transfer recovery, missing NAS mount, insufficient space, duplicate revisions, broken snapshot links, dependency completeness, no eviction of loaded or pinned models, verified archive recovery, stable workload after promotion. Phase 0 tests cover the ones the pure engine can.

@@ -1,0 +1,53 @@
+# ModelHarbor configuration template. Copy to config/harbor.yml (gitignored) and replace
+# the example hosts and paths. Budgets are soft limits for model weights only.
+
+database_url: sqlite:///data/modelharbor.db
+
+hardware:
+  host: ai-01                    # inference host name
+  memory_gb: 128
+  memory_budget_gb: 96           # usable for weights + KV cache; drives the browser's fit hint
+
+tiers:
+  - name: mac-ssd
+    rank: 0
+    host: ai-01
+    root: /Users/<service-user>/AI/models
+    budget_gb: 300
+    high_water: 0.90
+    low_water: 0.75
+  - name: nas-flash
+    rank: 1
+    host: nas
+    root: '\\nas.example.lan\models-flash\models'
+    budget_gb: 800
+    high_water: 0.90
+    low_water: 0.80
+  - name: nas-archive
+    rank: 2
+    host: nas
+    root: '\\nas.example.lan\models-archive\models\retired'
+    budget_gb: null              # unset until capacity is measured
+    high_water: 0.90
+    low_water: 0.80
+
+policy:
+  idle_days: 14
+  schedule: '0 3 * * *'          # phase 4
+
+sources:
+  huggingface:
+    endpoint: https://huggingface.co
+    # token: from HF_TOKEN env only
+
+registry:
+  # Provisioning repo holding storage/models.yml and storage/models.lock.json.
+  repo: 'C:\path\to\provisioning-repo'
+
+llm:
+  # OpenAI-compatible LLM gateway. Key: MODELHARBOR_LLM_API_KEY env (store it in your
+  # secret manager, never in this file).
+  base_url: http://gateway.example.lan:4000/v1
+  model: automation-fast         # a workload/route name; prefer a local-only route
+  timeout_s: 60
+  enabled: true

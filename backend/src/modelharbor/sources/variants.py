@@ -1,0 +1,119 @@
+"""Group a repository's files into downloadable variants and parse quantization.
+
+Pure functions; no network. See docs/model-browser.md, "Variant parsing".
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+# Longest tokens first so IQ3_XXS wins over IQ3 and Q4_K_M over Q4_K.
+_GGUF_QUANT = re.compile(
+    r"(?<![A-Za-z0-9])("
+    r"IQ[1-4]_(?:XXS|XS|S|M|NL)|IQ[1-4]|"
+    r"Q[2-8]_K_(?:XL|L|M|S)|Q[2-8]_K|Q[2-8]_[01]|Q[2-8]|"
+    r"TQ[12]_0|MXFP4|BF16|F16|F32|FP16|FP8"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_MLX_QUANT = re.compile(
+    r"(?<![A-Za-z0-9])(\d{1,2}bit|bf16|fp16|mxfp4|mxfp8|nvfp4|dwq|\d{1,2}-bit)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+_DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".npz", ".pt", ".pth", ".onnx")
+
+
+@dataclass
+class RepoFile:
+    path: str
+    size: int | None = None
+    sha256: str | None = None
+
+
+@dataclass
+class Variant:
+    key: str                      # quantization token, or "default" for whole-repo formats
+    format: str                   # gguf | mlx | safetensors | pytorch
+    quantization: str | None
+    files: list[RepoFile] = field(default_factory=list)
+    dependencies: list[RepoFile] = field(default_factory=list)  # e.g. mmproj projectors
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(f.size or 0 for f in self.files + self.dependencies)
+
+    @property
+    def include(self) -> list[str]:
+        """Registry include filter (storage/models.yml convention)."""
+        return sorted({f.path for f in self.files + self.dependencies})
+
+
+def gguf_quant(path: str) -> str | None:
+    """Quantization token from a GGUF path; folder names count (``Q2_0/model.gguf``)."""
+    name = _SHARD.sub(".gguf", path)
+    matches = _GGUF_QUANT.findall(name)
+    return matches[-1].upper() if matches else None
+
+
+def mlx_quant(repo: str) -> str | None:
+    m = _MLX_QUANT.findall(repo.split("/")[-1])
+    return m[-1].lower().replace("-", "") if m else None
+
+
+def is_projector(path: str) -> bool:
+    return "mmproj" in path.rsplit("/", 1)[-1].lower()
+
+
+def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = None) -> str:
+    tags = [t.lower() for t in (tags or [])]
+    paths = [f.path.lower() for f in files]
+    if any(p.endswith(".gguf") for p in paths) or "gguf" in tags:
+        return "gguf"
+    if "mlx" in tags or repo.lower().startswith("mlx-community/") or "mlx" in repo.lower():
+        return "mlx"
+    if any(p.endswith(".safetensors") for p in paths):
+        return "safetensors"
+    return "pytorch"
+
+
+def group_variants(
+    repo: str, files: list[RepoFile], tags: list[str] | None = None
+) -> list[Variant]:
+    """Split a repo into variants. GGUF → one per quantization; others → one whole-repo variant."""
+    fmt = detect_format(repo, files, tags)
+    visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
+
+    if fmt != "gguf":
+        payload = [f for f in visible if not f.path.lower().endswith(_DOC_SUFFIXES)]
+        return [Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
+
+    projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
+    by_quant: dict[str, Variant] = {}
+    for f in visible:
+        if not f.path.lower().endswith(".gguf") or is_projector(f.path):
+            continue
+        q = gguf_quant(f.path) or "unknown"
+        v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
+        v.files.append(f)
+    variants = sorted(by_quant.values(), key=lambda v: v.total_bytes)
+    for v in variants:
+        v.dependencies = list(projectors)
+    return variants
+
+
+def fit(total_bytes: int, memory_budget_gb: float, overhead: float = 1.1) -> str:
+    """Fit badge for the browser: fits | tight | too-large (docs/model-browser.md)."""
+    need = total_bytes * overhead
+    budget = memory_budget_gb * 1e9
+    if need <= 0.85 * budget:
+        return "fits"
+    if need <= budget:
+        return "tight"
+    return "too-large"
+
+
+def has_weights(files: list[RepoFile]) -> bool:
+    return any(f.path.lower().endswith(_WEIGHT_SUFFIXES) for f in files)

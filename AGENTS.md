@@ -1,0 +1,58 @@
+# ModelHarbor repository guidelines
+
+ModelHarbor is a model browser, catalog and storage-tier manager for a self-hosted inference host. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: **alias** names an artifact, **workload** names what clients ask for; **promote/demote** say which copy survives; "download staging" is the NAS folder, never a tier; "LLM gateway" and "model manifest" are different things.
+
+## Local context (private)
+
+This repo is public. Real hostnames, IP addresses, domains, share paths, account names, secret-manager item names, related private repos and the homelab layout live only in two gitignored files:
+
+| File | Holds |
+|---|---|
+| `CONTEXT.local.md` | Placeholder → real value mapping and homelab facts. Read it first when it exists. |
+| `config/harbor.yml` | Real runtime configuration (template: `config/harbor.example.yml`) |
+
+Rules:
+
+- Tracked files use placeholders: `*.example.lan` hostnames, `192.0.2.0/24` addresses (RFC 5737), `<service-user>`-style tokens, and generic role names (inference host, download host, gateway host, NAS, LLM gateway, provisioning repo).
+- When a task needs a real value, read it from the local files; never write it into a tracked file, commit message, test or code default.
+- When you learn a new private fact, add it to `CONTEXT.local.md`, and add only the generic concept to the public docs.
+- Before committing, search the diff for real values listed in `CONTEXT.local.md`.
+
+## Where things stand
+
+[docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md). Background research: [docs/research/](docs/research/).
+
+ModelHarbor reads the provisioning repo's registry and lock; it does not write them until open question 2 in the plan is decided.
+
+## Layout
+
+```text
+backend/    Python service (uv): src/modelharbor/{sources,catalog,tiers,llm,api}, tests/
+frontend/   React + TypeScript + Vite UI
+config/     harbor.example.yml (copy to harbor.yml, which is ignored)
+docs/       plan, specs, research
+```
+
+## Commands
+
+```powershell
+cd backend; uv sync; uv run pytest; uv run ruff check; uv run modelharbor   # API on :8765
+cd frontend; npm install; npm run dev                                       # UI on :5173, proxies /api
+```
+
+## Guardrails
+
+- **Ask before any action that changes shared infrastructure**: NAS shares or permissions, the LLM gateway, container orchestration, reverse proxy, the inference host. Reading state is fine.
+- **Model files are moved only by agents executing an approved proposal.** No code path in the web service copies or deletes weights. Every mutating command is dry-run by default.
+- **The assistant (LLM calls) suggests only.** Never let a model's output approve, execute or delete anything.
+- **Downloads** run only on the primary internet link, not a metered backup.
+- **Secrets** come from environment variables, never command-line arguments or committed files.
+- **Weights, databases, `config/harbor.yml` and `CONTEXT.local.md`** stay out of Git.
+- **Commit** only when the user asks.
+
+## Conventions
+
+- Python 3.12+, typed, `ruff` clean. The policy engine stays pure (no I/O) so it is fully unit-tested.
+- Before reporting a change as done: `uv run pytest` and `uv run ruff check` for the backend; `npm run build` (includes `tsc`) for the frontend.
+- LF line endings (`.gitattributes`); check files written on Windows.
+- Docs: one fact, one place. Update the owner of a fact rather than repeating it.

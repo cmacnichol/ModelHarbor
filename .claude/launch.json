@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "modelharbor",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "--project", "backend", "modelharbor"],
+      "port": 8765
+    }
+  ]
+}
