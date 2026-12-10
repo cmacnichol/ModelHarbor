@@ -118,6 +118,17 @@ table.variants tr.selected { background: var(--panel-2); }
 .tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 14px; }
 .tier { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .tier .row { justify-content: space-between; }
+.tier.editing { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); margin-bottom: 12px; }
+.tier .level { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); }
+.tier .tier-actions { justify-content: flex-start; gap: 6px; }
+.tier .tier-actions button { padding: 3px 10px; font-size: 12.5px; }
+.tier .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-head { justify-content: space-between; align-items: center; }
+.tier-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.tier-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.tier-form label input, .tier-form label select { color: var(--text); }
+.tier-form .wide { grid-column: 1 / -1; }
+.tier-form .row { gap: 8px; }
 .bar { position: relative; height: 8px; background: var(--panel-2); border-radius: 99px; overflow: visible; }
 .bar .fill { height: 100%; background: var(--accent); border-radius: 99px; }
 .bar .mark { position: absolute; top: -3px; width: 2px; height: 14px; }

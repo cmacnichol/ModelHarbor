@@ -1,5 +1,8 @@
 # ModelHarbor configuration template. Copy to config/harbor.yml (gitignored) and replace
 # the example hosts and paths. Budgets are soft limits for model weights only.
+#
+# `tiers` seeds an empty database only; after first start, manage tiers on the Tiers page.
+# Levels run from Tier 1 (hottest, the serving tier) to Tier 10 (coldest); one tier per level.
 
 database_url: sqlite:///data/modelharbor.db
 
@@ -10,21 +13,21 @@ hardware:
 
 tiers:
   - name: mac-ssd
-    rank: 0
+    level: 1
     host: ai-01
     root: /Users/<service-user>/AI/models
     budget_gb: 300
     high_water: 0.90
     low_water: 0.75
   - name: nas-flash
-    rank: 1
+    level: 2
     host: nas
     root: '\\nas.example.lan\models-flash\models'
     budget_gb: 800
     high_water: 0.90
     low_water: 0.80
   - name: nas-archive
-    rank: 2
+    level: 3
     host: nas
     root: '\\nas.example.lan\models-archive\models\retired'
     budget_gb: null              # unset until capacity is measured

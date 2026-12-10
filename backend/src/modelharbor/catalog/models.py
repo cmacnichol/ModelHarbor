@@ -12,8 +12,10 @@ from enum import StrEnum
 from sqlalchemy import (
     JSON,
     BigInteger,
+    CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     String,
@@ -49,6 +51,31 @@ class DependencyKind(StrEnum):
     tokenizer = "tokenizer"
     adapter = "adapter"
     other = "other"
+
+
+TIER_LEVELS = range(1, 11)  # Tier 1 (hottest) .. Tier 10 (coldest)
+
+
+class Tier(Base):
+    """A user-managed storage location. Level 1 is the serving tier; the highest level in
+    use is the archive tier. Each level holds at most one tier (checked in tiers.store, so
+    two tiers can swap levels in one transaction). Everything refers to a tier by id, so a
+    rename is safe."""
+
+    __tablename__ = "tier"
+    __table_args__ = (CheckConstraint("level BETWEEN 1 AND 10", name="ck_tier_level"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    level: Mapped[int] = mapped_column()
+    host: Mapped[str] = mapped_column(String(100))
+    root: Mapped[str] = mapped_column(String(500))
+    budget_gb: Mapped[float | None] = mapped_column(Float)
+    high_water: Mapped[float] = mapped_column(Float, default=0.90)
+    low_water: Mapped[float] = mapped_column(Float, default=0.80)
+    created: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    copies: Mapped[list[Copy]] = relationship(back_populates="tier")
 
 
 class Artifact(Base):
@@ -93,7 +120,9 @@ class Artifact(Base):
         default=StoragePolicy.nas_only,
     )
     protected: Mapped[bool] = mapped_column(default=False)
-    preferred_tier: Mapped[str | None] = mapped_column(String(40))
+    preferred_tier_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tier.id", ondelete="SET NULL")
+    )
 
     # Compatibility / validation notes (free-form until benchmarks exist)
     validation: Mapped[dict | None] = mapped_column(JSON)
@@ -163,11 +192,11 @@ class Copy(Base):
     """One physical placement of an artifact on a tier."""
 
     __tablename__ = "copy"
-    __table_args__ = (UniqueConstraint("artifact_id", "tier"),)
+    __table_args__ = (UniqueConstraint("artifact_id", "tier_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
-    tier: Mapped[str] = mapped_column(String(40))
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
     path: Mapped[str] = mapped_column(String(500))
     state: Mapped[CopyState] = mapped_column(
         Enum(CopyState, values_callable=lambda e: [m.value for m in e])
@@ -176,6 +205,7 @@ class Copy(Base):
     verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
+    tier: Mapped[Tier] = relationship(back_populates="copies")
 
 
 class Workload(Base):

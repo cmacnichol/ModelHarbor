@@ -5,21 +5,22 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from modelharbor.catalog.models import Artifact, EngineProfile, Workload
-from modelharbor.config import GB, Settings
+from modelharbor.catalog.models import Artifact, Copy, EngineProfile, Workload
+from modelharbor.config import GB
 from modelharbor.tiers.policy import ArtifactView, TierSpec
+from modelharbor.tiers.store import list_tiers
 
 
-def tier_specs(settings: Settings) -> list[TierSpec]:
+def tier_specs(session: Session) -> list[TierSpec]:
     return [
         TierSpec(
             name=t.name,
-            rank=t.rank,
+            level=t.level,
             budget_bytes=int(t.budget_gb * GB) if t.budget_gb is not None else None,
             high_water=t.high_water,
             low_water=t.low_water,
         )
-        for t in settings.tiers
+        for t in list_tiers(session)
     ]
 
 
@@ -40,7 +41,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     """`loaded_ids` are artifacts engines report as loaded (agents, phase 1)."""
     rows = session.scalars(
         select(Artifact).options(
-            selectinload(Artifact.copies),
+            selectinload(Artifact.copies).selectinload(Copy.tier),
             selectinload(Artifact.dependencies),
         )
     ).all()
@@ -51,7 +52,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             alias=a.label,
             bytes=a.total_bytes or 0,
             policy=a.storage_policy.value,  # type: ignore[arg-type]
-            copies={c.tier: c.state.value for c in a.copies},  # type: ignore[misc]
+            copies={c.tier.name: c.state.value for c in a.copies},  # type: ignore[misc]
             deps=[labels[d.requires_id] for d in a.dependencies if d.requires_id in labels],
             in_use=a.id in busy,
             protected=a.protected,

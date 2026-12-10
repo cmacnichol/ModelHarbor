@@ -8,7 +8,16 @@ evaluate(state, trigger, now) -> Proposal(actions=[...], blocked=[...])
 
 ## Tiers and budgets
 
-From `config/harbor.yml`. Budgets are soft limits for weights only; the values below are the template defaults. Engine caches (for example Splash's persistent KV cache) are budgeted separately and are never a tier.
+Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set each to a level from Tier 1 (hottest) to Tier 10 (coldest). Two tiers can swap levels in one step. The policy engine takes the order from the levels: the lowest level is the **serving tier**, the highest is the **archive tier**, and any tiers between are promotion sources.
+
+- `tiers` in `config/harbor.yml` only seeds an empty database; after that the database is the source of truth.
+- Copies refer to tiers by id, so renaming a tier is safe.
+- A tier can be removed only when it holds no copies, and at least one tier must remain.
+- Changing levels changes which tier is serving or archive. Nothing moves when it does; the next evaluation proposes the moves.
+
+The rules and guards below name the default tiers: read `mac-ssd` as the serving tier and `nas-archive` as the archive tier.
+
+Budgets are soft limits for weights only; the values below are the template defaults. Engine caches (for example Splash's persistent KV cache) are budgeted separately and are never a tier.
 
 | Tier | Budget | High / low water |
 |---|---:|---|

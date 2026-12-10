@@ -14,8 +14,10 @@ GB = 1_000_000_000
 
 
 class TierConfig(BaseModel):
+    """Initial tiers, used only to seed an empty database; tiers are managed in the UI."""
+
     name: str
-    rank: int
+    level: int = Field(ge=1, le=10)  # 1 = hottest (serving tier)
     host: str
     root: str
     budget_gb: float | None = None

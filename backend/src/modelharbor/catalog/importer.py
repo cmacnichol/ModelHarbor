@@ -53,7 +53,7 @@ def _supersede(session: Session, old: Artifact) -> Artifact:
     # Identity fields are copied so the row is valid at flush; the caller then refreshes
     # every field from the registry and lock.
     new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
-                   protected=old.protected, preferred_tier=old.preferred_tier)
+                   protected=old.protected, preferred_tier_id=old.preferred_tier_id)
     session.add(new)
     session.flush()
     old.superseded_by_id = new.id

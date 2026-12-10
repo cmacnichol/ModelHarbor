@@ -27,10 +27,11 @@ flowchart LR
 
 | Module | Owns | Phase |
 |---|---|---|
-| `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (tiers, budgets, registry path, LLM endpoint) | 0 |
+| `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
 | `db.py`, `catalog/models.py` | Catalog schema: Artifact, ArtifactFile, Dependency, Copy, Workload, UsageEvent | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
+| `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
 | `tiers/triggers.py` | Trigger types and when they fire | 0 (types), 4 (scheduler) |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |

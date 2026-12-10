@@ -1,8 +1,106 @@
-// Tiers: budgets, usage, and dry-run proposals from the policy engine (docs/tiering.md).
+// Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
 import { useEffect, useState } from "react";
-import { api, gb, type Proposal, type Tier } from "../api";
+import { api, gb, TIER_LEVELS, type Proposal, type Tier, type TierInput } from "../api";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
+
+const ROLE_HINT: Record<Tier["role"], string> = {
+  serving: "serving tier: inference reads here",
+  archive: "archive tier: retirement target, never served from",
+  intermediate: "promotion source",
+  only: "only tier",
+};
+
+function blankTier(tiers: Tier[]): TierInput {
+  const free = TIER_LEVELS.find((l) => !tiers.some((t) => t.level === l)) ?? 10;
+  return { name: "", level: free, host: "", root: "", budget_gb: null, high_water: 0.9, low_water: 0.8 };
+}
+
+function TierForm({
+  initial,
+  tiers,
+  self,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  initial: TierInput;
+  tiers: Tier[];
+  self?: Tier;
+  submitLabel: string;
+  onSubmit: (v: TierInput, swap: boolean) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [v, setV] = useState(initial);
+  const [budget, setBudget] = useState(initial.budget_gb?.toString() ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const occupant = tiers.find((t) => t.level === v.level && t.id !== self?.id);
+  const set = <K extends keyof TierInput>(k: K, val: TierInput[K]) => setV({ ...v, [k]: val });
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await onSubmit({ ...v, budget_gb: budget.trim() ? Number(budget) : null }, !!occupant);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <form className="tier-form" onSubmit={submit}>
+      <label>
+        Name
+        <input required maxLength={40} value={v.name} onChange={(e) => set("name", e.target.value)} />
+      </label>
+      <label>
+        Level
+        <select value={v.level} onChange={(e) => set("level", Number(e.target.value))}>
+          {TIER_LEVELS.map((l) => {
+            const t = tiers.find((x) => x.level === l && x.id !== self?.id);
+            const taken = t ? (self ? ` (swap with ${t.name})` : ` (${t.name})`) : "";
+            return (
+              <option key={l} value={l} disabled={!!t && !self}>
+                Tier {l}
+                {taken}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <label>
+        Host
+        <input value={v.host} placeholder="ai-01" onChange={(e) => set("host", e.target.value)} />
+      </label>
+      <label className="wide">
+        Path
+        <input value={v.root} placeholder="/models or \\nas.example.lan\share" onChange={(e) => set("root", e.target.value)} />
+      </label>
+      <label>
+        Budget (GB)
+        <input inputMode="decimal" value={budget} placeholder="unset" onChange={(e) => setBudget(e.target.value)} />
+      </label>
+      <label>
+        High water
+        <input type="number" min={0.05} max={1} step={0.05} value={v.high_water}
+               onChange={(e) => set("high_water", Number(e.target.value))} />
+      </label>
+      <label>
+        Low water
+        <input type="number" min={0.05} max={1} step={0.05} value={v.low_water}
+               onChange={(e) => set("low_water", Number(e.target.value))} />
+      </label>
+      {occupant && self && (
+        <p className="small muted wide">{occupant.name} moves to Tier {self.level}.</p>
+      )}
+      {error && <div className="error wide">{error}</div>}
+      <div className="row wide">
+        <button type="submit" className="primary">{submitLabel}</button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
 
 export default function Tiers() {
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -13,9 +111,51 @@ export default function Tiers() {
   const [explanation, setExplanation] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [tierError, setTierError] = useState<string | null>(null);
+
+  const reload = () => api.tiers().then(setTiers).catch((e) => setError(String(e)));
   useEffect(() => {
-    api.tiers().then(setTiers).catch((e) => setError(String(e)));
+    reload();
   }, []);
+
+  async function save(t: Tier | undefined, v: TierInput, swap: boolean) {
+    if (t) {
+      await api.updateTier(t.id, { ...v, clear_budget: v.budget_gb === null, swap });
+    } else {
+      await api.addTier(v);
+    }
+    setEditing(null);
+    setProposal(null);
+    await reload();
+  }
+
+  async function move(t: Tier, dir: -1 | 1) {
+    // Swap with the neighbouring tier, or step to the next free level.
+    const i = tiers.findIndex((x) => x.id === t.id);
+    const next = tiers[i + dir];
+    const level = next ? next.level : t.level + dir;
+    setTierError(null);
+    try {
+      await api.updateTier(t.id, { level, swap: true });
+      setProposal(null);
+      await reload();
+    } catch (e) {
+      setTierError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function remove(t: Tier) {
+    if (!confirm(`Remove tier ${t.name} (Tier ${t.level})? It holds no copies.`)) return;
+    setTierError(null);
+    try {
+      await api.removeTier(t.id);
+      setProposal(null);
+      await reload();
+    } catch (e) {
+      setTierError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function evaluate() {
     setError(null);
@@ -37,15 +177,47 @@ export default function Tiers() {
 
   return (
     <div className="page">
-      <h2>Storage tiers</h2>
+      <div className="row page-head">
+        <h2>Storage tiers</h2>
+        <button onClick={() => setEditing("new")} disabled={editing !== null || tiers.length >= 10}>
+          Add tier
+        </button>
+      </div>
+      <p className="muted small">
+        Tier 1 is the hottest. The lowest-numbered tier is the serving tier and the highest-numbered
+        tier is the archive; the policy engine reads the order from the levels.
+      </p>
+      {tierError && <div className="error">{tierError}</div>}
+      {editing === "new" && (
+        <div className="tier editing">
+          <TierForm initial={blankTier(tiers)} tiers={tiers} submitLabel="Add tier"
+                    onSubmit={(v) => save(undefined, v, false)} onCancel={() => setEditing(null)} />
+        </div>
+      )}
       <div className="tiers">
-        {tiers.map((t) => {
+        {tiers.map((t, i) => {
           const pct = t.budget_bytes ? Math.min(100, (100 * t.used_bytes) / t.budget_bytes) : 0;
+          if (editing === t.id) {
+            return (
+              <div key={t.id} className="tier editing">
+                <TierForm
+                  initial={{ name: t.name, level: t.level, host: t.host, root: t.root, budget_gb: t.budget_gb,
+                             high_water: t.high_water, low_water: t.low_water }}
+                  tiers={tiers} self={t} submitLabel="Save"
+                  onSubmit={(v, swap) => save(t, v, swap)} onCancel={() => setEditing(null)} />
+              </div>
+            );
+          }
           return (
-            <div key={t.name} className="tier">
+            <div key={t.id} className="tier">
               <div className="row">
-                <strong>{t.name}</strong>
-                <span className="muted small">rank {t.rank}</span>
+                <span>
+                  <span className="level">Tier {t.level}</span> <strong>{t.name}</strong>
+                </span>
+                <span className="badge" title={ROLE_HINT[t.role]}>{t.role}</span>
+              </div>
+              <div className="small muted mono" title={t.root}>
+                {t.host || "—"}: {t.root || "no path"}
               </div>
               <div className="bar">
                 <div className="fill" style={{ width: `${pct}%` }} />
@@ -57,7 +229,18 @@ export default function Tiers() {
                 )}
               </div>
               <div className="small muted">
-                {gb(t.used_bytes)} of {t.budget_bytes ? gb(t.budget_bytes) : "unset budget"}
+                {gb(t.used_bytes)} of {t.budget_bytes ? gb(t.budget_bytes) : "unset budget"} · {t.copies} copies
+              </div>
+              <div className="row tier-actions">
+                <button onClick={() => move(t, -1)} disabled={editing !== null || t.level === 1}
+                        title="Move hotter (lower level)" aria-label={`Move ${t.name} hotter`}>↑</button>
+                <button onClick={() => move(t, 1)} disabled={editing !== null || (t.level === 10 && i === tiers.length - 1)}
+                        title="Move colder (higher level)" aria-label={`Move ${t.name} colder`}>↓</button>
+                <button onClick={() => setEditing(t.id)} disabled={editing !== null}>Edit</button>
+                <button onClick={() => remove(t)} disabled={editing !== null || t.copies > 0 || tiers.length === 1}
+                        title={t.copies > 0 ? "Move its copies to another tier first" : "Remove this tier"}>
+                  Remove
+                </button>
               </div>
             </div>
           );

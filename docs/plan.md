@@ -70,6 +70,7 @@ One interface to:
 - [x] Smoke test in a browser: live Hugging Face search and detail, registry import (14 artifacts, drafts linked as dependencies), schedule evaluation (pinned promotions blocked: no verified source copy yet) — 2026-12-10
 - [x] Published as a public GitHub repo — 2026-12-10
 - [x] Environment details moved to gitignored local files; public files use placeholders — 2026-12-10
+- [x] Tiers are user-managed: add, remove, rename, Tier 1–10 levels with swapping; config seeds an empty database — 2026-12-10
 - [x] Code follows the grilling decisions: in-use guard (workloads, active engine profiles, dependencies), protected rule and guard, superseded artifacts with one current artifact per alias — 2026-12-10 (40 tests)
 
 ## Open questions
@@ -95,6 +96,7 @@ One interface to:
 | 2026-12-10 | Grilling round 1: ModelHarbor owns the registry (ADR 0001); manual approval first, rule-based automation later; in-use guard; one inference host in v1; archive by retirement only; playground low priority; time-boxed mdl/lmm check. |
 | 2026-12-10 | Grilling rounds 2–3: container-cluster deployment plus a standalone image; SQLite default, PostgreSQL in the homelab (ADR 0002); registry export through the download-host agent; Download starts at once with no link check; workloads and engine profiles as records first; agents watch engine endpoints; triggers queue proposals. |
 | 2026-12-10 | Grilling round 4: built-in local agent for standalone installs; no user accounts (localhost or admin token; proxy SSO in the homelab; per-agent tokens); one package with service and agent commands; assistant uses a local-only route. |
+| 2026-12-10 | Tiers move from config to the database and the Tiers page: user-managed, levels Tier 1–10 replace rank 0–2; copies and preferred tier refer to tiers by id. `tiers` in config seeds an empty database only. |
 | 2026-12-10 | Code brought in line: `ArtifactView.loaded` replaced by `in_use` (plus dependency closure); protected rule and guard; `Artifact.superseded_by`, alias is no longer unique; `EngineProfile` records. |
 | 2026-12-10 | Grilling round 5: Hugging Face only in v1 (ModelScope next); protected means a guaranteed archive copy; new revisions supersede in place. Grilling complete. |
 | 2026-12-10 | Public-repo hygiene: real environment values moved to `CONTEXT.local.md` and `config/harbor.yml` (gitignored). Registry import config is `registry.repo`; the endpoint is now `POST /api/catalog/import/registry`. |

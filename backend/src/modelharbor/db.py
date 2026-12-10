@@ -28,8 +28,13 @@ def init_db(url: str) -> Engine:
     return _engine
 
 
-def get_session() -> Iterator[Session]:
+def new_session() -> Session:
+    """A session for code outside a request; use it as a context manager."""
     if _SessionLocal is None:
         raise RuntimeError("init_db() has not been called")
-    with _SessionLocal() as session:
+    return _SessionLocal()
+
+
+def get_session() -> Iterator[Session]:
+    with new_session() as session:
         yield session

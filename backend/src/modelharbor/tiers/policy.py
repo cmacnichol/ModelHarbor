@@ -21,7 +21,7 @@ OCCUPYING: tuple[State, ...] = ("verified", "transferring", "partial")
 @dataclass(frozen=True)
 class TierSpec:
     name: str
-    rank: int
+    level: int  # 1 = hottest (serving tier); higher is colder
     budget_bytes: int | None = None
     high_water: float = 0.90
     low_water: float = 0.80
@@ -83,7 +83,7 @@ class Proposal:
 class _Planner:
     def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
                  now: dt.datetime, idle_days: int):
-        self.tiers = sorted(tiers, key=lambda t: t.rank)
+        self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
         self.hot = self.tiers[0].name
         self.coldest = self.tiers[-1].name
@@ -130,10 +130,10 @@ class _Planner:
         return self.arts[alias].copies.get(tier)
 
     def _verified_colder(self, alias: str, tier: str) -> list[str]:
-        rank = self.tier[tier].rank
+        level = self.tier[tier].level
         return [
             t.name for t in self.tiers
-            if t.rank > rank and self._state(alias, t.name) == "verified"
+            if t.level > level and self._state(alias, t.name) == "verified"
             and alias in self.present[t.name]
         ]
 

@@ -54,7 +54,7 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
         quantization=a.quantization, role=a.role, total_bytes=a.total_bytes,
         storage_policy=a.storage_policy.value, personal_use=a.personal_use,
         engines=a.engines or [], purpose=a.purpose or [],
-        copies=[CopyOut(tier=c.tier, state=c.state.value, path=c.path) for c in a.copies],
+        copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
     )
 

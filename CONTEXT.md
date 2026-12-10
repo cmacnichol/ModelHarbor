@@ -60,13 +60,21 @@ _Avoid_: "alias" for this; alias names an artifact
 ## Storage
 
 **Tier**:
-A storage location with a rank, a host and a byte budget. Rank 0 is hottest.
+A storage location with a name, a level, a host, a path and a byte budget. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
 
-| Tier | Rank | Example location | Role |
+**Serving tier**:
+The tier with the lowest level. Inference reads from it and only from it.
+
+**Archive tier**:
+The tier with the highest level, when there is more than one. Retirement copies to it, protected artifacts keep a copy on it, and nothing is served from it.
+
+The default tiers:
+
+| Tier | Level | Example location | Role |
 |---|---|---|---|
-| `mac-ssd` | 0 | `/Users/<service-user>/AI/models` on the inference host | Inference reads here and only here |
-| `nas-flash` | 1 | `\\nas.example.lan\models-flash\models` | Ready collection; source for promotion |
-| `nas-archive` | 2 | `\\nas.example.lan\models-archive\models\retired` | Retention; reached only by retirement; never served from |
+| `mac-ssd` | 1 | `/Users/<service-user>/AI/models` on the inference host | Inference reads here and only here |
+| `nas-flash` | 2 | `\\nas.example.lan\models-flash\models` | Ready collection; source for promotion |
+| `nas-archive` | 3 | `\\nas.example.lan\models-archive\models\retired` | Retention; reached only by retirement; never served from |
 
 **Copy**:
 One physical placement of an artifact on a tier, with a state: `verified`, `transferring`, `partial` or `missing`. Only a `verified` copy counts for anything.

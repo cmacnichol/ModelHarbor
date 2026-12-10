@@ -62,13 +62,31 @@ export interface Artifact {
 }
 
 export interface Tier {
+  id: number;
   name: string;
-  rank: number;
+  level: number; // Tier 1 (hottest, serving) .. Tier 10 (coldest)
+  host: string;
+  root: string;
+  budget_gb: number | null;
   budget_bytes: number | null;
   high_water: number;
   low_water: number;
   used_bytes: number;
+  copies: number;
+  role: "serving" | "archive" | "intermediate" | "only";
 }
+
+export interface TierInput {
+  name: string;
+  level: number;
+  host: string;
+  root: string;
+  budget_gb: number | null;
+  high_water: number;
+  low_water: number;
+}
+
+export const TIER_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export interface Proposal {
   trigger: { kind: string; aliases: string[]; op: string | null; tier: string | null };
@@ -86,14 +104,17 @@ async function req<T>(path: string, init?: RequestInit, text = false): Promise<T
     headers: init?.body ? { "Content-Type": "application/json" } : undefined,
   });
   if (!r.ok) {
-    let detail = r.statusText;
+    let detail: unknown = r.statusText;
     try {
       detail = (await r.json()).detail ?? detail;
     } catch {
       /* not JSON */
     }
-    throw new Error(`${r.status}: ${detail}`);
+    // FastAPI validation errors are a list of {loc, msg}.
+    if (Array.isArray(detail)) detail = detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ");
+    throw new Error(String(detail));
   }
+  if (r.status === 204) return undefined as T;
   return (text ? r.text() : r.json()) as Promise<T>;
 }
 
@@ -124,6 +145,10 @@ export const api = {
       { method: "POST" },
     ),
   tiers: () => req<Tier[]>("/api/tiers"),
+  addTier: (body: TierInput) => req<Tier>("/api/tiers", post(body)),
+  updateTier: (id: number, body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean }) =>
+    req<Tier>(`/api/tiers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),
   evaluate: (body: { kind: string; aliases: string[]; op: string | null; tier: string | null }) =>
     req<Proposal>("/api/tiers/evaluate", post(body)),
   summarize: (repo: string) =>

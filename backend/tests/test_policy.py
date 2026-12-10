@@ -7,9 +7,9 @@ from modelharbor.tiers.policy import ArtifactView, TierSpec, Trigger, evaluate
 GB = 1_000_000_000
 NOW = dt.datetime(2026, 12, 10, tzinfo=dt.UTC)
 TIERS = [
-    TierSpec("mac-ssd", 0, 100 * GB, 0.90, 0.75),
-    TierSpec("nas-flash", 1, 800 * GB, 0.90, 0.80),
-    TierSpec("nas-archive", 2, None),
+    TierSpec("mac-ssd", 1, 100 * GB, 0.90, 0.75),
+    TierSpec("nas-flash", 2, 800 * GB, 0.90, 0.80),
+    TierSpec("nas-archive", 3, None),
 ]
 
 
