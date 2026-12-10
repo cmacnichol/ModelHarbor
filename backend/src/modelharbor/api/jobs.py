@@ -51,10 +51,8 @@ class JobsOut(BaseModel):
 
 
 def has_agent(job: TransferJob, cfg: Settings) -> bool:
-    if not cfg.local_agent.enabled:
-        return False
     tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-    return all(t.host == cfg.local_agent.host for t in tiers)
+    return all(t.host in cfg.local_agent.hosts for t in tiers)
 
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
@@ -82,7 +80,7 @@ def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
                  for b in (proposal.blocked if proposal else [])],
         warnings=(proposal.warnings if proposal
                   else ["no serving tier: assignments are not carried out"]),
-        local_agent=cfg.local_agent.host if cfg.local_agent.enabled else None,
+        local_agent=", ".join(sorted(cfg.local_agent.hosts)) or None,
     )
 
 

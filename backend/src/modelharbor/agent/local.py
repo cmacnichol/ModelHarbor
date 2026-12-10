@@ -52,9 +52,9 @@ def _specs(artifact: Artifact) -> list[FileSpec]:
 
 
 class LocalAgent:
-    def __init__(self, host: str, fetch: Fetch | None = None,
+    def __init__(self, hosts: frozenset[str], fetch: Fetch | None = None,
                  staging_dir: str = ".modelharbor-staging"):
-        self.host = host
+        self.hosts = hosts
         self.fetch = fetch
         self.staging_dir = staging_dir
 
@@ -65,7 +65,7 @@ class LocalAgent:
 
     def handles(self, job: TransferJob) -> bool:
         tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-        return all(t.host == self.host for t in tiers)
+        return all(t.host in self.hosts for t in tiers)
 
     def next_job(self, session: Session) -> TransferJob | None:
         queued = session.scalars(
@@ -274,7 +274,7 @@ class Worker:
         self.agent = None
         if settings.local_agent.enabled:
             hf = settings.sources.huggingface
-            self.agent = LocalAgent(settings.local_agent.host,
+            self.agent = LocalAgent(settings.local_agent.hosts,
                                     fetch or hf_fetcher(hf.endpoint, settings.hf_token),
                                     settings.downloads.staging_dir)
         self._stop = threading.Event()

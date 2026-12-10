@@ -97,12 +97,12 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
             quantization: str | None = None) -> OptionsOut:
     tiers = destinations(session)
     default = default_tier(tiers)
-    local = cfg.local_agent.host if cfg.local_agent.enabled else None
     return OptionsOut(
         default_tier_id=default.id if default else None,
         alias=suggest_alias(repo, quantization) if repo else "",
         tiers=[TierChoice(id=t.id, name=t.name, level=t.level, role=t.role, host=t.host,
-                          free_bytes=jobq.free_bytes(session, t), has_agent=t.host == local)
+                          free_bytes=jobq.free_bytes(session, t),
+                          has_agent=t.host in cfg.local_agent.hosts)
                for t in tiers],
     )
 

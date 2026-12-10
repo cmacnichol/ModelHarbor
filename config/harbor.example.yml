@@ -54,6 +54,7 @@ sources:
 local_agent:
   enabled: false
   host: local
+  also_hosts: []                 # other hosts whose storage is mounted here, e.g. [nas]
 
 downloads:
   staging_dir: .modelharbor-staging   # download staging, relative to the destination tier's root

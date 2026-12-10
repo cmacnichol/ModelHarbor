@@ -59,7 +59,7 @@ Rules:
 | Destination | Any serving or ready tier; never the archive tier. Default: the hottest ready tier, or the serving tier when no tier is ready (`GET /api/downloads/options`) |
 | Assignment | Stored on the artifact. Its transfers are queued by the usual assignment rules once the downloaded copy is verified |
 | Budget | A download larger than the room under the tier's high-water mark stays queued with the reason and starts when there is room |
-| Agent | Only an agent on the destination tier's host runs the job. Without one it stays queued and the page says so. Today that is the local agent only |
+| Agent | Only an agent on the destination tier's host runs the job. Without one it stays queued and the page says so. Today that is the local agent only, for its own host and any host listed in `local_agent.also_hosts` (storage mounted on the service's machine) |
 | Staging | `<tier root>/<downloads.staging_dir>/job<id>` (default `.modelharbor-staging`): on the tier's filesystem, outside the folders engines read |
 | Verify | Each file is checked against the lock as it arrives. Files reach the tier only after all of them pass, by rename |
 | Failure | The job fails and names the file; the copy is `partial`; staging is kept, and Retry fetches only what is missing |

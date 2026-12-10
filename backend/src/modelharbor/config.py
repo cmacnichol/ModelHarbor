@@ -66,6 +66,14 @@ class LocalAgentConfig(BaseModel):
 
     enabled: bool = False
     host: str = "local"
+    # Other hosts whose storage is mounted on this machine (for example a NAS share), so
+    # this agent can do their file work too.
+    also_hosts: list[str] = []
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        """Host names this agent works for; empty when it is off."""
+        return frozenset({self.host, *self.also_hosts}) if self.enabled else frozenset()
 
 
 class DownloadsConfig(BaseModel):
