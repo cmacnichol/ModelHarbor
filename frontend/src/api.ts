@@ -139,7 +139,6 @@ export interface Scan {
   state: string;
   detail: string | null;
   found: number;
-  has_agent: boolean;
 }
 
 export interface Candidate {
@@ -148,6 +147,7 @@ export interface Candidate {
   repo: string | null;
   variant: string | null;
   revision: string | null;
+  license: string | null; // as the source states it
   alias: string | null;
 }
 
@@ -345,15 +345,16 @@ export const api = {
   scans: () => req<Scan[]>("/api/scans"),
   scan: (tierId: number | null) =>
     req<Scan[]>("/api/scans", post(tierId === null ? { all: true } : { tier_id: tierId })),
+  cancelScan: (id: number) => req<Scan>(`/api/scans/${id}/cancel`, { method: "POST" }),
   found: () => req<FoundModel[]>("/api/found"),
   matchFound: (id: number, body: { repo?: string | null; variant?: string | null; revision?: string | null }) =>
     req<FoundModel>(`/api/found/${id}/match`, post(body)),
   importFound: (id: number, body: ImportRequest) =>
     req<{ artifact: Artifact; job: Job; warning: string | null }>(`/api/found/${id}/import`, post(body)),
-  importFoundMany: (ids: number[]) =>
+  importFoundMany: (ids: number[], choices: Pick<ImportRequest, "assignment" | "protected" | "personal_use"> = {}) =>
     req<{ id: number; ok: boolean; error: string | null; artifact: string | null }[]>(
       "/api/found/import",
-      post({ ids }),
+      post({ ids, ...choices }),
     ),
   ignoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/ignore`, { method: "POST" }),
   restoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/restore`, { method: "POST" }),

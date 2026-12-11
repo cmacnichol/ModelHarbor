@@ -63,7 +63,6 @@ class ScanOut(BaseModel):
     state: str
     detail: str | None
     found: int
-    has_agent: bool  # an agent that can read this tier exists
 
 
 class FoundFileOut(BaseModel):
@@ -77,6 +76,7 @@ class CandidateOut(BaseModel):
     repo: str | None
     variant: str | None
     revision: str | None
+    license: str | None = None  # as the source states it
     alias: str | None = None  # the registry entry an import would attach to
 
 
@@ -118,8 +118,7 @@ def _alias(session: Session, row: FoundModel, c: CandidateOut) -> str | None:
 
 def _scan_out(scan: Scan, cfg: Settings) -> ScanOut:
     return ScanOut(id=scan.id, tier=scan.tier.name, tier_id=scan.tier_id, state=scan.state,
-                   detail=scan.detail, found=scan.found,
-                   has_agent=scan.tier.host in cfg.local_agent.hosts)
+                   detail=scan.detail, found=scan.found)
 
 
 def _found_out(session: Session, row: FoundModel) -> FoundOut:
@@ -140,7 +139,8 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
 @router.post("/scans", response_model=list[ScanOut], status_code=201)
 def start_scan(body: ScanIn, request: Request, session: SessionDep,
                cfg: SettingsDep) -> list[ScanOut]:
-    """Ask for one tier, or every tier, to be scanned. The request reads no file."""
+    """Ask for one tier, or every tier, to be scanned. The request reads no file: the
+    background worker tries each tier's folder and leaves one it cannot read to an agent."""
     if body.all:
         tiers = list_tiers(session)
     else:
@@ -152,6 +152,20 @@ def start_scan(body: ScanIn, request: Request, session: SessionDep,
     session.commit()
     wake(request)
     return [_scan_out(s, cfg) for s in scans]
+
+
+@router.post("/scans/{scan_id}/cancel", response_model=ScanOut)
+def cancel_scan(scan_id: int, session: SessionDep, cfg: SettingsDep) -> ScanOut:
+    """Cancel a scan that has not finished. A running one stops and records nothing."""
+    scan = session.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(404, f"no scan {scan_id}")
+    try:
+        store.cancel_scan(scan)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    session.commit()
+    return _scan_out(scan, cfg)
 
 
 @router.get("/scans", response_model=list[ScanOut])
@@ -211,6 +225,10 @@ class ImportOut(BaseModel):
 
 class BulkIn(BaseModel):
     ids: list[int]
+    # Choices for the artifacts this import adds. One already in the registry keeps its own.
+    assignment: int | Literal["automatic"] | None = None
+    protected: bool | None = None
+    personal_use: bool | None = None
 
 
 class BulkItem(BaseModel):
@@ -324,8 +342,11 @@ def _warning(session: Session, tier: Tier) -> str | None:
 @router.post("/found/import", response_model=list[BulkItem])
 def import_many(body: BulkIn, request: Request, session: SessionDep,
                 src: SourceDep) -> list[BulkItem]:
-    """Import several found models, each with its current match and the defaults. One that
-    cannot be imported does not stop the rest."""
+    """Import several found models, each with its current match. The choices apply to the
+    artifacts this adds; one already in the registry keeps its assignment and flags. One
+    that cannot be imported does not stop the rest."""
+    choices = ImportIn(assignment=body.assignment, protected=body.protected,
+                       personal_use=body.personal_use)
     out: list[BulkItem] = []
     for found_id in body.ids:
         row = session.get(FoundModel, found_id)
@@ -333,7 +354,9 @@ def import_many(body: BulkIn, request: Request, session: SessionDep,
             out.append(BulkItem(id=found_id, ok=False, error=f"no found model {found_id}"))
             continue
         try:
-            job = _import(session, row, ImportIn(), src)
+            best = (row.candidates or [None])[0]
+            had = best is not None and _alias(session, row, CandidateOut(**best)) is not None
+            job = _import(session, row, ImportIn() if had else choices, src)
             session.commit()
             out.append(BulkItem(id=found_id, ok=True, artifact=job.artifact.label,
                                 job_id=job.id))

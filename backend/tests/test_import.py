@@ -23,6 +23,7 @@ from test_downloads import (
     sha,
 )
 
+from modelharbor.agent import local
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
 from modelharbor.config import Settings
@@ -152,10 +153,49 @@ def test_a_rescan_updates_the_list_and_drops_what_is_gone(env):
     assert [f["path"] for f in _found(client)] == ["a/two"]
 
 
-def test_a_tier_without_an_agent_leaves_the_scan_queued(tmp_path):
-    client, worker, _, _ = _make(tmp_path, _tiers(tmp_path, host="nas"))
+def test_a_folder_the_service_can_read_is_scanned_without_an_agent(tmp_path):
+    client, worker, _, root = _make(tmp_path, _tiers(tmp_path, host="nas"), enabled=False)
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     scan = _scan(client, worker)
-    assert (scan["state"], scan["has_agent"]) == ("queued", False)
+    assert (scan["state"], scan["found"]) == ("done", 1)
+
+
+def test_a_folder_the_service_cannot_read_waits_for_an_agent_on_its_host(tmp_path):
+    client, worker, _, root = _make(tmp_path, _tiers(tmp_path, host="nas"))
+    scan = _scan(client, worker, "ssd")   # nothing ever created the folder
+    assert scan["state"] == "waiting" and "agent on nas" in scan["detail"]
+    # Asking again tries the folder again, with the same scan.
+    _put(root, "ssd", "a/one", {"one-Q4.gguf": b"1" * 10})
+    again = _scan(client, worker, "ssd")
+    assert (again["id"], again["state"], again["found"]) == (scan["id"], "done", 1)
+
+
+def test_a_scan_can_be_cancelled_before_it_runs(env):
+    client, worker, _, root = env
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
+    [scan] = client.post("/api/scans", json={"tier_id": _tier_id(client, "flash")}).json()
+    r = client.post(f"/api/scans/{scan['id']}/cancel")
+    assert r.status_code == 200 and r.json()["state"] == "cancelled"
+    worker.tick()
+    assert _found(client) == []
+    assert client.post(f"/api/scans/{scan['id']}/cancel").status_code == 409
+    assert client.post("/api/scans/999/cancel").status_code == 404
+
+
+def test_a_running_scan_stops_when_cancelled_and_records_nothing(env, monkeypatch):
+    client, worker, _, root = env
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
+    [scan] = client.post("/api/scans", json={"tier_id": _tier_id(client, "flash")}).json()
+
+    def cancel_midway(folder, check=None):   # the user cancels while the tier is listed
+        assert client.post(f"/api/scans/{scan['id']}/cancel").status_code == 200
+        return real(folder, check)
+
+    real = local.list_tier
+    monkeypatch.setattr(local, "list_tier", cancel_midway)
+    worker.tick()
+    [after] = client.get("/api/scans").json()
+    assert after["state"] == "cancelled" and _found(client) == []
 
 
 def test_a_scan_of_a_missing_folder_fails_with_the_reason(env):
@@ -209,6 +249,12 @@ def test_a_match_names_the_registry_entry_it_would_attach_to(env):
     client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
     _put(root, "ssd", f"hf/{REPO}", Q4)
     assert _one(client, worker, "ssd")["match"]["alias"] == "chat-small"
+
+
+def test_a_match_shows_the_licence_at_the_source(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    assert _one(client, worker)["match"]["license"] == "mit"
 
 
 def test_an_older_download_is_matched_to_the_commit_it_came_from(env):
@@ -505,6 +551,36 @@ def test_bulk_import_reports_each_item_and_goes_on_after_a_failure(env):
     assert "local artifact" in out[0]["error"]
     worker.tick()
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_bulk_import_applies_the_choices_to_new_artifacts_only(env):
+    client, worker, _, root = env
+    ssd, flash = _tier_id(client, "ssd"), _tier_id(client, "flash")
+    entry = _start(client, alias="chat-small", assignment=ssd).json()   # the Q4 variant
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    _put(root, "flash", f"hf/{REPO}", Q4 | {"m-Q8.gguf": WEIGHTS * 2})
+    _scan(client, worker)
+    out = client.post("/api/found/import", json={
+        "ids": [f["id"] for f in _found(client)], "assignment": flash,
+        "personal_use": True, "protected": True}).json()
+    assert sorted(i["artifact"] for i in out if i["ok"]) == ["chat-small", "m-gguf-q8"]
+    new, had = _artifact(client, "m-gguf-q8"), _artifact(client, "chat-small")
+    assert (new["assigned_tier"], new["personal_use"], new["protected"]) == ("flash", True, True)
+    assert (had["assigned_tier"], had["personal_use"], had["protected"]) == ("ssd", False, False)
+
+
+def test_a_matched_import_takes_the_assignment_personal_use_and_protected(env):
+    client, worker, _, root = env
+    _put(root, "ssd", f"hf/{REPO}", Q4)
+    f = _one(client, worker, "ssd")
+    art = _import(client, f["id"], assignment=_tier_id(client, "ssd"), personal_use=True,
+                  protected=True).json()["artifact"]
+    assert (art["assigned_tier"], art["personal_use"], art["protected"]) == ("ssd", True, True)
+    worker.tick()
+    # Assigned to the serving tier it was found on: it stays, and nothing waits to remove it.
+    assert _copies(client, "m-gguf-q4")["ssd"] == "verified"
+    assert not [j for j in client.get("/api/jobs").json()["jobs"]
+                if j["op"] == "remove" and j["state"] in ("proposed", "queued", "running")]
 
 
 def test_an_import_over_the_tier_budget_goes_ahead_with_a_warning(tmp_path):

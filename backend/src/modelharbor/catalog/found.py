@@ -14,14 +14,15 @@ from sqlalchemy.orm import Session
 from modelharbor.agent.scan import Found
 from modelharbor.catalog import match
 from modelharbor.catalog.models import (
+    OPEN_SCAN_STATES,
     Copy,
     CopyState,
     FoundModel,
-    OPEN_SCAN_STATES,
     FoundState,
     Scan,
     ScanState,
     Tier,
+    utcnow,
 )
 from modelharbor.sources.base import Source
 

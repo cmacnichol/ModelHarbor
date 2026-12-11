@@ -39,6 +39,7 @@ from modelharbor.catalog.models import (
     JobState,
     MoveRequest,
     Scan,
+    ScanState,
     Tier,
     TransferJob,
     utcnow,
@@ -61,6 +62,67 @@ def _specs(artifact: Artifact) -> list[FileSpec]:
     return [FileSpec(f.path, f.size, f.sha256) for f in artifact.files]
 
 
+def run_scans(session: Session, hosts: frozenset[str] = frozenset()) -> None:
+    """Run the queued scans whose tier folder this machine can read: list each tier and
+    record what no copy covers. A scan reads file names and sizes only, so it runs whether
+    or not the local agent is on. A folder that cannot be read here is left for an agent
+    on the tier's host, unless that host is one of `hosts` (the local agent's own): then
+    the folder is missing and the scan fails."""
+    queued = session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)
+                             .order_by(Scan.id)).all()
+    for scan in queued:
+        tier = scan.tier
+        root = Path(tier.root)
+        try:
+            readable = root.is_dir()
+        except OSError:
+            readable = False
+        if not readable:
+            if tier.host in hosts:
+                scan.state = ScanState.failed.value
+                scan.detail = f"the folder of {tier.name} is not there: {tier.root}"[:500]
+                scan.finished = utcnow()
+            else:
+                scan.state = ScanState.waiting.value
+                scan.detail = (f"{tier.root} cannot be read from the ModelHarbor service; the "
+                               f"scan waits for an agent on {tier.host}")[:500]
+            session.commit()
+            continue
+        scan.state = ScanState.running.value
+        session.commit()
+        if _scan_one(session, scan, root):
+            scan.finished = utcnow()
+            session.commit()
+
+
+def _scan_one(session: Session, scan: Scan, root: Path) -> bool:
+    """List one tier and record the result. False when the user cancelled meanwhile: the
+    cancel already set the state, and nothing is recorded."""
+    checked = time.monotonic()
+
+    def check(now: bool = False) -> None:
+        nonlocal checked
+        if not now and time.monotonic() - checked < 1.0:
+            return
+        checked = time.monotonic()
+        session.refresh(scan)
+        if scan.state == ScanState.cancelled.value:
+            raise Cancelled
+
+    try:
+        listing = list_tier(root, check)
+        check(now=True)
+        seen = recognise(listing, found.covered_paths(session, scan.tier))
+        scan.found = found.record(session, scan.tier, seen)
+        scan.state, scan.detail = ScanState.done.value, None
+    except Cancelled:
+        return False
+    except OSError as e:
+        session.rollback()
+        scan.state, scan.detail = ScanState.failed.value, str(e)[:500]
+    return True
+
+
 class LocalAgent:
     def __init__(self, hosts: frozenset[str], fetch: Fetch | None = None,
                  staging_dir: str = ".modelharbor-staging"):
@@ -80,30 +142,6 @@ class LocalAgent:
         """Download staging for one job: on the destination tier's filesystem, outside the
         folders an engine reads."""
         return Path(job.tier.root) / self.staging_dir / f"job{job.id}"
-
-    def scan(self, session: Session) -> None:
-        """Run this host's queued scans: list each tier and record what no copy covers.
-        A scan reads file names and sizes only."""
-        queued = session.scalars(select(Scan).where(Scan.state == JobState.queued.value)
-                                 .order_by(Scan.id)).all()
-        for scan in queued:
-            tier = scan.tier
-            if tier.host not in self.hosts:
-                continue
-            scan.state = JobState.running.value
-            session.commit()
-            root = Path(tier.root)
-            try:
-                if not root.is_dir():
-                    raise OSError(f"the folder of {tier.name} is not there: {root}")
-                seen = recognise(list_tier(root), found.covered_paths(session, tier))
-                scan.found = found.record(session, tier, seen)
-                scan.state, scan.detail = JobState.done.value, None
-            except OSError as e:
-                session.rollback()
-                scan.state, scan.detail = JobState.failed.value, str(e)[:500]
-            scan.finished = utcnow()
-            session.commit()
 
     def handles(self, job: TransferJob) -> bool:
         tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
@@ -436,7 +474,7 @@ class Worker:
             jobq.reconcile(session, idle_days)
             if self.agent:
                 self.agent.sweep(session)
-                self.agent.scan(session)
+            run_scans(session, self.agent.hosts if self.agent else frozenset())
             if self.source is not None:
                 found.match_new(session, self.source)
             while self.agent and not self._stop.is_set():

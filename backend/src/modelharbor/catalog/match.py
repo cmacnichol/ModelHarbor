@@ -37,6 +37,7 @@ class Candidate:
     repo: str | None = None
     variant: str | None = None
     revision: str | None = None
+    license: str | None = None   # as the source states it; shown, never interpreted
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -85,7 +86,7 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
     if ok and v is not None:
         commit = v.revision or detail.revision
         return Candidate(LIKELY, f"file names and sizes agree with {repo} at {(commit or '')[:8]}",
-                         repo, v.key, commit)
+                         repo, v.key, commit, detail.license)
     if revision is None:
         commits = [c for c in src.revisions(repo) if c != detail.revision][:MAX_COMMITS]
         for commit in commits:
@@ -93,9 +94,11 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
             v2, ok = _variant(found, older.variants, repo, variant, by_size)
             if ok and v2 is not None:
                 return Candidate(LIKELY, f"file names and sizes agree with {repo} at the "
-                                 f"older commit {commit[:8]}", repo, v2.key, commit)
+                                 f"older commit {commit[:8]}", repo, v2.key, commit,
+                                 older.license)
     return Candidate(REPOSITORY, f"{repo} has no commit whose files agree with these "
-                     "(names or sizes differ)", repo, v.key if v else variant, None)
+                     "(names or sizes differ)", repo, v.key if v else variant, None,
+                     detail.license)
 
 
 def _query(found: Findable) -> str:

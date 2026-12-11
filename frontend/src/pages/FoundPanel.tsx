@@ -2,7 +2,7 @@
 // one adds it to the registry; an agent hashes the files where they are and then moves them
 // into the library folder layout on the same tier.
 import { useEffect, useState } from "react";
-import { api, gb, type FoundModel, type Scan, type Tier } from "../api";
+import { api, gb, type FoundModel, type ImportRequest, type Scan, type Tier } from "../api";
 
 const CONFIDENCE: Record<string, string> = {
   likely: "names and sizes agree",
@@ -18,8 +18,16 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const [repo, setRepo] = useState("");
   const [variant, setVariant] = useState("");
   const [alias, setAlias] = useState("");
+  // Choices for the artifact an import adds: one found model's, and the selected rows'.
+  const [assignment, setAssignment] = useState("automatic");
+  const [personal, setPersonal] = useState(false);
+  const [protect, setProtect] = useState(false);
+  const [bulkAssignment, setBulkAssignment] = useState("default");
+  const [bulkPersonal, setBulkPersonal] = useState(false);
+  const [bulkProtect, setBulkProtect] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [scanTier, setScanTier] = useState<number | "all" | null>(null);
 
   const load = () => {
     api.found().then(setFound).catch(() => setFound([]));
@@ -31,7 +39,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const latest = new Map<number, Scan>();
   for (const s of scans) if (!latest.has(s.tier_id)) latest.set(s.tier_id, s);
   const busy =
-    [...latest.values()].some((s) => (s.state === "queued" && s.has_agent) || s.state === "running") ||
+    [...latest.values()].some((s) => s.state === "queued" || s.state === "running") ||
     found.some((f) => f.state === "importing" || (f.state === "new" && f.match === null));
   useEffect(() => {
     if (!busy) return;
@@ -58,7 +66,11 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   async function importPicked() {
     setNote(null);
     try {
-      const out = await api.importFoundMany([...picked]);
+      const out = await api.importFoundMany([...picked], {
+        ...(bulkAssignment === "default" ? {} : { assignment: toAssignment(bulkAssignment) }),
+        ...(bulkPersonal ? { personal_use: true } : {}),
+        ...(bulkProtect ? { protected: true } : {}),
+      });
       const failed = out.filter((i) => !i.ok);
       setNote(
         `Importing ${out.length - failed.length}` +
@@ -77,7 +89,21 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     setRepo(f.match?.repo ?? f.repo ?? "");
     setVariant(f.match?.variant ?? f.key);
     setAlias("");
+    // What an import does when nothing is chosen: automatic, or the archive tier it is on.
+    const on = tiers.find((t) => t.id === f.tier_id);
+    setAssignment(on?.role === "archive" ? String(on.id) : "automatic");
+    setPersonal(false);
+    setProtect(false);
   }
+
+  const toAssignment = (value: string): number | "automatic" => (value === "automatic" ? "automatic" : Number(value));
+  // An artifact already in the registry keeps its assignment and flags, so none are sent.
+  const choices = (): ImportRequest => ({
+    assignment: toAssignment(assignment),
+    personal_use: personal,
+    protected: protect,
+  });
+  const noArchive = !tiers.some((t) => t.role === "archive");
 
   const toggle = (id: number) => {
     const next = new Set(picked);
@@ -85,6 +111,12 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     else next.add(id);
     setPicked(next);
   };
+
+  // The storage to scan: the user's choice while that tier exists, else the first tier.
+  const target: number | "all" | null =
+    scanTier === "all" && tiers.length > 1
+      ? "all"
+      : (tiers.find((t) => t.id === scanTier)?.id ?? tiers[0]?.id ?? null);
 
   const shown = found.filter((f) => f.state === "new" || f.state === "importing" || (showIgnored && f.state === "ignored"));
   const ignored = found.filter((f) => f.state === "ignored").length;
@@ -94,34 +126,73 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     <>
       <div className="row toolbar">
         <h3>Found on disk</h3>
-        {tiers.map((t) => {
-          const s = latest.get(t.id);
-          const waiting = found.filter((f) => f.tier_id === t.id && f.state === "new").length;
-          return (
-            <button
-              key={t.id}
-              title={s?.detail ?? `List the model files on ${t.name} that the Library does not know. A scan changes no file.`}
-              onClick={() => run(api.scan(t.id))}
-            >
-              Scan {t.name}
-              {s && (s.state === "queued" || s.state === "running") && " …"}
-              {waiting > 0 && ` (${waiting})`}
-            </button>
-          );
-        })}
-        {tiers.length > 1 && <button onClick={() => run(api.scan(null))}>Scan all</button>}
+        <label>
+          Storage{" "}
+          <select
+            value={target === "all" ? "all" : (target ?? "")}
+            onChange={(e) => setScanTier(e.target.value === "all" ? "all" : Number(e.target.value))}
+          >
+            {tiers.map((t) => {
+              const waiting = found.filter((f) => f.tier_id === t.id && f.state === "new").length;
+              return (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {waiting > 0 ? ` (${waiting} found)` : ""}
+                </option>
+              );
+            })}
+            {tiers.length > 1 && <option value="all">All storage</option>}
+          </select>
+        </label>
+        <button
+          disabled={target === null}
+          title="List the model files on the selected storage that the Library does not know. A scan changes no file."
+          onClick={() => run(api.scan(target === "all" ? null : target))}
+        >
+          Scan
+        </button>
         {picked.size > 0 && (
-          <button className="primary" onClick={importPicked}>
-            Import {picked.size} selected
-          </button>
+          <>
+            <label title="For the artifacts this adds. One already in the registry keeps its assignment.">
+              Keep them on{" "}
+              <select value={bulkAssignment} onChange={(e) => setBulkAssignment(e.target.value)}>
+                <option value="default">Default</option>
+                <option value="automatic">Automatic</option>
+                {tiers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={bulkPersonal} onChange={(e) => setBulkPersonal(e.target.checked)} />
+              Personal use only
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={bulkProtect} onChange={(e) => setBulkProtect(e.target.checked)} />
+              Protected
+            </label>
+            <button className="primary" onClick={importPicked}>
+              Import {picked.size} selected
+            </button>
+          </>
         )}
       </div>
       {note && <div className="note">{note}</div>}
       {[...latest.values()]
-        .filter((s) => s.state === "failed" || (s.state === "queued" && !s.has_agent))
+        .filter((s) => s.state !== "done" && s.state !== "cancelled")
         .map((s) => (
           <p key={s.id} className="muted small">
-            {s.tier}: {s.state === "failed" ? `the scan failed: ${s.detail}` : "the scan waits for an agent on that host"}
+            {s.tier}:{" "}
+            {s.state === "failed"
+              ? `the scan failed: ${s.detail}`
+              : s.state === "waiting"
+                ? (s.detail ?? "the scan waits for an agent on that host")
+                : s.state === "running"
+                  ? "scanning…"
+                  : "checking whether the folder can be read from here…"}{" "}
+            {s.state !== "failed" && <button onClick={() => run(api.cancelScan(s.id))}>Cancel scan</button>}
           </p>
         ))}
       {shown.length > 0 && (
@@ -235,24 +306,55 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                             value={alias}
                             onChange={(e) => setAlias(e.target.value)}
                           />
+                          <label>
+                            Keep it on{" "}
+                            <select value={assignment} onChange={(e) => setAssignment(e.target.value)}>
+                              <option value="automatic">Automatic</option>
+                              {tiers.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                  {t.id === f.tier_id ? " (where it is)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="check" title="Its licence permits only private use: route it only to local-only gateway routes">
+                            <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
+                            Personal use only
+                          </label>
+                          <label className="check" title="Cannot be downloaded again: always keeps a verified copy on the archive tier">
+                            <input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} />
+                            Protected
+                          </label>
+                        </div>
+                        <div className="row">
                           {ready && (
-                            <button className="primary" onClick={() => run(api.importFound(f.id, { alias: alias || null }))}>
+                            <button
+                              className="primary"
+                              onClick={() => run(api.importFound(f.id, m?.alias ? {} : { ...choices(), alias: alias || null }))}
+                            >
                               Import as {m?.alias ?? (alias || "suggested alias")}
                             </button>
                           )}
                           <button
                             title="No source: the files' own hashes become its lock, and it cannot be downloaded again"
-                            onClick={() => run(api.importFound(f.id, { local: true, alias: alias || null }))}
+                            onClick={() => run(api.importFound(f.id, { ...choices(), local: true, alias: alias || null }))}
                           >
                             Import as a local artifact
                           </button>
-                          <button
-                            title="Local, and always keeps a verified copy on the archive tier"
-                            onClick={() => run(api.importFound(f.id, { local: true, protected: true, alias: alias || null }))}
-                          >
-                            Local and protected
-                          </button>
                         </div>
+                        {m?.license && <div className="muted">Licence at the source: {m.license}</div>}
+                        {m?.alias && (
+                          <div className="muted">
+                            {m.alias} is already in the registry and keeps its assignment and flags; the choices
+                            above apply only to an import as a local artifact.
+                          </div>
+                        )}
+                        {protect && noArchive && (
+                          <div className="warn-text">
+                            There is no archive tier, so a protected artifact has nowhere to keep its archive copy.
+                          </div>
+                        )}
                         {m && <div className="muted">{m.reason}</div>}
                       </td>
                     </tr>

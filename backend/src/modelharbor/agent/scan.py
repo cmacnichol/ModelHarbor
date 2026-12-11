@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -114,11 +115,14 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
     return out
 
 
-def list_tier(root: Path) -> list[tuple[str, int]]:
+def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple[str, int]]:
     """Every file under a tier root with its size. Links are followed, so a cache
-    snapshot's files report the size of what they point to."""
+    snapshot's files report the size of what they point to. `check` is called at every
+    folder; it stops the listing by raising."""
     listing: list[tuple[str, int]] = []
     for base, dirs, names in os.walk(root, followlinks=False):
+        if check is not None:
+            check()
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in names:
             full = Path(base) / name
