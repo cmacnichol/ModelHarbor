@@ -1,8 +1,8 @@
 """File operations for transfer jobs. No database access.
 
-A copy goes to a temp directory on the destination filesystem, every file is checked against
-its sha256 (or its size when the lock has no hash), and only then is each file renamed into
-place. A failed copy leaves nothing behind outside the temp directory, which is removed.
+A copy or a download goes to a staging folder on the destination filesystem, outside the
+folders an engine reads. Every file is checked against its sha256 (or its size when the lock
+has no hash), and only then do the files reach the model folder (see `place`).
 """
 
 from __future__ import annotations
@@ -61,28 +61,54 @@ def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], No
         raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
 
 
-def copy_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec], tag: str,
-                  progress: Callable[[int], None] = lambda n: None,
-                  status: Callable[[str], None] = lambda text: None) -> None:
-    """Copy `files` from src_dir to dst_dir: temp directory, verify, then rename.
-    `status` receives a short line saying what is being done now."""
-    if not files:
-        raise TransferError("the artifact has no locked file list")
-    rels = [safe_relative(f.path) for f in files]
-    tmp = dst_dir / f".modelharbor-{tag}.tmp"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    try:
-        for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
-            status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
-            _copy_one(src_dir / rel, tmp / rel, spec, progress)
-        status("moving the files into place")
+PLACING = ".modelharbor-place"
+
+
+def place(staging: Path, dst_dir: Path, rels: list[Path]) -> None:
+    """Move verified files from `staging` into the model folder `dst_dir`, then delete
+    staging. Both are on one filesystem, so every step is a rename.
+
+    A model folder that does not exist yet appears in one step: the files are gathered in a
+    folder inside staging and that folder is renamed to `dst_dir`, so a reader sees no folder
+    or the whole artifact, and a stop before the rename leaves nothing there. A folder that
+    exists is shared (another variant of the repository, or the older revision this one
+    replaces), so it cannot be swapped whole: the files are renamed into it one at a time,
+    and a stop in between leaves some of them there under no verified copy record."""
+    if dst_dir.exists():
         for rel in rels:
             final = dst_dir / rel
             final.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(tmp / rel, final)
+            os.replace(staging / rel, final)
+    else:
+        whole = staging / PLACING
+        if whole.exists():
+            shutil.rmtree(whole)
+        for rel in rels:
+            (whole / rel).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staging / rel, whole / rel)
+        dst_dir.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(whole, dst_dir)
+    remove_staging(staging)
+
+
+def copy_verified(src_dir: Path, staging: Path, dst_dir: Path, files: list[FileSpec],
+                  progress: Callable[[int], None] = lambda n: None,
+                  status: Callable[[str], None] = lambda text: None) -> None:
+    """Copy `files` from src_dir into `staging`, check each against the lock, then place
+    them in dst_dir. Staging is deleted whether or not the copy succeeds: a copy does not
+    resume. `status` receives a short line saying what is being done now."""
+    if not files:
+        raise TransferError("the artifact has no locked file list")
+    rels = [safe_relative(f.path) for f in files]
+    remove_staging(staging)
+    try:
+        for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
+            status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
+            _copy_one(src_dir / rel, staging / rel, spec, progress)
+        status("moving the files into place")
+        place(staging, dst_dir, rels)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_staging(staging)
 
 
 def sha256_of(path: Path) -> str:
@@ -106,7 +132,7 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
                       progress: Callable[[int], None] = lambda n: None,
                       checkpoint: Callable[[], None] = lambda: None,
                       status: Callable[[str], None] = lambda text: None) -> dict[str, str]:
-    """Fetch `files` into `staging`, check each against the lock, then rename them all into
+    """Fetch `files` into `staging`, check each against the lock, then place them in
     dst_dir. Files a previous attempt left complete in staging are not fetched again.
     Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
     stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir.
@@ -157,11 +183,7 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
         hashes[spec.path] = digest
     status("moving the files into place")
     checkpoint()
-    for rel in rels:
-        final = dst_dir / rel
-        final.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staging / rel, final)
-    remove_staging(staging)
+    place(staging, dst_dir, rels)
     return hashes
 
 

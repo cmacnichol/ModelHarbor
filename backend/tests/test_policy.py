@@ -240,3 +240,37 @@ def test_only_the_removals_a_promotion_itself_needs_are_tied_to_it():
     removed = {a.alias: a.enables for a in p.actions if a.op == "remove"}
     assert removed == {"a": None, "b": "big"}
     assert ("copy", "big", "mac-ssd") in ops(p)
+
+
+def test_assigned_colder_keeps_hotter_copies_until_the_assigned_copy_is_verified():
+    # Issue 13: copies on the serving and archive tiers only, then assigned to a ready tier.
+    copies = {"mac-ssd": "verified", "nas-archive": "verified"}
+    a = art("m", 10, "nas-only", copies=dict(copies), home="nas-flash")
+    for kind in ("assignment", "automation", "schedule"):
+        p = evaluate(TIERS, [a], Trigger(kind), NOW)
+        assert ops(p) == [("copy", "m", "nas-flash")], kind
+
+    a.copies["nas-flash"] = "transferring"
+    assert evaluate(TIERS, [a], Trigger("assignment"), NOW).actions == []
+    a.copies["nas-flash"] = "verified"
+    assert ops(evaluate(TIERS, [a], Trigger("assignment"), NOW)) == [("remove", "m", "mac-ssd")]
+
+
+def test_retiring_keeps_the_serving_copy_until_the_archive_copy_is_verified():
+    copies = {"mac-ssd": "verified", "nas-flash": "verified"}
+    p = evaluate(TIERS, [art("old", 10, "archived", copies=copies)], Trigger("assignment"), NOW)
+    assert ops(p) == [("copy", "old", "nas-archive")]
+
+
+def test_a_copy_never_reads_from_a_copy_the_same_proposal_removes():
+    # An idle automatic artifact loses its serving copy and, being protected, gains an
+    # archive copy in one proposal: the archive copy must come from the copy that stays.
+    tiers = [TierSpec("mac-ssd", 1, 100 * GB, role="serving"),
+             TierSpec("mid", 3, None), TierSpec("cold", 5, None, role="archive")]
+    a = art("own", 10, copies={"mac-ssd": "verified", "mid": "verified"}, protected=True,
+            last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(tiers, [a], Trigger("schedule"), NOW)
+    removed = {(x.alias, x.tier) for x in p.actions if x.op == "remove"}
+    assert removed == {("own", "mac-ssd")}
+    for x in p.actions:
+        assert x.op != "copy" or (x.alias, x.source_tier) not in removed

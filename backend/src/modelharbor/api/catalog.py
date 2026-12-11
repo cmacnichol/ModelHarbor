@@ -74,6 +74,11 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
     )
 
 
+def out_one(a: Artifact) -> ArtifactOut:
+    """One artifact on its own, with the labels of its dependencies looked up."""
+    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies})
+
+
 @router.get("/artifacts", response_model=list[ArtifactOut])
 def artifacts(session: SessionDep) -> list[ArtifactOut]:
     rows = session.scalars(

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.catalog import ArtifactOut
-from modelharbor.api.catalog import _out as artifact_out
+from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.catalog import found as store
@@ -380,7 +380,7 @@ def import_one(found_id: int, body: ImportIn, request: Request, session: Session
         raise HTTPException(e.status, e.detail) from e
     session.commit()
     wake(request)
-    return ImportOut(artifact=artifact_out(job.artifact, {}), job=job_out(job, cfg),
+    return ImportOut(artifact=artifact_out(job.artifact), job=job_out(job, cfg),
                      warning=_warning(session, row.tier))
 
 

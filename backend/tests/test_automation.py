@@ -479,7 +479,7 @@ def test_an_interrupted_copy_job_can_be_retried(env):
         job.state = JobState.running
         ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
         folder = copy_dir(ssd, session.get(Artifact, art))
-        tmp = folder / f".modelharbor-job{job.id}.tmp"
+        tmp = root / "ssd" / ".modelharbor-staging" / f"job{job.id}"   # download staging
         tmp.mkdir(parents=True)
         (tmp / "model.safetensors").write_bytes(b"half")
         session.add(Copy(artifact_id=art, tier_id=ssd.id, path=str(folder),
@@ -489,7 +489,7 @@ def test_an_interrupted_copy_job_can_be_retried(env):
         assert jobq.fail_interrupted(session) == 1
     assert _copies(client, "m") == {"flash": "verified"}
     worker.tick()   # a failed job is not retried on its own, but its leftovers are cleared
-    assert not tmp.exists()
+    assert not tmp.parent.exists() and not folder.exists()
     assert client.post(f"/api/jobs/{job_id}/retry").status_code == 200
     worker.tick()
     assert _copies(client, "m") == {"ssd": "verified", "flash": "verified"}

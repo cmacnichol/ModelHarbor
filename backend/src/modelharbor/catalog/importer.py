@@ -52,18 +52,33 @@ def _quant(entry: dict) -> str | None:
 
 
 def supersede(session: Session, old: Artifact) -> Artifact:
-    """Create the alias's new current artifact and mark ``old`` superseded by it."""
+    """Create the alias's new current artifact and mark ``old`` superseded by it.
+
+    The new artifact starts with what the old one had beyond its revision and files: role,
+    engines, purpose, personal use, protected, the assigned tier and its dependencies. The
+    current artifacts that depended on ``old`` depend on the new one from here on, because
+    dependencies move with their artifact and a superseded artifact is never promoted. The
+    caller then sets the fields it knows better (a registry import sets all of them)."""
     # The partial unique index allows one current artifact per alias, so take the old one
     # out of "current" (a temporary self-reference) before the new row is inserted.
     old.superseded_by_id = old.id
     session.flush()
-    # Identity fields are copied so the row is valid at flush; the caller then refreshes
-    # every field from the registry and lock.
     new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
-                   protected=old.protected, assigned_tier_id=old.assigned_tier_id)
+                   protected=old.protected, assigned_tier_id=old.assigned_tier_id,
+                   personal_use=old.personal_use, engines=list(old.engines or []),
+                   purpose=list(old.purpose or []))
     session.add(new)
     session.flush()
     old.superseded_by_id = new.id
+    for d in old.dependencies:
+        new.dependencies.append(Dependency(requires_id=d.requires_id, kind=d.kind))
+    dependents = session.scalars(
+        select(Dependency).join(Artifact, Dependency.artifact_id == Artifact.id).where(
+            Dependency.requires_id == old.id, Artifact.superseded_by_id.is_(None))
+    ).all()
+    for d in dependents:
+        d.requires = new
+    session.flush()
     return new
 
 

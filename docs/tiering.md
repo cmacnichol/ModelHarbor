@@ -33,10 +33,10 @@ Each artifact is assigned to a tier or left on automatic; the storage policy fol
 Assigning is the approval for moving that artifact. An `assignment` evaluation runs rules 1, 5 and 7 only and its actions are queued as transfer jobs at once (`tiers/jobs.py`); it never evicts another artifact to make room. The background pass adds approved move requests and the automation rules that are not off; see "Automation".
 
 - **Assigned hotter**: the artifact is copied to the assigned tier; colder copies stay.
-- **Assigned colder**: it is copied, the copy is verified, and only then are hotter copies removed.
+- **Assigned colder**: it is copied, the copy is verified, and only then are hotter copies removed. Until the copy on the assigned tier is verified, every hotter copy stays, the serving copy included, and a copy never reads from a copy the same proposal removes.
 - **Waiting**: an action a guard blocks (for example the serving copy is in use, or the tier has no room) is not queued. It is re-checked every `jobs.interval_s` seconds (default 30) and queued when the guard clears.
 - **Agents run jobs**: a job waits as `queued` until an agent on the right host takes it. The agent checks the guards again before it starts. The built-in local agent takes a job only when every tier it touches has `local_agent.host` as its host.
-- **Copy**: files go to a temp folder on the destination, each is checked against its sha256 and size, then renamed into `<tier root>/hf/<owner>/<repo>`. A failed copy leaves nothing in place; a failed job is retried by the user, not in a loop.
+- **Copy**: files go to download staging on the destination tier, each is checked against its sha256 and size, and then they are placed in `<tier root>/hf/<owner>/<repo>` (see "Execution"). A failed copy leaves nothing in place; a failed job is retried by the user, not in a loop.
 - **Remove**: only the artifact's own files are deleted, and a file that another artifact's copy on the same tier also lists (a projector shared by two quantizations) is kept; emptied folders are pruned up to the tier root.
 - A job that is no longer wanted (the assignment changed) is cancelled while queued. A job left running by a stopped service is marked failed at the next start, and its unfinished copy record is cleared so a retry starts clean.
 
@@ -46,11 +46,11 @@ Assigning is the approval for moving that artifact. An `assignment` evaluation r
 2. **Demand**: a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
 3. **Idle**: a `cached` artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`. Idleness counts from the later of the last use and the time the `mac-ssd` copy was verified, so a fresh promotion gets the full period before it can be demoted; pressure eviction uses the same time for its least-recently-used order.
 4. **Pressure**: if a tier, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water.
-5. **Retire** (`nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove the flash copy. Only the user sets `archived`; no trigger does.
+5. **Retire** (`nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove its copies on every other tier, the serving copy included. Only the user sets `archived`; no trigger does.
 6. **Protected**: a `protected` artifact without a verified `nas-archive` copy → copy it to archive, whatever its policy.
-7. **Assigned to a ready tier**: an artifact assigned to a ready tier without a verified copy there → copy it from the nearest verified copy, hotter or colder; once that copy is verified → remove its copies on hotter tiers.
+7. **Assigned to a ready tier**: an artifact assigned to a ready tier without a verified copy there → copy it from the nearest verified copy, hotter or colder; once that copy is verified → remove its copies on hotter tiers, the serving copy included.
 
-A **superseded** artifact is replaced in place on each tier by its newer revision: the new files are verified in a temp directory, then swapped in. The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact.
+A **superseded** artifact is replaced in place on each tier by its newer revision: the new files are verified in download staging, then renamed over the old ones one file at a time (see "Execution"). The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact.
 
 "Last used" is the last successful inference, not file access time.
 
@@ -108,9 +108,11 @@ The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, 
 
 Each action is a transfer job run by an agent that can reach every tier the job touches (the local agent: its own host and `local_agent.also_hosts`):
 
-1. Copy or download into `<tier root>/<downloads.staging_dir>/job<id>` on the destination tier, verify every file's size and sha256 against the lock, rename into `<tier root>/hf/<owner>/<repo>`, and record the copy as `verified`.
+1. Copy or download into `<tier root>/<downloads.staging_dir>/job<id>` on the destination tier, verify every file's size and sha256 against the lock, place the files in `<tier root>/hf/<owner>/<repo>`, and record the copy as `verified`. Placing is renames only, never a second copy:
+   - **The model folder does not exist yet**: the verified files are gathered in a folder inside staging and that folder is renamed to the model folder in one step. An engine sees no folder or the whole artifact.
+   - **The model folder exists** (another variant of the repository lives there, or an older revision is being replaced): the folder cannot be swapped whole without touching the other variant's files, so the files are renamed into it one at a time. During those renames an engine reading the folder can see some of the new files beside the old ones. The copy is not `verified` until all are in, and the swap of an older revision waits while that revision is in use.
 2. Remove: re-check that the action is still wanted and unblocked, then remove the files and the copy record.
-3. A failed or interrupted job leaves only its staging folder, which is cleared; the user retries a failed job. A partial folder is never visible to an engine.
+3. A failed or interrupted job leaves only its staging folder (a download's is kept so a retry resumes; a copy's is cleared), and the user retries a failed job. Nothing reaches a model folder before every file is verified. The one exception is a job stopped during the renames into a folder that already exists: the files already renamed stay there under no verified copy record, and a retry of the job renames them all again.
 4. A running job says what it is doing (which file it is downloading or copying, verifying, moving the files into place), and its byte count never runs ahead of the files delivered.
 5. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
 

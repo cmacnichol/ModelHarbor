@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -90,7 +91,8 @@ def test_assign_hotter_copies_and_keeps_the_colder_copy(local):
     assert _copies(client, "m") == {"flash": "verified", "ssd": "verified"}
     assert (root / "ssd/hf/org/m/sub/config.json").read_bytes() == b"{}"
     assert (root / "flash/hf/org/m/model.safetensors").exists()
-    assert not list((root / "ssd").rglob("*.tmp"))
+    assert not (root / "ssd/.modelharbor-staging").exists()
+    assert [p.name for p in (root / "ssd").iterdir()] == ["hf"]
 
 
 def test_assign_colder_copies_verifies_then_removes_the_hotter_copy(local):
@@ -104,6 +106,31 @@ def test_assign_colder_copies_verifies_then_removes_the_hotter_copy(local):
     assert (root / "archive/hf/org/m/model.safetensors").exists()
     assert not (root / "flash/hf").exists()  # emptied folders are pruned
     assert (root / "flash").exists()         # the tier root stays
+
+
+def test_assign_to_a_ready_tier_from_serving_and_archive_copies(local):
+    # Issue 13: the serving copy stays until the copy on the assigned tier is verified.
+    client, worker, root = local
+    art = _add("m", on="archive")
+    with new_session() as session:
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        a = session.get(Artifact, art)
+        for f, data in (("model.safetensors", b"w" * 2048), ("sub/config.json", b"{}")):
+            target = copy_dir(ssd, a) / f
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        session.add(Copy(artifact=a, tier=ssd, path=str(copy_dir(ssd, a)),
+                         state=CopyState.verified))
+        session.commit()
+
+    client.patch(f"/api/catalog/artifacts/{art}",
+                 json={"assigned_tier_id": _tier_id(client, "flash")})
+    assert _jobs(client) == [("copy", "m", "flash", "queued")]
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "flash", "done"), ("remove", "m", "ssd", "done")]
+    assert _copies(client, "m") == {"flash": "verified", "archive": "verified"}
+    assert (root / "flash/hf/org/m/model.safetensors").exists()
+    assert not (root / "ssd/hf").exists()
 
 
 def test_in_use_copy_waits_and_moves_once_free(local):
@@ -251,6 +278,65 @@ def test_unsafe_lock_paths_are_refused(tmp_path):
         with pytest.raises(TransferError):
             safe_relative(bad)
     with pytest.raises(TransferError):
-        copy_verified(tmp_path, tmp_path / "out", [FileSpec("../evil", 1)], "t")
+        copy_verified(tmp_path, tmp_path / "stage", tmp_path / "out", [FileSpec("../evil", 1)])
     with pytest.raises(TransferError, match="no locked file list"):
-        copy_verified(tmp_path, tmp_path / "out", [], "t")
+        copy_verified(tmp_path, tmp_path / "stage", tmp_path / "out", [])
+
+
+# ------------------------------------------------------------------ staging (issue 14)
+def _source(tmp_path) -> tuple[list[FileSpec], dict[str, bytes]]:
+    data = {"model.safetensors": b"w" * 2048, "sub/config.json": b"{}"}
+    for path, content in data.items():
+        target = tmp_path / "src" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    return [FileSpec(p, len(b), hashlib.sha256(b).hexdigest()) for p, b in data.items()], data
+
+
+def test_a_copy_stages_outside_the_model_folder_and_arrives_in_one_step(tmp_path):
+    specs, data = _source(tmp_path)
+    staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"
+    seen = []
+
+    def status(text: str) -> None:
+        if text.startswith("moving"):   # every file is copied and verified by now
+            seen.append((dst.exists(), (staging / "model.safetensors").is_file()))
+
+    copy_verified(tmp_path / "src", staging, dst, specs, status=status)
+    assert seen == [(False, True)]
+    assert {p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()} == set(data)
+    assert not (tmp_path / "tier/.modelharbor-staging").exists()
+
+
+def test_a_copy_that_fails_or_stops_while_placing_leaves_no_model_folder(tmp_path, monkeypatch):
+    specs, _ = _source(tmp_path)
+    staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"
+    (tmp_path / "src/model.safetensors").write_bytes(b"x" * 2048)   # same size, bad hash
+    with pytest.raises(TransferError, match="sha256 mismatch"):
+        copy_verified(tmp_path / "src", staging, dst, specs)
+    assert not dst.exists() and not staging.exists()
+
+    (tmp_path / "src/model.safetensors").write_bytes(b"w" * 2048)
+    real, calls = os.replace, []
+
+    def dies_on_the_second_file(a, b):
+        calls.append(b)
+        if len(calls) == 2:
+            raise OSError("the disk went away")
+        real(a, b)
+
+    monkeypatch.setattr(os, "replace", dies_on_the_second_file)
+    with pytest.raises(OSError, match="disk went away"):
+        copy_verified(tmp_path / "src", staging, dst, specs)
+    assert not dst.exists() and not staging.exists()
+
+
+def test_a_copy_into_a_folder_another_variant_uses_keeps_that_variants_files(tmp_path):
+    specs, data = _source(tmp_path)
+    staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"
+    dst.mkdir(parents=True)
+    (dst / "other-Q8.gguf").write_bytes(b"other")
+    copy_verified(tmp_path / "src", staging, dst, specs)
+    assert (dst / "other-Q8.gguf").read_bytes() == b"other"
+    assert (dst / "sub/config.json").read_bytes() == data["sub/config.json"]
+    assert not staging.exists()

@@ -323,10 +323,24 @@ class _Planner:
             else:
                 self.promote(alias, self.hot, "demand", "requested")
 
+    def _assigned_tier(self, a: ArtifactView) -> str | None:
+        """The tier an artifact assigned colder than the serving tier is to live on, when
+        that tier exists."""
+        if a.policy == "nas-only":
+            return a.home if a.home in self.tier else None
+        return self.archive if a.policy == "archived" else None
+
     def rule_policy_mismatch(self) -> None:
+        """An artifact assigned colder than the serving tier loses its serving copy, but
+        only once the copy on its assigned tier is verified: until then the serving copy
+        stays (and may be the source of that copy)."""
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.policy in ("nas-only", "archived") and a.alias in self.present[self.hot]:
-                self.remove(a.alias, self.hot, "policy", f"policy is {a.policy}")
+            if a.policy not in ("nas-only", "archived") or a.alias not in self.present[self.hot]:
+                continue
+            target = self._assigned_tier(a)
+            if target is not None and self._state(a.alias, target) != "verified":
+                continue
+            self.remove(a.alias, self.hot, "policy", f"policy is {a.policy}")
 
     def rule_idle(self) -> None:
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
@@ -430,7 +444,9 @@ class _Planner:
         level = self.tier[tier].level
         src = sorted(
             (t for t in self.tiers
-             if t.name != tier and self._state(a.alias, t.name) == "verified"),
+             # Never a copy this proposal removes: the removal may run first.
+             if t.name != tier and self._state(a.alias, t.name) == "verified"
+             and a.alias in self.present[t.name]),
             key=lambda t: abs(t.level - level),
         )
         if not src:

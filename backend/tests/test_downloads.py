@@ -9,11 +9,19 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from modelharbor.agent.local import Worker
 from modelharbor.agent.transfer import TransferError
 from modelharbor.app import create_app
-from modelharbor.catalog.models import JobState, TransferJob, Workload
+from modelharbor.catalog.models import (
+    Artifact,
+    Dependency,
+    DependencyKind,
+    JobState,
+    TransferJob,
+    Workload,
+)
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
 from modelharbor.sources.base import FileInfo, ModelDetail, ModelSummary, VariantInfo
@@ -347,6 +355,68 @@ def test_a_newer_commit_supersedes_under_the_same_alias(env):
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
     assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == b"n" * 4096
     assert _copies(client, f"m-gguf-q4@{REV[:8]}") == {}
+
+
+def _target_with_draft(client, worker) -> None:
+    """Q8 is a target whose draft is Q4; both have a verified copy on flash."""
+    _start(client)
+    _start(client, variant="Q8")
+    worker.tick()
+    with new_session() as session:
+        arts = {a.alias: a for a in session.scalars(select(Artifact))}
+        target, draft = arts["m-gguf-q8"], arts["m-gguf-q4"]
+        draft.role = "draft"
+        target.dependencies.append(Dependency(requires_id=draft.id, kind=DependencyKind.draft))
+        target.personal_use, target.engines, target.purpose = True, ["splash"], ["coding"]
+        session.commit()
+
+
+def test_superseding_a_dependency_through_download_repoints_its_dependents(env):
+    # Issue 12: the target must follow its draft to the new revision, or it can never be
+    # promoted again (a superseded artifact is not promoted).
+    client, worker, hub, root = env
+    _target_with_draft(client, worker)
+    hub.revision, hub.content["m-Q4.gguf"] = REV2, b"n" * 4096
+    new = _start(client).json()["artifact"]
+    assert new["revision"] == REV2
+    with new_session() as session:
+        assert session.get(Artifact, new["id"]).role == "draft"
+    assert _artifact(client, "m-gguf-q8")["dependencies"] == ["m-gguf-q4"]
+    worker.tick()
+
+    target = _artifact(client, "m-gguf-q8")
+    client.patch(f"/api/catalog/artifacts/{target['id']}",
+                 json={"assigned_tier_id": _tier_id(client, "ssd")})
+    worker.tick()
+    assert client.get("/api/jobs").json()["waiting"] == []
+    assert _copies(client, "m-gguf-q8")["ssd"] == "verified"
+    assert _copies(client, "m-gguf-q4")["ssd"] == "verified"
+    assert (root / "ssd").joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == b"n" * 4096
+
+
+def test_superseding_a_dependent_through_download_keeps_what_it_had(env):
+    # Issue 12: dependencies, engines, purpose and the personal-use flag carry over.
+    client, worker, hub, _ = env
+    _target_with_draft(client, worker)
+    hub.revision = REV2
+    r = _start(client, variant="Q8")
+    assert r.status_code == 201, r.text
+    new = r.json()["artifact"]
+    assert (new["revision"], new["personal_use"]) == (REV2, True)
+    assert new["dependencies"] == ["m-gguf-q4"]
+    with new_session() as session:
+        a = session.get(Artifact, new["id"])
+        assert (a.engines, a.purpose) == (["splash"], ["coding"])
+    old = _artifact(client, f"m-gguf-q8@{REV[:8]}")
+    assert old["dependencies"] == ["m-gguf-q4"] and old["personal_use"] is True
+
+
+def test_superseding_takes_the_personal_use_flag_the_request_sends(env):
+    client, worker, hub, _ = env
+    _target_with_draft(client, worker)
+    hub.revision = REV2
+    new = _start(client, variant="Q8", personal_use=False).json()["artifact"]
+    assert new["personal_use"] is False
 
 
 def test_a_newer_commit_waits_while_the_older_revision_is_in_use(env):

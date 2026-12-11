@@ -8,7 +8,6 @@ the tiers live on other hosts) leaves every job for those hosts' agents.
 from __future__ import annotations
 
 import logging
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -139,8 +138,8 @@ class LocalAgent:
         return moves.request_move(session, artifact, tier, "agent", assign=assign, note=note)
 
     def staging(self, job: TransferJob) -> Path:
-        """Download staging for one job: on the destination tier's filesystem, outside the
-        folders an engine reads."""
+        """Download staging for one copy or download job: on the destination tier's
+        filesystem, outside the folders an engine reads."""
         return Path(job.tier.root) / self.staging_dir / f"job{job.id}"
 
     def handles(self, job: TransferJob) -> bool:
@@ -173,12 +172,12 @@ class LocalAgent:
         download saw the cancel."""
         open_keys = {(j.artifact_id, j.tier_id) for j in session.scalars(
             select(TransferJob).where(TransferJob.state.in_(OPEN_JOB_STATES)))}
-        # A copy job that failed or was interrupted leaves its temporary folder behind.
+        # A copy job that was interrupted leaves its staging folder behind; a copy does
+        # not resume, so it goes.
         for job in session.scalars(select(TransferJob).where(
                 TransferJob.op == "copy", TransferJob.state == JobState.failed)):
-            if self.handles(job):
-                shutil.rmtree(copy_dir(job.tier, job.artifact) / f".modelharbor-job{job.id}.tmp",
-                              ignore_errors=True)
+            if self.handles(job) and self.staging(job).exists():
+                remove_staging(self.staging(job))
         # A copy record still transferring with no job behind it would block every later
         # action on the artifact: nothing is under way, so it is not a copy.
         for row in session.scalars(select(Copy).where(Copy.state == CopyState.transferring)):
@@ -312,9 +311,10 @@ class LocalAgent:
             session.commit()
 
         try:
-            copy_verified(src_dir, dst_dir, _specs(artifact), f"job{job.id}", progress, status)
+            copy_verified(src_dir, self.staging(job), dst_dir, _specs(artifact), progress,
+                          status)
         except (TransferError, OSError):
-            # Nothing was renamed into place unless every file verified, so no copy exists.
+            # Nothing reaches the model folder unless every file verified, so no copy exists.
             if created:
                 session.delete(row)
             else:

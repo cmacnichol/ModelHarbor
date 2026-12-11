@@ -42,7 +42,7 @@ flowchart LR
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
-| `agent/` | `transfer.py` copy-to-temp, sha256, rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
+| `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
 

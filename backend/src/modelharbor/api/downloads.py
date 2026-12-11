@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.catalog import ArtifactOut
-from modelharbor.api.catalog import _out as artifact_out
+from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.catalog.models import (
@@ -172,5 +172,5 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     job = jobq.queue_download(session, art, tier, row)
     session.commit()
     wake(request)
-    return DownloadOut(artifact=artifact_out(art, {}), job=job_out(job, cfg))
+    return DownloadOut(artifact=artifact_out(art), job=job_out(job, cfg))
 
