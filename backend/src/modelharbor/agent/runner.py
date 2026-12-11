@@ -276,7 +276,13 @@ class Agent:
                 log.info("dry run: would claim job %s (%s %s to %s); claiming nothing",
                          job["job"], job["op"], job["artifact"], job["tier"])
             return False
-        out = self.client.claim(self.cleaned)
+        try:
+            out = self.client.claim(self.cleaned)
+        except Unreachable:
+            # The service may have claimed a job whose answer was lost: say hello again,
+            # so it releases claims this agent is not running.
+            self.need_hello.set()
+            raise
         self.cleaned = []
         self.answered()
         if not out:

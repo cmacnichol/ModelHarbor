@@ -465,3 +465,52 @@ def test_the_token_file_holds_the_token_and_other_secrets(tmp_path, monkeypatch)
     assert s.token == "tok123" and s.origin == str(f)
     import os
     assert os.environ["HF_TOKEN"] == "hf_x"
+
+
+def test_an_expired_lease_unconfirms_an_older_revision_replaced_in_place(world):
+    client, settings, roots = world
+    _, token = _add_agent(client)
+    old = _artifact(roots, on="ssd")
+    new = _artifact(roots, on="flash", alias="m2")
+    with new_session() as session:
+        # m2 is the newer revision of m: same alias and repo, same file names.
+        a_old, a_new = session.get(Artifact, old), session.get(Artifact, new)
+        a_old.superseded_by_id = a_new.id
+        session.flush()
+        a_new.alias, a_new.repo, a_new.revision = "m", "org/m", "b" * 40
+        a_new.copies[0].path = "hf/org/m"
+        session.commit()
+    (roots["flash"] / "hf/org/m2").rename(roots["flash"] / "hf/org/m")
+    _markers(client, token, roots)
+    _host(client, token, roots).hello()
+    _assign(client, new, "ssd")
+    r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    with new_session() as session:
+        dispatch.expire(session, settings,
+                        utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
+        states = {c.artifact_id: c.state for c in session.scalars(
+            select(Copy).where(Copy.tier.has(name="ssd")))}
+    assert states[old] == CopyState.partial  # its files may hold new bytes now
+
+
+def test_a_lost_claim_answer_makes_the_agent_say_hello_again(world):
+    from modelharbor.agent.client import Unreachable
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)  # claimed, but the agent never saw the answer
+    agent = _host(client, token, roots)
+    agent.hello()
+
+    def lost(cleaned):
+        raise Unreachable("ReadTimeout")
+    agent.client.claim = lost
+    with pytest.raises(Unreachable):
+        agent.once()
+    assert agent.need_hello.is_set()
+    agent.client = ServiceClient("http://testserver", token, http=client)
+    agent.once()  # hello first: the claim it is not running is released
+    with new_session() as session:
+        job = session.get(TransferJob, spec["job"])
+        assert job.claim_id != spec["claim"]

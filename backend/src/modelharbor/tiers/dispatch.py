@@ -498,9 +498,10 @@ def unconfirm(session: Session, job: TransferJob) -> None:
         return
     if row is not None and row.state != CopyState.verified:
         row.state = CopyState.partial
-    spec_folder = copy_folder(job.artifact.repo)
-    if stale_after(session, job.artifact, job.tier, spec_folder):
-        for old in jobq.replaced_copies(session, job.artifact, job.tier):
+    # An older revision shares the folder and is replaced in place, file by file: its
+    # files may now hold new bytes or a mix, whether or not any name became stale.
+    for old in jobq.replaced_copies(session, job.artifact, job.tier):
+        if old.state == CopyState.verified:
             old.state = CopyState.partial
 
 
