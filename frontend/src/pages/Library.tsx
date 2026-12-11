@@ -1,6 +1,7 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { useEffect, useState } from "react";
 import { api, gb, type Artifact, type Jobs, type Move, type Tier } from "../api";
+import FoundPanel from "./FoundPanel";
 
 export default function Library() {
   const [rows, setRows] = useState<Artifact[] | null>(null);
@@ -82,7 +83,7 @@ export default function Library() {
       </div>
       {note && <div className="note">{note}</div>}
       {rows && rows.length === 0 && (
-        <p className="muted">The catalog is empty. Import the provisioning repo's registry and lock to start.</p>
+        <p className="muted">The catalog is empty. Import the provisioning repo's registry and lock, or scan a tier below for models that are already there.</p>
       )}
       {rows && rows.length > 0 && (
         <table className="library">
@@ -185,6 +186,8 @@ export default function Library() {
         tier; moved colder, its hotter copies are removed after the new one verifies.
       </p>
 
+      <FoundPanel tiers={tiers} onChange={load} />
+
       {openMoves.length > 0 && (
         <>
           <h3>Move requests</h3>
@@ -230,7 +233,7 @@ export default function Library() {
               <li key={j.id}>
                 <span className={`op job-${j.state}`}>{j.state === "proposed" ? "proposed" : j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
-                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : `from ${j.tier}`} ·{" "}
+                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : j.op === "import" ? `on ${j.tier}` : `from ${j.tier}`} ·{" "}
                 {gb(j.bytes_total)}
                 {j.state === "running" && j.bytes_total > 0 && (
                   <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
@@ -246,10 +249,11 @@ export default function Library() {
                     <button onClick={() => jobAction(api.cancelJob(j.id))}>Dismiss</button>
                   </>
                 )}
-                {(j.state === "queued" || (j.op === "download" && (j.state === "running" || j.state === "failed"))) && (
+                {(j.state === "queued" || (j.op === "download" && (j.state === "running" || j.state === "failed")) ||
+                  (j.op === "import" && j.state === "running")) && (
                   <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>
                 )}
-                {j.state === "failed" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}
+                {j.state === "failed" && j.op !== "import" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}
               </li>
             ))}
           </ul>

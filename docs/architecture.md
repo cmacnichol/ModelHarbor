@@ -28,8 +28,10 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
-| `db.py`, `catalog/models.py` | Catalog schema: Tier, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, TransferJob, UsageEvent | 0 |
+| `db.py`, `catalog/models.py` | Catalog schema: Tier, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, TransferJob, UsageEvent, Scan, FoundModel | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
+| `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
+| `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
@@ -40,7 +42,7 @@ flowchart LR
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
-| `agent/` | `transfer.py` copy-to-temp, sha256, rename, remove; `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
+| `agent/` | `transfer.py` copy-to-temp, sha256, rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `local.py` the local agent and the background worker. Host agents (job pull, report) | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
 

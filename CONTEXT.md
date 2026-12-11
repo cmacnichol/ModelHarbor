@@ -52,6 +52,22 @@ _Avoid_: pin file
 **Provisioning repo**:
 A separate Git repo that provisions the inference host. It receives the registry and lock as an export (`storage/models.yml`, `storage/models.lock.json`) so its scripts can use them; it does not own them.
 
+**Scan**:
+An agent reads a tier's folders and reports the model files it finds. A scan changes no file.
+
+**Found model**:
+One variant's files on a tier that no copy record covers, as a scan reported them. It waits until the user imports or ignores it.
+
+**Match**:
+Which source repository, variant and commit a found model is. Likely: file names and sizes agree with one commit. Repository only: the repository is known, but no commit checked has these files. The match is proven when the import hashes the files.
+
+**Import**:
+To add a found model to the registry and make its files a copy on the tier they are on. An agent hashes the files where they are and, when every hash agrees with the lock, moves them into the library folder on that tier. Clicking Import approves that one import.
+_Avoid_: "import" alone for reading the provisioning repo's registry (say "registry import")
+
+**Local artifact**:
+An artifact with no source to download it from again: found on a tier and matched to nothing. Its lock is the sha256 of the files as found.
+
 **Model manifest**:
 `manifests/<alias>.yml` and `.sha256` on the flash share: the record of one completed download.
 _Avoid_: "manifest" alone
@@ -123,7 +139,7 @@ A request, from the user, an API client, an agent or an MCP client, to move one 
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, remove a copy, or download an artifact from its source to a tier. Clicking Download approves that one download. States: proposed (an automation rule proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, and clicking Import that one import. States: proposed (an automation rule proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:

@@ -1,0 +1,378 @@
+"""Scans and found models. A request only writes records; an agent reads the tier and, for
+an import, hashes and moves the files."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.api import deps
+from modelharbor.api.catalog import ArtifactOut
+from modelharbor.api.catalog import _out as artifact_out
+from modelharbor.api.jobs import JobOut, wake
+from modelharbor.api.jobs import _out as job_out
+from modelharbor.catalog import found as store
+from modelharbor.catalog import match as matching
+from modelharbor.catalog.models import (
+    OPEN_JOB_STATES,
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    FoundModel,
+    FoundState,
+    Scan,
+    Tier,
+    TierRole,
+    TransferJob,
+)
+from modelharbor.catalog.registry import (
+    EntryError,
+    check_alias,
+    current_entry,
+    new_entry,
+    resolve_entry,
+    suggest_alias,
+)
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.sources.base import Source
+from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.store import list_tiers
+
+router = APIRouter(prefix="/api", tags=["found"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+SourceDep = Annotated[Source, Depends(deps.hf_source)]
+
+
+class ScanIn(BaseModel):
+    tier_id: int | None = None
+    all: bool = False
+
+
+class ScanOut(BaseModel):
+    id: int
+    tier: str
+    tier_id: int
+    state: str
+    detail: str | None
+    found: int
+    has_agent: bool  # an agent that can read this tier exists
+
+
+class FoundFileOut(BaseModel):
+    path: str
+    size: int
+
+
+class CandidateOut(BaseModel):
+    confidence: str         # likely | repository | none
+    reason: str
+    repo: str | None
+    variant: str | None
+    revision: str | None
+    alias: str | None = None  # the registry entry an import would attach to
+
+
+class MatchIn(BaseModel):
+    repo: str | None = None   # omitted: run matching again
+    variant: str | None = None
+    revision: str | None = None
+
+
+class FoundOut(BaseModel):
+    id: int
+    tier: str
+    tier_id: int
+    path: str
+    key: str
+    layout: str
+    format: str
+    quantization: str | None
+    repo: str | None       # hint from where the files are
+    revision: str | None
+    total_bytes: int
+    files: list[FoundFileOut]
+    state: str
+    artifact_id: int | None
+    match: CandidateOut | None      # the best candidate; None until matching has run
+    candidates: list[CandidateOut]
+
+
+def _alias(session: Session, row: FoundModel, c: CandidateOut) -> str | None:
+    if c.repo is None:
+        return None
+    return session.scalars(select(Artifact.alias).where(
+        Artifact.superseded_by_id.is_(None), Artifact.repo == c.repo,
+        Artifact.format == row.format,
+        Artifact.quantization.is_(None) if row.quantization is None
+        else Artifact.quantization == row.quantization)).first()
+
+
+def _scan_out(scan: Scan, cfg: Settings) -> ScanOut:
+    return ScanOut(id=scan.id, tier=scan.tier.name, tier_id=scan.tier_id, state=scan.state,
+                   detail=scan.detail, found=scan.found,
+                   has_agent=scan.tier.host in cfg.local_agent.hosts)
+
+
+def _found_out(session: Session, row: FoundModel) -> FoundOut:
+    cands = [CandidateOut(**c) for c in row.candidates or []]
+    for c in cands:
+        c.alias = _alias(session, row, c)
+    return FoundOut(
+        match=cands[0] if cands else None, candidates=cands,
+        id=row.id, tier=row.tier.name, tier_id=row.tier_id, path=row.path, key=row.key,
+        layout=row.layout, format=row.format, quantization=row.quantization, repo=row.repo,
+        revision=row.revision, total_bytes=row.total_bytes,
+        files=[FoundFileOut(**f) for f in row.files], state=row.state,
+        artifact_id=row.artifact_id,
+    )
+
+
+@router.post("/scans", response_model=list[ScanOut], status_code=201)
+def start_scan(body: ScanIn, request: Request, session: SessionDep,
+               cfg: SettingsDep) -> list[ScanOut]:
+    """Ask for one tier, or every tier, to be scanned. The request reads no file."""
+    if body.all:
+        tiers = list_tiers(session)
+    else:
+        tier = session.get(Tier, body.tier_id) if body.tier_id is not None else None
+        if tier is None:
+            raise HTTPException(404, f"no tier {body.tier_id}")
+        tiers = [tier]
+    scans = [store.queue_scan(session, t) for t in tiers]
+    session.commit()
+    wake(request)
+    return [_scan_out(s, cfg) for s in scans]
+
+
+@router.get("/scans", response_model=list[ScanOut])
+def scans(session: SessionDep, cfg: SettingsDep, limit: int = 20) -> list[ScanOut]:
+    rows = session.scalars(select(Scan).order_by(Scan.id.desc()).limit(limit))
+    return [_scan_out(s, cfg) for s in rows]
+
+
+@router.get("/found", response_model=list[FoundOut])
+def found(session: SessionDep, tier_id: int | None = None,
+          state: str | None = None) -> list[FoundOut]:
+    query = select(FoundModel).order_by(FoundModel.tier_id, FoundModel.path, FoundModel.key)
+    if tier_id is not None:
+        query = query.where(FoundModel.tier_id == tier_id)
+    if state is not None:
+        query = query.where(FoundModel.state == state)
+    return [_found_out(session, r) for r in session.scalars(query)]
+
+
+def _get(session: Session, found_id: int) -> FoundModel:
+    row = session.get(FoundModel, found_id)
+    if row is None:
+        raise HTTPException(404, f"no found model {found_id}")
+    return row
+
+
+@router.post("/found/{found_id}/match", response_model=FoundOut)
+def rematch(found_id: int, body: MatchIn, session: SessionDep, src: SourceDep) -> FoundOut:
+    """Run matching again, or name the repository (and variant, commit) by hand."""
+    row = _get(session, found_id)
+    try:
+        store.rematch(session, row, src, body.repo, body.variant, body.revision)
+    except Exception as e:  # the named repository is missing, gated or unreachable
+        raise HTTPException(404, f"{body.repo} could not be read at the source: {e}") from e
+    return _found_out(session, row)
+
+
+class ImportIn(BaseModel):
+    alias: str | None = None      # for a new registry entry; suggested when omitted
+    local: bool = False           # import as a local artifact: no source, hashes as found
+    name: str | None = None       # a local artifact's name (its repository is local/<name>)
+    format: str | None = None
+    quantization: str | None = None
+    # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
+    # None leaves an existing artifact's assignment alone (a new one starts automatic, or
+    # on the archive tier when that is where it was found).
+    assignment: int | Literal["automatic"] | None = None
+    protected: bool | None = None
+    personal_use: bool | None = None
+
+
+class ImportOut(BaseModel):
+    artifact: ArtifactOut
+    job: JobOut
+    warning: str | None = None
+
+
+class BulkIn(BaseModel):
+    ids: list[int]
+
+
+class BulkItem(BaseModel):
+    id: int
+    ok: bool
+    error: str | None = None
+    artifact: str | None = None
+    job_id: int | None = None
+
+
+def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
+    files = [*row.files, *row.extras]
+    stem = (row.path.rsplit("/", 1)[-1] if row.path
+            else files[0]["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    name = (body.name or stem).strip().strip("/")
+    if not name or "/" in name or name in (".", ".."):
+        raise EntryError(422, "a local artifact needs a name without '/'")
+    repo = f"local/{name}"
+    quant = body.quantization if body.quantization is not None else row.quantization
+    if session.scalars(select(Artifact).where(Artifact.repo == repo)).first() is not None:
+        raise EntryError(409, f"a local artifact named {name} is already in the registry")
+    check_alias(body.alias)
+    art = new_entry(session, body.alias or suggest_alias(repo, quant), body.format or row.format)
+    art.source, art.repo, art.revision = "local", repo, None
+    art.format, art.quantization = body.format or row.format, quant
+    art.total_bytes = sum(f["size"] for f in files)
+    art.notes = "Imported from files found on a tier; it has no source to download from."
+    for f in files:
+        art.files.append(ArtifactFile(path=f["path"], size=f["size"], sha256=None))
+    return art
+
+
+def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
+    best = (row.candidates or [None])[0]
+    if best is None or best["confidence"] != matching.LIKELY:
+        raise EntryError(422, "this found model has no match at the source: choose a "
+                         "repository and commit, or import it as a local artifact")
+    repo, revision = best["repo"], best["revision"]
+    try:
+        detail = src.detail(repo, revision, 0)
+    except Exception as e:
+        raise EntryError(502, f"{repo} could not be read at the source: {e}") from e
+    v = next((x for x in detail.variants
+              if x.key == best["variant"] and x.repo in ("", repo)), None)
+    if v is None:
+        raise EntryError(404, f"variant {best['variant']} is not in {repo}")
+    same = current_entry(session, repo, v.format, v.quantization)
+    older = False
+    if same is not None and same.revision and same.revision != revision:
+        commits = src.revisions(repo)   # newest first
+        older = (revision in commits and same.revision in commits
+                 and commits.index(revision) > commits.index(same.revision))
+        if older and any(c.tier_id == row.tier_id and c.state == CopyState.verified
+                         for c in same.copies):
+            raise EntryError(409, f"{same.alias} already has a copy of a newer commit on "
+                             f"{row.tier.name}; the two would share one folder")
+    return resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
+                         note="Imported from files found on a tier.")
+
+
+def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> TransferJob:
+    """Write the registry entry and queue the import job. Raises EntryError; the caller
+    rolls back."""
+    if row.state != FoundState.new.value:
+        raise EntryError(409, f"this found model is {row.state}")
+    assign: Tier | None = None
+    if isinstance(body.assignment, int):
+        assign = session.get(Tier, body.assignment)
+        if assign is None:
+            raise EntryError(404, f"no tier {body.assignment}")
+    known = {a.id for a in session.scalars(select(Artifact))}
+    art = _local_entry(session, row, body) if body.local else \
+        _matched_entry(session, row, body, src)
+    session.flush()
+    try:
+        store.file_map(row, [(f.path, f.size) for f in art.files])
+    except LookupError as e:
+        raise EntryError(422, f"{e.args[0]} is not among the files found; download this "
+                         "variant instead, or import the files as a local artifact") from e
+    busy = session.scalars(select(TransferJob).join(
+        Artifact, TransferJob.artifact_id == Artifact.id).where(
+        Artifact.alias == art.alias, TransferJob.op.in_(jobq.USER_OPS),
+        TransferJob.tier_id == row.tier_id, TransferJob.state.in_(OPEN_JOB_STATES))).first()
+    if busy is not None:
+        raise EntryError(409, f"{art.alias} already has a {busy.op} under way on "
+                         f"{row.tier.name}")
+    copy = session.scalars(select(Copy).where(Copy.artifact_id == art.id,
+                                              Copy.tier_id == row.tier_id)).first()
+    if copy is not None and copy.state == CopyState.verified:
+        raise EntryError(409, f"{art.alias} already has a verified copy on {row.tier.name}")
+
+    new = art.id not in known
+    if body.assignment is not None:
+        art.assigned_tier = assign
+    elif new and not art.superseded and row.tier.role == TierRole.archive:
+        art.assigned_tier = row.tier
+    if body.protected is not None:
+        art.protected = body.protected
+    if body.personal_use is not None:
+        art.personal_use = body.personal_use
+    return jobq.queue_import(session, art, row.tier, row, copy)
+
+
+def _warning(session: Session, tier: Tier) -> str | None:
+    free = jobq.free_bytes(session, tier)
+    if free is None or free >= 0:
+        return None
+    return f"{tier.name} is now {-free / 1e9:.1f} GB over the room its budget leaves"
+
+
+@router.post("/found/import", response_model=list[BulkItem])
+def import_many(body: BulkIn, request: Request, session: SessionDep,
+                src: SourceDep) -> list[BulkItem]:
+    """Import several found models, each with its current match and the defaults. One that
+    cannot be imported does not stop the rest."""
+    out: list[BulkItem] = []
+    for found_id in body.ids:
+        row = session.get(FoundModel, found_id)
+        if row is None:
+            out.append(BulkItem(id=found_id, ok=False, error=f"no found model {found_id}"))
+            continue
+        try:
+            job = _import(session, row, ImportIn(), src)
+            session.commit()
+            out.append(BulkItem(id=found_id, ok=True, artifact=job.artifact.label,
+                                job_id=job.id))
+        except EntryError as e:
+            session.rollback()
+            out.append(BulkItem(id=found_id, ok=False, error=e.detail))
+    wake(request)
+    return out
+
+
+@router.post("/found/{found_id}/import", response_model=ImportOut, status_code=201)
+def import_one(found_id: int, body: ImportIn, request: Request, session: SessionDep,
+               cfg: SettingsDep, src: SourceDep) -> ImportOut:
+    """Add a found model to the registry and queue its import: an agent hashes the files
+    where they are and then moves them into the library layout. The click approves that."""
+    row = _get(session, found_id)
+    try:
+        job = _import(session, row, body, src)
+    except EntryError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    wake(request)
+    return ImportOut(artifact=artifact_out(job.artifact, {}), job=job_out(job, cfg),
+                     warning=_warning(session, row.tier))
+
+
+@router.post("/found/{found_id}/ignore", response_model=FoundOut)
+def ignore(found_id: int, session: SessionDep) -> FoundOut:
+    row = _get(session, found_id)
+    if row.state != FoundState.new.value:
+        raise HTTPException(409, f"this found model is {row.state}")
+    row.state = FoundState.ignored.value
+    session.commit()
+    return _found_out(session, row)
+
+
+@router.post("/found/{found_id}/restore", response_model=FoundOut)
+def restore(found_id: int, session: SessionDep) -> FoundOut:
+    row = _get(session, found_id)
+    if row.state != FoundState.ignored.value:
+        raise HTTPException(409, f"this found model is {row.state}")
+    row.state = FoundState.new.value
+    session.commit()
+    return _found_out(session, row)

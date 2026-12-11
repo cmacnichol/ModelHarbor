@@ -17,28 +17,35 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.fetch import Fetch, hf_fetcher
+from modelharbor.agent.scan import list_tier, recognise
 from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
     TransferError,
     copy_verified,
     download_verified,
+    import_verified,
     remove_files,
     remove_staging,
+    safe_relative,
 )
+from modelharbor.catalog import found
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
     Copy,
     CopyState,
+    FoundState,
     JobState,
     MoveRequest,
+    Scan,
     Tier,
     TransferJob,
     utcnow,
 )
 from modelharbor.config import Settings
 from modelharbor.db import new_session
+from modelharbor.sources.base import Source
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import moves
 
@@ -73,6 +80,30 @@ class LocalAgent:
         """Download staging for one job: on the destination tier's filesystem, outside the
         folders an engine reads."""
         return Path(job.tier.root) / self.staging_dir / f"job{job.id}"
+
+    def scan(self, session: Session) -> None:
+        """Run this host's queued scans: list each tier and record what no copy covers.
+        A scan reads file names and sizes only."""
+        queued = session.scalars(select(Scan).where(Scan.state == JobState.queued.value)
+                                 .order_by(Scan.id)).all()
+        for scan in queued:
+            tier = scan.tier
+            if tier.host not in self.hosts:
+                continue
+            scan.state = JobState.running.value
+            session.commit()
+            root = Path(tier.root)
+            try:
+                if not root.is_dir():
+                    raise OSError(f"the folder of {tier.name} is not there: {root}")
+                seen = recognise(list_tier(root), found.covered_paths(session, tier))
+                scan.found = found.record(session, tier, seen)
+                scan.state, scan.detail = JobState.done.value, None
+            except OSError as e:
+                session.rollback()
+                scan.state, scan.detail = JobState.failed.value, str(e)[:500]
+            scan.finished = utcnow()
+            session.commit()
 
     def handles(self, job: TransferJob) -> bool:
         tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
@@ -133,7 +164,7 @@ class LocalAgent:
     def run(self, session: Session, job: TransferJob, idle_days: int = 14) -> TransferJob:
         """Run one job. Guards are checked again first: the catalog may have changed (the
         artifact came into use, the assignment moved) since the job was queued."""
-        if job.op != jobq.DOWNLOAD:
+        if job.op not in jobq.USER_OPS:
             actions, _ = jobq.wanted(session, idle_days)
             if (job.op, job.artifact_id, job.tier_id) not in actions:
                 job.state, job.finished = JobState.cancelled, utcnow()
@@ -149,6 +180,8 @@ class LocalAgent:
                 self._copy(session, job)
             elif job.op == jobq.DOWNLOAD:
                 self._download(session, job)
+            elif job.op == jobq.IMPORT:
+                self._import(session, job)
             else:
                 self._remove(session, job)
             job.state, job.detail = JobState.done, None
@@ -156,6 +189,10 @@ class LocalAgent:
             # The user's cancel already set the job's state; only the files and the copy
             # record are left to clear.
             session.rollback()
+            if job.op == jobq.IMPORT:
+                jobq.release_import(session, job)
+                session.commit()
+                return job
             remove_staging(self.staging(job))
             row = self._copy_row(session, job, job.tier)
             if row is not None and row.state != CopyState.verified:
@@ -301,6 +338,55 @@ class LocalAgent:
         job.bytes_done = job.bytes_total
         self._replace_superseded(session, artifact, tier, dst_dir)
 
+    def _import(self, session: Session, job: TransferJob) -> None:
+        """Hash a found model's files where they are; when every one agrees with the lock,
+        move them into the library layout on the same tier. Until then nothing moves."""
+        artifact, tier = job.artifact, job.tier
+        row_found = jobq.importing(session, job)
+        if row_found is None:
+            raise TransferError("the found model this import was for is gone")
+        root = Path(tier.root)
+        src_dir = root / safe_relative(row_found.path) if row_found.path else root
+        dst_dir = copy_dir(tier, artifact)
+        row = self._copy_row(session, job, tier)
+        if row is None:
+            row = Copy(artifact_id=artifact.id, tier_id=tier.id, path=str(dst_dir),
+                       state=CopyState.transferring)
+            session.add(row)
+        else:
+            row.state, row.path = CopyState.transferring, str(dst_dir)
+        session.commit()
+
+        def checkpoint() -> None:
+            session.commit()
+            session.refresh(job, ["state"])
+            if job.state == JobState.cancelled:
+                raise Cancelled
+
+        def progress(n: int) -> None:
+            job.bytes_done = min(job.bytes_done + n, job.bytes_total)
+
+        def status(text: str) -> None:
+            job.detail = text
+            checkpoint()
+
+        try:
+            on_disk = found.file_map(row_found, [(f.path, f.size) for f in artifact.files])
+            hashes = import_verified(src_dir, dst_dir, _specs(artifact), on_disk, root,
+                                     progress, status)
+        except (TransferError, OSError, LookupError) as e:
+            session.rollback()
+            jobq.release_import(session, job)
+            session.commit()
+            raise TransferError(str(e)) from e
+        for f in artifact.files:
+            f.sha256 = f.sha256 or hashes.get(f.path)  # a local artifact's lock is made here
+        row.state, row.verified_at, row.bytes = CopyState.verified, utcnow(), job.bytes_total
+        row_found.state = FoundState.imported.value
+        job.bytes_done = job.bytes_total
+        if not artifact.superseded:
+            self._replace_superseded(session, artifact, tier, dst_dir)
+
     def _remove(self, session: Session, job: TransferJob) -> None:
         row = self._copy_row(session, job, job.tier)
         if row is None:
@@ -316,8 +402,10 @@ class LocalAgent:
 class Worker:
     """Background loop: re-check assignments, then run this machine's queued jobs."""
 
-    def __init__(self, settings: Settings, fetch: Fetch | None = None):
+    def __init__(self, settings: Settings, fetch: Fetch | None = None,
+                 source: Source | None = None):
         self.settings = settings
+        self.source = source  # for matching found models; metadata calls only
         self.agent = None
         if settings.local_agent.enabled:
             hf = settings.sources.huggingface
@@ -348,6 +436,9 @@ class Worker:
             jobq.reconcile(session, idle_days)
             if self.agent:
                 self.agent.sweep(session)
+                self.agent.scan(session)
+            if self.source is not None:
+                found.match_new(session, self.source)
             while self.agent and not self._stop.is_set():
                 job = self.agent.next_job(session)
                 if job is None:

@@ -113,6 +113,18 @@ Each action is a transfer job run by an agent that can reach every tier the job 
 4. A running job says what it is doing (which file it is downloading or copying, verifying, moving the files into place), and its byte count never runs ahead of the files delivered.
 5. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
 
+## Importing models already on a tier
+
+Files that reached a tier outside ModelHarbor (another tool's download, a hand copy, a conversion) are brought in in three steps, each with one owner:
+
+1. **Scan** (agent). `POST /api/scans` queues a scan of one tier or all of them. The agent lists file names and sizes under the tier root and records each group no copy record covers as a found model. It reads no file content and changes nothing. Skipped: dot-folders (download staging, job temp folders), `manifests/`, `staging/`, files with a partial-download suffix, and a cache's `blobs/` and `refs/`. Recognised layouts: `hf/<owner>/<repo>`, a Hugging Face cache snapshot (`models--<owner>--<repo>/snapshots/<commit>`), `<owner>/<repo>`, a single folder, and loose files in the tier root. A GGUF folder gives one found model per quantization, with shards together and projectors attached. A rescan refreshes the list and drops what is gone.
+2. **Match** (service; metadata calls only). The repository the folder names is checked first, at the commit a cache snapshot names, then at its newest commit, then at up to 20 older ones. With no repository in the path, the source is searched by file name, and a hit counts only when its files agree. The user can name the repository and variant by hand, which also accepts a renamed file of the right size.
+3. **Import** (agent). `POST /api/found/<id>/import` writes the registry entry by Download's rules (the same variant and commit reuses the entry; a newer commit moves the alias; an older one is recorded as superseded) and queues an `import` job. The job hashes every file where it is. If every hash agrees with the lock, the files are moved into `<tier root>/hf/<owner>/<repo>`, folders left empty are removed, and the copy is `verified`. If one differs, or the job is cancelled, nothing has moved, no copy exists and the found model returns to the list. A failed import is started again from the list, not retried.
+
+A found model with no match is imported as a local artifact (`local/<name>`): the hashes computed during the import become its lock. An import is not held back by the tier budget, since the files are already there; the response warns when the tier ends over its high-water mark. An existing artifact keeps its assignment; a new one starts automatic, or assigned to the archive tier when that is where it was found.
+
+Limits: moving the files breaks any other tool that reads them at the old path, so point an engine at the library folder after importing on the serving tier. A cache snapshot's links are replaced by the files they point to, which leaves the rest of that cache (refs, other snapshots sharing a blob) incomplete. Not built: hints from model manifests and GGUF headers, scans by agents on other hosts, and trying other commits after a hash mismatch.
+
 Not built: refusing to write under an empty mount point when a share is not mounted.
 
 Acceptance checks (from the handoff): interrupted transfer recovery, missing NAS mount, insufficient space, duplicate revisions, broken snapshot links, dependency completeness, no eviction of loaded or pinned models, verified archive recovery, stable workload after promotion. Phase 0 tests cover the ones the pure engine can.

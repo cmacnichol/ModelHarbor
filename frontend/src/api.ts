@@ -93,7 +93,7 @@ export interface Artifact {
 
 export interface Job {
   id: number;
-  op: "copy" | "remove" | "download";
+  op: "copy" | "remove" | "download" | "import";
   artifact: string;
   artifact_id: number;
   tier: string;
@@ -130,6 +130,53 @@ export interface DownloadRequest {
   tier_id: number | null;
   assignment: number | "automatic" | null;
   personal_use: boolean | null;
+}
+
+export interface Scan {
+  id: number;
+  tier: string;
+  tier_id: number;
+  state: string;
+  detail: string | null;
+  found: number;
+  has_agent: boolean;
+}
+
+export interface Candidate {
+  confidence: "likely" | "repository" | "none";
+  reason: string;
+  repo: string | null;
+  variant: string | null;
+  revision: string | null;
+  alias: string | null;
+}
+
+export interface FoundModel {
+  id: number;
+  tier: string;
+  tier_id: number;
+  path: string;
+  key: string;
+  layout: string;
+  format: string;
+  quantization: string | null;
+  repo: string | null;
+  revision: string | null;
+  total_bytes: number;
+  files: { path: string; size: number }[];
+  state: "new" | "importing" | "imported" | "ignored";
+  artifact_id: number | null;
+  match: Candidate | null;
+  candidates: Candidate[];
+}
+
+export interface ImportRequest {
+  alias?: string | null;
+  local?: boolean;
+  name?: string | null;
+  assignment?: number | "automatic" | null;
+  protected?: boolean | null;
+  personal_use?: boolean | null;
 }
 
 export type Mode = "off" | "propose" | "auto";
@@ -294,6 +341,21 @@ export const api = {
   cancelMove: (id: number) => req<Move>(`/api/moves/${id}/cancel`, { method: "POST" }),
   cancelJob: (id: number) => req<Job>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: number) => req<Job>(`/api/jobs/${id}/retry`, { method: "POST" }),
+  scans: () => req<Scan[]>("/api/scans"),
+  scan: (tierId: number | null) =>
+    req<Scan[]>("/api/scans", post(tierId === null ? { all: true } : { tier_id: tierId })),
+  found: () => req<FoundModel[]>("/api/found"),
+  matchFound: (id: number, body: { repo?: string | null; variant?: string | null; revision?: string | null }) =>
+    req<FoundModel>(`/api/found/${id}/match`, post(body)),
+  importFound: (id: number, body: ImportRequest) =>
+    req<{ artifact: Artifact; job: Job; warning: string | null }>(`/api/found/${id}/import`, post(body)),
+  importFoundMany: (ids: number[]) =>
+    req<{ id: number; ok: boolean; error: string | null; artifact: string | null }[]>(
+      "/api/found/import",
+      post({ ids }),
+    ),
+  ignoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/ignore`, { method: "POST" }),
+  restoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/restore`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),
   addTier: (body: TierInput) => req<Tier>("/api/tiers", post(body)),
   updateTier: (id: number, body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean }) =>

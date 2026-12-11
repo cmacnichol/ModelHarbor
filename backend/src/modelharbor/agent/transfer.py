@@ -165,6 +165,51 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
     return hashes
 
 
+def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
+                    on_disk: dict[str, str], stop_at: Path,
+                    progress: Callable[[int], None] = lambda n: None,
+                    status: Callable[[str], None] = lambda text: None) -> dict[str, str]:
+    """Check files that are already on the tier, then move them into dst_dir on the same
+    filesystem. `on_disk` maps each lock path to where the file is under src_dir. A file not
+    there is looked for at its place in dst_dir (another variant's import may have moved a
+    shared file already). Every file is hashed before any is moved, so a failure leaves the
+    tier as it was. Returns the sha256 of every file. `status` may raise to stop."""
+    if not files:
+        raise TransferError("the artifact has no locked file list")
+    total = len(files)
+    moves: list[tuple[Path, Path]] = []
+    hashes: dict[str, str] = {}
+    for i, spec in enumerate(files, start=1):
+        final = dst_dir / safe_relative(spec.path)
+        here = src_dir / safe_relative(on_disk.get(spec.path, spec.path))
+        src = here if here.is_file() else final
+        status(f"verifying file {i} of {total}: {final.name}")
+        if not src.is_file():
+            raise TransferError(f"{spec.path} is not on the tier")
+        if src.stat().st_size != spec.size:
+            raise TransferError(
+                f"size mismatch for {spec.path}: {src.stat().st_size} != {spec.size}")
+        digest = sha256_of(src)
+        if spec.sha256 and digest != spec.sha256.lower():
+            raise TransferError(f"sha256 mismatch for {spec.path}")
+        hashes[spec.path] = digest
+        progress(spec.size)
+        if src != final:
+            moves.append((src, final))
+    status("moving the files into the library folder")
+    for src, final in moves:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_symlink():
+            # A cache snapshot links to its blob: the bytes move, the link goes.
+            os.replace(src.resolve(), final)
+            src.unlink()
+        else:
+            os.replace(src, final)
+    remove_files(src_dir, [FileSpec(str(s.relative_to(src_dir).as_posix()), 0)
+                           for s, _ in moves], stop_at)
+    return hashes
+
+
 def remove_staging(staging: Path) -> None:
     """Delete one job's staging folder, and the staging root when that leaves it empty."""
     shutil.rmtree(staging, ignore_errors=True)

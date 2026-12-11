@@ -1,0 +1,542 @@
+"""Import existing models: scan a tier -> found models -> match -> import -> verified copy
+in the library layout. Driven through the HTTP API and worker passes, with a fake source and
+temporary tier folders."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+from test_downloads import (
+    CONFIG,
+    FOLDER,
+    PROJECTOR,
+    REV,
+    REV2,
+    WEIGHTS,
+    Hub,
+    _artifact,
+    _copies,
+    _job,
+    _start,
+    _tier_id,
+    _tiers,
+    sha,
+)
+
+from modelharbor.agent.local import Worker
+from modelharbor.app import create_app
+from modelharbor.config import Settings
+from modelharbor.sources.base import ModelSummary
+
+REPO = "org/m-GGUF"
+
+
+class Source(Hub):
+    """The download tests' hub, plus what matching needs: unknown repositories, a commit
+    history and search."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.known = {REPO}
+        self.history = [REV]                      # newest first
+        self.at: dict[str, dict[str, bytes]] = {}  # content at older commits
+        self.results: list[str] = []              # what search returns
+        self.down = False
+
+    def detail(self, repo, revision, memory_budget_gb):
+        if self.down:
+            raise ConnectionError("the source is unreachable")
+        if repo not in self.known:
+            raise LookupError(f"{repo} not found")
+        now = self.content
+        self.content = self.at.get(revision, now)
+        if repo != REPO:   # another repository holds other files
+            self.content = {k: v + b"!" for k, v in now.items()}
+        try:
+            return super().detail(repo, revision, memory_budget_gb)
+        finally:
+            self.content = now
+
+    def revisions(self, repo):
+        return list(self.history)
+
+    def search(self, query, fmt, sort, limit):
+        return [ModelSummary(repo=r) for r in self.results]
+
+
+def _make(tmp_path, tiers=None, enabled: bool = True):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+                 tiers=tiers or _tiers(tmp_path))
+    s.llm.enabled = False
+    s.local_agent.enabled = enabled
+    hub = Source()
+    app = create_app(s)
+    app.state.hf = hub
+    return TestClient(app), Worker(s, fetch=hub.fetch, source=hub), hub, tmp_path
+
+
+@pytest.fixture
+def env(tmp_path):
+    return _make(tmp_path)
+
+
+Q4 = {"m-Q4.gguf": WEIGHTS, "config.json": CONFIG, "mmproj.gguf": PROJECTOR}
+
+
+def _put(root, tier: str, folder: str, files: dict[str, bytes]) -> None:
+    for name, data in files.items():
+        target = root / tier / folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def _scan(client, worker, tier: str = "flash") -> dict:
+    r = client.post("/api/scans", json={"tier_id": _tier_id(client, tier)})
+    assert r.status_code == 201, r.text
+    worker.tick()
+    return next(s for s in client.get("/api/scans").json() if s["id"] == r.json()[0]["id"])
+
+
+def _found(client, **params) -> list[dict]:
+    return client.get("/api/found", params=params).json()
+
+
+def _tree(root) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in sorted(root.rglob("*")) if p.is_file() and p.suffix != ".db"}
+
+
+# ------------------------------------------------------------------ scan
+def test_a_scan_lists_a_model_found_on_the_tier_and_changes_no_file(env):
+    client, worker, _, root = env
+    _put(root, "flash", "lmstudio/m-GGUF", Q4)
+    before = _tree(root)
+    scan = _scan(client, worker)
+    assert (scan["state"], scan["tier"], scan["found"]) == ("done", "flash", 1)
+    [f] = _found(client)
+    assert (f["tier"], f["path"], f["key"], f["format"], f["quantization"], f["state"]) == (
+        "flash", "lmstudio/m-GGUF", "Q4", "gguf", "Q4", "new")
+    assert f["total_bytes"] == len(WEIGHTS) + len(PROJECTOR)
+    assert sorted(x["path"] for x in f["files"]) == ["m-Q4.gguf", "mmproj.gguf"]
+    assert _tree(root) == before
+
+
+def test_a_scan_skips_copies_the_catalog_knows_and_download_staging(env):
+    client, worker, hub, root = env
+    _start(client)
+    hub.fail = "mmproj.gguf"      # leaves the staging folder behind
+    worker.tick()
+    assert _found(client) == [] and _scan(client, worker)["found"] == 0
+    client.post(f"/api/jobs/{_start_job_id(client)}/retry")
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _scan(client, worker)["found"] == 0
+
+
+def _start_job_id(client) -> int:
+    return client.get("/api/jobs").json()["jobs"][0]["id"]
+
+
+def test_a_rescan_updates_the_list_and_drops_what_is_gone(env):
+    client, worker, _, root = env
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
+    _scan(client, worker)
+    first = _found(client)[0]["id"]
+    _put(root, "flash", "a/two", {"two-Q8.gguf": b"2" * 20})
+    assert _scan(client, worker)["found"] == 2
+    assert sorted((f["path"], f["id"] == first) for f in _found(client)) == [
+        ("a/one", True), ("a/two", False)]
+    (root / "flash" / "a" / "one" / "one-Q4.gguf").unlink()
+    _scan(client, worker)
+    assert [f["path"] for f in _found(client)] == ["a/two"]
+
+
+def test_a_tier_without_an_agent_leaves_the_scan_queued(tmp_path):
+    client, worker, _, _ = _make(tmp_path, _tiers(tmp_path, host="nas"))
+    scan = _scan(client, worker)
+    assert (scan["state"], scan["has_agent"]) == ("queued", False)
+
+
+def test_a_scan_of_a_missing_folder_fails_with_the_reason(env):
+    client, worker, _, root = env
+    scan = _scan(client, worker, "ssd")   # nothing ever created the folder
+    assert scan["state"] == "failed" and "ssd" in scan["detail"]
+    assert client.post("/api/scans", json={"tier_id": 999}).status_code == 404
+
+
+def test_every_tier_can_be_scanned_at_once(env):
+    client, worker, _, root = env
+    for tier in ("ssd", "flash", "archive"):
+        _put(root, tier, "a/one", {"one-Q4.gguf": b"1" * 10})
+    r = client.post("/api/scans", json={"all": True})
+    assert r.status_code == 201 and len(r.json()) == 3
+    worker.tick()
+    assert sorted(f["tier"] for f in _found(client)) == ["archive", "flash", "ssd"]
+    assert [f["tier"] for f in _found(client, tier_id=_tier_id(client, "ssd"))] == ["ssd"]
+
+
+# ------------------------------------------------------------------ match
+def _one(client, worker, tier: str = "flash") -> dict:
+    _scan(client, worker, tier)
+    [f] = _found(client)
+    return f
+
+
+def test_a_found_model_is_matched_to_the_repository_its_folder_names(env):
+    client, worker, _, root = env
+    _put(root, "flash", REPO, Q4)
+    m = _one(client, worker)["match"]
+    assert (m["confidence"], m["repo"], m["variant"], m["revision"], m["alias"]) == (
+        "likely", REPO, "Q4", REV, None)
+    assert m["reason"]
+
+
+def test_a_loose_file_is_matched_by_searching_the_source(env):
+    client, worker, hub, root = env
+    hub.results = ["org/unrelated", REPO]
+    hub.known.add("org/unrelated")
+    _put(root, "flash", "", {"m-Q8.gguf": WEIGHTS * 2})
+    f = _one(client, worker)
+    assert (f["match"]["confidence"], f["match"]["repo"], f["match"]["variant"]) == (
+        "likely", REPO, "Q8")
+    assert [c["repo"] for c in f["candidates"]] == [REPO]   # a similar name is not a match
+
+
+def test_a_match_names_the_registry_entry_it_would_attach_to(env):
+    client, worker, _, root = env
+    _start(client, alias="chat-small")
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    _put(root, "ssd", f"hf/{REPO}", Q4)
+    assert _one(client, worker, "ssd")["match"]["alias"] == "chat-small"
+
+
+def test_an_older_download_is_matched_to_the_commit_it_came_from(env):
+    client, worker, hub, root = env
+    old = Q4 | {"m-Q4.gguf": b"o" * 1000}
+    hub.history, hub.at = [REV, REV2], {REV2: hub.content | old}
+    _put(root, "flash", REPO, old)
+    m = _one(client, worker)["match"]
+    assert (m["confidence"], m["revision"]) == ("likely", REV2)
+
+
+def test_files_that_fit_no_commit_match_the_repository_only(env):
+    client, worker, _, root = env
+    _put(root, "flash", REPO, Q4 | {"m-Q4.gguf": b"mine" * 3})
+    m = _one(client, worker)["match"]
+    assert (m["confidence"], m["repo"], m["revision"]) == ("repository", REPO, None)
+
+
+def test_nothing_at_the_source_is_no_match_and_does_not_stop_the_others(env):
+    client, worker, _, root = env
+    _put(root, "flash", "me/tuned", {"tuned-Q4.gguf": b"t" * 64})
+    _put(root, "flash", REPO, Q4)
+    _scan(client, worker)
+    by_path = {f["path"]: f["match"] for f in _found(client)}
+    assert by_path["me/tuned"]["confidence"] == "none" and by_path["me/tuned"]["repo"] is None
+    assert by_path[REPO]["confidence"] == "likely"
+
+
+def test_matching_can_be_run_again_after_the_source_comes_back(env):
+    client, worker, hub, root = env
+    hub.down = True
+    _put(root, "flash", REPO, Q4)
+    f = _one(client, worker)
+    assert f["match"]["confidence"] == "none" and "unreachable" in f["match"]["reason"]
+    hub.down = False
+    again = client.post(f"/api/found/{f['id']}/match", json={})
+    assert again.status_code == 200 and again.json()["match"]["confidence"] == "likely"
+
+
+def test_a_match_can_be_set_by_hand(env):
+    client, worker, _, root = env
+    _put(root, "flash", "", {"renamed.gguf": WEIGHTS * 2})
+    f = _one(client, worker)
+    assert f["match"]["confidence"] == "none"
+    r = client.post(f"/api/found/{f['id']}/match", json={"repo": REPO, "variant": "Q8"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["match"]["repo"], r.json()["match"]["variant"]) == (REPO, "Q8")
+    assert client.post(f"/api/found/{f['id']}/match",
+                       json={"repo": "org/nope"}).status_code == 404
+    assert client.post("/api/found/999/match", json={}).status_code == 404
+
+
+# ------------------------------------------------------------------ import
+def _import(client, found_id: int, **body):
+    return client.post(f"/api/found/{found_id}/import", json=body)
+
+
+def _state(client, found_id: int) -> str | None:
+    return next((f["state"] for f in _found(client) if f["id"] == found_id), None)
+
+
+def test_import_adds_the_artifact_and_moves_the_files_into_the_library_layout(env):
+    client, worker, hub, root = env
+    _put(root, "flash", "lmstudio/m-GGUF", Q4)
+    _put(root, "flash", "lmstudio/m-GGUF", {"notes.txt": b"keep me"})
+    hub.results = [REPO]
+    f = _one(client, worker)
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    art, job = r.json()["artifact"], r.json()["job"]
+    assert (art["alias"], art["repo"], art["revision"], art["quantization"]) == (
+        "m-gguf-q4", REPO, REV, "Q4")
+    assert art["assigned_tier"] is None
+    assert (job["op"], job["tier"], job["state"]) == ("import", "flash", "queued")
+    assert _state(client, f["id"]) == "importing"
+    assert (root / "flash" / "lmstudio" / "m-GGUF" / "m-Q4.gguf").is_file()  # not by a request
+
+    worker.tick()
+    done = _job(client, job["id"])
+    assert done["state"] == "done" and done["bytes_done"] == done["bytes_total"] > 0
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _tree(root / "flash") == {
+        f"hf/{REPO}/m-Q4.gguf": WEIGHTS, f"hf/{REPO}/config.json": CONFIG,
+        f"hf/{REPO}/mmproj.gguf": PROJECTOR, "lmstudio/m-GGUF/notes.txt": b"keep me"}
+    copy = _artifact(client, "m-gguf-q4")["copies"][0]
+    assert copy["path"] == str((root / "flash").joinpath(*FOLDER))
+    assert hub.fetched == []          # nothing was downloaded
+    assert _state(client, f["id"]) == "imported"
+    assert _scan(client, worker)["found"] == 0 and _found(client, state="new") == []
+
+
+def test_a_model_already_in_the_library_layout_is_imported_where_it_is(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    before = _tree(root)
+    f = _one(client, worker)
+    assert _import(client, f["id"]).status_code == 201
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _tree(root) == before
+    files = {x["path"]: x["sha256"] for x in _artifact(client, "m-gguf-q4")["files"]}
+    assert files["config.json"] == sha(CONFIG)   # the source gave no hash for it
+
+
+def test_import_attaches_to_the_registry_entry_and_leaves_its_assignment(env):
+    client, worker, hub, root = env
+    ssd = _tier_id(client, "ssd")
+    entry = _start(client, alias="chat-small", assignment=ssd).json()
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    f = _one(client, worker)
+    r = _import(client, f["id"])
+    assert r.status_code == 201 and r.json()["artifact"]["id"] == entry["artifact"]["id"]
+    assert r.json()["artifact"]["assigned_tier"] == "ssd"
+    worker.tick()
+    # The assignment then promotes the imported copy; nothing is downloaded.
+    assert _copies(client, "chat-small") == {"flash": "verified", "ssd": "verified"}
+    assert hub.fetched == [] and len(client.get("/api/catalog/artifacts").json()) == 1
+
+
+def test_a_second_tier_becomes_a_second_copy_of_the_same_artifact(env):
+    client, worker, _, root = env
+    for tier in ("flash", "archive"):
+        _put(root, tier, "mine/m-GGUF", Q4)
+        _scan(client, worker, tier)
+        client.post(f"/api/found/{_found(client, state='new')[0]['id']}/match",
+                    json={"repo": REPO})
+        assert _import(client, _found(client, state="new")[0]["id"]).status_code == 201
+        worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+    assert _artifact(client, "m-gguf-q4")["assigned_tier"] is None  # flash came first
+
+
+def test_a_new_artifact_found_on_the_archive_tier_is_assigned_there(env):
+    client, worker, _, root = env
+    _put(root, "archive", f"hf/{REPO}", Q4)
+    f = _one(client, worker, "archive")
+    assert _import(client, f["id"]).json()["artifact"]["assigned_tier"] == "archive"
+
+
+def test_a_file_that_differs_from_the_source_fails_and_moves_nothing(env):
+    client, worker, _, root = env
+    bad = Q4 | {"m-Q4.gguf": b"x" * len(WEIGHTS)}    # the right size, the wrong bytes
+    _put(root, "flash", "mine/m-GGUF", bad)
+    f = _one(client, worker)
+    client.post(f"/api/found/{f['id']}/match", json={"repo": REPO})
+    before = _tree(root)
+    job = _import(client, f["id"]).json()["job"]
+    worker.tick()
+    failed = _job(client, job["id"])
+    assert failed["state"] == "failed" and "m-Q4.gguf" in failed["detail"]
+    assert _copies(client, "m-gguf-q4") == {} and _tree(root) == before
+    assert _state(client, f["id"]) == "new"
+    assert client.post(f"/api/jobs/{job['id']}/retry").status_code == 409
+    # It can still come in as a local artifact.
+    assert _import(client, f["id"], local=True, name="my-m").status_code == 201
+
+
+def test_a_model_with_no_source_is_imported_as_a_local_artifact(env):
+    client, worker, _, root = env
+    mine = {"tuned-Q4.gguf": b"t" * 64, "config.json": b"{}"}
+    _put(root, "flash", "me/tuned", mine)
+    f = _one(client, worker)
+    assert _import(client, f["id"]).status_code == 422      # no match, and not said local
+    r = _import(client, f["id"], local=True, protected=True)
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["alias"], art["repo"], art["revision"], art["protected"]) == (
+        "tuned-q4", "local/tuned", None, True)
+    worker.tick()
+    assert _copies(client, "tuned-q4") == {"flash": "verified"}
+    assert _tree(root / "flash") == {f"hf/local/tuned/{k}": v for k, v in mine.items()}
+    files = {x["path"]: x["sha256"] for x in _artifact(client, "tuned-q4")["files"]}
+    assert files == {"tuned-Q4.gguf": sha(b"t" * 64), "config.json": sha(b"{}")}
+
+    # Its hashes are the lock for copies on other tiers.
+    client.patch(f"/api/catalog/artifacts/{art['id']}",
+                 json={"assigned_tier_id": _tier_id(client, "ssd")})
+    worker.tick()
+    assert _copies(client, "tuned-q4")["ssd"] == "verified"
+    assert (root / "ssd" / "hf" / "local" / "tuned" / "tuned-Q4.gguf").read_bytes() == b"t" * 64
+
+
+def test_an_older_commit_is_imported_as_a_superseded_artifact(env):
+    client, worker, hub, root = env
+    _start(client)
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    old = Q4 | {"m-Q4.gguf": b"o" * 1000}
+    hub.history, hub.at = [REV, REV2], {REV2: hub.content | old}
+    _put(root, "flash", f"hf/{REPO}", old)
+    f = _one(client, worker)
+    art = _import(client, f["id"]).json()["artifact"]
+    assert (art["label"], art["superseded"]) == (f"m-gguf-q4@{REV2[:8]}", True)
+    worker.tick()
+    assert _copies(client, f"m-gguf-q4@{REV2[:8]}") == {"flash": "verified"}
+    assert _artifact(client, "m-gguf-q4")["revision"] == REV
+
+
+def test_a_newer_commit_moves_the_alias(env):
+    client, worker, hub, root = env
+    _start(client)
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    new = Q4 | {"m-Q4.gguf": b"n" * 1000}
+    hub.history, hub.at, hub.revision = [REV2, REV], {REV: dict(hub.content)}, REV2
+    hub.content = hub.content | new
+    _put(root, "flash", f"hf/{REPO}", new)
+    f = _one(client, worker)
+    art = _import(client, f["id"]).json()["artifact"]
+    assert (art["label"], art["revision"]) == ("m-gguf-q4", REV2)
+    labels = sorted(a["label"] for a in client.get("/api/catalog/artifacts").json())
+    assert labels == ["m-gguf-q4", f"m-gguf-q4@{REV[:8]}"]
+
+
+def test_cancelling_an_import_returns_the_found_model_to_the_list(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    f = _one(client, worker)
+    job = _import(client, f["id"]).json()["job"]
+    assert _import(client, f["id"]).status_code == 409        # already importing
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {} and _state(client, f["id"]) == "new"
+    assert _import(client, f["id"]).status_code == 201
+
+
+def test_cancelling_while_hashing_stops_before_any_file_moves(env, monkeypatch):
+    client, worker, _, root = env
+    _put(root, "flash", "mine/m-GGUF", Q4)
+    f = _one(client, worker)
+    client.post(f"/api/found/{f['id']}/match", json={"repo": REPO})
+    before = _tree(root)
+    job = _import(client, f["id"]).json()["job"]
+    from modelharbor.agent import transfer
+    real = transfer.sha256_of
+
+    def hashing(path):
+        client.post(f"/api/jobs/{job['id']}/cancel")
+        return real(path)
+
+    monkeypatch.setattr(transfer, "sha256_of", hashing)
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "cancelled"
+    assert _tree(root) == before and _state(client, f["id"]) == "new"
+    assert _copies(client, "m-gguf-q4") == {}
+
+
+def test_alias_rules_and_unknown_ids(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    _put(root, "flash", f"hf/{REPO}", {"m-Q8.gguf": WEIGHTS * 2})
+    _scan(client, worker)
+    q4, q8 = sorted(_found(client), key=lambda f: f["key"])
+    assert _import(client, q4["id"], alias="Not OK!").status_code == 422
+    assert _import(client, q4["id"], alias="chat").json()["artifact"]["alias"] == "chat"
+    taken = _import(client, q8["id"], alias="chat")
+    assert taken.status_code == 409 and "chat" in taken.json()["detail"]
+    assert _state(client, q8["id"]) == "new"
+    assert _import(client, 999).status_code == 404
+
+
+def test_a_variant_missing_a_file_on_disk_is_refused(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", {k: v for k, v in Q4.items() if k != "config.json"})
+    f = _one(client, worker)
+    r = _import(client, f["id"])
+    assert r.status_code == 422 and "config.json" in r.json()["detail"]
+    assert client.get("/api/catalog/artifacts").json() == []
+
+
+def test_variants_sharing_a_projector_can_both_be_imported(env):
+    client, worker, hub, root = env
+    hub.results = [REPO]
+    _put(root, "flash", "mine/m-GGUF", Q4 | {"m-Q8.gguf": WEIGHTS * 2})
+    _scan(client, worker)
+    r = client.post("/api/found/import", json={"ids": [f["id"] for f in _found(client)]})
+    assert r.status_code == 200 and all(i["ok"] for i in r.json()), r.text
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _copies(client, "m-gguf-q8") == {"flash": "verified"}
+    assert sorted(_tree(root / "flash")) == [
+        f"hf/{REPO}/{n}" for n in ("config.json", "m-Q4.gguf", "m-Q8.gguf", "mmproj.gguf")]
+
+
+def test_bulk_import_reports_each_item_and_goes_on_after_a_failure(env):
+    client, worker, _, root = env
+    _put(root, "flash", "me/tuned", {"tuned-Q4.gguf": b"t" * 64})
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    _scan(client, worker)
+    ids = {f["path"]: f["id"] for f in _found(client)}
+    out = client.post("/api/found/import",
+                      json={"ids": [ids["me/tuned"], 999, ids[f"hf/{REPO}"]]}).json()
+    assert [(i["ok"], i["artifact"]) for i in out] == [
+        (False, None), (False, None), (True, "m-gguf-q4")]
+    assert "local artifact" in out[0]["error"]
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_an_import_over_the_tier_budget_goes_ahead_with_a_warning(tmp_path):
+    client, worker, _, root = _make(tmp_path, _tiers(tmp_path, budget_gb=0.000004))  # 4 kB
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    f = _one(client, worker)
+    r = _import(client, f["id"])
+    assert r.status_code == 201 and "flash" in r.json()["warning"]
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_ignored_found_models_stay_ignored_until_restored(env):
+    client, worker, _, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    f = _one(client, worker)
+    assert client.post(f"/api/found/{f['id']}/ignore").json()["state"] == "ignored"
+    assert _import(client, f["id"]).status_code == 409
+    _scan(client, worker)
+    assert _state(client, f["id"]) == "ignored" and _found(client, state="new") == []
+    assert client.post(f"/api/found/{f['id']}/restore").json()["state"] == "new"
+    assert client.post(f"/api/found/{f['id']}/restore").status_code == 409
+
+
+def test_a_cache_snapshot_is_imported_at_the_commit_its_folder_names(env):
+    client, worker, hub, root = env
+    old = Q4 | {"m-Q4.gguf": b"o" * 1000}
+    hub.history, hub.at = [REV, REV2], {REV2: hub.content | old}
+    _put(root, "flash", f"models--org--m-GGUF/snapshots/{REV2}", old)
+    f = _one(client, worker)
+    assert (f["layout"], f["match"]["revision"]) == ("hf-cache", REV2)
+    assert _import(client, f["id"]).json()["artifact"]["revision"] == REV2
+    worker.tick()
+    assert sorted(_tree(root / "flash")) == [
+        f"hf/{REPO}/{n}" for n in ("config.json", "m-Q4.gguf", "mmproj.gguf")]

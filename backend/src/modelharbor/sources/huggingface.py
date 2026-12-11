@@ -208,6 +208,10 @@ class HuggingFaceSource:
             variants=variants,
         )
 
+    def revisions(self, repo: str) -> list[str]:
+        """The repository's commits on its main branch, newest first."""
+        return [c.commit_id for c in self.api.list_repo_commits(repo)]
+
     def card(self, repo: str, revision: str | None = None) -> str:
         url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/README.md"
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}

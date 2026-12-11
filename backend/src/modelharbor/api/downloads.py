@@ -3,7 +3,6 @@ download job. The request makes metadata calls only; an agent fetches the files.
 
 from __future__ import annotations
 
-import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -17,17 +16,16 @@ from modelharbor.api.catalog import ArtifactOut
 from modelharbor.api.catalog import _out as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
-from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
-    ArtifactFile,
     Copy,
     CopyState,
     Tier,
     TierRole,
     TransferJob,
 )
+from modelharbor.catalog.registry import EntryError, resolve_entry, suggest_alias
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
@@ -38,9 +36,6 @@ router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
 SourceDep = Annotated[Source, Depends(deps.hf_source)]
-
-ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
-
 
 class DownloadIn(BaseModel):
     repo: str
@@ -73,12 +68,6 @@ class OptionsOut(BaseModel):
     default_tier_id: int | None
     alias: str  # suggested for a new registry entry of the repo and quantization asked about
     tiers: list[TierChoice]
-
-
-def suggest_alias(repo: str, quantization: str | None) -> str:
-    name = re.sub(r"[^a-z0-9.-]+", "-", repo.split("/")[-1].lower()).strip("-.") or "model"
-    quant = re.sub(r"[^a-z0-9.-]+", "-", (quantization or "").lower()).strip("-.")
-    return f"{name}-{quant}"[:100] if quant and quant not in name else name[:100]
 
 
 def destinations(session: Session) -> list[Tier]:
@@ -141,40 +130,10 @@ def _tier(session: Session, tier_id: int | None) -> Tier:
 
 def _entry(session: Session, body: DownloadIn, v: VariantInfo, revision: str,
            license_: str | None) -> Artifact:
-    """The registry entry for this exact variant and commit: the one that exists, a new
-    revision of it, or a new entry."""
-    if body.alias is not None and not ALIAS.match(body.alias):
-        raise HTTPException(422, "an alias is lowercase letters, digits, '.', '-' and '_'")
-    current = select(Artifact).where(Artifact.superseded_by_id.is_(None))
-    same = session.scalars(current.where(
-        Artifact.repo == body.repo, Artifact.format == v.format,
-        Artifact.quantization.is_(None) if v.quantization is None
-        else Artifact.quantization == v.quantization,
-    )).first()
-    if same is not None:
-        if body.alias and body.alias != same.alias:
-            raise HTTPException(409, f"this variant is already in the registry as {same.alias}")
-        if same.revision == revision:
-            return same
-        art = supersede(session, same) if same.revision else same
-    else:
-        alias = body.alias or suggest_alias(body.repo, v.quantization)
-        if session.scalars(current.where(Artifact.alias == alias)).first() is not None:
-            raise HTTPException(409, f"the alias {alias} is taken by another artifact")
-        art = Artifact(alias=alias, role="target",
-                       engines=["llama-cpp"] if v.format == "gguf" else ["omlx"])
-        session.add(art)
-
-    art.repo, art.revision, art.format = body.repo, revision, v.format
-    art.quantization, art.license, art.total_bytes = v.quantization, license_, v.total_bytes
-    art.include = v.include or None
-    art.notes = art.notes or "Added from the model browser."
-    art.files.clear()
-    session.flush()
-    # A projector in the same repo is part of this artifact, not an artifact of its own.
-    for f in [*v.files, *v.dependencies]:
-        art.files.append(ArtifactFile(path=f.path, size=f.size or 0, sha256=f.sha256))
-    return art
+    try:
+        return resolve_entry(session, body.repo, v, revision, license_, body.alias)
+    except EntryError as e:
+        raise HTTPException(e.status, e.detail) from e
 
 
 @router.post("", response_model=DownloadOut, status_code=201)

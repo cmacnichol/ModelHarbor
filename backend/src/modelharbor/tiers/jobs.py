@@ -20,6 +20,8 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    FoundModel,
+    FoundState,
     JobState,
     Tier,
     TransferJob,
@@ -47,6 +49,10 @@ Key = tuple[str, int, int]  # (op, artifact id, tier id)
 # A download is approved by the user's click on Download, not by an assignment, so the
 # assignment rules neither queue nor cancel it.
 DOWNLOAD = "download"
+# An import is approved by the user's click on Import: an agent hashes a found model's files
+# where they are, then moves them into the library layout on the same tier.
+IMPORT = "import"
+USER_OPS = (DOWNLOAD, IMPORT)
 
 
 def free_bytes(session: Session, tier: Tier, excluding: int | None = None) -> int | None:
@@ -226,7 +232,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         return "propose" if parent.state == JobState.proposed else "hold"
 
     for job in jobs:
-        if job.op == DOWNLOAD or job.state not in (JobState.queued, JobState.proposed):
+        if job.op in USER_OPS or job.state not in (JobState.queued, JobState.proposed):
             continue
         action = actions.get((job.op, job.artifact_id, job.tier_id))
         decision = decide(action) if action is not None else None
@@ -262,6 +268,38 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     return out
 
 
+def queue_import(session: Session, artifact: Artifact, tier: Tier, found: FoundModel,
+                 row: Copy | None) -> TransferJob:
+    """Queue the import of a found model as a copy of `artifact` on the tier it is on. The
+    caller has checked that the artifact has no verified copy there."""
+    _mark_transferring(session, artifact, tier, row)
+    found.state, found.artifact = FoundState.importing.value, artifact
+    job = TransferJob(op=IMPORT, artifact=artifact, tier=tier, rule="import",
+                      reason=f"Import of the files found in {found.path or 'the tier folder'}",
+                      bytes_total=sum(f.size for f in artifact.files))
+    session.add(job)
+    session.flush()
+    return job
+
+
+def importing(session: Session, job: TransferJob) -> FoundModel | None:
+    """The found model an import job is working on."""
+    return session.scalars(select(FoundModel).where(
+        FoundModel.artifact_id == job.artifact_id, FoundModel.tier_id == job.tier_id,
+        FoundModel.state == FoundState.importing.value)).first()
+
+
+def release_import(session: Session, job: TransferJob) -> None:
+    """An import did not finish: nothing was moved, so no copy exists and the found model
+    waits for the user again."""
+    row = _copy_row(session, job)
+    if row is not None and row.state != CopyState.verified:
+        session.delete(row)
+    found = importing(session, job)
+    if found is not None:
+        found.state = FoundState.new.value
+
+
 def approve(session: Session, job: TransferJob) -> None:
     """The user approves a proposed job; an agent may now run it."""
     if job.state != JobState.proposed:
@@ -282,8 +320,9 @@ def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
 def cancel(session: Session, job: TransferJob) -> None:
     """Cancel a queued job. A download may also be cancelled while running (its agent stops
     at the next file and cleans up) or after it failed (which gives up its partial copy)."""
-    allowed = ((JobState.queued, JobState.running, JobState.failed) if job.op == DOWNLOAD
-               else (JobState.queued, JobState.proposed))
+    allowed = {DOWNLOAD: (JobState.queued, JobState.running, JobState.failed),
+               IMPORT: (JobState.queued, JobState.running)}.get(
+                   job.op, (JobState.queued, JobState.proposed))
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
     dismissed = job.state == JobState.proposed
@@ -292,6 +331,8 @@ def cancel(session: Session, job: TransferJob) -> None:
         row = _copy_row(session, job)
         if row is not None and row.state != CopyState.verified:
             session.delete(row)
+    if job.op == IMPORT and job.state != JobState.running:
+        release_import(session, job)
     job.state, job.finished = JobState.cancelled, utcnow()
     job.detail = "dismissed by the user" if dismissed else "cancelled by the user"
     session.commit()
@@ -300,6 +341,8 @@ def cancel(session: Session, job: TransferJob) -> None:
 def retry(session: Session, job: TransferJob) -> None:
     if job.state != JobState.failed:
         raise ValueError(f"a {job.state.value} job cannot be retried")
+    if job.op == IMPORT:
+        raise ValueError("a failed import is started again from the found models list")
     if job.op == DOWNLOAD:
         row = _copy_row(session, job)
         if row is not None and row.state == CopyState.verified:
@@ -315,6 +358,9 @@ def fail_interrupted(session: Session) -> int:
     for job in stuck:
         job.state, job.finished = JobState.failed, utcnow()
         job.detail = "interrupted: the service stopped while this job was running"
+        if job.op == IMPORT:
+            release_import(session, job)
+            continue
         row = _copy_row(session, job)
         if row is not None and row.state == CopyState.transferring:
             if job.op == DOWNLOAD:

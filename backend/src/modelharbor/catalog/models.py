@@ -372,3 +372,54 @@ class UsageEvent(Base):
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     engine: Mapped[str] = mapped_column(String(40))
     at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class FoundState(StrEnum):
+    new = "new"              # reported by a scan; waits for the user
+    importing = "importing"  # an import job is hashing and moving it
+    imported = "imported"
+    ignored = "ignored"
+
+
+class Scan(Base):
+    """One request to list the model files on a tier. An agent runs it; it changes no file."""
+
+    __tablename__ = "scan"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    state: Mapped[str] = mapped_column(String(20), default=JobState.queued.value)
+    detail: Mapped[str | None] = mapped_column(String(500))
+    found: Mapped[int] = mapped_column(default=0)
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+
+    tier: Mapped[Tier] = relationship()
+
+
+class FoundModel(Base):
+    """One variant's files on a tier that no copy record covers, as a scan reported them."""
+
+    __tablename__ = "found_model"
+    __table_args__ = (UniqueConstraint("tier_id", "path", "key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    path: Mapped[str] = mapped_column(String(500))  # folder, relative to the tier root
+    key: Mapped[str] = mapped_column(String(40))    # quantization token or "default"
+    layout: Mapped[str] = mapped_column(String(20))
+    format: Mapped[str] = mapped_column(String(20))
+    quantization: Mapped[str | None] = mapped_column(String(40))
+    repo: Mapped[str | None] = mapped_column(String(200))      # hint from the location
+    revision: Mapped[str | None] = mapped_column(String(64))   # hint from the location
+    files: Mapped[list[dict]] = mapped_column(JSON, default=list)   # weights, projectors
+    extras: Mapped[list[dict]] = mapped_column(JSON, default=list)  # small files beside them
+    total_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    state: Mapped[str] = mapped_column(String(20), default=FoundState.new.value)
+    # Candidates, best first; None until matching has run.
+    candidates: Mapped[list[dict] | None] = mapped_column(JSON)
+    artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    tier: Mapped[Tier] = relationship()
+    artifact: Mapped[Artifact | None] = relationship()
