@@ -28,7 +28,10 @@ def tier_specs(session: Session) -> list[TierSpec]:
 def in_use_ids(session: Session, loaded_ids: set[int] | None = None) -> set[int]:
     """Artifacts in use: reported loaded, or pointed to by a workload or an active engine
     profile. Dependencies are added by the policy engine."""
+    from modelharbor.tiers.engines import loaded_ids as reported_loaded
+
     ids = set(loaded_ids or ())
+    ids.update(reported_loaded(session))  # engines' reports (docs/host-agent.md, step 10)
     ids.update(session.scalars(select(Workload.artifact_id)))
     ids.update(
         i for i in session.scalars(

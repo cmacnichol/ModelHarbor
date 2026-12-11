@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ModelHarbor host agent: LaunchDaemon template (docs/host-agent.md, step 8).
+
+  Replace <service-user> and the label's com.example prefix. The real plist lives in the
+  provisioning repo and is written from this template. It holds no secret: the agent
+  token, HF_TOKEN and engine keys are in the file MODELHARBOR_AGENT_TOKEN_FILE names.
+
+  Install: /Library/LaunchDaemons/com.example.modelharbor-agent.plist, owned by
+  root:wheel, mode 644. See README.md beside this file.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.modelharbor-agent</string>
+
+    <key>UserName</key>
+    <string>&lt;service-user&gt;</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/&lt;service-user&gt;/.local/bin/modelharbor-agent</string>
+        <string>run</string>
+        <string>--execute</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MODELHARBOR_AGENT_CONFIG</key>
+        <string>/Library/Application Support/ModelHarbor/agent.yml</string>
+        <key>MODELHARBOR_AGENT_TOKEN_FILE</key>
+        <string>/Library/Application Support/ModelHarbor/agent.env</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Started again whenever it exits, after ThrottleInterval seconds. -->
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <!-- Standard: no App Nap or background throttling. -->
+    <key>ProcessType</key>
+    <string>Standard</string>
+
+    <!-- Seconds between SIGTERM and SIGKILL at a stop: the agent releases its job between
+         chunks, so give it time to finish one chunk and report. -->
+    <key>ExitTimeOut</key>
+    <integer>60</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Library/Logs/ModelHarbor/agent.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/ModelHarbor/agent.err.log</string>
+</dict>
+</plist>

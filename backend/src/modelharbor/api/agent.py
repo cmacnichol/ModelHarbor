@@ -1,0 +1,266 @@
+"""The calls a host agent makes (docs/host-agent.md, "Connection"). Every call carries the
+agent's token; nothing here connects out to an agent."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.agent.spec import OPS, JobResult
+from modelharbor.api import deps
+from modelharbor.api.auth import current_agent
+from modelharbor.catalog.models import CLAIMED_JOB_STATES, Agent, Tier, TransferJob, utcnow
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.tiers import dispatch, engines
+
+router = APIRouter(prefix="/api/agent", tags=["agent"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+AgentDep = Annotated[Agent, Depends(current_agent)]
+
+
+class TierIn(BaseModel):
+    path: str | None = None
+    present: bool = False
+    marker: str | None = None   # the marker id the agent read in the tier root
+    why: str | None = None      # why it is not present
+    free: int | None = None
+    total: int | None = None
+
+
+class HelloIn(BaseModel):
+    version: str | None = None
+    protocol: int = 1
+    ops: list[str] = Field(default_factory=lambda: list(OPS))
+    os: str | None = None
+    tiers: dict[str, TierIn] = Field(default_factory=dict)
+    running: list[int] = Field(default_factory=list)   # jobs the agent is running now
+    cleaned: list[int] = Field(default_factory=list)   # cleanup entries it deleted
+    engines: list[dict[str, Any]] = Field(default_factory=list)  # engines it watches
+
+
+class PingIn(BaseModel):
+    state: str = "idle"          # idle | running | stopping
+    job: int | None = None
+    claim: str | None = None
+    version: str | None = None
+    uptime_s: float | None = None
+
+
+class ClaimIn(BaseModel):
+    cleaned: list[int] = Field(default_factory=list)
+
+
+class ProgressIn(BaseModel):
+    claim: str
+    bytes_done: int | None = None
+    step: str | None = None
+
+
+class FinishIn(BaseModel):
+    claim: str
+    result: dict[str, Any]
+
+
+class EnginesIn(BaseModel):
+    engines: list[dict[str, Any]]
+    interval_s: float | None = None
+
+
+def _settings_out(cfg: Settings) -> dict:
+    a = cfg.agents
+    return {"poll_interval_s": a.poll_interval_s, "ping_interval_s": a.ping_interval_s,
+            "lease_s": a.lease_s, "engine_interval_s": a.engine_interval_s}
+
+
+def _too_old(agent: Agent, cfg: Settings) -> JSONResponse | None:
+    if (agent.protocol or 0) < cfg.agents.min_protocol:
+        return JSONResponse(status_code=426, content={
+            "detail": f"this agent speaks protocol {agent.protocol}; the service needs "
+                      f"{cfg.agents.min_protocol} or later: upgrade it",
+            "min_protocol": cfg.agents.min_protocol})
+    return None
+
+
+def _reached(agent: Agent) -> set[str]:
+    return {name for name, info in (agent.tiers or {}).items() if info.get("reached")}
+
+
+@router.post("/hello")
+def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+    now = utcnow()
+    agent.version, agent.protocol, agent.os = body.version, body.protocol, body.os
+    agent.ops = [op for op in body.ops if op in OPS]
+    agent.engines = body.engines or None
+    tiers = {t.name: t for t in session.scalars(select(Tier))}
+    report: dict[str, dict] = {}
+    for name, info in body.tiers.items():
+        tier = tiers.get(name)
+        reached, why = False, info.why
+        if tier is None:
+            why = "no tier of that name"
+        elif not info.present:
+            why = why or "the folder is not there"
+        elif info.marker is None:
+            why = "no tier marker: run `modelharbor-agent init-tier " + name + "`"
+        elif info.marker != tier.marker_id:
+            why = "the folder holds another tier's marker"
+        else:
+            reached, why = True, None
+            tier.marker_written = tier.marker_written or now
+        report[name] = {"path": info.path, "present": info.present, "reached": reached,
+                        "why": why, "free": info.free, "total": info.total}
+    agent.tiers = report
+    agent.last_hello = agent.last_ping = now
+    agent.ping_state = "idle"
+    dispatch.cleaned(session, body.cleaned)
+    session.commit()
+    old = _too_old(agent, cfg)
+    if old is not None:
+        return old
+    released = dispatch.release_unknown(session, agent, set(body.running), cfg)
+    return {
+        **_settings_out(cfg),
+        "agent": agent.name,
+        "markers": {n: tiers[n].marker_id for n in body.tiers if n in tiers},
+        "jobs": dispatch.running_jobs(session, agent),
+        "released": released,
+        "cleanup": dispatch.cleanup_list(session, _reached(agent)),
+    }
+
+
+def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
+    if agent.last_hello is None or agent.last_hello < dispatch.STARTED:
+        return True
+    if body.version and agent.version and body.version != agent.version:
+        return True
+    reported = set((agent.tiers or {}).keys())
+    for tier in session.scalars(select(Tier).where(Tier.agent_id == agent.id)):
+        if tier.name not in reported:
+            return True  # a tier chose this agent since its last hello
+    return any(t.marker_written and t.marker_written > agent.last_hello
+               for t in session.scalars(select(Tier).where(Tier.name.in_(reported))))
+
+
+@router.get("/tiers")
+def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
+    """Read-only: each named tier's marker id and the folders of its verified copies, for
+    `modelharbor-agent check` and `init-tier`. Changes nothing."""
+    from modelharbor.catalog.models import Copy, CopyState
+
+    wanted = {n for n in names.split(",") if n}
+    out = {}
+    for tier in session.scalars(select(Tier)):
+        if wanted and tier.name not in wanted:
+            continue
+        folders = sorted({f for f in (dispatch.folder_of(c) for c in session.scalars(
+            select(Copy).where(Copy.tier_id == tier.id, Copy.state == CopyState.verified)))
+            if f})
+        out[tier.name] = {"marker_id": tier.marker_id, "folders": folders,
+                          "marker_written": tier.marker_written is not None}
+    return {"agent": agent.name, "tiers": out}
+
+
+@router.post("/ping")
+def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
+    """The health ping: marks the agent active and extends the running job's lease."""
+    now = utcnow()
+    agent.last_ping, agent.ping_state, agent.ping_job_id = now, body.state[:20], body.job
+    if not agent.active:
+        agent.active, agent.changed = True, now
+    cancel = False
+    if body.job is not None and body.claim:
+        job = session.get(TransferJob, body.job)
+        if job is not None and job.agent_id == agent.id and job.claim_id == body.claim:
+            dispatch.extend(job, cfg, now)
+            cancel = job.state.value == "cancelling"
+    out = {"ping_interval_s": cfg.agents.ping_interval_s, "cancel": cancel,
+           "hello": _wants_hello(session, agent, body)}
+    session.commit()
+    return out
+
+
+@router.get("/jobs/next")
+def next_job(agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+    """The job `claim` would give this agent now, without claiming it (a dry run)."""
+    job = dispatch.peek(session, cfg, agent, tuple(agent.ops or OPS))
+    if job is None:
+        return Response(status_code=204)
+    return {"job": job.id, "op": job.op, "artifact": job.artifact.label, "tier": job.tier.name,
+            "source": job.source_tier.name if job.source_tier else None,
+            "bytes": job.bytes_total}
+
+
+@router.post("/jobs/claim")
+def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+    dispatch.cleaned(session, body.cleaned)
+    if agent.last_hello is None:
+        raise HTTPException(409, "send hello first")
+    old = _too_old(agent, cfg)
+    if old is not None:
+        return old
+    claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS))
+    if claimed is None:
+        return Response(status_code=204)
+    job, spec = claimed
+    if spec is None:  # imports are not handed to host agents; never reached
+        raise HTTPException(500, "an import was claimed by a host agent")
+    return {"spec": spec.to_dict(), "cleanup": dispatch.cleanup_list(session, _reached(agent))}
+
+
+def _own(session: Session, agent: Agent, job_id: int) -> TransferJob:
+    job = session.get(TransferJob, job_id)
+    if job is None:
+        raise HTTPException(404, f"no job {job_id}")
+    if job.agent_id != agent.id:
+        raise HTTPException(409, f"job {job_id} is not claimed by {agent.name}")
+    return job
+
+
+@router.post("/jobs/{job_id}/progress")
+def progress(job_id: int, body: ProgressIn, agent: AgentDep, session: SessionDep,
+             cfg: SettingsDep) -> dict:
+    job = _own(session, agent, job_id)
+    try:
+        cancel = dispatch.progress(session, job, body.claim, cfg, body.bytes_done, body.step)
+    except dispatch.Stale as e:
+        raise HTTPException(409, str(e)) from e
+    return {"cancel": cancel}
+
+
+@router.post("/jobs/{job_id}/finish")
+def finish(job_id: int, body: FinishIn, agent: AgentDep, session: SessionDep,
+           cfg: SettingsDep, request: Request) -> dict:
+    job = _own(session, agent, job_id)
+    try:
+        result = JobResult.from_dict(body.result)
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(422, f"unreadable result: {e}") from e
+    try:
+        dispatch.apply(session, job, body.claim, result, cfg)
+    except dispatch.Stale as e:
+        raise HTTPException(409, str(e)) from e
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None:
+        worker.wake()  # a finished copy may unblock a removal
+    return {"state": job.state.value}
+
+
+@router.post("/engines", status_code=204)
+def report_engines(body: EnginesIn, agent: AgentDep, session: SessionDep,
+                   cfg: SettingsDep) -> None:
+    """Each engine's state, sent by the agent on its engine poll (step 10)."""
+    reports = [engines.EngineReport.from_dict(e) for e in body.engines]
+    engines.record(session, agent, agent.name, reports,
+                   body.interval_s or cfg.agents.engine_interval_s)
+
+
+def claimed_count(session: Session, agent: Agent) -> int:
+    return len(session.scalars(select(TransferJob.id).where(
+        TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES))).all())

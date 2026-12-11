@@ -1,10 +1,55 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { Fragment, useEffect, useState } from "react";
-import { api, gb, NOTE_MAX, type Artifact, type Jobs, type Move, type Tier } from "../api";
+import { api, gb, since, NOTE_MAX, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
 import FoundPanel from "./FoundPanel";
 
-// Alias, Repository, Format, Size, Tier, Depends on: what an expanded row spans.
-const COLS = 6;
+// Alias, Repository, Format, Size, Tier, Last used, Requests, Depends on: what an expanded row spans.
+const COLS = 8;
+
+type SortKey = "alias" | "size" | "last_used" | "requests";
+const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
+  alias: (a, b) => a.label.localeCompare(b.label),
+  size: (a, b) => (a.total_bytes ?? -1) - (b.total_bytes ?? -1),
+  last_used: (a, b) => (a.last_used ? Date.parse(a.last_used) : 0) - (b.last_used ? Date.parse(b.last_used) : 0),
+  requests: (a, b) => a.requests_30d - b.requests_30d,
+};
+
+const PATH_MISMATCH =
+  "Recorded outside the tier root; no job runs on it until the tier root is fixed or the record removed.";
+
+// Who runs a job, or why a queued one has nobody yet.
+function jobAgent(j: Job) {
+  if (j.agent) return <span className="muted"> · by {j.agent === "local" ? "the local agent" : j.agent}</span>;
+  if (j.state === "queued" && j.waits_for) return <span className="muted"> · {j.waits_for}</span>;
+  if (j.state === "queued" && !j.has_agent) return <span className="muted"> · no agent on that tier yet</span>;
+  return null;
+}
+
+const cancellable = (j: Job) =>
+  j.state === "queued" ||
+  (j.state === "running" && j.op !== "remove") ||
+  (j.op === "download" && j.state === "failed");
+
+function SortTh({
+  label, k, sort, onSort, className, title,
+}: {
+  label: string;
+  k: SortKey;
+  sort: { key: SortKey; desc: boolean } | null;
+  onSort: (k: SortKey) => void;
+  className?: string;
+  title?: string;
+}) {
+  const on = sort?.key === k;
+  return (
+    <th className={className} title={title} aria-sort={on ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button className="link sort" onClick={() => onSort(k)}>
+        {label}
+        <span aria-hidden="true">{on ? (sort.desc ? " ▾" : " ▴") : ""}</span>
+      </button>
+    </th>
+  );
+}
 
 export default function Library() {
   const [rows, setRows] = useState<Artifact[] | null>(null);
@@ -22,6 +67,14 @@ export default function Library() {
 
   // Which artifact's per-tier copies row is open.
   const [openCopies, setOpenCopies] = useState<number | null>(null);
+
+  // Column sort; null keeps the catalog's own order.
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean } | null>(null);
+  const onSort = (k: SortKey) =>
+    setSort(sort?.key === k ? { key: k, desc: !sort.desc } : { key: k, desc: k !== "alias" });
+  const sorted = rows && sort
+    ? [...rows].sort((a, b) => (sort.desc ? -1 : 1) * SORTERS[sort.key](a, b))
+    : rows;
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -45,7 +98,7 @@ export default function Library() {
 
   // While transfers are open, refresh so copy states and progress stay current.
   const busy =
-    !!jobs?.jobs.some((j) => j.state === "queued" || j.state === "running") ||
+    !!jobs?.jobs.some((j) => j.state === "queued" || j.state === "running" || j.state === "cancelling") ||
     moves.some((m) => m.state === "approved");
   const openMoves = moves.filter((m) => m.state === "pending" || m.state === "approved");
   useEffect(() => {
@@ -143,18 +196,22 @@ export default function Library() {
         <table className="library">
           <thead>
             <tr>
-              <th>Alias</th>
+              <SortTh label="Alias" k="alias" sort={sort} onSort={onSort} />
               <th>Repository</th>
               <th>Format</th>
-              <th className="num">Size</th>
+              <SortTh label="Size" k="size" sort={sort} onSort={onSort} className="num" />
               <th title="One square per tier, hottest first; the outlined square is the assigned tier. Open Copies for each tier's state and path.">
                 Tier
               </th>
+              <SortTh label="Last used" k="last_used" sort={sort} onSort={onSort}
+                      title="Last time an engine or client reported the model used" />
+              <SortTh label="Requests (30 d)" k="requests" sort={sort} onSort={onSort} className="num"
+                      title="Requests over the last 30 days; some engines only allow an estimate" />
               <th>Depends on</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((a) => (
+            {(sorted ?? []).map((a) => (
               <Fragment key={a.label}>
               <tr className={a.superseded ? "superseded" : ""}>
                 <td className="mono">
@@ -166,6 +223,14 @@ export default function Library() {
                   )}
                   {a.protected && <span className="badge lib" title="keeps an archive copy">protected</span>}
                   {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
+                  {a.loaded_on.length > 0 && (
+                    <span className="badge lib" title={`Loaded on ${a.loaded_on.join(", ")}`}>
+                      loaded · {a.loaded_on.join(", ")}
+                    </span>
+                  )}
+                  {a.copies.some((c) => c.path_mismatch) && (
+                    <span className="badge warn" title={PATH_MISMATCH}>path outside tier</span>
+                  )}
                   {(a.note || !a.superseded) && (
                     <button
                       className={`link note-toggle${a.note ? " has-note" : ""}`}
@@ -245,6 +310,8 @@ export default function Library() {
                     )}
                   </div>
                 </td>
+                <td className="small" title={a.last_used ?? undefined}>{since(a.last_used)}</td>
+                <td className="num">{a.requests_30d}</td>
                 <td className="small">{a.dependencies.join(", ") || "—"}</td>
               </tr>
               {openCopies === a.id && (
@@ -266,7 +333,8 @@ export default function Library() {
                             (j) =>
                               j.artifact_id === a.id &&
                               j.tier === t.name &&
-                              (j.state === "proposed" || j.state === "queued" || j.state === "running" || j.state === "failed"),
+                              (j.state === "proposed" || j.state === "queued" || j.state === "running" ||
+                                j.state === "cancelling" || j.state === "failed"),
                           );
                           const waits = (jobs?.waiting ?? []).filter(
                             (w) => w.tier === t.name && (w.artifact === a.label || (!a.superseded && w.artifact === a.alias)),
@@ -281,7 +349,10 @@ export default function Library() {
                               <td>
                                 {c ? <span className={`copy copy-${c.state}`}>{c.state}</span> : <span className="muted">no copy</span>}
                               </td>
-                              <td className="mono small path">{c?.path ?? <span className="muted">—</span>}</td>
+                              <td className="mono small path">
+                                {c?.path ?? <span className="muted">—</span>}
+                                {c?.path_mismatch && <div className="warn-text">{PATH_MISMATCH}</div>}
+                              </td>
                               <td className="small">
                                 {open.map((j) => (
                                   <div key={j.id}>
@@ -290,7 +361,7 @@ export default function Library() {
                                     {j.state === "running" && j.bytes_total > 0 && (
                                       <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
                                     )}
-                                    {j.state === "queued" && !j.has_agent && <span className="muted"> · no agent on that host yet</span>}
+                                    {jobAgent(j)}
                                   </div>
                                 ))}
                                 {waits.map((w, i) => (
@@ -420,9 +491,7 @@ export default function Library() {
                 {j.state === "running" && j.bytes_total > 0 && (
                   <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
                 )}
-                {j.state === "queued" && !j.has_agent && (
-                  <span className="muted"> · no agent on that host yet</span>
-                )}
+                {jobAgent(j)}
                 {j.state === "proposed" && <span className="muted"> · {j.rule}: {j.reason}</span>}
                 {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
                 {j.state === "proposed" && (
@@ -431,8 +500,7 @@ export default function Library() {
                     <button onClick={() => jobAction(api.cancelJob(j.id))}>Dismiss</button>
                   </>
                 )}
-                {(j.state === "queued" || (j.op === "download" && (j.state === "running" || j.state === "failed")) ||
-                  (j.op === "import" && j.state === "running")) && (
+                {cancellable(j) && (
                   <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>
                 )}
                 {j.state === "failed" && j.op !== "import" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}

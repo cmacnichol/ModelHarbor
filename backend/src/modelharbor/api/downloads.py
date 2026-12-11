@@ -29,6 +29,7 @@ from modelharbor.catalog.registry import EntryError, resolve_entry, suggest_alia
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
+from modelharbor.tiers import dispatch
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import list_tiers
 
@@ -91,7 +92,7 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
         alias=suggest_alias(repo, quantization) if repo else "",
         tiers=[TierChoice(id=t.id, name=t.name, level=t.level, role=t.role, host=t.host,
                           free_bytes=jobq.free_bytes(session, t),
-                          has_agent=t.local_agent)
+                          has_agent=dispatch.tier_has_agent(t, cfg))
                for t in tiers],
     )
 

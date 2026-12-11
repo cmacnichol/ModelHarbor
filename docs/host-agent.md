@@ -1,6 +1,6 @@
 # Host agent: implementation plan
 
-Status: planned (2026-12-11). Nothing in this document is built. It says how the built-in local agent becomes a host agent: the same file code run as its own process, as a native service on Windows, Linux or macOS, and how the app manages those agents. [plan.md](plan.md) owns the decisions and the status; [tiering.md](tiering.md) owns what a transfer job does to the files.
+Status: built in this checkout except where marked (2026-12-11): steps 1 to 8 and 10 to 13 in code, tests and templates; step 9 and the host checks of steps 12 and 13 need the real hosts and are not done. Engine endpoint shapes are from documentation only (see step 10). The plan text below is the design as built; "Built" notes under a step say where the code differs or what is unverified. It says how the built-in local agent becomes a host agent: the same file code run as its own process, as a native service on macOS first, then Windows, then Linux (see "Steps"), and how the app manages those agents. [plan.md](plan.md) owns the decisions and the status; [tiering.md](tiering.md) owns what a transfer job does to the files.
 
 ## Scope
 
@@ -12,7 +12,7 @@ Not in the steps below:
 
 | Work | Where it stands |
 |---|---|
-| Scan, import | Follow the same rule (the tier's agent runs them) but are built after these steps; until then they run only where the local agent works the tier |
+| Scan, import on a host agent | Built after these steps; until then they run on the local agent where a tier has it as its agent or fallback (see "Which agent runs a job") |
 | Answering a request for a model: moving it to the serving tier and starting its engine | A long-term goal, sketched at the end; not scheduled |
 | Registry export, move requests from an agent | Not built; unchanged in the plan |
 
@@ -24,8 +24,8 @@ Not in the steps below:
 | `agent/local.py`, `LocalAgent` | Picks jobs, re-checks guards, builds paths, works out shared and stale files, and writes copy and job rows, all through one database session | Split into a service half (plan a job, apply its result) and an agent half (run it); step 2 |
 | Who works a tier | `Tier.local_agent`: the Local agent checkbox on the Tiers page. A tier without it waits | Each tier chooses an agent; the checkbox becomes the fallback; step 4 |
 | Agent to service | Nothing: no routes, no tokens, no job ownership | Step 4 |
-| Command, service, Agents page | None | Steps 5, 7 and 8 |
-| In use and usage | `in_use_ids` counts workloads and active engine profiles, both written by hand; `last_used` and usage events are written only by `POST /api/usage`, which nothing calls | Steps 10 and 11 |
+| Command, service, Agents page | None | Steps 5 and 7; the services in steps 8 (macOS), 12 (Windows) and 13 (Linux) |
+| In use and usage | `in_use_ids` counts workloads and active engine profiles, both written by hand; `last_used` and usage events are written only by `POST /api/usage`, which only the MCP `report_usage` tool and API clients call, and nothing calls on its own | Steps 10 and 11 |
 
 Three facts in the current code block a second machine and are fixed first:
 
@@ -46,14 +46,15 @@ On the Tiers page every tier has a **File work by** choice: nobody, the local ag
 | Both | The host agent does it; while that agent is not connected, the local agent does |
 | Neither | The tier's jobs wait |
 
-An agent is **connected** when it has called in within three poll intervals and its token is not revoked. `Tier.host` no longer decides who does file work; it stays as the name shown for the tier and for engine profiles.
+An agent is **connected** when it is active by its health ping (see "Health ping") and its token is not revoked. `Tier.host` no longer decides who does file work; it stays as the name shown for the tier and for engine profiles.
 
 Which agent runs a job:
 
 | Job | Runs on |
 |---|---|
-| Download, remove | The tier's agent; the local agent when the tier allows the fallback and its agent is not connected |
-| Copy | The destination tier's agent, when it also reaches the source tier. Otherwise the source tier's agent, when it reaches the destination. Otherwise the local agent, when both tiers have it ticked. Otherwise the job waits and says which tier no agent reaches |
+| Download, remove | The tier's agent while it is connected; otherwise the local agent when the tier allows the fallback |
+| Copy | The destination tier's agent, when it is connected and also reaches the source tier. Otherwise the source tier's agent, when it is connected and reaches the destination. Otherwise the local agent, when it may work both tiers: each tier has it as its agent, or as the fallback while that tier's own agent is not connected. Otherwise the job waits and says which tier no agent reaches |
+| Scan, import | The local agent, when the tier has it as its agent or as the fallback (whatever the host agent's state, since both take the folder lock). A tier with a host agent and no fallback: they wait until they are built for host agents |
 
 A job that has started stays with the agent that claimed it; the fallback applies only to jobs not yet claimed.
 
@@ -85,10 +86,12 @@ tiers:
 
 ### Tier marker
 
-A share that is not mounted leaves an empty folder at its mount point, and a wrong map entry points one tier's name at another tier's folder. Both are caught by one file: `<tier root>/.modelharbor-tier`, holding the tier's id as the service issued it.
+A share that is not mounted leaves an empty folder at its mount point, and a wrong map entry points one tier's name at another tier's folder. Both are caught by one file: `<tier root>/.modelharbor-tier`, holding the tier's **marker id** (a random UUID the service gives each tier when it is created, and to existing tiers at the upgrade) and, for people reading it, the tier's name. Never the database id: a database restored or recreated gives the same ids to other tiers.
 
-- `modelharbor-agent init-tier <name>` writes it, once per tier, from any agent that reaches the tier.
-- Before every job the agent reads the marker of each tier the job touches. Missing or different: the job is released back to the queue with the reason shown, and the tier is reported as not reached.
+- An agent has a tier **present** when the tier is in its map and the path exists, and **reaches** it when the marker there holds that tier's marker id. Only a reached tier is used for jobs.
+- **Writing a marker.** `modelharbor-agent init-tier <name>` needs the tier present, not reached; it gets the marker id from `GET /api/agent/tiers` (read-only; it also lists the folders of the tier's verified copies), and is a dry run unless given `--execute`. `hello` also answers with the marker ids. It refuses when the folder is empty or is not a mount point while the tier is configured as a network tier, and when the catalog lists verified copies on the tier and none of their folders exist under the path (a wrong or unmounted path). For a tier the local agent works, the Tiers page has a **Write marker** button with the same checks; it is the one file the service itself writes in a tier root, and it is not a model file. The service records when a tier's marker was written.
+- **Mandatory.** Every agent, the local agent included, runs a job only on tiers it reaches. Built: before running a job, the local agent writes the marker of a tier it works when the tier has no verified copies (creating the root folder if it is missing) or when at least one of its verified copies' folders is under the root; otherwise it releases the job with the reason, and the tier waits for **Write marker**. A host agent never writes a marker on its own: only `init-tier`.
+- **When it is read.** Before a job is claimed for running, and again just before each irreversible step: each rename into place, each deletion. Missing or different: the job is released with the reason shown, and the tier is reported as not reached. A destination share that drops during a copy is caught at the rename even where the operating system reports no error.
 - Scans already skip names that start with a dot.
 
 ### One job, self-contained
@@ -97,37 +100,80 @@ The service turns a transfer job into a job description that needs no catalog ac
 
 ```json
 {
-  "job": 412, "op": "copy",
+  "v": 1,
+  "job": 412, "claim": "c7f3e1a0", "op": "copy",
   "source": {"tier": "nas-flash", "dir": "hf/owner/repo"},
   "dest":   {"tier": "mac-ssd",   "dir": "hf/owner/repo"},
-  "staging": ".modelharbor-staging/job412",
+  "staging": ".modelharbor-staging/job412-c7f3e1a0",
   "files": [{"path": "model-Q4_K_M.gguf", "size": 4920000000, "sha256": "…"}],
   "delete_after": ["model-Q4_K_M-old-shard.gguf"]
 }
 ```
 
-- A download has `"fetch": {"repo": …, "revision": …, "endpoint": …}` in place of `source`.
+- `v` is the job description's version; `claim` is a random id the service gives each claim of a job (see "Claims and leases").
+- A download has `"fetch": {"repo": …, "revision": …, "endpoint": …}` in place of `source`, and `"resume_from"` naming an earlier claim's staging folder when a download can resume.
 - `delete_after` lists the files only an older revision had (today's `_replace_superseded`). For a remove job, `files` is already the artifact's own files with the ones another copy shares left out (today's `_shared_paths`).
 - The service works these lists out when the job is claimed and applies the result when the job finishes: copy record state, the superseded copies' records, byte counts, and for a download the sha256 of files the lock had no hash for.
-- Because the lists are fixed at claim time, the service gives out at most one running job per tier and model folder.
+- **Folder lock.** Because the lists are fixed at claim time, a running job holds the folders it touches: its destination folder and, for a copy, its source folder too. A job is not claimed while one of its folders is held by a running or cancelling job, a running import, or a scan of that tier. Imports and scans, which keep their current code, take the same lock.
+
+### Claims and leases
+
+- **Claiming is atomic.** `claim` picks the job and marks it running under the agent in one transaction: `SELECT … FOR UPDATE SKIP LOCKED` on PostgreSQL, and on SQLite an `UPDATE … WHERE id = ? AND state = 'queued'` that is retried with the next job when it changes no row. The worker's claims for the local agent go through the same code. The service runs as one process; expiring leases and the worker pass assume it.
+- **Claim id.** Each claim gets a new random id, returned in the job description. `progress` and `finish` carry it; the service answers `409` to a call whose claim id is not the job's current one (the job was retried or claimed again). An agent that gets `409` stops the job before its next irreversible step and deletes its staging.
+- **Lease.** A claim has a lease, `agents.lease_s` in `harbor.yml`, 10 minutes by default. Both `progress` and the health ping (which names the running job and its claim id) extend it, so a long hash with no progress report keeps its lease as long as the agent is alive.
+- **No irreversible step without a recent answer.** The agent notes when the service last answered one of its calls for the job. Before each rename into place and each deletion, it needs an answer younger than 80% of the lease; without one it holds the job (staging kept), keeps trying to report, and does nothing irreversible. When no answer has come for 80% of the lease, it stops the job: a copy's staging is deleted, a download's is kept for a resume. The service therefore expires a lease only after the agent has stopped touching files.
+- **Lease expiry.** The job is marked failed ("the agent stopped reporting"). The service does not know which files changed, so every copy record the job could have changed becomes unconfirmed: `missing` for the copy a remove job was removing, `partial` for the destination of a copy or download and for a superseded copy whose files `delete_after` would have trimmed. None counts as verified, so no guard counts on it. Copy records left `transferring` by the job are settled the same way. `fail_interrupted` is limited to jobs the local agent was running.
+- **A late finish.** A `finish` that arrives after the lease ran out, with the job's current claim id, is accepted and applied as if on time, and the job's detail says it came late. Retrying the job gives it a new claim id, so only once the user retries is a late result refused.
+- **A lost claim answer, an agent restart.** The answer to `hello` lists this agent's running and cancelling jobs with their claim ids. An agent that starts, or whose claim call got no answer, sends `hello` and releases every listed job it is not running (a download's staging is kept for a resume). A job is never resumed half-way by a restarted agent.
+
+### Releasing and cancelling
+
+- **Release.** An agent releases a job it cannot run now: a tier not reached, too little free space, an engine using a model it would remove. The job goes back to queued with the reason as its wait and a back-off: it is not handed out again for one poll interval, doubling up to 15 minutes, and a free-space release is not handed out again until the tier's reported free bytes cover it. `claim` skips jobs in back-off and blocked jobs, as `next_job` skips blocked jobs today, so one job cannot hold the head of the queue.
+- **Cancel.** Cancelling a running job sets it to **cancelling** (a new job state). The next `progress` or ping answer tells the agent to stop; it stops between chunks, deletes a copy's staging (a download's is deleted too, since a cancelled download does not resume), and finishes with `cancelled`, and only then does the service mark the job cancelled and clear its copy records. A cancelling job keeps its lease: if the agent never reports again, lease expiry ends it as above.
+- **A result after a cancel.** A `done` that arrives for a cancelling job is applied as done, since the files are already in place, and the job's detail says the cancel came too late.
+
+### Staging
+
+- Staging is named by job and claim id (`.modelharbor-staging/job412-c7f3e1a0`), so two claims of the same job never share a folder, even when a retry runs on another agent while the first one is still stopping.
+- A download that resumes is given the earlier claim's folder in `resume_from`; the agent renames it to its own staging name before writing (a rename on the same filesystem), and starts afresh when the rename fails.
+- **The service decides what is deleted.** Staging of a finished, failed, released or cancelled claim that will not be resumed goes on a cleanup list. The answers to `hello` and `claim` give an agent the cleanup entries for tiers it reaches, and the agent deletes those folders and nothing else under `.modelharbor-staging`; it never deletes a folder because it does not recognise it. The local agent works from the same list.
 
 ### Connection
 
-An agent is added on the Agents page first. That creates its **token**: generated by the service, or typed in by the user, and shown once. The token is set in the agent's environment as `MODELHARBOR_AGENT_TOKEN` before the agent starts; it is never in the config file or on the command line. The service keeps only its sha256.
+An agent is added on the Agents page first. That creates its **token**: generated by the service, or typed in by the user, and shown once. The service keeps only its sha256.
 
-The agent calls the service's address from its config file; nothing connects in to the agent. Every call carries the token as a bearer token, and the token says which agent is calling.
+- **Where the token lives on the host.** The agent reads it from `MODELHARBOR_AGENT_TOKEN`, or from the file named by `MODELHARBOR_AGENT_TOKEN_FILE`. The file is the way for services: it is written at install, readable only by the service account (mode 600, or an ACL on Windows), and holds `HF_TOKEN` and engine admin keys as well. The token is never in `agent.yml`, on a command line, or in a service definition kept in a repository.
+- **Transport.** The agent refuses an `http://` service address unless it is a loopback address, or `allow_http: true` is set in `agent.yml`, which it logs as a warning at every start.
+- The agent calls the service's address from its config file; ModelHarbor never connects in to it. Every call carries the token as a bearer token, and the token says which agent is calling.
 
 | Call | Agent sends | Service does |
 |---|---|---|
-| `POST /api/agent/hello` | version, OS, and for each tier in its map: the path, reached or not, free and total bytes | Records the agent as seen and what it reaches; answers with the poll interval and the ids of this agent's running jobs |
-| `POST /api/agent/jobs/claim` | (nothing) | Takes the oldest queued job this agent is to run (rules above), checks the guards again (`jobs.wanted`, `jobs.blocked`), marks it running under this agent with a lease, and returns its description; `204` when there is none |
-| `POST /api/agent/jobs/<id>/progress` | bytes done, the current step | Saves both, extends the lease, answers `{"cancel": true}` when the user cancelled |
-| `POST /api/agent/jobs/<id>/finish` | `done`, `failed` with the reason, or `released` with the reason | Applies the result; a released job is queued again and shows the reason as its wait |
+| `POST /api/agent/hello` | agent version, protocol version, the job ops it can run, OS, and for each tier in its map: the path, present, reached or not and why, free and total bytes | Records the agent as seen and what it reaches; answers with the poll, ping and lease settings, the marker id of each tier in its map, this agent's running and cancelling jobs with their claim ids, and its cleanup list. Answers `426` with the minimum version when the agent's protocol is too old |
+| `POST /api/agent/ping` | its state (`idle`, `running` with the job id and claim id, `stopping`), version, seconds since it started | Records the ping, marks the agent active and extends the named job's lease; answers with the ping interval, `{"cancel": true}` when that job is cancelling, and `{"hello": true}` when it wants a fresh `hello` |
+| `GET /api/agent/jobs/next` | (nothing) | The job `claim` would give this agent now, without claiming it: for `run` without `--execute` |
+| `POST /api/agent/jobs/claim` | (nothing) | Takes the oldest queued job this agent is to run (rules above, skipping back-off, blocked and folder-locked jobs, and ops the agent did not list), checks the guards again (`jobs.wanted`, `jobs.blocked`), marks it running under this agent with a claim id and a lease, and returns its description and the cleanup list; `204` when there is none |
+| `POST /api/agent/jobs/<id>/progress` | claim id, bytes done, the current step | Saves both, extends the lease, answers `{"cancel": true}` when the job is cancelling; `409` for a stale claim |
+| `POST /api/agent/jobs/<id>/finish` | claim id; `done`, `failed` with the reason, `released` with the reason, or `cancelled` | Applies the result (also after the lease ran out, see "A late finish"); a released job is queued again with its back-off; `409` for a stale claim |
 
-- A job whose lease runs out is marked failed ("the agent stopped reporting"). Its unfinished copy record is cleared, or left `partial` for a download so a retry resumes, as `fail_interrupted` does today. `fail_interrupted` itself is limited to jobs the local agent was running.
 - `has_agent` (tiers and jobs in the API) is true when an agent that would run the work is connected, or the local agent would.
-- New records: an `agent` table (name, sha256 of the token, last seen, version, OS, reported tiers with path and free space, revoked); `agent_id` on `Tier`; `agent_id` and `lease_until` on `TransferJob`. All new columns are nullable, so `db.add_missing_columns` adds them.
-- The agent routes always require a token, whatever the rest of the API does about access control (plan, "Access control"). Behind a reverse proxy with single sign-on, `/api/agent/` must reach the service without the sign-on step, since an agent cannot sign in.
+- **Versions.** The job description and `hello` carry a protocol version. The service refuses `claim` to an agent below the minimum, and hands an agent only ops it listed, so a later op (import, engine jobs) never reaches an agent that cannot run it. Upgrading an agent is done on its host (`uv tool upgrade`, then a service restart); the Agents page shows each agent's version and flags one that needs an upgrade.
+- New records: an `agent` table (name, sha256 of the token, last seen, last ping, the state the last ping gave, when it last became active or inactive, version, protocol version, ops, OS, reported tiers with path, presence, reach and free space, revoked); on `Tier`, `agent_id`, `marker_id` and when the marker was written; on `TransferJob`, `agent_id`, `claim_id`, `lease_until`, `not_before` (the back-off) and `wait_reason`; a `staging_cleanup` table (tier, folder, since); the `cancelling` job state. All new columns are nullable, so `db.add_missing_columns` adds them. Foreign keys added this way are not created on an existing database (`db.py`), so every rule that depends on one (an agent is removed only when no tier chooses it) is enforced in code.
+- The agent routes always require an agent token, whatever the rest of the API does about access control (plan, "Access control"). Behind a reverse proxy with single sign-on, `/api/agent/` must reach the service without the sign-on step, since an agent cannot sign in. The routes that manage agents and choose a tier's agent are admin routes (step 4).
+
+### Health ping
+
+A host agent tells the service it is alive with `POST /api/agent/ping`, on a fixed interval, whether or not it has work. This is what decides whether the agent is **active**.
+
+- **Its own timer.** The ping runs on its own thread, apart from the job loop and the engine reads, so a 50 GB copy, a long hash, a slow share or an engine that does not answer does not make the agent look stopped. It starts as soon as the first `hello` is answered.
+- **Interval.** The service sets it in the answer to `hello` and to each ping: 30 s by default, a setting in `harbor.yml` (`agents.ping_interval_s`). The agent uses what it was last told.
+- **Active / inactive.** The service holds an agent active while its last ping is less than three intervals old (90 s by default), and inactive after that. An agent never pinged is shown as never connected; a revoked one as revoked, whatever it sends.
+- **After the service starts.** For three ping intervals after the service starts, an agent that was active when the service stopped counts as connected, so the local agent does not take its tiers' jobs before the agent's first ping. The last ping is kept in the `agent` table across restarts.
+- **What inactive changes.** The agent is not connected: unclaimed jobs on its tiers go to the local agent where the tier allows the fallback, or wait, and `has_agent` turns false. A job it already claimed keeps its lease, which only runs out after the lease length without a ping or progress (see "Claims and leases"), so a short network gap fails nothing. A job the fallback has claimed stays with it when the agent comes back.
+- **What changes are kept.** Each change between active and inactive is logged with its time, and the Agents page shows it ("inactive since 14:02").
+- **Asking for a `hello`.** The service answers `{"hello": true}` when it has had no `hello` from the agent since the service started (its tier map may have changed meanwhile), when the agent's ping gives a version different from its last `hello`, or when something the `hello` answer carries changed: a marker id written, a tier renamed or added to the agent. The agent sends `hello` before its next claim.
+- **Failures on the agent side.** A ping that gets no answer is not retried at once; the next one goes at the next interval. The agent logs the first failure and the recovery, not every miss. A `401` means the token was replaced or revoked: the agent stops claiming, does nothing irreversible in a running job (which therefore stops at 80% of the lease, as above), logs why, and keeps pinging at the interval so it resumes when a valid token is set and it is restarted.
+- **The service's own health check** (`GET /api/health`, which a container health check calls) does not depend on any agent: an inactive agent never makes the service unhealthy, and the orchestrator does not restart the service for it. `GET /api/health` adds a count of active and inactive agents for monitoring.
+- **The local agent** has no ping: the worker records a heartbeat in the process on each pass, and the Agents page shows it the same way (active while the worker runs).
 
 ### Agents page
 
@@ -135,23 +181,38 @@ A new section of the app beside Tiers and Settings. It lists the local agent and
 
 | For each configured agent | |
 |---|---|
-| Shown | Name, connected or when last seen, version, OS, each tier it reports with its path there, reached or not and why, free space, the tiers that chose it, the job it is running |
+| Shown | Name, active or inactive with the time of the last ping and of the last change, what the last ping said it was doing, version, OS, each tier it reports with its path there, reached or not and why, free space, the tiers that chose it, the job it is running |
 | Add | A name, and a token to generate or type in. The page then shows the token once, with the config file and environment variable to put on the host |
 | Replace the token | The old one stops working at once |
-| Revoke | The agent's calls are refused; its running job runs out its lease and fails; tiers that chose it fall back or wait |
-| Remove | Only when no tier chooses it |
+| Replace or revoke while a job runs | The running job's calls are refused, so the agent does nothing irreversible and stops; the job ends by lease expiry, as in "Claims and leases" |
+| Revoke | The agent's calls are refused; tiers that chose it fall back or wait |
+| Remove | Only when no tier chooses it (checked in code; see "Connection") |
+| Engines | Each engine the agent watches, what it has loaded, its active profile (step 10) |
 
 The local agent has one row: built in, no token, the tiers it works on or is the fallback for. Which agent a tier uses is set on the Tiers page, not here.
 
 ## Steps
 
-Each step ends with `uv run pytest` and `uv run ruff check` passing (and `npm run build` where the UI changes), and can be merged on its own. Steps 1 to 3 change nothing a user sees.
+Each step ends with `uv run pytest` and `uv run ruff check` passing (and `npm run build` where the UI changes), and can be merged on its own. Steps 1 to 3 add nothing to manage: step 1 changes how a copy's path is stored and shown, step 3 adds cancelling a running copy and the tier marker's **Write marker** button.
+
+**Order: macOS first, then Windows, then Linux** (user decision 2026-12-11). The inference host is a Mac, and the serving tier, the engines and the in-use guard's data are all there, so the first working agent is the one on the inference host.
+
+| Part | Steps | Ends with |
+|---|---|---|
+| 1. macOS | 1 to 11 | The inference host's agent runs as a LaunchDaemon, stages models to the serving tier, removes them from it, and reports its engines' loaded models and usage |
+| 2. Windows | 12 | The download host's agent runs as a scheduled task and takes the NAS tiers' downloads and removals |
+| 3. Linux | 13 | An agent runs as a systemd unit on a Linux host |
+
+- Shared code stays portable from step 1: `pathlib` paths, no POSIX-only calls outside a check that names its OS, and nothing that assumes `/` or `\`. Parts 2 and 3 add each OS's checks, service template and tests; they do not rewrite part 1.
+- Steps 1 to 7 are the same on every OS; in part 1 they are built and tested on macOS (and on the developer's machine, whatever it runs).
+- Until part 2, where the inference host may only read the NAS shares, the NAS tiers keep the local agent as their fallback (the service's machine mounts them) for downloads and removals; otherwise those jobs wait. Copies to the serving tier need only read access to the NAS and run on the inference host's agent.
 
 ### 1. Copy paths relative to the tier root
 
 - `Copy.path` holds the folder relative to its tier's root with `/` separators (`hf/owner/repo`), as `FoundModel.path` already does.
 - `copy_dir` returns the relative folder; callers join it to a root.
-- At startup, a copy path that is absolute and under its tier's root is rewritten once; one that is absolute and elsewhere is logged and left.
+- **Migration, once at startup.** Every writer today sets `Copy.path` from `copy_dir`, so the new value is computed from the artifact (`copy_dir` relative), not by cutting a prefix off the old one. The old value is then compared with the tier root joined to the new one, both normalised (either separator; case ignored for a Windows-style root, also when the service runs on Linux). Equal: the row is rewritten. Different: the row is left, marked as not matching its tier, logged, and shown in the Library; no job runs on that copy (a remove there could miss a shared projector, since shared files are found by comparing folders) until the user fixes the tier root or removes the record.
+- After this step a tier root can change while copies exist without leaving stale absolute paths behind.
 - The API shows a copy's path in the tier's own style through `tiers/paths.py`.
 
 ### 2. Split the local agent
@@ -167,23 +228,29 @@ Each step ends with `uv run pytest` and `uv run ruff check` passing (and `npm ru
 | Check | Behaviour |
 |---|---|
 | Confinement | Every path is resolved and must lie under one of the agent's tier roots; otherwise the job fails before any file is touched |
-| Tier marker | As above; the local agent honours it once a marker exists on the tier |
+| Tier marker | As in "Tier marker": read before the job and before each irreversible step, for every agent including the local one; the **Write marker** button and the one-time marker at the upgrade come with this step |
+| Claim still held | Before each irreversible step, the executor asks its `report` callback whether the claim is still confirmed ("Claims and leases"); the local agent's callback always answers yes |
+| Engine using it | Before deleting from the serving tier, the executor calls an `in_use(folder)` callback; the host agent answers from a fresh read of its engines (step 10), and releases the job when one has a file there loaded. Until step 10 the callback answers no |
 | Free space | Before a copy or download, `shutil.disk_usage` on the destination root must show the job's bytes plus a margin (default 5%); otherwise the job is released with the reason |
-| Cancel a running copy | The progress callback raises `Cancelled` between chunks; staging is cleared; `jobs.cancel` allows a running copy |
-| Stop | A stop signal (SIGTERM, SIGINT, a Windows service stop) ends the job between chunks and releases it. A copy's staging is cleared; a download's is kept so it resumes |
-| Leftover staging | At start, staging folders of jobs the service lists as neither running for this agent nor a download that can resume are deleted |
+| Cancel a running copy | `jobs.cancel` sets a running job to cancelling; the progress callback raises `Cancelled` between chunks; staging is cleared, and the job then becomes cancelled ("Releasing and cancelling") |
+| Stop | A stop signal (SIGTERM, which `launchctl` and systemd send, or SIGINT) ends the job between chunks and releases it. A copy's staging is cleared; a download's is kept so it resumes |
+| Leftover staging | Only the folders on the service's cleanup list are deleted ("Staging"); `LocalAgent.sweep` uses the same list |
 | Files in the way | When pruning empty folders, `.DS_Store` and `._*` files are removed first (macOS writes them on network shares) |
-| A file in use | On Windows a file an engine has open cannot be replaced or deleted; the job fails with that reason and the rest of the artifact is left as it was |
-| Long paths | Paths over 260 characters on Windows are passed with the extended-length prefix |
+| A share that went away | On macOS an SMB volume that drops while mounted can leave its mount point as an empty local folder; the tier marker catches it before the job, and a read error during the job releases it |
+
+The Windows-only checks (a file in use, long paths, the Windows stop event) are step 12.
 
 The destination is not read back after a copy: the sha256 is taken from the bytes read from the source as they are written (decided, plan "Atomicity").
 
 ### 4. Agent records, tokens, routes and the tier's agent
 
-- The `agent` table, `Tier.agent_id` and the two job columns; `api/agents.py` for managing agents (list, add, replace token, revoke, remove) and `api/agent.py` for the four calls an agent makes.
-- `dispatch.claim` applies the "which agent runs a job" rules for host agents and for the local agent; `LocalAgent.handles` is replaced by them. Leases and their expiry run in the worker pass.
+- The records listed under "Connection"; `api/agents.py` for managing agents (list, add, replace token, revoke, remove) and `api/agent.py` for the calls an agent makes (the table under "Connection").
+- **Admin routes first.** Managing agents and choosing a tier's agent can hand out a token or redirect file work, so this step needs the admin token of the plan's "Access control": built here if it is not built yet. Standalone without an admin token, the service listens on localhost only, as today; behind the reverse proxy, single sign-on covers these routes.
+- Claims, claim ids, leases, back-off, the folder lock, the cleanup list, the `cancelling` state and the start-up grace, as in the design above. The claim is tested on SQLite and on PostgreSQL.
+- `dispatch.claim` applies the "which agent runs a job" rules for host agents and for the local agent; `LocalAgent.handles` is replaced by them. Leases and their expiry run in the worker pass, and so does marking agents inactive when their ping is three intervals old.
+- `POST /api/agent/ping` and the ping interval setting; `GET /api/health` adds the agent counts.
 - `PATCH /api/tiers/<id>` takes `agent` beside `local_agent`; `has_agent` follows the new rule.
-- Tests drive the routes with the agent's own client against the app in process, on temporary folders: claim, progress, cancel, finish, release, lease expiry, a revoked token, an agent that does not reach the source tier, the fallback taking a job while the tier's agent is not connected and leaving it alone while it is.
+- Tests drive the routes with the agent's own client against the app in process, on temporary folders: claim, progress, cancel, finish, release with back-off, lease expiry and the records it leaves unconfirmed, a late finish accepted, a stale claim id refused, two agents claiming at once, a restarted agent releasing its jobs, staging deleted only from the cleanup list, a revoked token, an agent that does not reach the source tier, the fallback taking a job while the tier's agent is not connected and leaving it alone while it is. Ping: an agent turns inactive after three missed intervals and active on the next ping, a claimed job survives a short gap in pings, a ping after a service restart is answered with `hello: true`, and a revoked agent's ping is refused.
 
 ### 5. The `modelharbor-agent` command
 
@@ -193,11 +260,12 @@ Second entry point of the same package (plan, "Agent packaging"); it imports onl
 |---|---|
 | `modelharbor-agent check` | Reads the config, checks each tier path, its marker and free space, and calls `hello`. Changes nothing |
 | `modelharbor-agent init-tier <name>` | Writes the tier marker. Dry-run unless `--execute` |
-| `modelharbor-agent run` | The loop: `hello`, claim, run, report, wait. Dry-run unless `--execute`: without it, it logs the job it would claim and claims nothing |
+| `modelharbor-agent run` | The loop: `hello`, claim, run, report, wait, with the health ping on its own thread. Dry-run unless `--execute`: without it, it pings and logs the job `GET /api/agent/jobs/next` gives, and claims nothing |
 
-- Config file: `MODELHARBOR_AGENT_CONFIG`, else `/etc/modelharbor/agent.yml` (Linux), `/Library/Application Support/ModelHarbor/agent.yml` (macOS), `%ProgramData%\ModelHarbor\agent.yml` (Windows).
+- Config file: `MODELHARBOR_AGENT_CONFIG`, else `/Library/Application Support/ModelHarbor/agent.yml` on macOS. The Windows and Linux defaults come with steps 12 and 13; until then those systems need `MODELHARBOR_AGENT_CONFIG`.
 - One job at a time. Logs go to standard output and error; the service manager keeps them.
-- The service is unreachable: the running job continues, progress is retried, and the result is sent when the service answers. If the lease ran out meanwhile, the service refuses the result, the agent clears its staging, and the user retries the job.
+- The service is unreachable: the running job continues up to its next irreversible step and holds there; progress is retried, and the result is sent when the service answers. After 80% of the lease without an answer the agent stops the job ("Claims and leases"). A result already decided is sent when the service answers, and is accepted unless the user retried the job meanwhile.
+- The token is read from the environment or the token file ("Connection"); `check` reports which, and whether the file's permissions are too open.
 
 ### 6. Downloads on a host agent
 
@@ -208,29 +276,30 @@ Second entry point of the same package (plan, "Agent packaging"); it imports onl
 
 ### 7. Agents page and the tier's agent choice
 
-- `frontend/src/pages/Agents.tsx` as described under "Agents page", with a link in the navigation.
+- `frontend/src/pages/Agents.tsx` as described under "Agents page", with a link in the navigation; each agent shows an active or inactive badge from its health ping, and the navigation link shows a warning when a configured agent is inactive.
 - Tiers page: the Local agent checkbox becomes the **File work by** choice and the fallback checkbox; a warning where the chosen agent does not reach the tier or is not connected.
 - Jobs list: the agent running each job, and for a waiting job which agent it waits for.
 
-### 8. Service definitions
+### 8. macOS service
 
-Templates in `deploy/agent/`, with placeholders; each runs `modelharbor-agent run --execute` as a named account and restarts it on failure. The account must be able to open every path in `tiers`; ModelHarbor sets no permissions.
+Every OS's service template lives in `deploy/agent/<os>/`, with placeholders, runs `modelharbor-agent run --execute` as a named account and restarts it on failure. The account must be able to open every path in `tiers`; ModelHarbor sets no permissions. `modelharbor-agent check`, run as the service account, is the test that the paths are visible and the service answers.
 
-| OS | Service | How the tier paths become visible to the service |
-|---|---|---|
-| Linux | systemd unit: `User=`, `EnvironmentFile=` for the tokens (mode 600), `RequiresMountsFor=` each network tier path | Mounts in `/etc/fstab` or systemd mount units |
-| macOS | LaunchDaemon with `UserName` (the real plist lives in the provisioning repo, as decided) | A volume mounted in a desktop login belongs to that login. The share must be mounted for the service account, for example by an automount entry |
-| Windows | A scheduled task at startup, run as the named account whether or not it is logged on; installed by `deploy/agent/install-agent.ps1` | A drive letter mapped in a desktop session does not exist in the task's session. Either use the network path in `tiers`, or have the task map the drive under the same account before the agent starts |
+- `deploy/agent/macos/`: a LaunchDaemon template with `UserName`, `KeepAlive` and `RunAtLoad`, logs to files under `/Library/Logs/ModelHarbor/`. The real plist lives in the provisioning repo, as decided; the template is what it is written from.
+- The plist holds no secret: it sets only `MODELHARBOR_AGENT_TOKEN_FILE` to `/Library/Application Support/ModelHarbor/agent.env` (owned by the service account, mode 600), which holds the agent token, `HF_TOKEN` and engine admin keys. That file is written at install, by hand or from the secret manager, and is never in the provisioning repo; the plist kept there stays free of secrets.
+- **Shares for the service account.** A volume mounted in a desktop login belongs to that login and is not seen by a daemon. The NAS shares must be mounted for the service account at boot, for example by an `autofs` entry (`/etc/auto_master` with a map file); the README in `deploy/agent/macos/` shows one with placeholders. The tier paths in `agent.yml` are those mount points, never `/Volumes/...` of a desktop login.
+- **No sleep, no App Nap**: the plist sets `ProcessType` to `Standard`; a headless inference host already has sleep off.
+- **Full Disk Access** is not needed for the serving tier under the service account's home or for network mounts; the README says what to grant if a tier is placed under a protected folder.
 
-`modelharbor-agent check`, run as the service account, is the test that the paths are visible and the service answers.
+### 9. Checks on the inference host (macOS)
 
-### 9. Checks on real hosts
-
-- CI runs the executor and command tests on Windows, Linux and macOS (the project has no CI yet; plan, "Project hygiene").
-- By hand on each host, from the handoff's acceptance list: a copy interrupted by a service stop, a share that is not mounted, a destination without room, a cancelled copy, a download resumed after a stop, a removal of a variant that shares a projector, the service restarted during a job, and a tier falling back to the local agent while its agent is stopped.
-- The inference-host run replaces the provisioning repo's staging script (phase 3).
+- CI runs the executor and command tests on a macOS runner (the project has no CI yet; plan, "Project hygiene"). Parts 2 and 3 add Windows and Linux runners.
+- By hand on the inference host, from the handoff's acceptance list: a copy interrupted by a service stop, a share that is not mounted (and one unmounted during a copy), a destination without room, a cancelled copy, a download resumed after a stop, a removal of a variant that shares a projector, the service restarted during a job, the agent stopped and shown inactive within three ping intervals and active again after `launchctl` restarts it, a reboot with nobody logged in, and a tier falling back to the local agent while its agent is stopped.
+- This run replaces the provisioning repo's staging script (phase 3).
+- Built: `.github/workflows/ci.yml` runs ruff and pytest on macOS, Windows and Linux runners and builds the frontend. **Not done:** the checks by hand; they need the inference host.
 
 ### 10. Engine monitoring: which models are in use
+
+Built: adapters for LM Studio, `llama-server` (single model and router mode), oMLX, Splash and llama-swap in `agent/engines/adapters.py`, tested against recorded-style responses only. **Unverified:** every endpoint and field name is taken from documentation and has not been read from a live engine. The fresh read before a removal leaves the usage counters' baseline alone, so its differences still reach the next report. An engine that does not answer keeps its last report (fail safe).
 
 Can be built straight after step 5; it needs the agent records, routes and command, not the download or service steps. It closes the plan's "In-use data" gap, which is the one that lets an automatic idle or pressure rule remove a copy an engine is using.
 
@@ -273,20 +342,24 @@ Monitoring reads the setting to know what a report means: for `itself`, the load
 | `omlx` | Yes | `GET /admin/api/activity` (loaded models and what is running) and `GET /admin/api/models` (load state), with the main key | From the oMLX repository's `docs/admin-api.md`, 2026-12-11; not run |
 | `splash` | None: one model per process, memory freed when idle | The profile file the process was started with, reported as the active engine profile | Plan, open question 5 |
 
+- **Adapters in platform order.** This step builds the inference host's engines: `splash`, `omlx`, `llama-server` (both kinds) and `llama-swap`. `lm-studio` is built here only if LM Studio runs on the Mac (see "LM Studio on macOS"); otherwise it comes with step 12, for LM Studio on Windows.
 - `agent/engines/`: one small adapter per engine type with one method, `read() -> EngineState` (models loaded, the active profile, and counters where the engine has them). No database. An engine that does not answer is reported as not reachable, never as "nothing loaded".
-- **Which artifact is it?** An engine names a model by file path or by its own id. The agent turns a path under one of its tier roots into the tier and relative path, and the service finds the copy that owns it. A model named only by id is matched through the engine profile that names it. What matches nothing is kept and shown as an unknown loaded model; it guards nothing.
-- `POST /api/agent/engines`: the agent sends every engine's state on each poll. The service keeps it in a new `engine_state` table (agent, engine, model as reported, artifact when matched, loaded, seen at) and updates `EngineProfile.active` for that agent's host.
+- **Which artifact is it?** An engine names a model by file path or by its own id. The agent turns a path under one of its tier roots into the tier and relative path, and the service finds the copy that owns it. A model named only by id (LM Studio keys, oMLX ids) is matched by its folder: the agent's adapter asks the engine for the model's path where the engine gives one, and otherwise the engine entry in `agent.yml` may map ids to tier-relative folders (`models: {<id>: hf/owner/repo}`). What matches nothing is kept and shown as an unknown loaded model; it guards nothing.
+- `POST /api/agent/engines`: the agent sends every engine's state on each poll. The service keeps it in a new `engine_state` table (agent, engine, model as reported, artifact when matched, loaded, seen at) and updates the engine profiles.
+- **Engine profiles come from the agent.** Nothing creates engine profiles today. For each engine, the agent reports the profile it is serving: for an `at-start` engine the model it was started with (`/props`, or the `profile` file in `agent.yml`), for an engine that loads models itself the models it holds. The service creates or updates an `EngineProfile` row per agent and engine and marks it active; a profile written by hand stays as it is. `EngineProfile` gets an `agent_id` column, which decides whose report it is; `host` stays the name shown.
+- **Poll interval.** The agent reads its engines every `agents.engine_interval_s` (15 s by default, sent with `hello`) and sends the report then, apart from the ping.
+- **A fresh read before a removal.** The claim checks the in-use guard against the last report, which can be one interval old, and an engine that loads models itself may load one in between; on macOS a deletion under a loaded model succeeds without an error. So before deleting from a tier it serves from, the host agent reads its engines again (the executor's `in_use` callback, step 3) and releases the job if one has a file in that folder loaded.
 - `tiers/state.py`, `in_use_ids`: adds the artifacts reported loaded. `artifact_views` already takes `loaded_ids`; nothing passes it today.
 - **Fail safe**: when an agent that watches engines stops reporting, its last report stays in force. A loaded model stays in use until an agent says otherwise.
 - The local agent reads the same `engines` list from the service's config, for a standalone install with an engine on the same machine. This replaces the plan's idea of the service polling an engine directly.
 - UI: the Agents page lists each engine with what it has loaded; the Library marks an artifact as loaded and names the engine.
-- Tests: each adapter against recorded responses, the path-to-artifact match, the guard blocking a removal while loaded and while the agent is silent.
+- Tests: each adapter against recorded responses, the path-to-artifact match and the id map, profiles created from reports and hand-written ones left alone, the guard blocking a removal while loaded and while the agent is silent, and a removal released when the fresh read finds the model loaded.
 
 ### 11. Usage records
 
 Investigated 2026-12-11. Decided: record usage once step 10 exists, as counts per hour, and nothing about what was asked.
 
-Why it is needed and not only nice to have: two automation rules already read usage and nothing writes it. `idle` and the least-recently-used order of `pressure` read `Artifact.last_used`; `demand` counts `UsageEvent` rows. Both are fed only by `POST /api/usage`, which nothing calls, so every artifact looks unused.
+Why it is needed and not only nice to have: two automation rules already read usage and nothing writes it. `idle` and the least-recently-used order of `pressure` read `Artifact.last_used`; `demand` counts `UsageEvent` rows. Both are fed only by `POST /api/usage`, which only the MCP `report_usage` tool and API clients call and nothing calls on its own, so every artifact looks unused.
 
 What each source can give:
 
@@ -305,6 +378,32 @@ Plan:
 - Never recorded: prompts, responses, client addresses or user names.
 - UI: the Library shows last used and requests over 30 days, and can sort by them; a model's page shows its use by hour of day and by day. That is also the evidence for what to retire, and for when the housekeeping window should be.
 - Later, and a separate decision: reading the LLM gateway's records to attribute use to workloads.
+
+### 12. Windows agent (the download host)
+
+Part 2. Needs part 1; adds no service-side feature, only what Windows needs.
+
+| Check or piece | Behaviour |
+|---|---|
+| A file in use | A file an engine or another program has open cannot be replaced or deleted; the job fails with that reason and the rest of the artifact is left as it was |
+| Long paths | Paths over 260 characters are passed with the extended-length prefix (`\\?\`, `\\?\UNC\` for network paths) |
+| Stop | The task's stop (and `CTRL_BREAK`/`CTRL_CLOSE` console events) ends the job between chunks and releases it, as SIGTERM does on macOS |
+| Paths in `agent.yml` | Network paths (`\\nas.example.lan\...`) and drive letters; a drive letter is accepted only when `check` finds it in the task's own session |
+| Config file default | `%ProgramData%\ModelHarbor\agent.yml` |
+| Engine adapter | `lm-studio`, if step 10 did not build it (LM Studio on Windows is monitored; holding requests for it is out of scope) |
+
+- `deploy/agent/windows/install-agent.ps1`: installs a scheduled task at startup that runs as the named account whether or not it is logged on, restarts it on failure, and points `MODELHARBOR_AGENT_TOKEN_FILE` at `%ProgramData%\ModelHarbor\agent.env`, whose ACL allows only that account and administrators; the tokens are never on the command line or in the task definition. A drive letter mapped in a desktop session does not exist in the task's session: use network paths in `tiers`, or have the task map the drive under the same account before the agent starts.
+- The NAS tiers then choose the download host's agent for their file work, and keep the local agent as their fallback if wanted.
+- CI adds a Windows runner. By hand on the download host: the acceptance list of step 9 that applies to it (downloads, a removal on the NAS, a share that is not reachable, the agent stopped and restarted, a reboot with nobody logged in), plus a file held open during a removal and a path over 260 characters.
+
+### 13. Linux agent
+
+Part 3. Needs part 1; part 2 is not required.
+
+- Config file default `/etc/modelharbor/agent.yml`. Stop is SIGTERM, as on macOS.
+- `deploy/agent/linux/`: a systemd unit with `User=`, `Environment=MODELHARBOR_AGENT_TOKEN_FILE=/etc/modelharbor/agent.env` (the file owned by the service account, mode 600), `RequiresMountsFor=` each network tier path, `Restart=on-failure`. Shares are mounted by `/etc/fstab` or systemd mount units.
+- CI adds a Linux runner. By hand on a Linux host: step 9's acceptance list, with a share unmounted while the unit runs.
+- The llama-swap checks on Linux (plan, open question 7) are run here, where a Linux host serves models.
 
 ## Long-term goal: answer model requests
 
@@ -502,6 +601,6 @@ Still to decide when this is built:
 
 ## What this leaves open
 
-- Scans and imports on a tier whose agent is a host agent wait until they are built for host agents.
+- Scans and imports on a tier whose agent is a host agent, with no local-agent fallback, wait until they are built for host agents.
 - Until step 10 is built the in-use guard has no data from the inference host, so the warning in the plan's "In-use data" gap stands for automatic idle and pressure rules.
 - Tier budgets still use catalog arithmetic. The free space an agent reports is stored and shown; using it for watermarks is the plan's "Measured free space" gap.

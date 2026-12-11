@@ -6,7 +6,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
-import { api, ago, compact, gb, type Artifact, type ModelDetail, type Variant } from "../api";
+import { api, ago, compact, gb, since, type Artifact, type ModelDetail, type Usage, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
   vision: { label: "Vision", hint: "Accepts images" },
@@ -349,6 +349,10 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     A newer revision is on the source.
                   </div>
                 )}
+                <div className="small muted">
+                  Last used {since(a.last_used)} · {a.requests_30d} requests in 30 days
+                  {a.loaded_on.length > 0 && <span className="badge lib">loaded · {a.loaded_on.join(", ")}</span>}
+                </div>
                 <div className="small">
                   {a.copies.length === 0 ? (
                     <span className="muted">no copies recorded</span>
@@ -360,12 +364,90 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     ))
                   )}
                 </div>
+                <UsageDetails id={a.id} />
               </div>
             ))}
           </section>
         </aside>
       </div>
     </div>
+  );
+}
+
+// Requests by hour of day and by day, loaded when the box is opened.
+function UsageDetails({ id }: { id: number }) {
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = (open: boolean) => {
+    if (!open || usage) return;
+    api.usage(id).then(setUsage).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  return (
+    <details className="usage" onToggle={(e) => load((e.target as HTMLDetailsElement).open)}>
+      <summary className="small">Usage</summary>
+      {error && <p className="small error">{error}</p>}
+      {!usage && !error && <p className="small muted">Loading…</p>}
+      {usage && (
+        <>
+          <p className="small muted">
+            {usage.estimated ? "Estimated counts: some engines report no request counter. " : ""}
+            Loaded {hours(usage.seconds_loaded)} in total.
+          </p>
+          <Bars
+            title="Requests by hour of day (UTC), last 30 days"
+            values={usage.by_hour}
+            labels={usage.by_hour.map((_, h) => `${String(h).padStart(2, "0")}:00`)}
+            ticks={["00", "06", "12", "18", "23"]}
+            estimated={usage.estimated}
+          />
+          <Bars
+            title="Requests by day, last 30 days"
+            values={usage.by_day.map((d) => d.requests)}
+            labels={usage.by_day.map((d) => d.day)}
+            ticks={[usage.by_day[0]?.day.slice(5) ?? "", usage.by_day.at(-1)?.day.slice(5) ?? ""]}
+            estimated={usage.estimated}
+          />
+        </>
+      )}
+    </details>
+  );
+}
+
+function hours(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  return `${(seconds / 3600).toFixed(seconds < 36_000 ? 1 : 0)} h`;
+}
+
+function Bars({
+  title, values, labels, ticks, estimated,
+}: {
+  title: string;
+  values: number[];
+  labels: string[];
+  ticks: string[];
+  estimated: boolean;
+}) {
+  const max = Math.max(1, ...values);
+  const total = values.reduce((x, y) => x + y, 0);
+  const unit = estimated ? "requests (estimate)" : "requests";
+  return (
+    <figure className="bars">
+      <figcaption className="small muted">
+        {title} · {estimated ? "~" : ""}{total}
+      </figcaption>
+      <div className="bars-plot" role="img" aria-label={`${title}: ${total} ${unit}`}>
+        {values.map((v, i) => (
+          <div key={i} className="bars-col" title={`${labels[i]}: ${estimated ? "~" : ""}${v} ${unit}`}>
+            <div className="bars-bar" style={{ height: `${(100 * v) / max}%` }} />
+          </div>
+        ))}
+      </div>
+      <div className="bars-ticks small muted">
+        {ticks.map((t, i) => (
+          <span key={i}>{t}</span>
+        ))}
+      </div>
+    </figure>
   );
 }
 

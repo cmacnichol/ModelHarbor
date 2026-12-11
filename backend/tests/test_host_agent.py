@@ -1,0 +1,467 @@
+"""Host agents end to end: the service's agent routes and the real agent loop, over the
+test client, on temp folders. The agent's tier paths differ from the service's tier roots,
+as they do on a real host (docs/host-agent.md, "Tier paths belong to the agent")."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from modelharbor.agent import executor
+from modelharbor.agent.client import ServiceClient
+from modelharbor.agent.config import AgentConfig, TierPath
+from modelharbor.agent.runner import Agent as HostAgent
+from modelharbor.app import create_app
+from modelharbor.catalog.models import (
+    Agent,
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    TransferJob,
+    utcnow,
+)
+from modelharbor.config import Settings, TierConfig
+from modelharbor.db import new_session
+from modelharbor.tiers import dispatch
+
+FILES = {"model.safetensors": b"w" * 4096, "sub/config.json": b"{}"}
+
+
+@pytest.fixture
+def world(tmp_path):
+    s = Settings(
+        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        tiers=[TierConfig(name="ssd", level=1, role="serving", host="ai-01",
+                          root="/Users/x/AI/models", budget_gb=1),
+               TierConfig(name="flash", level=2, role="ready", host="nas",
+                          root="/volume1/models", budget_gb=1)],
+    )
+    s.llm.enabled = False
+    client = TestClient(create_app(s))
+    roots = {"ssd": tmp_path / "host" / "ssd", "flash": tmp_path / "host" / "flash"}
+    for r in roots.values():
+        r.mkdir(parents=True)
+    return client, s, roots
+
+
+def _tier_id(client, name):
+    return next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == name)
+
+
+def _add_agent(client, name="ai-01", tiers=("ssd", "flash")) -> tuple[int, str]:
+    r = client.post("/api/agents", json={"name": name})
+    assert r.status_code == 201, r.text
+    agent_id, token = r.json()["agent"]["id"], r.json()["token"]
+    for t in tiers:
+        r = client.patch(f"/api/tiers/{_tier_id(client, t)}", json={"agent_id": agent_id})
+        assert r.status_code == 200, r.text
+    return agent_id, token
+
+
+def _host(client, token, roots, execute=True) -> HostAgent:
+    cfg = AgentConfig(service="http://testserver", name="ai-01",
+                      tiers={n: TierPath(p) for n, p in roots.items()})
+    agent = HostAgent(cfg, ServiceClient("http://testserver", token, http=client),
+                      execute=execute)
+    agent.poll_s = 0
+    return agent
+
+
+def _markers(client, token, roots):
+    info = ServiceClient("http://testserver", token, http=client).tiers(list(roots))["tiers"]
+    for name, root in roots.items():
+        executor.write_marker(root, info[name]["marker_id"], name)
+
+
+def _artifact(roots, on="flash", alias="m") -> int:
+    """An artifact with a verified copy on `on`, its files under the agent's path."""
+    with new_session() as session:
+        from modelharbor.catalog.models import Tier
+        tier = session.scalars(select(Tier).where(Tier.name == on)).one()
+        art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision="a" * 40,
+                       total_bytes=sum(len(b) for b in FILES.values()))
+        for path, data in FILES.items():
+            art.files.append(ArtifactFile(path=path, size=len(data),
+                                          sha256=hashlib.sha256(data).hexdigest()))
+            target = roots[on] / "hf/org" / alias / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        session.add(Copy(artifact=art, tier=tier, path=f"hf/org/{alias}",
+                         state=CopyState.verified))
+        session.commit()
+        return art.id
+
+
+def _assign(client, art, tier):
+    r = client.patch(f"/api/catalog/artifacts/{art}",
+                     json={"assigned_tier_id": _tier_id(client, tier)})
+    assert r.status_code == 200, r.text
+
+
+def _jobs(client):
+    return [(j["op"], j["tier"], j["state"], j["agent"])
+            for j in reversed(client.get("/api/jobs").json()["jobs"])]
+
+
+def _copies(client, alias="m"):
+    art = next(a for a in client.get("/api/catalog/artifacts").json() if a["label"] == alias)
+    return {c["tier"]: c["state"] for c in art["copies"]}
+
+
+def _auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+# ------------------------------------------------------------------ end to end
+def test_a_host_agent_runs_a_copy_job_end_to_end(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    tiers = client.get("/api/agents").json()["agents"][0]["tiers"]
+    assert all(t["reached"] for t in tiers)
+
+    art = _artifact(roots)
+    _assign(client, art, "ssd")
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["has_agent"] is True and job["waits_for"] is None
+
+    assert agent.once() is True
+    assert _jobs(client) == [("copy", "ssd", "done", "ai-01")]
+    assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+    assert (roots["ssd"] / "hf/org/m/sub/config.json").read_bytes() == b"{}"
+    assert agent.once() is False  # nothing left
+
+
+def test_a_dry_run_claims_nothing(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots, execute=False)
+    agent.hello()
+    _assign(client, _artifact(roots), "ssd")
+    assert agent.once() is False
+    assert _jobs(client)[0][2] == "queued"
+    assert not (roots["ssd"] / "hf").exists()
+
+
+def test_without_its_marker_a_tier_is_not_reached_and_the_job_waits(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    agent = _host(client, token, roots)
+    agent.hello()
+    tiers = {t["tier"]: t for t in client.get("/api/agents").json()["agents"][0]["tiers"]}
+    assert not tiers["ssd"]["reached"] and "init-tier" in tiers["ssd"]["why"]
+    _assign(client, _artifact(roots), "ssd")
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["agent"] is None and job["waits_for"] == (
+        "waiting for an agent that reaches flash and ssd")
+    assert agent.once() is False
+
+
+def test_a_wrong_marker_is_not_reached(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    executor.write_marker(roots["ssd"], "not-the-id", "ssd")
+    _host(client, token, roots).hello()
+    tiers = {t["tier"]: t for t in client.get("/api/agents").json()["agents"][0]["tiers"]}
+    assert tiers["ssd"]["why"] == "the folder holds another tier's marker"
+
+
+# ------------------------------------------------------------------ the ping
+def test_the_ping_makes_an_agent_active_and_health_counts_it(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    assert client.get("/api/agents").json()["agents"][0]["status"] == "never connected"
+    assert client.get("/api/health").json()["agents"] == {
+        "active": 0, "inactive": 0, "never_connected": 1}
+    r = client.post("/api/agent/ping", json={"state": "idle"}, headers=_auth(token))
+    assert r.status_code == 200 and r.json()["hello"] is True  # it has not said hello
+    assert client.get("/api/agents").json()["agents"][0]["status"] == "active"
+    assert client.get("/api/health").json()["agents"] == {
+        "active": 1, "inactive": 0, "never_connected": 0}
+
+
+def test_an_agent_that_stops_pinging_becomes_inactive(world):
+    client, settings, roots = world
+    _, token = _add_agent(client)
+    client.post("/api/agent/ping", json={}, headers=_auth(token))
+    later = utcnow() + dt.timedelta(seconds=4 * settings.agents.ping_interval_s)
+    with new_session() as session:
+        dispatch.expire(session, settings, later)
+        agent = session.scalars(select(Agent)).one()
+        assert agent.active is False and agent.changed == later
+
+
+def test_unknown_and_revoked_tokens_are_refused(world):
+    client, _, _ = world
+    agent_id, token = _add_agent(client)
+    assert client.post("/api/agent/ping", json={}, headers=_auth("x" * 40)).status_code == 401
+    assert client.post(f"/api/agents/{agent_id}/revoke").status_code == 200
+    assert client.post("/api/agent/ping", json={}, headers=_auth(token)).status_code == 401
+
+
+def test_an_old_protocol_is_told_to_upgrade(world):
+    client, settings, _ = world
+    settings.agents.min_protocol = 2
+    _, token = _add_agent(client)
+    r = client.post("/api/agent/hello", json={"protocol": 1}, headers=_auth(token))
+    assert r.status_code == 426 and r.json()["min_protocol"] == 2
+    assert client.get("/api/agents").json()["agents"][0]["needs_upgrade"] is True
+
+
+# ------------------------------------------------------------------ claims
+def _claimed(client, token, roots):
+    _markers(client, token, roots)
+    _host(client, token, roots).hello()
+    _assign(client, _artifact(roots), "ssd")
+    r = client.post("/api/agent/jobs/claim", json={"cleaned": []}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    return r.json()["spec"]
+
+
+def test_claim_needs_hello_and_gives_nothing_twice(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    assert client.post("/api/agent/jobs/claim", json={},
+                       headers=_auth(token)).status_code == 409
+    spec = _claimed(client, token, roots)
+    assert spec["op"] == "copy" and spec["dest"] == {"tier": "ssd", "dir": "hf/org/m"}
+    assert spec["staging"].endswith(f"job{spec['job']}-{spec['claim']}")
+    assert client.post("/api/agent/jobs/claim", json={},
+                       headers=_auth(token)).status_code == 204
+
+
+def test_a_finish_with_an_old_claim_is_refused(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                    json={"claim": "deadbeef", "result": {"status": "done"}})
+    assert r.status_code == 409
+
+
+def test_cancel_reaches_the_agent_through_progress_and_ping(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    assert client.post(f"/api/jobs/{spec['job']}/cancel").status_code == 200
+    assert _jobs(client)[0][2] == "cancelling"
+    r = client.post(f"/api/agent/jobs/{spec['job']}/progress", headers=_auth(token),
+                    json={"claim": spec["claim"], "bytes_done": 10})
+    assert r.json() == {"cancel": True}
+    r = client.post("/api/agent/ping", headers=_auth(token),
+                    json={"state": "running", "job": spec["job"], "claim": spec["claim"]})
+    assert r.json()["cancel"] is True
+    client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                json={"claim": spec["claim"], "result": {"status": "cancelled"}})
+    assert _jobs(client)[0][2] == "cancelled"
+    assert "ssd" not in _copies(client)
+
+
+def test_a_released_job_backs_off_before_it_is_handed_out_again(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                json={"claim": spec["claim"],
+                      "result": {"status": "released", "reason": "not enough free space"}})
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["state"] == "queued" and "free space" in job["detail"]
+    assert client.post("/api/agent/jobs/claim", json={},
+                       headers=_auth(token)).status_code == 204
+    with new_session() as session:
+        row = session.get(TransferJob, spec["job"])
+        assert row.releases == 1 and row.not_before is not None
+        row.not_before = utcnow() - dt.timedelta(seconds=1)
+        session.commit()
+    r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
+    assert r.status_code == 200 and r.json()["spec"]["claim"] != spec["claim"]
+
+
+def test_an_expired_lease_unconfirms_and_a_late_finish_is_accepted(world):
+    client, settings, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    with new_session() as session:
+        expired = dispatch.expire(session, settings,
+                                  utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
+    assert expired == [spec["job"]]
+    assert _jobs(client)[0][2] == "failed"
+    assert _copies(client)["ssd"] == "partial"
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                    json={"claim": spec["claim"], "result": {"status": "done"}})
+    assert r.status_code == 200 and r.json()["state"] == "done"
+    assert _copies(client)["ssd"] == "verified"
+
+
+def test_the_ping_extends_the_lease(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    with new_session() as session:
+        before = session.get(TransferJob, spec["job"]).lease_until
+    client.post("/api/agent/ping", headers=_auth(token),
+                json={"state": "running", "job": spec["job"], "claim": spec["claim"]})
+    with new_session() as session:
+        assert session.get(TransferJob, spec["job"]).lease_until >= before
+
+
+def test_a_restarted_agent_releases_the_jobs_it_no_longer_runs(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    r = client.post("/api/agent/hello", headers=_auth(token), json={"running": []})
+    assert r.json()["released"] == [spec["job"]]
+    assert _jobs(client)[0][2] == "queued"
+    with new_session() as session:
+        assert session.get(TransferJob, spec["job"]).claim_id is None
+
+
+def test_two_agents_do_not_both_get_a_job(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _, other = _add_agent(client, name="other", tiers=())
+    _claimed(client, token, roots)
+    _host(client, other, roots).hello()
+    assert client.post("/api/agent/jobs/claim", json={},
+                       headers=_auth(other)).status_code == 204
+
+
+def test_staging_on_the_cleanup_list_is_deleted_and_confirmed(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    with new_session() as session:
+        from modelharbor.catalog.models import StagingCleanup, Tier
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        session.add(StagingCleanup(tier_id=tier.id, folder=".modelharbor-staging/job9-ab12"))
+        session.commit()
+    leftover = roots["ssd"] / ".modelharbor-staging/job9-ab12"
+    leftover.mkdir(parents=True)
+    (leftover / "part").write_bytes(b"x")
+    agent = _host(client, token, roots)
+    out = agent.hello()
+    assert out["cleanup"] and not leftover.exists()
+    agent.hello()  # reports what it cleaned
+    with new_session() as session:
+        from modelharbor.catalog.models import StagingCleanup
+        assert session.scalars(select(StagingCleanup)).all() == []
+
+
+def test_the_local_agent_falls_back_while_the_host_agent_is_inactive(world, tmp_path):
+    client, settings, roots = world
+    agent_id, _ = _add_agent(client, tiers=("ssd",))
+    sid = _tier_id(client, "ssd")
+    assert client.patch(f"/api/tiers/{sid}", json={"local_agent": True}).status_code == 200
+    tier = next(t for t in client.get("/api/tiers").json() if t["name"] == "ssd")
+    assert tier["agent"] == "ai-01" and tier["has_agent"] is True  # the fallback works it
+    with new_session() as session:
+        from modelharbor.catalog.models import Tier
+        row = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        assert dispatch.local_may(row, settings)
+        agent = session.get(Agent, agent_id)
+        agent.last_ping = utcnow()
+        session.commit()
+        session.refresh(row)
+        assert not dispatch.local_may(row, settings)  # its own agent is connected
+
+
+def test_removing_an_agent_a_tier_chooses_is_refused(world):
+    client, _, _ = world
+    agent_id, _ = _add_agent(client, tiers=("ssd",))
+    r = client.delete(f"/api/agents/{agent_id}")
+    assert r.status_code == 409
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"clear_agent": True})
+    assert client.delete(f"/api/agents/{agent_id}").status_code == 204
+
+
+def test_admin_token_guards_agent_management(world, monkeypatch):
+    client, _, _ = world
+    monkeypatch.setenv("MODELHARBOR_ADMIN_TOKEN", "a" * 32)
+    assert client.post("/api/agents", json={"name": "x"}).status_code == 401
+    r = client.post("/api/agents", json={"name": "x"}, headers={"X-Admin-Token": "a" * 32})
+    assert r.status_code == 201
+
+
+# ------------------------------------------------------------------ engines and usage
+def test_engine_reports_mark_a_model_loaded_and_count_its_use(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    report = {"engines": [{"name": "llama", "type": "llama-server", "models": [
+        {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True, "busy": False,
+         "requests": 3, "tokens_in": 10, "tokens_out": 20}]}], "interval_s": 15}
+    r = client.post("/api/agent/engines", json=report, headers=_auth(token))
+    assert r.status_code == 204, r.text
+    a = next(x for x in client.get("/api/catalog/artifacts").json() if x["id"] == art)
+    assert a["loaded_on"] == ["llama"] and a["requests_30d"] == 3 and a["last_used"]
+    usage = client.get(f"/api/catalog/artifacts/{art}/usage").json()
+    assert sum(usage["by_hour"]) == 3 and usage["seconds_loaded"] == 15
+    engines = client.get("/api/agents").json()["agents"][0]["engines"]
+    assert engines == [{"engine": "llama", "model": "m", "artifact": "m", "loaded": True,
+                        "busy": False}]
+
+    # A loaded model is in use: assigning it colder keeps its serving copy.
+    with new_session() as session:
+        from modelharbor.tiers.state import in_use_ids
+        assert art in in_use_ids(session)
+
+
+def test_an_unreachable_engine_keeps_its_last_report(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    loaded = {"name": "llama", "type": "llama-server", "models": [
+        {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True}]}
+    client.post("/api/agent/engines", json={"engines": [loaded]}, headers=_auth(token))
+    client.post("/api/agent/engines", headers=_auth(token),
+                json={"engines": [{"name": "llama", "type": "llama-server",
+                                   "reachable": False}]})
+    a = next(x for x in client.get("/api/catalog/artifacts").json() if x["id"] == art)
+    assert a["loaded_on"] == ["llama"]
+
+
+# ------------------------------------------------------------------ the agent package
+def test_the_agent_package_loads_no_database_or_web_code():
+    code = ("import sys, modelharbor.agent.cli, modelharbor.agent.runner, "
+            "modelharbor.agent.executor; "
+            "print([m for m in ('sqlalchemy', 'fastapi') if m in sys.modules])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True)
+    assert out.stdout.strip() == "[]"
+
+
+def test_plain_http_to_another_host_is_refused(tmp_path):
+    from modelharbor.agent.config import ConfigError, load_config
+
+    p = tmp_path / "agent.yml"
+    p.write_text("service: http://harbor.example.lan:8765\nname: a\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(p)
+    p.write_text("service: http://127.0.0.1:8765\nname: a\ntiers:\n  ssd: /x\n",
+                 encoding="utf-8")
+    assert load_config(p).roots == {"ssd": Path("/x")}
+
+
+def test_the_token_file_holds_the_token_and_other_secrets(tmp_path, monkeypatch):
+    from modelharbor.agent.config import load_secrets
+
+    f = tmp_path / "agent.env"
+    f.write_text("MODELHARBOR_AGENT_TOKEN=tok123\nHF_TOKEN=hf_x\n", encoding="utf-8")
+    monkeypatch.delenv("MODELHARBOR_AGENT_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setenv("MODELHARBOR_AGENT_TOKEN_FILE", str(f))
+    s = load_secrets()
+    assert s.token == "tok123" and s.origin == str(f)
+    import os
+    assert os.environ["HF_TOKEN"] == "hf_x"

@@ -13,6 +13,7 @@ from modelharbor.catalog.found import found_entries
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers import dispatch
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import list_tiers
 
@@ -36,6 +37,8 @@ class JobOut(BaseModel):
     bytes_done: int
     attempts: int
     has_agent: bool  # an agent that can run it exists; otherwise it waits for a host agent
+    agent: str | None = None    # the agent running it ("local" for the local agent)
+    waits_for: str | None = None  # for a queued job no agent takes: what it waits for
 
 
 class WaitingOut(BaseModel):
@@ -53,8 +56,7 @@ class JobsOut(BaseModel):
 
 
 def has_agent(job: TransferJob, cfg: Settings) -> bool:
-    tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-    return all(t.local_agent for t in tiers)
+    return dispatch.has_runner(job, cfg)
 
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
@@ -64,6 +66,9 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
         rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
         bytes_done=job.bytes_done, attempts=job.attempts, has_agent=has_agent(job, cfg),
+        agent=job.agent.name if job.agent else (
+            "local" if job.started and job.state.value != "queued" else None),
+        waits_for=dispatch.runner(job, cfg)[1] if job.state.value == "queued" else None,
     )
 
 

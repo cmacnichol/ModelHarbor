@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -14,10 +16,11 @@ from modelharbor.api import deps
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
-from modelharbor.catalog.models import NOTE_MAX, Artifact, Tier
+from modelharbor.catalog.models import NOTE_MAX, Artifact, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers.jobs import reconcile
+from modelharbor.tiers.paths import display_path
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -26,7 +29,8 @@ SessionDep = Annotated[Session, Depends(get_session)]
 class CopyOut(BaseModel):
     tier: str
     state: str
-    path: str
+    path: str  # the copy's folder in the tier's own style
+    path_mismatch: bool = False  # recorded outside the tier root: no job runs on it
 
 
 class FileOut(BaseModel):
@@ -59,9 +63,31 @@ class ArtifactOut(BaseModel):
     follows: list[str]  # the models whose tier this dependency takes; empty for others
     files: list[FileOut]  # the lock
     note: str | None  # the user's own text; read-only on a superseded artifact
+    last_used: str | None = None   # last time an engine or client reported it used
+    requests_30d: int = 0          # requests over 30 days (estimates included)
+    loaded_on: list[str] = []      # engines that report it loaded now
 
 
-def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]]) -> ArtifactOut:
+@dataclass
+class Usage:
+    requests: dict[int, int]
+    loaded: dict[int, list[str]]
+
+    @classmethod
+    def read(cls, session) -> Usage:
+        from modelharbor.catalog.models import EngineState
+        from modelharbor.tiers.engines import requests_since
+
+        loaded: dict[int, list[str]] = {}
+        for row in session.scalars(select(EngineState).where(EngineState.loaded.is_(True))):
+            if row.artifact_id is not None:
+                loaded.setdefault(row.artifact_id, []).append(row.engine)
+        since = utcnow() - dt.timedelta(days=30)
+        return cls(requests=requests_since(session, since), loaded=loaded)
+
+
+def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
+         usage: Usage | None = None) -> ArtifactOut:
     return ArtifactOut(
         id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
@@ -71,11 +97,16 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]]) 
         assigned_tier=a.assigned_tier.name if a.assigned_tier else None,
         assigned_tier_id=a.assigned_tier_id, personal_use=a.personal_use,
         engines=a.engines or [], purpose=a.purpose or [],
-        copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
+        copies=[CopyOut(tier=c.tier.name, state=c.state.value,
+                        path=display_path(c.tier.root, c.path),
+                        path_mismatch=bool(c.path_mismatch)) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         follows=[] if a.superseded else sorted(u.label for u in users.get(a.id, [])),
         files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
         note=a.user_note,
+        last_used=a.last_used.isoformat() if a.last_used else None,
+        requests_30d=usage.requests.get(a.id, 0) if usage else 0,
+        loaded_on=sorted(set(usage.loaded.get(a.id, []))) if usage else [],
     )
 
 
@@ -83,7 +114,8 @@ def out_one(a: Artifact) -> ArtifactOut:
     """One artifact on its own, with the labels of its dependencies looked up."""
     session = object_session(a)
     users = dependents(session) if session is not None else {}
-    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users)
+    usage = Usage.read(session) if session is not None else None
+    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users, usage)
 
 
 @router.get("/artifacts", response_model=list[ArtifactOut])
@@ -95,7 +127,8 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
     ).all()
     labels = {a.id: a.label for a in rows}
     users = dependents(session)
-    return [_out(a, labels, users) for a in rows]
+    usage = Usage.read(session)
+    return [_out(a, labels, users, usage) for a in rows]
 
 
 class ArtifactPatch(BaseModel):
@@ -164,7 +197,8 @@ def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
     labels = {a.id: a.label
               for a in session.scalars(select(Artifact).where(Artifact.id.in_(wanted)))}
     users = dependents(session)
-    return [_out(a, labels, users) for a in rows]
+    usage = Usage.read(session)
+    return [_out(a, labels, users, usage) for a in rows]
 
 
 @router.get("/lookup")
@@ -194,3 +228,37 @@ def import_registry_repo(
     if not (root / "storage" / "models.yml").exists():
         raise HTTPException(404, f"no storage/models.yml under {root}")
     return import_registry(session, root).__dict__
+
+
+class UsageOut(BaseModel):
+    by_hour: list[int]          # requests by hour of day (UTC), 24 values, last 30 days
+    by_day: list[dict]          # [{"day": "2026-12-01", "requests": 3}] for 30 days
+    estimated: bool             # some counts are estimates (engines without counters)
+    seconds_loaded: int
+
+
+@router.get("/artifacts/{artifact_id}/usage", response_model=UsageOut)
+def usage(artifact_id: int, session: SessionDep) -> UsageOut:
+    """Use of one model by hour of day and by day over 30 days. Counts only: nothing about
+    what was asked is recorded (docs/host-agent.md, step 11)."""
+    from modelharbor.catalog.models import UsageEvent, UsageHour
+
+    if session.get(Artifact, artifact_id) is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    since = utcnow() - dt.timedelta(days=30)
+    by_hour, by_day, estimated, loaded = [0] * 24, {}, False, 0
+    for row in session.scalars(select(UsageHour).where(
+            UsageHour.artifact_id == artifact_id, UsageHour.hour >= since)):
+        by_hour[row.hour.hour] += row.requests
+        day = row.hour.date().isoformat()
+        by_day[day] = by_day.get(day, 0) + row.requests
+        estimated = estimated or row.estimated
+        loaded += row.seconds_loaded
+    for at in session.scalars(select(UsageEvent.at).where(
+            UsageEvent.artifact_id == artifact_id, UsageEvent.at >= since)):
+        by_hour[at.hour] += 1
+        by_day[at.date().isoformat()] = by_day.get(at.date().isoformat(), 0) + 1
+    days = [(since + dt.timedelta(days=i + 1)).date().isoformat() for i in range(30)]
+    return UsageOut(by_hour=by_hour, by_day=[{"day": d, "requests": by_day.get(d, 0)}
+                                            for d in days],
+                    estimated=estimated, seconds_loaded=loaded)

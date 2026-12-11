@@ -93,7 +93,7 @@ def test_assign_hotter_copies_and_keeps_the_colder_copy(local):
     assert (root / "ssd/hf/org/m/sub/config.json").read_bytes() == b"{}"
     assert (root / "flash/hf/org/m/model.safetensors").exists()
     assert not (root / "ssd/.modelharbor-staging").exists()
-    assert [p.name for p in (root / "ssd").iterdir()] == ["hf"]
+    assert [p.name for p in (root / "ssd").iterdir()] == [".modelharbor-tier", "hf"]
 
 
 def test_assign_colder_copies_verifies_then_removes_the_hotter_copy(local):
@@ -140,6 +140,8 @@ def test_in_use_copy_waits_and_moves_once_free(local):
     with new_session() as session:
         ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
         a = session.get(Artifact, art)
+        (copy_dir(ssd, a)).mkdir(parents=True)   # the copy's folder is there
+        (copy_dir(ssd, a) / "model.safetensors").write_bytes(b"w" * 2048)
         session.add(Copy(artifact=a, tier=ssd, path=str(copy_dir(ssd, a)),
                          state=CopyState.verified))
         session.add(Workload(name="w", artifact=a, engine="omlx"))

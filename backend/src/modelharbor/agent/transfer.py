@@ -93,10 +93,12 @@ def place(staging: Path, dst_dir: Path, rels: list[Path]) -> None:
 
 def copy_verified(src_dir: Path, staging: Path, dst_dir: Path, files: list[FileSpec],
                   progress: Callable[[int], None] = lambda n: None,
-                  status: Callable[[str], None] = lambda text: None) -> None:
+                  status: Callable[[str], None] = lambda text: None,
+                  before_place: Callable[[], None] = lambda: None) -> None:
     """Copy `files` from src_dir into `staging`, check each against the lock, then place
     them in dst_dir. Staging is deleted whether or not the copy succeeds: a copy does not
-    resume. `status` receives a short line saying what is being done now."""
+    resume. `status` receives a short line saying what is being done now. `before_place`
+    runs just before the first file is renamed into place and may raise to stop."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]
@@ -106,6 +108,7 @@ def copy_verified(src_dir: Path, staging: Path, dst_dir: Path, files: list[FileS
             status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
             _copy_one(src_dir / rel, staging / rel, spec, progress)
         status("moving the files into place")
+        before_place()
         place(staging, dst_dir, rels)
     finally:
         remove_staging(staging)
@@ -131,7 +134,8 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
                       staging: Path, dst_dir: Path, files: list[FileSpec],
                       progress: Callable[[int], None] = lambda n: None,
                       checkpoint: Callable[[], None] = lambda: None,
-                      status: Callable[[str], None] = lambda text: None) -> dict[str, str]:
+                      status: Callable[[str], None] = lambda text: None,
+                      before_place: Callable[[], None] = lambda: None) -> dict[str, str]:
     """Fetch `files` into `staging`, check each against the lock, then place them in
     dst_dir. Files a previous attempt left complete in staging are not fetched again.
     Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
@@ -183,6 +187,7 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
         hashes[spec.path] = digest
     status("moving the files into place")
     checkpoint()
+    before_place()
     place(staging, dst_dir, rels)
     return hashes
 
@@ -239,6 +244,23 @@ def remove_staging(staging: Path) -> None:
         staging.parent.rmdir()
 
 
+LITTER = (".DS_Store",)
+
+
+def _clear_litter(folder: Path) -> None:
+    """Files macOS writes on network shares (`.DS_Store`, `._*`) would keep a folder from
+    being pruned. They are deleted only from a folder that holds nothing else."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return
+    litter = [e for e in entries if e.is_file() and (e.name in LITTER or e.name.startswith("._"))]
+    if litter and len(litter) == len(entries):
+        for e in litter:
+            with contextlib.suppress(OSError):
+                e.unlink()
+
+
 def remove_files(directory: Path, files: list[FileSpec], stop_at: Path) -> None:
     """Delete an artifact's files, then any folders left empty, up to but not including
     `stop_at` (the tier root). Other artifacts sharing the folder keep their files."""
@@ -251,6 +273,7 @@ def remove_files(directory: Path, files: list[FileSpec], stop_at: Path) -> None:
     for folder in sorted(folders, key=lambda p: len(p.parts), reverse=True):
         current = folder
         while current.exists() and current.resolve() != stop and stop in current.resolve().parents:
+            _clear_litter(current)
             try:
                 current.rmdir()  # only succeeds when empty
             except OSError:

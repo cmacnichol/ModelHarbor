@@ -1,0 +1,187 @@
+"""Engine reports: which models engines have loaded, the profiles they serve, and how much
+they are used (docs/host-agent.md, steps 10 and 11). The service side only: agents read the
+engines (modelharbor.agent.engines) and send what they found.
+
+A report names a model by where its files are, as a tier and a folder relative to the tier
+root. The copy that owns that folder gives the artifact. What matches nothing is kept and
+shown as an unknown loaded model; it guards nothing.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, field
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from modelharbor.catalog.models import (
+    Agent,
+    Artifact,
+    Copy,
+    EngineProfile,
+    EngineState,
+    Tier,
+    UsageEvent,
+    UsageHour,
+    utcnow,
+)
+
+
+@dataclass
+class ModelReport:
+    model: str                      # as the engine named it
+    tier: str | None = None         # where its files are, when the agent could tell
+    dir: str | None = None
+    file: str | None = None
+    loaded: bool = True
+    busy: bool = False
+    requests: int | None = None     # since the last report; None: the engine has no counter
+    tokens_in: int = 0
+    tokens_out: int = 0
+
+
+@dataclass
+class EngineReport:
+    name: str
+    type: str
+    reachable: bool = True
+    loads: str | None = None
+    models: list[ModelReport] = field(default_factory=list)
+    profile: str | None = None      # the profile an at-start engine was started with
+
+    @classmethod
+    def from_dict(cls, data: dict) -> EngineReport:
+        return cls(
+            name=str(data["name"]), type=str(data.get("type") or "unknown"),
+            reachable=bool(data.get("reachable", True)), loads=data.get("loads"),
+            profile=data.get("profile"),
+            models=[ModelReport(**{k: v for k, v in m.items()
+                                   if k in ModelReport.__dataclass_fields__})
+                    for m in data.get("models") or []])
+
+
+def match(session: Session, tier_name: str | None, folder: str | None,
+          file: str | None = None) -> Artifact | None:
+    """The artifact whose copy on `tier_name` is in `folder`. Variants of one repository
+    share a folder; the file names the variant when there is more than one."""
+    from modelharbor.tiers.dispatch import folder_of
+
+    if not tier_name or folder is None:
+        return None
+    tier = session.scalar(select(Tier).where(Tier.name == tier_name))
+    if tier is None:
+        return None
+    hits = [c.artifact for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
+            if (folder_of(c) or "").lower() == folder.strip("/").lower()]
+    if file and len(hits) > 1:
+        named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
+        hits = named or hits
+    current = [a for a in hits if not a.superseded]
+    return (current or hits or [None])[0]
+
+
+def _hour(now: dt.datetime) -> dt.datetime:
+    return now.replace(minute=0, second=0, microsecond=0)
+
+
+def add_usage(session: Session, artifact: Artifact, engine: str, agent: str,
+              now: dt.datetime, requests: int = 0, tokens_in: int = 0, tokens_out: int = 0,
+              seconds_loaded: int = 0, estimated: bool = False) -> None:
+    """Add counts to the artifact's row for this hour, and mark it used when it served."""
+    hour = _hour(now)
+    row = session.scalar(select(UsageHour).where(
+        UsageHour.artifact_id == artifact.id, UsageHour.engine == engine,
+        UsageHour.agent == agent, UsageHour.hour == hour))
+    if row is None:
+        row = UsageHour(artifact_id=artifact.id, engine=engine, agent=agent, hour=hour,
+                        requests=0, tokens_in=0, tokens_out=0, seconds_loaded=0,
+                        estimated=False)
+        session.add(row)
+    row.requests += max(requests, 0)
+    row.tokens_in += max(tokens_in, 0)
+    row.tokens_out += max(tokens_out, 0)
+    row.seconds_loaded += max(seconds_loaded, 0)
+    row.estimated = row.estimated or estimated
+    if requests > 0 and (artifact.last_used is None or artifact.last_used < now):
+        artifact.last_used = now
+
+
+def record(session: Session, agent: Agent | None, host: str, reports: list[EngineReport],
+           interval_s: float, now: dt.datetime | None = None) -> None:
+    """Keep each engine's report. An engine that did not answer keeps its last report:
+    a loaded model stays in use until an agent says otherwise (fail safe)."""
+    now = now or utcnow()
+    agent_id = agent.id if agent else None
+    agent_name = agent.name if agent else "local"
+    for report in reports:
+        if not report.reachable:
+            continue
+        old = session.scalars(select(EngineState).where(
+            EngineState.agent_id.is_(None) if agent_id is None else
+            EngineState.agent_id == agent_id, EngineState.engine == report.name)).all()
+        for row in old:
+            session.delete(row)
+        served: Artifact | None = None
+        for m in report.models:
+            artifact = match(session, m.tier, m.dir, m.file)
+            session.add(EngineState(agent_id=agent_id, engine=report.name, model=m.model[:500],
+                                    artifact=artifact, loaded=m.loaded, busy=m.busy, seen=now))
+            if artifact is None:
+                continue
+            if m.loaded:
+                served = served or artifact
+            if m.requests is None:
+                # No counters: a poll that finds the model busy counts as one use (estimate).
+                add_usage(session, artifact, report.name, agent_name, now,
+                          requests=1 if m.busy else 0,
+                          seconds_loaded=int(interval_s) if m.loaded else 0,
+                          estimated=m.busy)
+            else:
+                add_usage(session, artifact, report.name, agent_name, now,
+                          requests=m.requests, tokens_in=m.tokens_in, tokens_out=m.tokens_out,
+                          seconds_loaded=int(interval_s) if m.loaded else 0)
+        _profile(session, agent_id, host, report, served)
+    session.commit()
+
+
+def _profile(session: Session, agent_id: int | None, host: str, report: EngineReport,
+             served: Artifact | None) -> None:
+    """Engine profiles come from the agent's reports: the one an engine serves now is
+    active. A profile written by hand (no agent) is left as it is."""
+    if agent_id is None:
+        return
+    rows = session.scalars(select(EngineProfile).where(
+        EngineProfile.agent_id == agent_id, EngineProfile.engine == report.name)).all()
+    name = (report.profile or "reported")[:100]
+    current = next((r for r in rows if r.name == name), None)
+    if current is None and served is not None:
+        current = EngineProfile(host=host, engine=report.name, name=name, agent_id=agent_id)
+        session.add(current)
+    for r in rows:
+        r.active = False
+    if current is not None:
+        current.artifact_id = served.id if served else None
+        current.active = served is not None
+        current.settings = {"loads": report.loads, "type": report.type}
+
+
+def loaded_ids(session: Session) -> set[int]:
+    """Artifacts an engine reports loaded, by any agent, including reports from agents
+    that have gone quiet (fail safe)."""
+    return {i for i in session.scalars(select(EngineState.artifact_id).where(
+        EngineState.loaded.is_(True))) if i is not None}
+
+
+def requests_since(session: Session, since: dt.datetime) -> dict[int, int]:
+    """Requests per artifact since `since`: hourly counts plus usage events from clients."""
+    counts: dict[int, int] = {}
+    for artifact_id, n in session.execute(
+            select(UsageHour.artifact_id, func.sum(UsageHour.requests))
+            .where(UsageHour.hour >= _hour(since)).group_by(UsageHour.artifact_id)):
+        counts[artifact_id] = counts.get(artifact_id, 0) + int(n or 0)
+    for artifact_id, n in session.execute(
+            select(UsageEvent.artifact_id, func.count()).where(UsageEvent.at >= since)
+            .group_by(UsageEvent.artifact_id)):
+        counts[artifact_id] = counts.get(artifact_id, 0) + int(n or 0)
+    return counts

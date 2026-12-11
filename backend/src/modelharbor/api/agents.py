@@ -1,0 +1,239 @@
+"""The Agents page: the local agent and every configured host agent (docs/host-agent.md,
+"Agents page"). Adding an agent, replacing its token, revoking and removing it are admin
+routes: each hands out or withdraws access to file work."""
+
+from __future__ import annotations
+
+import secrets
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.api import deps
+from modelharbor.api.auth import AdminDep, token_sha256
+from modelharbor.catalog.models import (
+    CLAIMED_JOB_STATES,
+    Agent,
+    EngineProfile,
+    EngineState,
+    Tier,
+    TransferJob,
+)
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.tiers import dispatch
+from modelharbor.tiers.store import list_tiers
+
+router = APIRouter(prefix="/api/agents", tags=["agents"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+
+MIN_TOKEN = 24
+
+
+class TierReport(BaseModel):
+    tier: str
+    path: str | None = None
+    present: bool = False
+    reached: bool = False
+    why: str | None = None
+    free: int | None = None
+    total: int | None = None
+
+
+class EngineOut(BaseModel):
+    engine: str
+    model: str
+    artifact: str | None
+    loaded: bool
+    busy: bool
+
+
+class AgentOut(BaseModel):
+    id: int
+    name: str
+    status: str            # active | inactive | never connected | revoked
+    last_ping: str | None
+    changed: str | None    # when it last became active or inactive
+    doing: str | None      # what its last ping said
+    version: str | None
+    protocol: int | None
+    needs_upgrade: bool
+    os: str | None
+    tiers: list[TierReport]
+    chosen_by: list[str]   # tiers whose file work it does
+    job: int | None        # the job it is running
+    engines: list[EngineOut]
+
+
+class LocalOut(BaseModel):
+    active: bool
+    last_pass: str | None
+    works: list[str]        # tiers it works as their agent
+    fallback_for: list[str]  # tiers it works while their host agent is not connected
+    engines: list[EngineOut]
+
+
+class AgentsOut(BaseModel):
+    local: LocalOut
+    agents: list[AgentOut]
+    ping_interval_s: float
+
+
+class AgentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    token: str | None = Field(default=None, min_length=MIN_TOKEN, max_length=200)
+
+
+class TokenIn(BaseModel):
+    token: str | None = Field(default=None, min_length=MIN_TOKEN, max_length=200)
+
+
+class Created(BaseModel):
+    agent: AgentOut
+    token: str     # shown once
+    env: str       # how to set it on the host
+    config: str    # an agent.yml to start from
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _engines(session: Session, agent_id: int | None) -> list[EngineOut]:
+    rows = session.scalars(select(EngineState).where(
+        EngineState.agent_id.is_(None) if agent_id is None else
+        EngineState.agent_id == agent_id).order_by(EngineState.engine, EngineState.model))
+    return [EngineOut(engine=r.engine, model=r.model,
+                      artifact=r.artifact.label if r.artifact else None,
+                      loaded=r.loaded, busy=r.busy) for r in rows]
+
+
+def status_of(agent: Agent, cfg: Settings) -> str:
+    if agent.revoked:
+        return "revoked"
+    if agent.last_ping is None:
+        return "never connected"
+    return "active" if dispatch.connected(agent, cfg) else "inactive"
+
+
+def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
+    job = session.scalar(select(TransferJob.id).where(
+        TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES)))
+    doing = agent.ping_state
+    if doing == "running" and agent.ping_job_id:
+        doing = f"running job {agent.ping_job_id}"
+    return AgentOut(
+        id=agent.id, name=agent.name, status=status_of(agent, cfg),
+        last_ping=_iso(agent.last_ping), changed=_iso(agent.changed), doing=doing,
+        version=agent.version, protocol=agent.protocol,
+        needs_upgrade=agent.protocol is not None and agent.protocol < cfg.agents.min_protocol,
+        os=agent.os,
+        tiers=[TierReport(tier=name, **{k: v for k, v in (info or {}).items()
+                                        if k in TierReport.model_fields and k != "tier"})
+               for name, info in sorted((agent.tiers or {}).items())],
+        chosen_by=[t.name for t in session.scalars(
+            select(Tier).where(Tier.agent_id == agent.id).order_by(Tier.level))],
+        job=job, engines=_engines(session, agent.id),
+    )
+
+
+def _get(session: Session, agent_id: int) -> Agent:
+    agent = session.get(Agent, agent_id)
+    if agent is None:
+        raise HTTPException(404, f"no agent {agent_id}")
+    return agent
+
+
+def _token(given: str | None) -> str:
+    return given or secrets.token_urlsafe(32)
+
+
+def _created(session: Session, agent: Agent, token: str, cfg: Settings,
+             request: Request) -> Created:
+    service = str(request.base_url).rstrip("/")
+    config = (f"service: {service}\nname: {agent.name}\ntiers:\n"
+              "  # <tier name>: <the tier's path on this host>\n")
+    return Created(
+        agent=agent_out(session, agent, cfg), token=token,
+        env=("Put the token in a file only the service account can read, and point "
+             "MODELHARBOR_AGENT_TOKEN_FILE at it (or set MODELHARBOR_AGENT_TOKEN):\n"
+             "MODELHARBOR_AGENT_TOKEN=<the token above>"),
+        config=config)
+
+
+@router.get("", response_model=AgentsOut)
+def agents(request: Request, session: SessionDep, cfg: SettingsDep) -> AgentsOut:
+    worker = getattr(request.app.state, "worker", None)
+    last = getattr(worker, "last_pass", None)
+    tiers = list_tiers(session)
+    local = LocalOut(
+        active=worker is not None and last is not None,
+        last_pass=_iso(last),
+        works=[t.name for t in tiers if t.local_agent and t.agent_id is None],
+        fallback_for=[t.name for t in tiers if t.local_agent and t.agent_id is not None],
+        engines=_engines(session, None),
+    )
+    rows = session.scalars(select(Agent).order_by(Agent.name))
+    return AgentsOut(local=local, agents=[agent_out(session, a, cfg) for a in rows],
+                     ping_interval_s=cfg.agents.ping_interval_s)
+
+
+@router.post("", response_model=Created, status_code=201, dependencies=[AdminDep])
+def add_agent(body: AgentIn, request: Request, session: SessionDep,
+              cfg: SettingsDep) -> Created:
+    name = body.name.strip()
+    if session.scalar(select(Agent).where(Agent.name == name)) is not None:
+        raise HTTPException(409, f"an agent named {name} exists")
+    token = _token(body.token)
+    agent = Agent(name=name, token_sha256=token_sha256(token))
+    session.add(agent)
+    session.commit()
+    return _created(session, agent, token, cfg, request)
+
+
+@router.post("/{agent_id}/token", response_model=Created, dependencies=[AdminDep])
+def replace_token(agent_id: int, body: TokenIn, request: Request, session: SessionDep,
+                  cfg: SettingsDep) -> Created:
+    """The old token stops working at once. A job the agent is running can no longer be
+    confirmed, so the agent stops it and its lease runs out."""
+    agent = _get(session, agent_id)
+    token = _token(body.token)
+    agent.token_sha256, agent.revoked = token_sha256(token), False
+    session.commit()
+    return _created(session, agent, token, cfg, request)
+
+
+@router.post("/{agent_id}/revoke", response_model=AgentOut, dependencies=[AdminDep])
+def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
+    agent = _get(session, agent_id)
+    agent.revoked = True
+    session.commit()
+    return agent_out(session, agent, cfg)
+
+
+@router.delete("/{agent_id}", status_code=204, dependencies=[AdminDep])
+def remove(agent_id: int, session: SessionDep) -> None:
+    """Only when no tier chooses it. Checked here: a foreign key added to an existing
+    database is not enforced (db.add_missing_columns)."""
+    agent = _get(session, agent_id)
+    chosen = [t.name for t in session.scalars(select(Tier).where(Tier.agent_id == agent.id))]
+    if chosen:
+        raise HTTPException(409, f"{', '.join(chosen)} chose {agent.name}; choose another "
+                                 "agent for them first")
+    if session.scalar(select(TransferJob.id).where(
+            TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES))):
+        raise HTTPException(409, f"{agent.name} is running a job; revoke it and wait for "
+                                 "the job to end")
+    for job in session.scalars(select(TransferJob).where(TransferJob.agent_id == agent.id)):
+        job.agent_id = None
+    for row in session.scalars(select(EngineState).where(EngineState.agent_id == agent.id)):
+        session.delete(row)
+    for profile in session.scalars(select(EngineProfile).where(
+            EngineProfile.agent_id == agent.id)):
+        session.delete(profile)  # made from its reports; hand-written ones have no agent
+    session.delete(agent)
+    session.commit()

@@ -229,3 +229,35 @@ table.variants tr.selected { background: var(--panel-2); }
 .found-panel > summary h3 { margin: 0; font-size: 15px; }
 .found-panel[open] > summary { border-bottom: 1px solid var(--line); }
 .found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.nav-warn { margin-left: auto; color: var(--warn); font-size: 10px; align-self: center; }
+th button.sort { color: inherit; font: inherit; padding: 0; }
+
+/* Agents */
+.agents { display: flex; flex-direction: column; gap: 14px; }
+.agents > p, .agents .error { margin: 0; }
+.agents .side-box h3 { margin: 0 0 8px; }
+.agents .agent .facts { margin: 8px 0; max-width: 640px; }
+.agents .facts dd { text-align: left; flex: 1; }
+.agents .facts dt { min-width: 160px; }
+.agents .created { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); display: flex; flex-direction: column; gap: 10px; }
+.agents .created p { margin: 0; }
+.agents .yaml pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agents table.agent-tiers { width: auto; min-width: 60%; }
+.agents table.agent-tiers td.path { overflow-wrap: anywhere; max-width: 420px; }
+.agents .replace { margin-top: 10px; border-top: 1px solid var(--line); }
+ul.plain { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.badge.agent-active { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.badge.agent-inactive { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.badge.agent-never-connected { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.badge.agent-revoked { color: var(--muted); text-decoration: line-through; }
+
+/* Usage bars on the model page */
+.usage summary { cursor: pointer; color: var(--muted); }
+.usage p { margin: 4px 0; }
+.bars { margin: 8px 0 4px; }
+.bars figcaption { margin-bottom: 4px; }
+.bars-plot { display: flex; align-items: flex-end; gap: 1px; height: 56px; border-bottom: 1px solid var(--line); }
+.bars-col { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.bars-col:hover .bars-bar { background: var(--text); }
+.bars-bar { width: 100%; min-height: 1px; background: var(--accent); border-radius: 2px 2px 0 0; }
+.bars-ticks { display: flex; justify-content: space-between; font-size: 11px; }

@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 modelharbor = "modelharbor.app:main"
 modelharbor-mcp = "modelharbor.mcp_server:main"
+modelharbor-agent = "modelharbor.agent.cli:main"
 
 [dependency-groups]
 dev = [

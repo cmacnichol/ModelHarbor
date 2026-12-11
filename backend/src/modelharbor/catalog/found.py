@@ -6,7 +6,7 @@ the import job; this module keeps the records.
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from sqlalchemy import null, select
 from sqlalchemy.orm import Session
@@ -66,18 +66,16 @@ def cancel_scan(scan: Scan) -> None:
 
 def covered_paths(session: Session, tier: Tier) -> set[str]:
     """Paths under the tier root that copy records account for, relative to the root."""
-    from modelharbor.agent.local import copy_dir  # the one layout rule lives with the agent
+    from modelharbor.tiers.dispatch import folder_of
 
-    root = Path(tier.root)
     paths: set[str] = set()
     for row in session.scalars(select(Copy).where(Copy.tier_id == tier.id)):
         if row.state == CopyState.missing:
             continue
-        folder = Path(row.path) if row.path else copy_dir(tier, row.artifact)
-        try:
-            rel = PurePosixPath(folder.relative_to(root).as_posix())
-        except ValueError:
+        folder = folder_of(row)
+        if folder is None:
             continue
+        rel = PurePosixPath(folder) if folder else PurePosixPath()
         paths |= {(rel / f.path).as_posix() for f in row.artifact.files}
     return paths
 

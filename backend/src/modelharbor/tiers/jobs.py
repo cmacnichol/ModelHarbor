@@ -25,13 +25,12 @@ from modelharbor.catalog.models import (
     JobState,
     Tier,
     TransferJob,
-    UsageEvent,
     utcnow,
 )
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves
-from modelharbor.tiers.paths import native_relative
+from modelharbor.tiers.paths import copy_folder, native_relative
 from modelharbor.tiers.policy import OCCUPYING, Action, Blocked, Proposal, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
 
@@ -110,14 +109,12 @@ def _copy_row(session: Session, job: TransferJob) -> Copy | None:
 
 def _mark_transferring(session: Session, artifact: Artifact, tier: Tier,
                        row: Copy | None) -> None:
-    from modelharbor.agent.local import copy_dir  # the one layout rule lives with the agent
-
-    path = str(copy_dir(tier, artifact))
+    path = copy_folder(artifact.repo)
     if row is None:
         session.add(Copy(artifact=artifact, tier=tier, path=path,
                          state=CopyState.transferring))
     else:
-        row.state, row.path = CopyState.transferring, path
+        row.state, row.path, row.path_mismatch = CopyState.transferring, path, None
 
 
 def queue_download(session: Session, artifact: Artifact, tier: Tier,
@@ -136,12 +133,11 @@ def queue_download(session: Session, artifact: Artifact, tier: Tier,
 def demand_aliases(session: Session, settings: auto.Automation,
                    now: dt.datetime | None = None) -> tuple[str, ...]:
     """Automatic artifacts used often enough lately to be wanted on the serving tier."""
+    from modelharbor.tiers.engines import requests_since
+
     since = (now or utcnow()) - dt.timedelta(days=settings.demand_days)
-    counts = session.execute(
-        select(UsageEvent.artifact_id, func.count()).where(UsageEvent.at >= since)
-        .group_by(UsageEvent.artifact_id)
-    ).all()
-    wanted_ids = {i for i, n in counts if n >= settings.demand_uses}
+    counts = requests_since(session, since)  # engine reports and client usage reports
+    wanted_ids = {i for i, n in counts.items() if n >= settings.demand_uses}
     if not wanted_ids:
         return ()
     arts = session.scalars(select(Artifact).where(
@@ -320,19 +316,34 @@ def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
 
 
 def cancel(session: Session, job: TransferJob) -> None:
-    """Cancel a queued job. A download may also be cancelled while running (its agent stops
-    at the next file and cleans up) or after it failed (which gives up its partial copy)."""
+    """Cancel a queued job. A copy, download or import may also be cancelled while
+    running: it becomes cancelling, and the agent running it stops, cleans up and reports,
+    which makes it cancelled. A failed download may be cancelled to give up its partial
+    copy."""
     allowed = {DOWNLOAD: (JobState.queued, JobState.running, JobState.failed),
-               IMPORT: (JobState.queued, JobState.running)}.get(
+               IMPORT: (JobState.queued, JobState.running),
+               "copy": (JobState.queued, JobState.proposed, JobState.running)}.get(
                    job.op, (JobState.queued, JobState.proposed))
+    if job.state == JobState.cancelling:
+        return
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
+    if job.state == JobState.running:
+        job.state = JobState.cancelling
+        job.detail = "cancelling: waiting for the agent to stop"
+        session.commit()
+        return
     dismissed = job.state == JobState.proposed
     if job.op == DOWNLOAD and job.state != JobState.running:
-        # Only the record goes here. Staged files are deleted by the agent, never a request.
+        # Only the record goes here. Staged files are deleted by an agent, never a request:
+        # the folder goes on the cleanup list.
         row = _copy_row(session, job)
         if row is not None and row.state != CopyState.verified:
             session.delete(row)
+        if job.staging:
+            from modelharbor.catalog.models import StagingCleanup
+
+            session.add(StagingCleanup(tier_id=job.tier_id, folder=job.staging))
     if job.op == IMPORT and job.state != JobState.running:
         release_import(session, job)
     job.state, job.finished = JobState.cancelled, utcnow()
@@ -351,21 +362,40 @@ def retry(session: Session, job: TransferJob) -> None:
             raise ValueError(f"{job.tier.name} already has a verified copy")
         _mark_transferring(session, job.artifact, job.tier, row)
     job.state, job.detail, job.finished, job.bytes_done = JobState.queued, None, None, 0
+    # A new claim id is given at the next claim, so a late result of the old one is refused.
+    job.claim_id = job.lease_until = job.not_before = job.wait_reason = None
+    job.agent_id, job.releases = None, 0
     session.commit()
 
 
-def fail_interrupted(session: Session) -> int:
-    """Jobs left running by a stopped service did not finish; mark them failed."""
-    stuck = session.scalars(select(TransferJob).where(TransferJob.state == JobState.running)).all()
+def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging",
+                     only_cancelling: bool = False) -> int:
+    """Jobs the local agent was running when the service stopped did not finish; mark
+    them failed. Host agents' jobs keep their lease (docs/host-agent.md)."""
+    from modelharbor.catalog.models import CLAIMED_JOB_STATES, StagingCleanup
+
+    stuck = session.scalars(select(TransferJob).where(
+        TransferJob.state.in_((JobState.cancelling,) if only_cancelling else CLAIMED_JOB_STATES),
+        TransferJob.agent_id.is_(None))).all()
     for job in stuck:
-        job.state, job.finished = JobState.failed, utcnow()
-        job.detail = "interrupted: the service stopped while this job was running"
+        cancelling = job.state == JobState.cancelling
+        job.state, job.finished = (JobState.cancelled if cancelling else JobState.failed,
+                                   utcnow())
+        job.detail = ("cancelled by the user" if cancelling else
+                      "interrupted: the service stopped while this job was running")
         if job.op == IMPORT:
             release_import(session, job)
             continue
         row = _copy_row(session, job)
+        if job.op == "copy" or (job.op == DOWNLOAD and cancelling):
+            # A copy does not resume, nor does a cancelled download: its staging goes.
+            folder = job.staging or f"{staging_dir}/job{job.id}"
+            if session.scalar(select(StagingCleanup).where(
+                    StagingCleanup.tier_id == job.tier_id,
+                    StagingCleanup.folder == folder)) is None:
+                session.add(StagingCleanup(tier_id=job.tier_id, folder=folder))
         if row is not None and row.state == CopyState.transferring:
-            if job.op == DOWNLOAD:
+            if job.op == DOWNLOAD and not cancelling:
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
             else:
                 session.delete(row)  # nothing was renamed into place: no copy exists

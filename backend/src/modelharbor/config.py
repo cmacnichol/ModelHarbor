@@ -73,6 +73,29 @@ class JobsConfig(BaseModel):
     interval_s: float = 30  # how often assignments are re-checked and local jobs run
 
 
+class AgentsConfig(BaseModel):
+    """Host agents (docs/host-agent.md). Each value is sent to agents with `hello`."""
+
+    ping_interval_s: float = 30     # three missed pings make an agent inactive
+    poll_interval_s: float = 10     # how often an idle agent asks for a job
+    lease_s: float = 600            # a claim without ping or progress for this long expires
+    engine_interval_s: float = 15   # how often an agent reads its engines
+    max_backoff_s: float = 900      # longest wait before a released job is handed out again
+    min_protocol: int = 1           # agents below this are refused jobs
+
+
+class EngineConfig(BaseModel):
+    """One engine on the service's own machine, watched by the local agent (step 10)."""
+
+    name: str
+    type: str
+    url: str
+    loads: Literal["itself", "at-start"] | None = None
+    profile: str | None = None
+    models: dict[str, str] = Field(default_factory=dict)  # engine id -> tier-relative folder
+    key_env: str | None = None  # the environment variable holding its admin key
+
+
 class Settings(BaseModel):
     database_url: str = "sqlite:///data/modelharbor.db"
     downloads: DownloadsConfig = Field(default_factory=DownloadsConfig)
@@ -83,6 +106,8 @@ class Settings(BaseModel):
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    engines: list[EngineConfig] = Field(default_factory=list)
 
     # Secrets: environment only, never config files or CLI arguments.
     @property
@@ -92,6 +117,11 @@ class Settings(BaseModel):
     @property
     def llm_api_key(self) -> str | None:
         return os.environ.get("MODELHARBOR_LLM_API_KEY") or None
+
+    @property
+    def admin_token(self) -> str | None:
+        """When set, the routes that manage agents and choose a tier's agent require it."""
+        return os.environ.get("MODELHARBOR_ADMIN_TOKEN") or None
 
 
 def config_path() -> Path:

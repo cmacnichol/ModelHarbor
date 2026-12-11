@@ -1,7 +1,7 @@
 // Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
 import { useEffect, useState } from "react";
 import {
-  api, gb, TIER_LEVELS, TIER_ROLES, type Proposal, type Tier, type TierInput, type TierRole,
+  api, gb, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierInput, type TierRole,
 } from "../api";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
@@ -19,9 +19,14 @@ function blankTier(tiers: Tier[]): TierInput {
            high_water: 0.9, low_water: 0.8 };
 }
 
+// Who does a tier's file work: nobody, the local agent, or one host agent (with the local agent
+// as an optional fallback while that agent is not connected).
+type WorkBy = { agentId: number | null; local: boolean };
+
 function TierForm({
   initial,
   tiers,
+  agents,
   self,
   submitLabel,
   onSubmit,
@@ -29,12 +34,14 @@ function TierForm({
 }: {
   initial: TierInput;
   tiers: Tier[];
+  agents: HostAgent[];
   self?: Tier;
   submitLabel: string;
-  onSubmit: (v: TierInput, swap: boolean) => Promise<void>;
+  onSubmit: (v: TierInput, swap: boolean, agentId: number | null) => Promise<void>;
   onCancel: () => void;
 }) {
   const [v, setV] = useState(initial);
+  const [agentId, setAgentId] = useState<number | null>(self?.agent_id ?? null);
   const [budget, setBudget] = useState(initial.budget_gb?.toString() ?? "");
   const [error, setError] = useState<string | null>(null);
   const occupant = tiers.find((t) => t.level === v.level && t.id !== self?.id);
@@ -44,7 +51,7 @@ function TierForm({
     e.preventDefault();
     setError(null);
     try {
-      await onSubmit({ ...v, budget_gb: budget.trim() ? Number(budget) : null }, !!occupant);
+      await onSubmit({ ...v, budget_gb: budget.trim() ? Number(budget) : null }, !!occupant, agentId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -93,15 +100,15 @@ function TierForm({
         Path
         <input value={v.root} placeholder="/models or \\nas.example.lan\share" onChange={(e) => set("root", e.target.value)} />
       </label>
-      <label className="check wide">
-        <input type="checkbox" checked={v.local_agent} onChange={(e) => set("local_agent", e.target.checked)} />
-        Local agent
-        <span className="muted">
-          {v.local_agent
-            ? "this service does the tier's file work itself and opens the path on its own machine"
-            : `file work waits for an agent on ${v.host || "the host"}`}
-        </span>
-      </label>
+      <WorkBySelect
+        value={{ agentId, local: v.local_agent }}
+        agents={agents}
+        host={v.host}
+        onChange={(w) => {
+          setAgentId(w.agentId);
+          set("local_agent", w.local);
+        }}
+      />
       <label>
         Budget (GB)
         <input inputMode="decimal" value={budget} placeholder="unset" onChange={(e) => setBudget(e.target.value)} />
@@ -128,6 +135,66 @@ function TierForm({
   );
 }
 
+function WorkBySelect({
+  value,
+  agents,
+  host,
+  onChange,
+}: {
+  value: WorkBy;
+  agents: HostAgent[];
+  host: string;
+  onChange: (w: WorkBy) => void;
+}) {
+  const choice = value.agentId !== null ? `agent:${value.agentId}` : value.local ? "local" : "none";
+  const usable = agents.filter((a) => a.status !== "revoked" || a.id === value.agentId);
+  const chosen = agents.find((a) => a.id === value.agentId);
+  return (
+    <>
+      <label className="wide">
+        File work by
+        <select
+          value={choice}
+          onChange={(e) => {
+            const c = e.target.value;
+            if (c === "none") onChange({ agentId: null, local: false });
+            else if (c === "local") onChange({ agentId: null, local: true });
+            else onChange({ agentId: Number(c.slice(6)), local: value.agentId === null ? false : value.local });
+          }}
+        >
+          <option value="none">Nobody</option>
+          <option value="local">Local agent</option>
+          {usable.map((a) => (
+            <option key={a.id} value={`agent:${a.id}`}>
+              {a.name} ({a.status})
+            </option>
+          ))}
+        </select>
+        <span className="small muted">
+          {choice === "none"
+            ? "no agent does this tier's file work; scans and transfers on it wait"
+            : choice === "local"
+              ? "this service does the tier's file work itself and opens the path on its own machine"
+              : `${chosen?.name ?? "the agent"} does the tier's file work on ${host || "its host"}`}
+        </span>
+      </label>
+      {value.agentId !== null && (
+        <label className="check wide">
+          <input type="checkbox" checked={value.local}
+                 onChange={(e) => onChange({ ...value, local: e.target.checked })} />
+          Fall back to the local agent
+          <span className="muted">while {chosen?.name ?? "the agent"} is not connected</span>
+        </label>
+      )}
+    </>
+  );
+}
+
+function workLabel(t: Tier): string {
+  if (t.agent) return t.local_agent ? `${t.agent}, local agent as fallback` : t.agent;
+  return t.local_agent ? "Local agent" : "Nobody (file work waits)";
+}
+
 export default function Tiers() {
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("schedule");
@@ -139,21 +206,46 @@ export default function Tiers() {
 
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [tierError, setTierError] = useState<string | null>(null);
+  const [agents, setAgents] = useState<HostAgent[]>([]);
 
   const reload = () => api.tiers().then(setTiers).catch((e) => setError(String(e)));
   useEffect(() => {
     reload();
+    api.agents().then((a) => setAgents(a.agents)).catch(() => setAgents([]));
   }, []);
 
-  async function save(t: Tier | undefined, v: TierInput, swap: boolean) {
+  async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null) {
     if (t) {
-      await api.updateTier(t.id, { ...v, clear_budget: v.budget_gb === null, swap });
+      // Choosing the agent may need the admin token, so it is sent only when it changes.
+      const agent =
+        agentId === t.agent_id ? {} : agentId === null ? { clear_agent: true } : { agent_id: agentId };
+      await api.updateTier(t.id, { ...v, ...agent, clear_budget: v.budget_gb === null, swap });
     } else {
-      await api.addTier(v);
+      // A new tier takes its agent in a second call: adding a tier does not accept one.
+      const added = await api.addTier(v);
+      if (agentId !== null) {
+        try {
+          await api.updateTier(added.id, { agent_id: agentId });
+        } catch (e) {
+          setEditing(null);
+          await reload();
+          throw new Error(`Tier ${added.name} was added, but its agent was not set: ${e instanceof Error ? e.message : e}`);
+        }
+      }
     }
     setEditing(null);
     setProposal(null);
     await reload();
+  }
+
+  async function marker(t: Tier) {
+    setTierError(null);
+    try {
+      await api.writeMarker(t.id);
+      await reload();
+    } catch (e) {
+      setTierError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async function move(t: Tier, dir: -1 | 1) {
@@ -219,8 +311,9 @@ export default function Tiers() {
       )}
       {editing === "new" && (
         <div className="tier editing">
-          <TierForm initial={blankTier(tiers)} tiers={tiers} submitLabel="Add tier"
-                    onSubmit={(v) => save(undefined, v, false)} onCancel={() => setEditing(null)} />
+          <TierForm initial={blankTier(tiers)} tiers={tiers} agents={agents} submitLabel="Add tier"
+                    onSubmit={(v, _swap, agentId) => save(undefined, v, false, agentId)}
+                    onCancel={() => setEditing(null)} />
         </div>
       )}
       <div className="tiers">
@@ -233,8 +326,8 @@ export default function Tiers() {
                   initial={{ name: t.name, level: t.level, role: t.role, host: t.host, root: t.root,
                              local_agent: t.local_agent, budget_gb: t.budget_gb,
                              high_water: t.high_water, low_water: t.low_water }}
-                  tiers={tiers} self={t} submitLabel="Save"
-                  onSubmit={(v, swap) => save(t, v, swap)} onCancel={() => setEditing(null)} />
+                  tiers={tiers} agents={agents} self={t} submitLabel="Save"
+                  onSubmit={(v, swap, agentId) => save(t, v, swap, agentId)} onCancel={() => setEditing(null)} />
               </div>
             );
           }
@@ -249,9 +342,17 @@ export default function Tiers() {
               <div className="small muted mono" title={t.root}>
                 {t.host || "—"}: {t.root || "no path"}
               </div>
-              <div className="small muted">
-                {t.local_agent ? "Local agent" : `Agent on ${t.host || "the host"} (none yet: file work waits)`}
-              </div>
+              <div className="small muted">File work by {workLabel(t)}</div>
+              {t.agent_warning && <div className="small warn-text">{t.agent_warning}</div>}
+              {t.local_agent && !t.marker_written && (
+                <div className="small row">
+                  <span className="warn-text">No tier marker in the tier root.</span>
+                  <button onClick={() => marker(t)} disabled={editing !== null}
+                          title="Write the marker that tells agents this folder is this tier">
+                    Write marker
+                  </button>
+                </div>
+              )}
               <div className="bar">
                 <div className="fill" style={{ width: `${pct}%` }} />
                 {t.budget_bytes && (

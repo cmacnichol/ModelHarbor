@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, gb, type Artifact, type DownloadOptions, type Job, type Variant } from "../api";
 
-const OPEN = ["queued", "running"];
+const OPEN = ["queued", "running", "cancelling"];
 
 export default function DownloadPanel({
   variant,
@@ -181,7 +181,7 @@ export default function DownloadPanel({
               to <span className="mono">{job.tier}</span> · {gb(job.bytes_done)} of {gb(job.bytes_total)}
               {job.state === "running" && ` · ${percent}%`}
             </span>
-            {job.state !== "cancelled" && (
+            {job.state !== "cancelled" && job.state !== "cancelling" && (
               <button disabled={busy} onClick={() => act(() => api.cancelJob(job.id))}>
                 Cancel
               </button>
@@ -197,8 +197,11 @@ export default function DownloadPanel({
               <div className="fill" style={{ width: `${percent}%` }} />
             </div>
           )}
-          {job.state === "queued" && !job.has_agent && (
-            <p className="small muted">Waiting: no agent serves that tier's host yet.</p>
+          {job.state === "queued" && !job.agent && (job.waits_for || !job.has_agent) && (
+            <p className="small muted">{job.waits_for ?? "Waiting: no agent works on that tier yet."}</p>
+          )}
+          {job.agent && (
+            <p className="small muted">Run by {job.agent === "local" ? "the local agent" : job.agent}.</p>
           )}
           {job.detail && <p className={`small ${job.state === "failed" ? "error" : "muted"}`}>{job.detail}</p>}
         </div>

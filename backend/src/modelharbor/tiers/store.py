@@ -28,6 +28,8 @@ class TierChange:
     host: str | None = None
     root: str | None = None
     local_agent: bool | None = None
+    agent_id: int | None = None     # the host agent that does the tier's file work
+    clear_agent: bool = False       # back to the local agent alone, or nobody
     budget_gb: float | None = None
     clear_budget: bool = False
     high_water: float | None = None
@@ -97,7 +99,7 @@ def create_tier(session: Session, change: TierChange) -> Tier:
         name=(change.name or "").strip(), level=change.level or 0,
         role=change.role or TierRole.ready.value, host=change.host or "",
         root=native_root(change.root or ""), local_agent=bool(change.local_agent),
-        budget_gb=change.budget_gb,
+        agent_id=change.agent_id, budget_gb=change.budget_gb,
         high_water=0.90 if change.high_water is None else change.high_water,
         low_water=0.80 if change.low_water is None else change.low_water,
     )
@@ -115,12 +117,14 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
             other = session.scalar(select(Tier).where(Tier.level == change.level))
             if other is not None and other.id != tier.id:
                 other.level = old_level
-        for field in ("name", "level", "role", "host", "root", "local_agent", "budget_gb",
-                      "high_water", "low_water"):
+        for field in ("name", "level", "role", "host", "root", "local_agent", "agent_id",
+                      "budget_gb", "high_water", "low_water"):
             value = getattr(change, field)
             if value is not None:
                 setattr(tier, field, value.strip() if isinstance(value, str) else value)
         tier.root = native_root(tier.root)
+        if change.clear_agent:
+            tier.agent_id = None
         if change.clear_budget:
             tier.budget_gb = None
         try:

@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
+import { api } from "./api";
+import AgentsPage from "./pages/Agents";
 import Discover from "./pages/Discover";
 import Library from "./pages/Library";
 import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
 
-type Page = "discover" | "library" | "tiers" | "settings";
+type Page = "discover" | "library" | "tiers" | "agents" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "discover", label: "Discover", icon: "⌕" },
   { id: "library", label: "Library", icon: "▤" },
   { id: "tiers", label: "Tiers", icon: "⇅" },
+  { id: "agents", label: "Agents", icon: "⛭" },
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
@@ -30,6 +33,15 @@ export default function App() {
   const setPage = (p: Page) => (location.hash = p);
   const openModel = (repo: string | null) => (location.hash = repo ? `model/${repo}` : "discover");
 
+  // The Agents link warns while a configured, non-revoked agent is not active.
+  const [inactive, setInactive] = useState(0);
+  useEffect(() => {
+    const check = () => api.health().then((h) => setInactive(h.agents.inactive)).catch(() => undefined);
+    check();
+    const timer = setInterval(check, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
   return (
     <div className="app">
       <nav className="sidebar">
@@ -38,6 +50,12 @@ export default function App() {
           <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}>
             <span className="icon">{p.icon}</span>
             {p.label}
+            {p.id === "agents" && inactive > 0 && (
+              <span className="nav-warn" title={`${inactive} agent${inactive === 1 ? "" : "s"} not active`}
+                    aria-label={`${inactive} inactive`}>
+                ●
+              </span>
+            )}
           </button>
         ))}
       </nav>
@@ -48,6 +66,7 @@ export default function App() {
         </div>
         {page === "library" && <Library />}
         {page === "tiers" && <Tiers />}
+        {page === "agents" && <AgentsPage />}
         {page === "settings" && <SettingsPage />}
       </main>
     </div>

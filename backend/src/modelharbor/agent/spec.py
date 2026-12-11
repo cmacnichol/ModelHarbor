@@ -1,0 +1,95 @@
+"""A transfer job as an agent receives it, and what the agent sends back.
+
+Plain data, JSON in and out, no catalog access: everything an agent needs to run a job is in
+the description (docs/host-agent.md, "One job, self-contained"). Imported by the service and
+by `modelharbor-agent`; it must not import the database or web layers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
+
+from modelharbor.agent.transfer import FileSpec
+
+PROTOCOL = 1                       # version of the job description and the agent calls
+OPS = ("copy", "remove", "download")
+MARKER_FILE = ".modelharbor-tier"
+STAGING_ROOT = ".modelharbor-staging"
+
+Status = Literal["done", "failed", "released", "cancelled", "lost"]
+
+
+@dataclass(frozen=True)
+class Place:
+    tier: str
+    dir: str  # relative to the tier root, `/` separators
+
+
+@dataclass(frozen=True)
+class FetchFrom:
+    repo: str
+    revision: str
+    endpoint: str | None = None
+
+
+@dataclass
+class JobSpec:
+    job: int
+    claim: str
+    op: str
+    dest: Place
+    files: list[FileSpec]
+    source: Place | None = None
+    fetch: FetchFrom | None = None
+    staging: str | None = None        # relative to the destination tier root
+    resume_from: str | None = None    # an earlier claim's staging folder (downloads)
+    delete_after: list[str] = field(default_factory=list)
+    markers: dict[str, str | None] = field(default_factory=dict)  # tier -> marker id
+    v: int = PROTOCOL
+
+    @property
+    def tiers(self) -> list[str]:
+        return [self.dest.tier] + ([self.source.tier] if self.source else [])
+
+    @property
+    def bytes(self) -> int:
+        return sum(f.size for f in self.files)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> JobSpec:
+        def place(d: dict | None) -> Place | None:
+            return Place(**d) if d else None
+
+        return cls(
+            job=int(data["job"]), claim=str(data["claim"]), op=str(data["op"]),
+            dest=Place(**data["dest"]),
+            files=[FileSpec(f["path"], int(f["size"]), f.get("sha256"))
+                   for f in data.get("files", [])],
+            source=place(data.get("source")),
+            fetch=FetchFrom(**data["fetch"]) if data.get("fetch") else None,
+            staging=data.get("staging"), resume_from=data.get("resume_from"),
+            delete_after=list(data.get("delete_after") or []),
+            markers=dict(data.get("markers") or {}), v=int(data.get("v", PROTOCOL)),
+        )
+
+
+@dataclass
+class JobResult:
+    status: Status
+    reason: str | None = None
+    hashes: dict[str, str] = field(default_factory=dict)  # sha256 of fetched files
+    touched: bool = False   # a file was renamed into place or deleted
+    bytes_done: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> JobResult:
+        return cls(status=data["status"], reason=data.get("reason"),
+                   hashes=dict(data.get("hashes") or {}), touched=bool(data.get("touched")),
+                   bytes_done=int(data.get("bytes_done") or 0))
