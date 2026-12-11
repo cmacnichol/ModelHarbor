@@ -3,6 +3,9 @@ import { Fragment, useEffect, useState } from "react";
 import { api, gb, NOTE_MAX, type Artifact, type Jobs, type Move, type Tier } from "../api";
 import FoundPanel from "./FoundPanel";
 
+// Alias, Repository, Format, Size, Tier, Depends on: what an expanded row spans.
+const COLS = 6;
+
 export default function Library() {
   const [rows, setRows] = useState<Artifact[] | null>(null);
   const [tiers, setTiers] = useState<Tier[]>([]);
@@ -16,6 +19,21 @@ export default function Library() {
 
   const [jobs, setJobs] = useState<Jobs | null>(null);
   const [moves, setMoves] = useState<Move[]>([]);
+
+  // Which artifact's per-tier copies row is open.
+  const [openCopies, setOpenCopies] = useState<number | null>(null);
+
+  // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
+  const byLevel = [...tiers].sort((x, y) => x.level - y.level);
+
+  // What the copy strip says to a screen reader or on hover.
+  const copySummary = (a: Artifact) =>
+    byLevel
+      .map((t) => {
+        const c = a.copies.find((x) => x.tier === t.name);
+        return `${t.name}: ${c ? c.state : "no copy"}${a.assigned_tier_id === t.id ? " (assigned)" : ""}`;
+      })
+      .join(", ");
 
   const load = () => {
     api.artifacts().then(setRows).catch((e) => setNote(String(e)));
@@ -55,6 +73,13 @@ export default function Library() {
       setNote(e instanceof Error ? e.message : String(e));
     }
     load();
+  }
+
+  // The Tier menu holds both actions: "assign:<id>" (empty id: automatic) and "move:<id>".
+  function tierAction(a: Artifact, value: string) {
+    const [kind, id] = value.split(":");
+    if (kind === "move") moveOnce(a, id);
+    else assign(a, id);
   }
 
   function toggleNote(a: Artifact) {
@@ -122,13 +147,9 @@ export default function Library() {
               <th>Repository</th>
               <th>Format</th>
               <th className="num">Size</th>
-              <th title="Assign a tier and the model is moved there in the background when it is not in use">
-                Assigned tier
+              <th title="One square per tier, hottest first; the outlined square is the assigned tier. Open Copies for each tier's state and path.">
+                Tier
               </th>
-              <th title="Move an automatic model to a tier once; rules may move it again later">Move once</th>
-              {tiers.map((t) => (
-                <th key={t.name}>{t.name}</th>
-              ))}
               <th>Depends on</th>
             </tr>
           </thead>
@@ -167,65 +188,132 @@ export default function Library() {
                 </td>
                 <td className="num">{gb(a.total_bytes)}</td>
                 <td>
-                  {a.superseded ? (
-                    <span className="muted">—</span>
-                  ) : a.follows.length > 0 ? (
-                    <span
-                      className="muted small"
-                      title={`A dependency takes the tier of the models that use it: ${a.follows.join(", ")}`}
+                  <div className="tier-cell">
+                    <button
+                      className="copy-strip"
+                      aria-expanded={openCopies === a.id}
+                      aria-label={`Copies of ${a.label}: ${copySummary(a)}`}
+                      title={copySummary(a)}
+                      onClick={() => setOpenCopies(openCopies === a.id ? null : a.id)}
                     >
-                      {a.assigned_tier ?? "Automatic"} · follows {a.follows.join(", ")}
-                    </span>
-                  ) : (
-                    <select
-                      className="assign"
-                      value={a.assigned_tier_id ?? ""}
-                      aria-label={`Assigned tier for ${a.label}`}
-                      onChange={(e) => assign(a, e.target.value)}
-                    >
-                      <option value="">Automatic</option>
-                      {tiers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                      {byLevel.map((t) => {
+                        const c = a.copies.find((x) => x.tier === t.name);
+                        return (
+                          <span
+                            key={t.id}
+                            className={`sq sq-${c ? c.state : "none"}${a.assigned_tier_id === t.id ? " sq-assigned" : ""}`}
+                          />
+                        );
+                      })}
+                      <span className="caret" aria-hidden="true">{openCopies === a.id ? "▴" : "▾"}</span>
+                    </button>
+                    {a.superseded ? null : a.follows.length > 0 ? (
+                      <span
+                        className="muted small"
+                        title={`A dependency takes the tier of the models that use it: ${a.follows.join(", ")}`}
+                      >
+                        {a.assigned_tier ?? "automatic"} · follows {a.follows.join(", ")}
+                      </span>
+                    ) : (
+                      <select
+                        className="assign"
+                        value={a.assigned_tier_id === null ? "assign:" : `assign:${a.assigned_tier_id}`}
+                        aria-label={`Assigned tier for ${a.label}`}
+                        title="Assign a tier and the model is moved there in the background when it is not in use. Move once copies an automatic model to a tier; rules may move it again later."
+                        onChange={(e) => tierAction(a, e.target.value)}
+                      >
+                        <optgroup label="Assign">
+                          <option value="assign:">Automatic</option>
+                          {byLevel.map((t) => (
+                            <option key={t.id} value={`assign:${t.id}`}>
+                              {t.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {a.assigned_tier_id === null && (
+                          <optgroup label="Move once">
+                            {byLevel
+                              .filter((t) => t.role !== "archive")
+                              .map((t) => (
+                                <option key={t.id} value={`move:${t.id}`}>
+                                  Move once to {t.name}
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    )}
+                  </div>
                 </td>
-                <td>
-                  {a.superseded || a.assigned_tier_id !== null || a.follows.length > 0 ? (
-                    <span className="muted">—</span>
-                  ) : (
-                    <select
-                      className="assign"
-                      value=""
-                      aria-label={`Move ${a.label} once`}
-                      onChange={(e) => moveOnce(a, e.target.value)}
-                    >
-                      <option value="">Move to…</option>
-                      {tiers
-                        .filter((t) => t.role !== "archive")
-                        .map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                    </select>
-                  )}
-                </td>
-                {tiers.map((t) => {
-                  const c = a.copies.find((x) => x.tier === t.name);
-                  return (
-                    <td key={t.name}>
-                      {c ? <span className={`copy copy-${c.state}`}>{c.state}</span> : <span className="muted">—</span>}
-                    </td>
-                  );
-                })}
                 <td className="small">{a.dependencies.join(", ") || "—"}</td>
               </tr>
+              {openCopies === a.id && (
+                <tr className="copies-row">
+                  <td colSpan={COLS}>
+                    <table className="copies">
+                      <thead>
+                        <tr>
+                          <th>Tier</th>
+                          <th>State</th>
+                          <th>Path</th>
+                          <th>Transfer</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {byLevel.map((t) => {
+                          const c = a.copies.find((x) => x.tier === t.name);
+                          const open = (jobs?.jobs ?? []).filter(
+                            (j) =>
+                              j.artifact_id === a.id &&
+                              j.tier === t.name &&
+                              (j.state === "proposed" || j.state === "queued" || j.state === "running" || j.state === "failed"),
+                          );
+                          const waits = (jobs?.waiting ?? []).filter(
+                            (w) => w.tier === t.name && (w.artifact === a.label || (!a.superseded && w.artifact === a.alias)),
+                          );
+                          return (
+                            <tr key={t.id}>
+                              <td>
+                                <span className="muted">{t.level}</span> {t.name}{" "}
+                                <span className="muted small">{t.role}</span>
+                                {a.assigned_tier_id === t.id && <span className="badge">assigned</span>}
+                              </td>
+                              <td>
+                                {c ? <span className={`copy copy-${c.state}`}>{c.state}</span> : <span className="muted">no copy</span>}
+                              </td>
+                              <td className="mono small path">{c?.path ?? <span className="muted">—</span>}</td>
+                              <td className="small">
+                                {open.map((j) => (
+                                  <div key={j.id}>
+                                    <span className={`op job-${j.state}`}>{j.state}</span> {j.op}
+                                    {j.op === "copy" && j.source_tier && <span className="muted"> from {j.source_tier}</span>}
+                                    {j.state === "running" && j.bytes_total > 0 && (
+                                      <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
+                                    )}
+                                    {j.state === "queued" && !j.has_agent && <span className="muted"> · no agent on that host yet</span>}
+                                  </div>
+                                ))}
+                                {waits.map((w, i) => (
+                                  <div key={`w${i}`}>
+                                    <span className="op op-blocked">waiting</span> {w.op} · <span className="muted">{w.reason}</span>
+                                  </div>
+                                ))}
+                                {open.length === 0 && waits.length === 0 && <span className="muted">—</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <p className="muted small">
+                      Approve, cancel or retry transfers in Transfers below.
+                    </p>
+                  </td>
+                </tr>
+              )}
               {openNote === a.id && (
                 <tr className="note-row">
-                  <td colSpan={7 + tiers.length}>
+                  <td colSpan={COLS}>
                     {a.superseded ? (
                       <>
                         <p className="note-text">{a.note}</p>
@@ -275,7 +363,9 @@ export default function Library() {
         Assigning a tier moves the model there in the background once it is not in use. Assigned hotter,
         the colder copy stays; assigned colder, the hotter copy is removed after the new one verifies.
         Automatic models follow the automation rules in Settings. Move once copies an automatic model to a
-        tier; moved colder, its hotter copies are removed after the new one verifies.
+        tier; moved colder, its hotter copies are removed after the new one verifies. The squares show one
+        tier each, hottest first: green verified, amber outline transferring, amber partial, red missing, hollow no copy;
+        the outlined one is the assigned tier. Click them for each tier's state, path and transfers.
       </p>
 
       <FoundPanel tiers={tiers} onChange={load} />

@@ -189,6 +189,21 @@ table.variants tr.selected { background: var(--panel-2); }
 .library td.small { white-space: normal; }
 .library tr.superseded td { color: var(--muted); }
 .library select.assign { padding: 2px 6px; font-size: 12.5px; }
+.library .tier-cell { display: flex; align-items: center; gap: 8px; }
+.library .copy-strip { display: inline-flex; align-items: center; gap: 3px; padding: 3px 5px; background: none; border: 1px solid transparent; }
+.library .copy-strip:hover, .library .copy-strip[aria-expanded="true"] { border-color: var(--line); background: var(--panel-2); }
+.library .copy-strip .caret { margin-left: 3px; font-size: 10px; color: var(--muted); }
+.sq { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1.5px solid var(--muted); }
+.sq-none { background: transparent; border-color: color-mix(in srgb, var(--muted) 55%, transparent); }
+.sq-verified { background: var(--ok); border-color: var(--ok); }
+.sq-transferring, .sq-partial { background: var(--warn); border-color: var(--warn); }
+.sq-transferring { background: transparent; }
+.sq-missing { background: var(--bad); border-color: var(--bad); }
+.sq-assigned { outline: 1.5px solid var(--text); outline-offset: 1.5px; }
+.library tr.copies-row td { white-space: normal; padding: 6px 12px 10px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.library table.copies { width: auto; margin: 0 0 4px; }
+.library table.copies th, .library table.copies td { padding: 4px 14px 4px 0; border: none; background: none; }
+.library table.copies td.path { white-space: normal; overflow-wrap: anywhere; max-width: 520px; }
 .library .note-toggle { margin-left: 8px; padding: 0; font-size: 12px; font-family: inherit; color: var(--muted); }
 .library .note-toggle.has-note, .library .note-toggle:hover { color: var(--accent); }
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
