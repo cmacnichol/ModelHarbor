@@ -38,6 +38,7 @@ class Candidate:
     variant: str | None = None
     revision: str | None = None
     license: str | None = None   # as the source states it; shown, never interpreted
+    by_hand: bool = False        # the user named the repository
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -49,14 +50,27 @@ def _name(path: str) -> str:
 
 def _weights(v: VariantInfo) -> list[tuple[str, int]]:
     return [(_name(f.path), f.size or 0) for f in (*v.files, *v.dependencies)
-            if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
+            if is_weight(f.path)]
 
 
 def agrees(found: Findable, v: VariantInfo, by_size: bool = False) -> bool:
     """Every weight file of the variant is on disk under the same name with the same size.
     `by_size` drops the name (for a file the user renamed and matched by hand)."""
+    return _agrees(found, _weights(v), by_size)
+
+
+def agrees_with_lock(found: Findable, files: list[tuple[str, int]]) -> bool:
+    """Every weight file of a lock's file list is on disk under the same name and size."""
+    return _agrees(found, [(_name(p), s) for p, s in files
+                           if p.lower().endswith(_WEIGHT_SUFFIXES)])
+
+
+def is_weight(path: str) -> bool:
+    return path.lower().endswith(_WEIGHT_SUFFIXES)
+
+
+def _agrees(found: Findable, want: list[tuple[str, int]], by_size: bool = False) -> bool:
     have = [(_name(f["path"]), f["size"]) for f in (*found.files, *found.extras)]
-    want = _weights(v)
     if not want:
         return False
     if by_size:

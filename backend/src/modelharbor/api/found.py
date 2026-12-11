@@ -125,6 +125,15 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
     cands = [CandidateOut(**c) for c in row.candidates or []]
     for c in cands:
         c.alias = _alias(session, row, c)
+    entry = store.registry_entry(session, row)
+    if entry is not None:
+        # What an import attaches to, whatever the source's own newest commit looks like.
+        cands = [CandidateOut(
+            confidence=matching.LIKELY, repo=entry.repo, variant=row.key,
+            revision=entry.revision, license=entry.license, alias=entry.alias,
+            reason=f"file names and sizes agree with the registry entry {entry.alias} "
+                   f"at {(entry.revision or '')[:8]}",
+        ), *[c for c in cands if c.repo != entry.repo]]
     return FoundOut(
         match=cands[0] if cands else None, candidates=cands,
         id=row.id, tier=row.tier.name, tier_id=row.tier_id, path=row.path, key=row.key,
@@ -262,6 +271,11 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
 
 
 def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
+    entry = store.registry_entry(session, row)
+    if entry is not None:
+        if body.alias and body.alias != entry.alias:
+            raise EntryError(409, f"these files are the registry entry {entry.alias}")
+        return entry
     best = (row.candidates or [None])[0]
     if best is None or best["confidence"] != matching.LIKELY:
         raise EntryError(422, "this found model has no match at the source: choose a "
@@ -355,7 +369,8 @@ def import_many(body: BulkIn, request: Request, session: SessionDep,
             continue
         try:
             best = (row.candidates or [None])[0]
-            had = best is not None and _alias(session, row, CandidateOut(**best)) is not None
+            had = store.registry_entry(session, row) is not None or (
+                best is not None and _alias(session, row, CandidateOut(**best)) is not None)
             job = _import(session, row, ImportIn() if had else choices, src)
             session.commit()
             out.append(BulkItem(id=found_id, ok=True, artifact=job.artifact.label,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from test_downloads import (
     CONFIG,
     FOLDER,
@@ -26,7 +27,9 @@ from test_downloads import (
 from modelharbor.agent import local
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
+from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.config import Settings
+from modelharbor.db import new_session
 from modelharbor.sources.base import ModelSummary
 
 REPO = "org/m-GGUF"
@@ -414,6 +417,65 @@ def test_import_attaches_to_the_registry_entry_and_leaves_its_assignment(env):
     # The assignment then promotes the imported copy; nothing is downloaded.
     assert _copies(client, "chat-small") == {"flash": "verified", "ssd": "verified"}
     assert hub.fetched == [] and len(client.get("/api/catalog/artifacts").json()) == 1
+
+
+README = b"# model card"
+
+
+def _as_provisioned(alias: str, **fields) -> None:
+    """Make a registry entry look like one read from a provisioning repo: its own format
+    label, a lock that lists the model card, and whatever else `fields` sets."""
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(
+            Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).one()
+        for k, v in fields.items():
+            setattr(art, k, v)
+        art.files.append(ArtifactFile(path="README.md", size=len(README), sha256=sha(README)))
+        session.commit()
+
+
+def test_files_a_provisioning_repo_downloaded_are_imported_into_its_registry_entry(env):
+    client, worker, hub, root = env
+    entry = _start(client, alias="chat-small").json()
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    # The provisioning repo labels the format its own way and downloaded at the lock's
+    # commit, which is older than the source's newest one.
+    _as_provisioned("chat-small", format="pytorch", revision=REV2)
+    hub.history = [REV, REV2]
+    _put(root, "flash", f"hf/{REPO}", Q4 | {"README.md": README})
+    f = _one(client, worker)
+    m = f["match"]
+    assert (m["confidence"], m["alias"], m["revision"]) == ("likely", "chat-small", REV2)
+    assert "registry entry chat-small" in m["reason"]
+    # The flash copy waits for its files; the waiting reason says a scan found them.
+    flash = _tier_id(client, "flash")
+    client.patch(f"/api/catalog/artifacts/{entry['artifact']['id']}",
+                 json={"assigned_tier_id": flash})
+    waiting = client.get("/api/jobs").json()["waiting"]
+    assert any(w["artifact"] == "chat-small" and "found its files on flash" in w["reason"]
+               for w in waiting), waiting
+
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    assert r.json()["artifact"]["id"] == entry["artifact"]["id"]
+    worker.tick()
+    assert _copies(client, "chat-small") == {"flash": "verified"}
+    arts = client.get("/api/catalog/artifacts").json()
+    assert [(a["label"], a["revision"]) for a in arts] == [("chat-small", REV2)]
+    assert hub.fetched == []
+
+
+def test_a_found_model_is_matched_to_the_registry_entry_in_a_bulk_import(env):
+    client, worker, _, root = env
+    entry = _start(client, alias="chat-small").json()
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    _as_provisioned("chat-small", format="pytorch")
+    _put(root, "flash", f"hf/{REPO}", Q4 | {"README.md": README})
+    f = _one(client, worker)
+    [item] = client.post("/api/found/import", json={"ids": [f["id"]]}).json()
+    assert item["ok"] and item["artifact"] == "chat-small", item
+    worker.tick()
+    assert _copies(client, "chat-small") == {"flash": "verified"}
 
 
 def test_a_second_tier_becomes_a_second_copy_of_the_same_artifact(env):

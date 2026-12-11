@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
+from modelharbor.catalog.found import found_entries
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -75,10 +76,21 @@ def wake(request: Request) -> None:
 @router.get("", response_model=JobsOut)
 def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
     proposal = jobq.current_proposal(session, cfg.policy.idle_days)
+    blocked = proposal.blocked if proposal else []
+    found = found_entries(session) if any(
+        b.reason.startswith("no verified source") for b in blocked) else {}
+
+    def reason(b) -> str:
+        tiers = found.get(b.alias)
+        if not tiers or not b.reason.startswith("no verified source"):
+            return b.reason
+        return (f"{b.reason}; a scan found its files on {', '.join(tiers)}: import them in "
+                "the Library to make a verified copy")
+
     return JobsOut(
         jobs=[_out(j, cfg) for j in jobq.list_jobs(session, limit)],
-        waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=b.reason)
-                 for b in (proposal.blocked if proposal else [])],
+        waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=reason(b))
+                 for b in blocked],
         warnings=(proposal.warnings if proposal
                   else ["no serving tier: nothing is moved"]),
         local_agent=", ".join(t.name for t in list_tiers(session) if t.local_agent) or None,
