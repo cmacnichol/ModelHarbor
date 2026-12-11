@@ -28,18 +28,28 @@ from modelharbor.sources.base import Source
 
 
 def queue_scan(session: Session, tier: Tier) -> Scan:
-    """A scan of `tier`, or the one already under way. One that waits for an agent is
-    queued again, so the service tries the folder once more."""
+    """A scan of `tier`, or the one already under way (one waiting for an agent stays as
+    it is: an agent on the tier's host takes it up)."""
     current = session.scalars(select(Scan).where(
         Scan.tier_id == tier.id, Scan.state.in_(OPEN_SCAN_STATES))).first()
     if current is not None:
-        if current.state == ScanState.waiting.value:
-            current.state, current.detail = ScanState.queued.value, None
         return current
     scan = Scan(tier=tier)
     session.add(scan)
     session.flush()
     return scan
+
+
+def park_scans(session: Session, hosts: frozenset[str]) -> None:
+    """Mark the queued scans no agent can run as waiting, with the reason. `hosts` are the
+    hosts an agent works on. Only an agent reads a tier's folder, so the service does not
+    try the folder itself."""
+    for scan in session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)):
+        if scan.tier.host not in hosts:
+            scan.state = ScanState.waiting.value
+            scan.detail = (f"no agent works on {scan.tier.host}: the scan waits for an agent "
+                           f"on {scan.tier.host}")[:500]
+    session.commit()
 
 
 def cancel_scan(scan: Scan) -> None:

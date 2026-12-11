@@ -1,8 +1,9 @@
-"""The local agent: runs transfer jobs on the service's own machine.
+"""The local agent: runs transfer jobs and scans on the service's own machine.
 
-It takes a job only when every tier the job touches carries this agent's host name, so a
-standalone install can move files between its own folders while a homelab install (where
-the tiers live on other hosts) leaves every job for those hosts' agents.
+It takes a job or a scan only when every tier it touches carries one of this agent's host
+names, so a standalone install can work on its own folders while a homelab install (where
+the tiers live on other hosts) leaves the work for those hosts' agents. Nothing else in the
+service reads or writes a tier's folder.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.fetch import Fetch, hf_fetcher
+from modelharbor.agent import switch
 from modelharbor.agent.scan import list_tier, recognise
 from modelharbor.agent.transfer import (
     Cancelled,
@@ -59,67 +61,6 @@ def copy_dir(tier: Tier, artifact: Artifact) -> Path:
 
 def _specs(artifact: Artifact) -> list[FileSpec]:
     return [FileSpec(f.path, f.size, f.sha256) for f in artifact.files]
-
-
-def run_scans(session: Session, hosts: frozenset[str] = frozenset()) -> None:
-    """Run the queued scans whose tier folder this machine can read: list each tier and
-    record what no copy covers. A scan reads file names and sizes only, so it runs whether
-    or not the local agent is on. A folder that cannot be read here is left for an agent
-    on the tier's host, unless that host is one of `hosts` (the local agent's own): then
-    the folder is missing and the scan fails."""
-    queued = session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)
-                             .order_by(Scan.id)).all()
-    for scan in queued:
-        tier = scan.tier
-        root = Path(tier.root)
-        try:
-            readable = root.is_dir()
-        except OSError:
-            readable = False
-        if not readable:
-            if tier.host in hosts:
-                scan.state = ScanState.failed.value
-                scan.detail = f"the folder of {tier.name} is not there: {tier.root}"[:500]
-                scan.finished = utcnow()
-            else:
-                scan.state = ScanState.waiting.value
-                scan.detail = (f"{tier.root} cannot be read from the ModelHarbor service; the "
-                               f"scan waits for an agent on {tier.host}")[:500]
-            session.commit()
-            continue
-        scan.state = ScanState.running.value
-        session.commit()
-        if _scan_one(session, scan, root):
-            scan.finished = utcnow()
-            session.commit()
-
-
-def _scan_one(session: Session, scan: Scan, root: Path) -> bool:
-    """List one tier and record the result. False when the user cancelled meanwhile: the
-    cancel already set the state, and nothing is recorded."""
-    checked = time.monotonic()
-
-    def check(now: bool = False) -> None:
-        nonlocal checked
-        if not now and time.monotonic() - checked < 1.0:
-            return
-        checked = time.monotonic()
-        session.refresh(scan)
-        if scan.state == ScanState.cancelled.value:
-            raise Cancelled
-
-    try:
-        listing = list_tier(root, check)
-        check(now=True)
-        seen = recognise(listing, found.covered_paths(session, scan.tier))
-        scan.found = found.record(session, scan.tier, seen)
-        scan.state, scan.detail = ScanState.done.value, None
-    except Cancelled:
-        return False
-    except OSError as e:
-        session.rollback()
-        scan.state, scan.detail = ScanState.failed.value, str(e)[:500]
-    return True
 
 
 class LocalAgent:
@@ -196,6 +137,62 @@ class LocalAgent:
                     and (job.artifact_id, job.tier_id) not in open_keys):
                 session.delete(row)
         session.commit()
+
+    # ----------------------------------------------------------------- scan
+    def run_scans(self, session: Session) -> None:
+        """Run the open scans of this agent's tiers: list each tier and record what no copy
+        covers. One left waiting while no agent worked on its host is taken up too. The
+        tier's folder is expected here, so a missing one fails the scan."""
+        scans = session.scalars(select(Scan).where(
+            Scan.state.in_((ScanState.queued.value, ScanState.waiting.value)))
+            .order_by(Scan.id)).all()
+        for scan in scans:
+            tier = scan.tier
+            if tier.host not in self.hosts:
+                continue
+            root = Path(tier.root)
+            try:
+                readable = root.is_dir()
+            except OSError:
+                readable = False
+            if not readable:
+                scan.state = ScanState.failed.value
+                scan.detail = f"the folder of {tier.name} is not there: {tier.root}"[:500]
+                scan.finished = utcnow()
+                session.commit()
+                continue
+            scan.state, scan.detail = ScanState.running.value, None
+            session.commit()
+            if self._scan_one(session, scan, root):
+                scan.finished = utcnow()
+                session.commit()
+
+    def _scan_one(self, session: Session, scan: Scan, root: Path) -> bool:
+        """List one tier and record the result. False when the user cancelled meanwhile: the
+        cancel already set the state, and nothing is recorded."""
+        checked = time.monotonic()
+
+        def check(now: bool = False) -> None:
+            nonlocal checked
+            if not now and time.monotonic() - checked < 1.0:
+                return
+            checked = time.monotonic()
+            session.refresh(scan)
+            if scan.state == ScanState.cancelled.value:
+                raise Cancelled
+
+        try:
+            listing = list_tier(root, check)
+            check(now=True)
+            seen = recognise(listing, found.covered_paths(session, scan.tier))
+            scan.found = found.record(session, scan.tier, seen)
+            scan.state, scan.detail = ScanState.done.value, None
+        except Cancelled:
+            return False
+        except OSError as e:
+            session.rollback()
+            scan.state, scan.detail = ScanState.failed.value, str(e)[:500]
+        return True
 
     # ------------------------------------------------------------------ run
     def run(self, session: Session, job: TransferJob, idle_days: int = 14) -> TransferJob:
@@ -438,18 +435,18 @@ class LocalAgent:
 
 
 class Worker:
-    """Background loop: re-check assignments, then run this machine's queued jobs."""
+    """Background loop: re-check assignments, then have the local agent (when it is on) run
+    its scans and queued jobs. With it off, no tier folder is read or written."""
 
     def __init__(self, settings: Settings, fetch: Fetch | None = None,
                  source: Source | None = None):
         self.settings = settings
         self.source = source  # for matching found models; metadata calls only
-        self.agent = None
-        if settings.local_agent.enabled:
-            hf = settings.sources.huggingface
-            self.agent = LocalAgent(settings.local_agent.hosts,
-                                    fetch or hf_fetcher(hf.endpoint, settings.hf_token),
-                                    settings.downloads.staging_dir)
+        hf = settings.sources.huggingface
+        # Always built; it works only while the switch in Settings is on (see tick).
+        self.agent = LocalAgent(settings.local_agent.all_hosts,
+                                fetch or hf_fetcher(hf.endpoint, settings.hf_token),
+                                settings.downloads.staging_dir)
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -472,12 +469,17 @@ class Worker:
         idle_days = self.settings.policy.idle_days
         with new_session() as session:
             jobq.reconcile(session, idle_days)
-            if self.agent:
+            on = switch.enabled(session, self.settings)
+            if on:
                 self.agent.sweep(session)
-            run_scans(session, self.agent.hosts if self.agent else frozenset())
+            found.park_scans(session, self.agent.hosts if on else frozenset())
+            if on:
+                self.agent.run_scans(session)
             if self.source is not None:
                 found.match_new(session, self.source)
-            while self.agent and not self._stop.is_set():
+            # Asked again before every job, so switching the agent off stops it after the
+            # job that is running.
+            while not self._stop.is_set() and switch.enabled(session, self.settings):
                 job = self.agent.next_job(session)
                 if job is None:
                     break

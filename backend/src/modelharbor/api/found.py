@@ -1,5 +1,5 @@
-"""Scans and found models. A request only writes records; an agent reads the tier and, for
-an import, hashes and moves the files."""
+"""Scans and found models. A request only writes records; an agent on the tier's host reads
+the tier and, for an import, hashes and moves the files."""
 
 from __future__ import annotations
 
@@ -139,8 +139,8 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
 @router.post("/scans", response_model=list[ScanOut], status_code=201)
 def start_scan(body: ScanIn, request: Request, session: SessionDep,
                cfg: SettingsDep) -> list[ScanOut]:
-    """Ask for one tier, or every tier, to be scanned. The request reads no file: the
-    background worker tries each tier's folder and leaves one it cannot read to an agent."""
+    """Ask for one tier, or every tier, to be scanned. The request reads no file: an agent
+    on the tier's host runs the scan, and without one the scan waits."""
     if body.all:
         tiers = list_tiers(session)
     else:

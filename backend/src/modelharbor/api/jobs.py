@@ -6,8 +6,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
+from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
@@ -52,7 +53,8 @@ class JobsOut(BaseModel):
 
 def has_agent(job: TransferJob, cfg: Settings) -> bool:
     tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-    return all(t.host in cfg.local_agent.hosts for t in tiers)
+    hosts = switch.hosts(object_session(job), cfg)
+    return all(t.host in hosts for t in tiers)
 
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
@@ -80,7 +82,7 @@ def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
                  for b in (proposal.blocked if proposal else [])],
         warnings=(proposal.warnings if proposal
                   else ["no serving tier: nothing is moved"]),
-        local_agent=", ".join(sorted(cfg.local_agent.hosts)) or None,
+        local_agent=", ".join(sorted(switch.hosts(session, cfg))) or None,
     )
 
 

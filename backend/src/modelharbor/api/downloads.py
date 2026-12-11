@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.api.catalog import ArtifactOut
 from modelharbor.api.catalog import out_one as artifact_out
@@ -86,12 +87,13 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
             quantization: str | None = None) -> OptionsOut:
     tiers = destinations(session)
     default = default_tier(tiers)
+    hosts = switch.hosts(session, cfg)
     return OptionsOut(
         default_tier_id=default.id if default else None,
         alias=suggest_alias(repo, quantization) if repo else "",
         tiers=[TierChoice(id=t.id, name=t.name, level=t.level, role=t.role, host=t.host,
                           free_bytes=jobq.free_bytes(session, t),
-                          has_agent=t.host in cfg.local_agent.hosts)
+                          has_agent=t.host in hosts)
                for t in tiers],
     )
 

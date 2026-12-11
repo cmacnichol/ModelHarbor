@@ -118,6 +118,11 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
       ? "all"
       : (tiers.find((t) => t.id === scanTier)?.id ?? tiers[0]?.id ?? null);
 
+  // Only an agent on a tier's host reads or changes its files.
+  const agentOn = (tierId: number) => tiers.find((t) => t.id === tierId)?.has_agent ?? false;
+  const canScan = target === "all" ? tiers.some((t) => t.has_agent) : target !== null && agentOn(target);
+  const noAgent = tiers.filter((t) => !t.has_agent && (target === "all" || t.id === target));
+
   const shown = found.filter((f) => f.state === "new" || f.state === "importing" || (showIgnored && f.state === "ignored"));
   const ignored = found.filter((f) => f.state === "ignored").length;
   const columns = 6;
@@ -145,8 +150,12 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
           </select>
         </label>
         <button
-          disabled={target === null}
-          title="List the model files on the selected storage that the Library does not know. A scan changes no file."
+          disabled={!canScan}
+          title={
+            canScan
+              ? "List the model files on the selected storage that the Library does not know. A scan changes no file."
+              : "No agent works on this storage's host, so nothing can scan it."
+          }
           onClick={() => run(api.scan(target === "all" ? null : target))}
         >
           Scan
@@ -180,6 +189,14 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         )}
       </div>
       {note && <div className="note">{note}</div>}
+      {noAgent.length > 0 && (
+        <p className="muted small">
+          No agent works on {[...new Set(noAgent.map((t) => t.host))].join(", ")} (
+          {noAgent.map((t) => t.name).join(", ")}): scans and imports there wait. To have this service do
+          the file work for storage it can reach, enable <span className="mono">local_agent</span> in the
+          configuration and list the host.
+        </p>
+      )}
       {[...latest.values()]
         .filter((s) => s.state !== "done" && s.state !== "cancelled")
         .map((s) => (
@@ -191,7 +208,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                 ? (s.detail ?? "the scan waits for an agent on that host")
                 : s.state === "running"
                   ? "scanning…"
-                  : "checking whether the folder can be read from here…"}{" "}
+                  : "queued…"}{" "}
             {s.state !== "failed" && <button onClick={() => run(api.cancelScan(s.id))}>Cancel scan</button>}
           </p>
         ))}
@@ -210,7 +227,8 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
           <tbody>
             {shown.map((f) => {
               const m = f.match;
-              const ready = f.state === "new" && m?.confidence === "likely";
+              const hasAgent = agentOn(f.tier_id);
+              const ready = f.state === "new" && m?.confidence === "likely" && hasAgent;
               return (
                 <>
                   <tr key={f.id}>
@@ -257,6 +275,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                               Import
                             </button>
                           )}
+                          {!hasAgent && <span className="muted small">no agent on that host </span>}
                           <button onClick={() => edit(f)}>{editing === f.id ? "Close" : "Options"}</button>
                           <button onClick={() => run(api.ignoreFound(f.id))}>Ignore</button>
                         </>
@@ -337,6 +356,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                             </button>
                           )}
                           <button
+                            disabled={!hasAgent}
                             title="No source: the files' own hashes become its lock, and it cannot be downloaded again"
                             onClick={() => run(api.importFound(f.id, { ...choices(), local: true, alias: alias || null }))}
                           >
@@ -366,7 +386,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         </table>
       )}
       <p className="muted small">
-        A scan lists model files on a tier that the Library does not know and changes nothing. Importing
+        An agent on the tier's host scans it: the scan lists model files the Library does not know and changes nothing. Importing
         adds the model to the registry; its files are hashed where they are and, when they agree with the
         source, moved into the library folder on the same tier.{" "}
         {ignored > 0 && (

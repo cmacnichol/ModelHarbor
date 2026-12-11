@@ -236,6 +236,7 @@ export interface Tier {
   used_bytes: number;
   copies: number;
   role: TierRole;
+  has_agent: boolean; // an agent works on this tier's host
 }
 
 export type TierRole = "serving" | "ready" | "archive";

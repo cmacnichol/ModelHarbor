@@ -64,6 +64,8 @@ class LocalAgentConfig(BaseModel):
     """The agent built into the service. It runs a job only when every tier the job touches
     has this host name, so it never reaches for another machine's storage."""
 
+    # Only the default: the user switches the agent on and off in Settings, and that choice
+    # (kept in the database) wins. Ask agent.switch whether it is on, not this field.
     enabled: bool = False
     host: str = "local"
     # Other hosts whose storage is mounted on this machine (for example a NAS share), so
@@ -71,9 +73,9 @@ class LocalAgentConfig(BaseModel):
     also_hosts: list[str] = []
 
     @property
-    def hosts(self) -> frozenset[str]:
-        """Host names this agent works for; empty when it is off."""
-        return frozenset({self.host, *self.also_hosts}) if self.enabled else frozenset()
+    def all_hosts(self) -> frozenset[str]:
+        """Host names this agent works for when it is on."""
+        return frozenset({self.host, *self.also_hosts})
 
 
 class DownloadsConfig(BaseModel):

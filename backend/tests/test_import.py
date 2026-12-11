@@ -153,21 +153,37 @@ def test_a_rescan_updates_the_list_and_drops_what_is_gone(env):
     assert [f["path"] for f in _found(client)] == ["a/two"]
 
 
-def test_a_folder_the_service_can_read_is_scanned_without_an_agent(tmp_path):
-    client, worker, _, root = _make(tmp_path, _tiers(tmp_path, host="nas"), enabled=False)
+def test_with_the_local_agent_off_a_scan_waits_even_when_the_folder_is_readable(tmp_path):
+    client, worker, _, root = _make(tmp_path, enabled=False)
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     scan = _scan(client, worker)
-    assert (scan["state"], scan["found"]) == ("done", 1)
+    assert scan["state"] == "waiting" and "agent on local" in scan["detail"]
+    assert _found(client) == []
+    assert all(t["has_agent"] is False for t in client.get("/api/tiers").json())
 
 
-def test_a_folder_the_service_cannot_read_waits_for_an_agent_on_its_host(tmp_path):
-    client, worker, _, root = _make(tmp_path, _tiers(tmp_path, host="nas"))
-    scan = _scan(client, worker, "ssd")   # nothing ever created the folder
+def test_a_scan_of_another_hosts_tier_waits_until_the_agent_works_for_that_host(tmp_path):
+    tiers = _tiers(tmp_path, host="nas")
+    client, worker, _, root = _make(tmp_path, tiers)   # the agent works on "local" only
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
+    scan = _scan(client, worker)
     assert scan["state"] == "waiting" and "agent on nas" in scan["detail"]
-    # Asking again tries the folder again, with the same scan.
-    _put(root, "ssd", "a/one", {"one-Q4.gguf": b"1" * 10})
-    again = _scan(client, worker, "ssd")
-    assert (again["id"], again["state"], again["found"]) == (scan["id"], "done", 1)
+    assert _found(client) == []
+    # Asking again keeps the same scan waiting.
+    assert _scan(client, worker)["id"] == scan["id"]
+    # An agent that lists the host (its storage is mounted here) takes the waiting scan up.
+    s = Settings(database_url=f"sqlite:///{(root / 't.db').as_posix()}", tiers=tiers)
+    s.local_agent.enabled, s.local_agent.also_hosts = True, ["nas"]
+    Worker(s, source=Source()).tick()
+    [after] = client.get("/api/scans").json()
+    assert (after["id"], after["state"], after["found"]) == (scan["id"], "done", 1)
+
+
+def test_a_scan_fails_when_the_agents_own_tier_folder_is_missing(env):
+    client, worker, _, _ = env
+    scan = _scan(client, worker, "ssd")   # nothing ever created the folder
+    assert scan["state"] == "failed" and "not there" in scan["detail"]
+    assert all(t["has_agent"] is True for t in client.get("/api/tiers").json())
 
 
 def test_a_scan_can_be_cancelled_before_it_runs(env):

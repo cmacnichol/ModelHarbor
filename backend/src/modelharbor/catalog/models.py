@@ -384,7 +384,7 @@ class FoundState(StrEnum):
 class ScanState(StrEnum):
     queued = "queued"        # asked for; the service has not tried the tier's folder yet
     running = "running"
-    waiting = "waiting"      # the service cannot read the folder; waits for an agent there
+    waiting = "waiting"      # no agent works on the tier's host; waits for one
     done = "done"
     failed = "failed"
     cancelled = "cancelled"

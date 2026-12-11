@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.catalog.models import Tier
 from modelharbor.config import Settings
@@ -47,6 +48,7 @@ class TierOut(BaseModel):
     used_bytes: int
     copies: int
     role: Role
+    has_agent: bool  # an agent works on this tier's host: scans, imports and downloads run
 
 
 class TierIn(BaseModel):
@@ -92,9 +94,10 @@ def _get(session: Session, tier_id: int) -> Tier:
 
 
 @router.get("", response_model=list[TierOut])
-def tiers(session: SessionDep) -> list[TierOut]:
+def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
+    hosts = switch.hosts(session, cfg)
     out = []
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
@@ -105,27 +108,29 @@ def tiers(session: SessionDep) -> list[TierOut]:
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,
             copies=copy_count(session, t), role=t.role,  # type: ignore[arg-type]
+            has_agent=t.host in hosts,
         ))
     return out
 
 
 @router.post("", response_model=TierOut, status_code=201)
-def add_tier(body: TierIn, session: SessionDep) -> TierOut:
+def add_tier(body: TierIn, session: SessionDep, cfg: SettingsDep) -> TierOut:
     try:
         tier = create_tier(session, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
-    return next(t for t in tiers(session) if t.id == tier.id)
+    return next(t for t in tiers(session, cfg) if t.id == tier.id)
 
 
 @router.patch("/{tier_id}", response_model=TierOut)
-def change_tier(tier_id: int, body: TierPatch, session: SessionDep) -> TierOut:
+def change_tier(tier_id: int, body: TierPatch, session: SessionDep,
+                cfg: SettingsDep) -> TierOut:
     tier = _get(session, tier_id)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
-    return next(t for t in tiers(session) if t.id == tier_id)
+    return next(t for t in tiers(session, cfg) if t.id == tier_id)
 
 
 @router.delete("/{tier_id}", status_code=204)
