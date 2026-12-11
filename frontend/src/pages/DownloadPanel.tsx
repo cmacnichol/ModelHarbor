@@ -100,7 +100,7 @@ export default function DownloadPanel({
   const tier = options.tiers.find((t) => t.id === tierId) ?? options.tiers[0];
   const have = existing?.copies.find((c) => c.tier === tier.name && c.state === "verified");
   const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
-  const percent = job && job.bytes_total > 0 ? Math.round((100 * job.bytes_done) / job.bytes_total) : 0;
+  const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
     <div className="download">

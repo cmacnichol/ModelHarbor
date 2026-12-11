@@ -321,7 +321,7 @@ class TransferJob(Base):
     )
     rule: Mapped[str] = mapped_column(String(40))
     reason: Mapped[str] = mapped_column(String(300))
-    detail: Mapped[str | None] = mapped_column(String(500))  # why waiting, or the error
+    detail: Mapped[str | None] = mapped_column(String(500))  # wait reason, step or error
     bytes_total: Mapped[int] = mapped_column(BigInteger, default=0)
     bytes_done: Mapped[int] = mapped_column(BigInteger, default=0)
     attempts: Mapped[int] = mapped_column(default=0)

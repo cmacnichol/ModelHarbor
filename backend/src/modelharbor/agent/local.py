@@ -139,7 +139,7 @@ class LocalAgent:
                 self._download(session, job)
             else:
                 self._remove(session, job)
-            job.state = JobState.done
+            job.state, job.detail = JobState.done, None
         except Cancelled:
             # The user's cancel already set the job's state; only the files and the copy
             # record are left to clear.
@@ -204,8 +204,12 @@ class LocalAgent:
                 session.commit()
                 last = time.monotonic()
 
+        def status(text: str) -> None:
+            job.detail = text
+            session.commit()
+
         try:
-            copy_verified(src_dir, dst_dir, _specs(artifact), f"job{job.id}", progress)
+            copy_verified(src_dir, dst_dir, _specs(artifact), f"job{job.id}", progress, status)
         except (TransferError, OSError):
             # Nothing was renamed into place unless every file verified, so no copy exists.
             if created:
@@ -251,10 +255,13 @@ class LocalAgent:
                 last = time.monotonic()
                 checkpoint()
 
+        def status(text: str) -> None:
+            job.detail = text  # saved by the checkpoint that follows each status
+
         try:
             hashes = download_verified(
                 lambda path, directory, report: fetch(repo, revision, path, directory, report),
-                self.staging(job), dst_dir, _specs(artifact), progress, checkpoint,
+                self.staging(job), dst_dir, _specs(artifact), progress, checkpoint, status,
             )
         except (TransferError, OSError):
             row.state = CopyState.partial  # staging is kept so a retry resumes

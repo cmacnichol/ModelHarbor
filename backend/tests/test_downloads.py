@@ -38,6 +38,7 @@ class Hub:
         self.corrupt: str | None = None  # path served with wrong bytes
         self.lock_path: str | None = None  # replaces the Q4 weights path in the lock
         self.on_fetch = None
+        self.over_report = False  # report every byte twice, as a two-bar source does
 
     def _file(self, path: str, hashed: bool = True) -> FileInfo:
         data = self.content[path]
@@ -70,6 +71,8 @@ class Hub:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         progress(len(data))
+        if self.over_report:
+            progress(len(data))
 
 
 def _make(tmp_path, tiers, enabled: bool = True, also_hosts: list[str] | None = None):
@@ -226,6 +229,41 @@ def test_cancelling_a_queued_download_removes_the_copy_record(env):
     worker.tick()
     assert _job(client, job["id"])["state"] == "cancelled" and hub.fetched == []
     assert _copies(client, "m-gguf-q4") == {}
+
+
+def test_progress_never_runs_ahead_of_the_files_delivered(env):
+    client, worker, hub, _ = env
+    hub.over_report = True
+    job = _start(client).json()["job"]
+    sizes = {p: len(d) for p, d in hub.content.items()}
+    seen: list[tuple[str, int, str]] = []
+    hub.on_fetch = lambda path: seen.append(
+        (path, _job(client, job["id"])["bytes_done"], _job(client, job["id"])["detail"]))
+    worker.tick()
+
+    order = [p for p, _, _ in seen]
+    for n, (path, done, detail) in enumerate(seen):
+        assert done == sum(sizes[p] for p in order[:n])  # only the files already whole
+        assert detail == f"downloading file {n + 1} of 3: {path}"
+    done = _job(client, job["id"])
+    assert (done["state"], done["bytes_done"], done["detail"]) == (
+        "done", done["bytes_total"], None)
+
+
+def test_a_running_download_says_when_it_is_verifying(env, monkeypatch):
+    client, worker, _, _ = env
+    job = _start(client).json()["job"]
+    from modelharbor.agent import transfer
+    real, seen = transfer.sha256_of, []
+
+    def hashing(path):
+        seen.append(_job(client, job["id"])["detail"])
+        return real(path)
+
+    monkeypatch.setattr(transfer, "sha256_of", hashing)
+    worker.tick()
+    assert len(seen) == 3 and all(d.startswith("verifying file ") for d in seen)
+    assert sorted(d.split(": ")[1] for d in seen) == ["config.json", "m-Q4.gguf", "mmproj.gguf"]
 
 
 def test_cancelling_a_running_download_stops_it_and_clears_staging(env):

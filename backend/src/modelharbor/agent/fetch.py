@@ -40,9 +40,19 @@ def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
                 super().__init__(*args, **kwargs)
 
             def update(self, n=1):
-                if n:
+                if n and n > 0:
                     progress(int(n))
                 return super().update(n)
+
+            # Large files arrive through Xet, which reports bytes written to the file and
+            # bytes transferred over the network. Having these two methods makes the
+            # library send the transferred count here instead of to a second bar's
+            # update(), so only written bytes are counted.
+            def update_transfer(self, n=1):
+                return None
+
+            def set_transfer_postfix_str(self, *args, **kwargs):
+                return None
 
         try:
             hf_hub_download(repo_id=repo, filename=path, revision=revision,

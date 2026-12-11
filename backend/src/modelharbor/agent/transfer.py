@@ -62,8 +62,10 @@ def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], No
 
 
 def copy_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec], tag: str,
-                  progress: Callable[[int], None] = lambda n: None) -> None:
-    """Copy `files` from src_dir to dst_dir: temp directory, verify, then rename."""
+                  progress: Callable[[int], None] = lambda n: None,
+                  status: Callable[[str], None] = lambda text: None) -> None:
+    """Copy `files` from src_dir to dst_dir: temp directory, verify, then rename.
+    `status` receives a short line saying what is being done now."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]
@@ -71,8 +73,10 @@ def copy_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec], tag: str,
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
-        for spec, rel in zip(files, rels, strict=True):
+        for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
+            status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
             _copy_one(src_dir / rel, tmp / rel, spec, progress)
+        status("moving the files into place")
         for rel in rels:
             final = dst_dir / rel
             final.parent.mkdir(parents=True, exist_ok=True)
@@ -100,34 +104,58 @@ def _staged_ok(target: Path, spec: FileSpec) -> str | None:
 def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], None],
                       staging: Path, dst_dir: Path, files: list[FileSpec],
                       progress: Callable[[int], None] = lambda n: None,
-                      checkpoint: Callable[[], None] = lambda: None) -> dict[str, str]:
+                      checkpoint: Callable[[], None] = lambda: None,
+                      status: Callable[[str], None] = lambda text: None) -> dict[str, str]:
     """Fetch `files` into `staging`, check each against the lock, then rename them all into
     dst_dir. Files a previous attempt left complete in staging are not fetched again.
     Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
-    stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir."""
+    stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir.
+
+    `progress` is given exactly each file's size in total, whatever the source reports: a
+    source may report more than it wrote (one that counts transferred and written bytes
+    both) or less (a resumed file). `status` receives a short line saying what is being
+    done now, including the work after the last byte arrives."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]  # every path is checked before any fetch
     hashes: dict[str, str] = {}
-    for spec, rel in zip(files, rels, strict=True):
-        checkpoint()
+    total = len(files)
+    for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
         target = staging / rel
+        if target.is_file():
+            status(f"checking file {i} of {total} from an earlier attempt: {rel.name}")
+        checkpoint()
         digest = _staged_ok(target, spec)
         if digest is not None:
             progress(spec.size)
         else:
-            fetch_one(spec.path, staging, progress)
+            counted = 0
+
+            def capped(n: int, size: int = spec.size) -> None:
+                nonlocal counted
+                step = max(0, min(n, size - counted))
+                counted += step
+                if step:
+                    progress(step)
+
+            status(f"downloading file {i} of {total}: {rel.name}")
+            checkpoint()
+            fetch_one(spec.path, staging, capped)
             if not target.is_file():
                 raise TransferError(f"the source did not deliver {spec.path}")
             if target.stat().st_size != spec.size:
                 size = target.stat().st_size
                 target.unlink()
                 raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
+            progress(spec.size - counted)  # the file is whole: count what was not reported
+            status(f"verifying file {i} of {total}: {rel.name}")
+            checkpoint()
             digest = sha256_of(target)
             if spec.sha256 and digest != spec.sha256.lower():
                 target.unlink()
                 raise TransferError(f"sha256 mismatch for {spec.path}")
         hashes[spec.path] = digest
+    status("moving the files into place")
     checkpoint()
     for rel in rels:
         final = dst_dir / rel

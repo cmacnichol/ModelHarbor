@@ -110,7 +110,8 @@ Each action is a transfer job run by an agent that can reach every tier the job 
 1. Copy or download into `<tier root>/<downloads.staging_dir>/job<id>` on the destination tier, verify every file's size and sha256 against the lock, rename into `<tier root>/hf/<owner>/<repo>`, and record the copy as `verified`.
 2. Remove: re-check that the action is still wanted and unblocked, then remove the files and the copy record.
 3. A failed or interrupted job leaves only its staging folder, which is cleared; the user retries a failed job. A partial folder is never visible to an engine.
-4. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
+4. A running job says what it is doing (which file it is downloading or copying, verifying, moving the files into place), and its byte count never runs ahead of the files delivered.
+5. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
 
 Not built: refusing to write under an empty mount point when a share is not mounted.
 

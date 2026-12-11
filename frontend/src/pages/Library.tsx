@@ -233,7 +233,7 @@ export default function Library() {
                 {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : `from ${j.tier}`} ·{" "}
                 {gb(j.bytes_total)}
                 {j.state === "running" && j.bytes_total > 0 && (
-                  <span> · {Math.round((100 * j.bytes_done) / j.bytes_total)}%</span>
+                  <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
                 )}
                 {j.state === "queued" && !j.has_agent && (
                   <span className="muted"> · no agent on that host yet</span>
