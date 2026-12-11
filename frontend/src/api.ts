@@ -96,7 +96,10 @@ export interface Artifact {
   purpose: string[];
   copies: { tier: string; state: string; path: string }[];
   dependencies: string[];
+  note: string | null; // the user's own text; read-only on a superseded artifact
 }
+
+export const NOTE_MAX = 4000;
 
 export interface Job {
   id: number;
@@ -336,6 +339,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ assigned_tier_id: tierId }),
     }),
+  setNote: (id: number, note: string | null) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
   downloadOptions: (repo: string, quantization: string | null) =>
     req<DownloadOptions>(

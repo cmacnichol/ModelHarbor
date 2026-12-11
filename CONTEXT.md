@@ -75,6 +75,10 @@ _Avoid_: "manifest" alone
 **Dependency**:
 Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact.
 
+**Note**:
+The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.
+_Avoid_: "notes" for this (the registry entry's `notes` field is the provisioning repo's remark, not the user's)
+
 **Workload**:
 A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus a serving configuration (engine, profile). Changing what a workload points to is how a model is swapped without touching clients.
 _Avoid_: "alias" for this; alias names an artifact

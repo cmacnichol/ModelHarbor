@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.importer import import_registry
-from modelharbor.catalog.models import Artifact, Tier
+from modelharbor.catalog.models import NOTE_MAX, Artifact, Tier
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers.jobs import reconcile
@@ -56,6 +56,7 @@ class ArtifactOut(BaseModel):
     copies: list[CopyOut]
     dependencies: list[str]
     files: list[FileOut]  # the lock
+    note: str | None  # the user's own text; read-only on a superseded artifact
 
 
 def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
@@ -71,6 +72,7 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
         copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
+        note=a.user_note,
     )
 
 
@@ -93,6 +95,7 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
 class ArtifactPatch(BaseModel):
     assigned_tier_id: int | None = None  # send null for automatic placement
     protected: bool | None = None
+    note: str | None = None  # the user's note; empty or null clears it
 
 
 @router.patch("/artifacts/{artifact_id}", response_model=ArtifactOut)
@@ -100,10 +103,12 @@ def change_artifact(
     artifact_id: int, body: ArtifactPatch, request: Request, session: SessionDep,
     cfg: Annotated[Settings, Depends(deps.settings)],
 ) -> ArtifactOut:
-    """Assign an artifact to a tier (or to automatic placement), or set protected.
+    """Assign an artifact to a tier (or to automatic placement), set protected, or write
+    the user's note.
 
     The assignment is the approval for moving this artifact: the transfers it needs are
     queued at once and run in the background when no guard (such as in use) blocks them.
+    A note is only text: writing one changes no assignment and queues nothing.
     """
     art = session.get(Artifact, artifact_id)
     if art is None:
@@ -116,10 +121,19 @@ def change_artifact(
         art.assigned_tier_id = body.assigned_tier_id
     if body.protected is not None:
         art.protected = body.protected
+    if "note" in body.model_fields_set:
+        if art.superseded:
+            raise HTTPException(409, "the note of a superseded artifact is read-only")
+        note = (body.note or "").strip()
+        if len(note) > NOTE_MAX:
+            raise HTTPException(
+                422, f"a note is at most {NOTE_MAX} characters; this one has {len(note)}")
+        art.user_note = note or None
     session.commit()
     session.expire_all()
-    reconcile(session, cfg.policy.idle_days)
-    wake(request)
+    if body.model_fields_set - {"note"}:
+        reconcile(session, cfg.policy.idle_days)
+        wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
     return _out(session.get(Artifact, artifact_id), labels)
