@@ -10,6 +10,8 @@ const CONFIDENCE: Record<string, string> = {
   none: "no match",
 };
 
+const OPEN_KEY = "modelharbor.foundPanel.open";
+
 export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChange: () => void }) {
   const [found, setFound] = useState<FoundModel[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
@@ -28,6 +30,8 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const [showIgnored, setShowIgnored] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [scanTier, setScanTier] = useState<number | "all" | null>(null);
+  // Closed unless the user left it open last time.
+  const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === "1");
 
   const load = () => {
     api.found().then(setFound).catch(() => setFound([]));
@@ -127,10 +131,31 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const ignored = found.filter((f) => f.state === "ignored").length;
   const columns = 6;
 
+  // What the closed section still says: models waiting for a decision, and scans under way.
+  const waitingCount = found.filter((f) => f.state === "new").length;
+  const importing = found.filter((f) => f.state === "importing").length;
+  const scanning = [...latest.values()].filter((s) => s.state === "queued" || s.state === "running").length;
+  const status = [
+    waitingCount > 0 && `${waitingCount} found`,
+    importing > 0 && `${importing} importing`,
+    scanning > 0 && "scanning…",
+  ].filter(Boolean);
+
   return (
-    <>
-      <div className="row toolbar">
+    <details
+      className="found-panel"
+      open={open}
+      onToggle={(e) => {
+        const next = (e.currentTarget as HTMLDetailsElement).open;
+        setOpen(next);
+        localStorage.setItem(OPEN_KEY, next ? "1" : "0");
+      }}
+    >
+      <summary>
         <h3>Found on disk</h3>
+        <span className="muted small">{status.length > 0 ? status.join(" · ") : "Scan storage for models the Library does not know"}</span>
+      </summary>
+      <div className="row toolbar">
         <label>
           Storage{" "}
           <select
@@ -395,6 +420,6 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
           </button>
         )}
       </p>
-    </>
+    </details>
   );
 }

@@ -221,3 +221,11 @@ table.variants tr.selected { background: var(--panel-2); }
 .auto-grid { display: grid; grid-template-columns: max-content max-content 1fr; gap: 6px 14px; align-items: center; }
 .auto-grid .muted { font-size: 12px; }
 .job-cancelled { color: var(--muted); }
+.found-panel { margin: 18px 0 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.found-panel > summary { display: flex; align-items: baseline; gap: 12px; padding: 8px 14px; cursor: pointer; list-style: none; }
+.found-panel > summary::-webkit-details-marker { display: none; }
+.found-panel > summary::before { content: "▸"; color: var(--muted); width: 10px; }
+.found-panel[open] > summary::before { content: "▾"; }
+.found-panel > summary h3 { margin: 0; font-size: 15px; }
+.found-panel[open] > summary { border-bottom: 1px solid var(--line); }
+.found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
