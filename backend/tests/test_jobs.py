@@ -38,7 +38,8 @@ def local(tmp_path):
                    (("ssd", "serving"), ("flash", "ready"), ("archive", "archive")), start=1)],
     )
     s.llm.enabled = False
-    s.local_agent.enabled = True
+    for t in s.tiers:   # the local agent does every tier's file work
+        t.local_agent = True
     client = TestClient(create_app(s))  # no lifespan: the worker is ticked by hand
     return client, Worker(s), tmp_path
 
@@ -197,7 +198,8 @@ def test_corrupt_source_fails_leaves_nothing_and_is_not_retried_in_a_loop(local)
 
 def test_other_hosts_jobs_are_left_for_their_agents(local):
     client, worker, root = local
-    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"host": "ai-01"})
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}",
+                 json={"host": "ai-01", "local_agent": False})
     art = _add("m")
     client.patch(f"/api/catalog/artifacts/{art}",
                  json={"assigned_tier_id": _tier_id(client, "ssd")})

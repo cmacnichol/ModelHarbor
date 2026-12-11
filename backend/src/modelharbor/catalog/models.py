@@ -12,6 +12,7 @@ from enum import StrEnum
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -108,6 +109,9 @@ class Tier(Base):
     role: Mapped[str] = mapped_column(String(20), default=TierRole.ready.value)
     host: Mapped[str] = mapped_column(String(100))
     root: Mapped[str] = mapped_column(String(500))
+    # The service's built-in local agent does this tier's file work, reading `root` as a
+    # path on the service's own machine. Unset: the work waits for an agent on `host`.
+    local_agent: Mapped[bool] = mapped_column(Boolean, default=False)
     budget_gb: Mapped[float | None] = mapped_column(Float)
     high_water: Mapped[float] = mapped_column(Float, default=0.90)
     low_water: Mapped[float] = mapped_column(Float, default=0.80)

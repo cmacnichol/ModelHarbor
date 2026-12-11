@@ -157,7 +157,7 @@ A rule no proposal may break: never remove an in-use, transferring or pinned cop
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; nothing connects in to it. Transfers run where the bytes are, not in the web service.
 
 **Local agent**:
-The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. It runs a scan or a transfer job only when every tier it touches is on its own host or on a host whose storage is mounted there and listed for it, which is what lets a standalone install scan, download and transfer files; in the homelab it is off. The user turns it on and off in Settings. With it off, the service reads and writes no tier folder.
+The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. The user enables it per tier, with the Local agent checkbox on the Tiers page: the service then does that tier's file work itself and opens the tier's path on its own machine, whatever host the tier names. It runs a scan or a transfer job only when every tier it touches has it enabled, which is what lets a standalone install scan, download and transfer files. A tier without it waits for an agent on its host, and with no tier enabled the service reads and writes no tier folder.
 
 **Engine endpoint**:
 How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; ModelHarbor polls an engine endpoint directly only for a host without an agent.

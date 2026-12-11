@@ -6,14 +6,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -48,13 +48,12 @@ class JobsOut(BaseModel):
     jobs: list[JobOut]
     waiting: list[WaitingOut]
     warnings: list[str]
-    local_agent: str | None  # host name the built-in agent works on, if enabled
+    local_agent: str | None  # the tiers the built-in local agent works on, if any
 
 
 def has_agent(job: TransferJob, cfg: Settings) -> bool:
     tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-    hosts = switch.hosts(object_session(job), cfg)
-    return all(t.host in hosts for t in tiers)
+    return all(t.local_agent for t in tiers)
 
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
@@ -82,7 +81,7 @@ def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
                  for b in (proposal.blocked if proposal else [])],
         warnings=(proposal.warnings if proposal
                   else ["no serving tier: nothing is moved"]),
-        local_agent=", ".join(sorted(switch.hosts(session, cfg))) or None,
+        local_agent=", ".join(t.name for t in list_tiers(session) if t.local_agent) or None,
     )
 
 

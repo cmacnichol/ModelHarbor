@@ -40,15 +40,16 @@ def queue_scan(session: Session, tier: Tier) -> Scan:
     return scan
 
 
-def park_scans(session: Session, hosts: frozenset[str]) -> None:
-    """Mark the queued scans no agent can run as waiting, with the reason. `hosts` are the
-    hosts an agent works on. Only an agent reads a tier's folder, so the service does not
-    try the folder itself."""
+def park_scans(session: Session) -> None:
+    """Mark the queued scans no agent can run as waiting, with the reason. Only an agent
+    reads a tier's folder: the local agent where the tier has it enabled, otherwise an
+    agent on the tier's host."""
     for scan in session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)):
-        if scan.tier.host not in hosts:
+        if not scan.tier.local_agent:
             scan.state = ScanState.waiting.value
             scan.detail = (f"no agent works on {scan.tier.host}: the scan waits for an agent "
-                           f"on {scan.tier.host}")[:500]
+                           f"on {scan.tier.host}, or for the local agent to be enabled "
+                           f"for {scan.tier.name}")[:500]
     session.commit()
 
 

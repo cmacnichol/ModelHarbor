@@ -1,9 +1,9 @@
 """The local agent: runs transfer jobs and scans on the service's own machine.
 
-It takes a job or a scan only when every tier it touches carries one of this agent's host
-names, so a standalone install can work on its own folders while a homelab install (where
-the tiers live on other hosts) leaves the work for those hosts' agents. Nothing else in the
-service reads or writes a tier's folder.
+It takes a job or a scan only when every tier it touches has the local agent enabled (the
+checkbox on the Tiers page), so a standalone install can work on its own folders while a
+tier left unchecked waits for an agent on its host. Nothing else in the service reads or
+writes a tier's folder.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import list_tier, recognise
 from modelharbor.agent.transfer import (
@@ -64,9 +63,12 @@ def _specs(artifact: Artifact) -> list[FileSpec]:
 
 
 class LocalAgent:
-    def __init__(self, hosts: frozenset[str], fetch: Fetch | None = None,
+    """The agent built into the service. It works on the tiers that have the local agent
+    enabled (Tier.local_agent), reading each tier's root as a path on this machine, and on
+    no other tier."""
+
+    def __init__(self, fetch: Fetch | None = None,
                  staging_dir: str = ".modelharbor-staging"):
-        self.hosts = hosts
         self.fetch = fetch
         self.staging_dir = staging_dir
 
@@ -85,7 +87,7 @@ class LocalAgent:
 
     def handles(self, job: TransferJob) -> bool:
         tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-        return all(t.host in self.hosts for t in tiers)
+        return all(t.local_agent for t in tiers)
 
     def next_job(self, session: Session) -> TransferJob | None:
         queued = session.scalars(
@@ -122,7 +124,7 @@ class LocalAgent:
         # A copy record still transferring with no job behind it would block every later
         # action on the artifact: nothing is under way, so it is not a copy.
         for row in session.scalars(select(Copy).where(Copy.state == CopyState.transferring)):
-            if row.tier.host in self.hosts and (row.artifact_id, row.tier_id) not in open_keys:
+            if row.tier.local_agent and (row.artifact_id, row.tier_id) not in open_keys:
                 session.delete(row)
         session.commit()
         cancelled = session.scalars(select(TransferJob).where(
@@ -141,14 +143,14 @@ class LocalAgent:
     # ----------------------------------------------------------------- scan
     def run_scans(self, session: Session) -> None:
         """Run the open scans of this agent's tiers: list each tier and record what no copy
-        covers. One left waiting while no agent worked on its host is taken up too. The
+        covers. One left waiting while no agent worked on its tier is taken up too. The
         tier's folder is expected here, so a missing one fails the scan."""
         scans = session.scalars(select(Scan).where(
             Scan.state.in_((ScanState.queued.value, ScanState.waiting.value)))
             .order_by(Scan.id)).all()
         for scan in scans:
             tier = scan.tier
-            if tier.host not in self.hosts:
+            if not tier.local_agent:
                 continue
             root = Path(tier.root)
             try:
@@ -443,9 +445,8 @@ class Worker:
         self.settings = settings
         self.source = source  # for matching found models; metadata calls only
         hf = settings.sources.huggingface
-        # Always built; it works only while the switch in Settings is on (see tick).
-        self.agent = LocalAgent(settings.local_agent.all_hosts,
-                                fetch or hf_fetcher(hf.endpoint, settings.hf_token),
+        # Always built; it works only on tiers that have the local agent enabled.
+        self.agent = LocalAgent(fetch or hf_fetcher(hf.endpoint, settings.hf_token),
                                 settings.downloads.staging_dir)
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -469,17 +470,14 @@ class Worker:
         idle_days = self.settings.policy.idle_days
         with new_session() as session:
             jobq.reconcile(session, idle_days)
-            on = switch.enabled(session, self.settings)
-            if on:
-                self.agent.sweep(session)
-            found.park_scans(session, self.agent.hosts if on else frozenset())
-            if on:
-                self.agent.run_scans(session)
+            self.agent.sweep(session)
+            found.park_scans(session)
+            self.agent.run_scans(session)
             if self.source is not None:
                 found.match_new(session, self.source)
-            # Asked again before every job, so switching the agent off stops it after the
-            # job that is running.
-            while not self._stop.is_set() and switch.enabled(session, self.settings):
+            # Each job is chosen from the tiers as they are now, so clearing a tier's local
+            # agent stops work there after the job that is running.
+            while not self._stop.is_set():
                 job = self.agent.next_job(session)
                 if job is None:
                     break

@@ -61,15 +61,8 @@ export interface Hardware {
   source: "manual" | "config" | "detected";
 }
 
-export interface LocalAgentSetting {
-  enabled: boolean;
-  host: string;
-  also_hosts: string[];
-}
-
 export interface AppSettings {
   hardware: Hardware;
-  local_agent: LocalAgentSetting;
   host: string;
   fit_overhead: number;
   fits_below: number;
@@ -246,7 +239,8 @@ export interface Tier {
   used_bytes: number;
   copies: number;
   role: TierRole;
-  has_agent: boolean; // an agent works on this tier's host
+  local_agent: boolean; // the built-in local agent does this tier's file work
+  has_agent: boolean; // an agent works on this tier
 }
 
 export type TierRole = "serving" | "ready" | "archive";
@@ -258,6 +252,7 @@ export interface TierInput {
   role: TierRole;
   host: string;
   root: string;
+  local_agent: boolean;
   budget_gb: number | null;
   high_water: number;
   low_water: number;
@@ -328,11 +323,6 @@ export const api = {
       body: JSON.stringify({ memory_gb, memory_budget_gb }),
     }),
   resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
-  setLocalAgent: (enabled: boolean) =>
-    req<LocalAgentSetting>("/api/settings/local-agent", {
-      method: "PUT",
-      body: JSON.stringify({ enabled }),
-    }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {

@@ -167,7 +167,7 @@ table.variants tr.selected { background: var(--panel-2); }
 .download .check { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }
 .download-job { display: flex; flex-direction: column; gap: 8px; }
 .download p { margin: 0; }
-.settings { max-width: 760px; display: flex; flex-direction: column; gap: 16px; }
+.settings { display: flex; flex-direction: column; gap: 16px; }
 .settings .side-box h3 { margin: 0 0 6px; }
 .settings .note, .settings .error { margin: 0; }
 .page-head { justify-content: space-between; align-items: center; }
@@ -175,6 +175,8 @@ table.variants tr.selected { background: var(--panel-2); }
 .tier-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .tier-form label input, .tier-form label select { color: var(--text); }
 .tier-form .wide { grid-column: 1 / -1; }
+.tier-form label.check { flex-direction: row; align-items: center; gap: 6px; }
+.tier-form label.check input { width: auto; }
 .tier-form .row { gap: 8px; }
 .bar { position: relative; height: 8px; background: var(--panel-2); border-radius: 99px; overflow: visible; }
 .bar .fill { height: 100%; background: var(--accent); border-radius: 99px; }

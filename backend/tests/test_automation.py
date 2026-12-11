@@ -46,7 +46,8 @@ def env(tmp_path):
                    (("ssd", "serving"), ("flash", "ready"), ("archive", "archive")), start=1)],
     )
     s.llm.enabled = False
-    s.local_agent.enabled = True
+    for t in s.tiers:   # the local agent does every tier's file work
+        t.local_agent = True
     client = TestClient(create_app(s))
     return client, Worker(s), tmp_path
 
@@ -307,7 +308,7 @@ def test_cancelling_an_approved_request_withdraws_its_queued_job(tmp_path):
                         TierConfig(name="flash", level=2, host="local",
                                    root=str(tmp_path / "flash"))])
     s.llm.enabled = False
-    s.local_agent.enabled = True
+    s.tiers[1].local_agent = True   # flash only: nothing works on ssd
     client, worker = TestClient(create_app(s)), Worker(s)
     _add("m")
     move = _move(client, "m", "ssd").json()["id"]

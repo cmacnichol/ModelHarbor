@@ -15,7 +15,8 @@ const ROLE_HINT: Record<TierRole, string> = {
 function blankTier(tiers: Tier[]): TierInput {
   const free = TIER_LEVELS.find((l) => !tiers.some((t) => t.level === l)) ?? 10;
   const role: TierRole = tiers.some((t) => t.role === "serving") ? "ready" : "serving";
-  return { name: "", level: free, role, host: "", root: "", budget_gb: null, high_water: 0.9, low_water: 0.8 };
+  return { name: "", level: free, role, host: "", root: "", local_agent: false, budget_gb: null,
+           high_water: 0.9, low_water: 0.8 };
 }
 
 function TierForm({
@@ -91,6 +92,15 @@ function TierForm({
       <label className="wide">
         Path
         <input value={v.root} placeholder="/models or \\nas.example.lan\share" onChange={(e) => set("root", e.target.value)} />
+      </label>
+      <label className="check wide">
+        <input type="checkbox" checked={v.local_agent} onChange={(e) => set("local_agent", e.target.checked)} />
+        Local agent
+        <span className="muted">
+          {v.local_agent
+            ? "this service does the tier's file work itself and opens the path on its own machine"
+            : `file work waits for an agent on ${v.host || "the host"}`}
+        </span>
       </label>
       <label>
         Budget (GB)
@@ -220,7 +230,8 @@ export default function Tiers() {
             return (
               <div key={t.id} className="tier editing">
                 <TierForm
-                  initial={{ name: t.name, level: t.level, role: t.role, host: t.host, root: t.root, budget_gb: t.budget_gb,
+                  initial={{ name: t.name, level: t.level, role: t.role, host: t.host, root: t.root,
+                             local_agent: t.local_agent, budget_gb: t.budget_gb,
                              high_water: t.high_water, low_water: t.low_water }}
                   tiers={tiers} self={t} submitLabel="Save"
                   onSubmit={(v, swap) => save(t, v, swap)} onCancel={() => setEditing(null)} />
@@ -237,6 +248,9 @@ export default function Tiers() {
               </div>
               <div className="small muted mono" title={t.root}>
                 {t.host || "—"}: {t.root || "no path"}
+              </div>
+              <div className="small muted">
+                {t.local_agent ? "Local agent" : `Agent on ${t.host || "the host"} (none yet: file work waits)`}
               </div>
               <div className="bar">
                 <div className="fill" style={{ width: `${pct}%` }} />

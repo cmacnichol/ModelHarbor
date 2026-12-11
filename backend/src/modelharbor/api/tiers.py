@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.catalog.models import Tier
 from modelharbor.config import Settings
@@ -48,7 +47,8 @@ class TierOut(BaseModel):
     used_bytes: int
     copies: int
     role: Role
-    has_agent: bool  # an agent works on this tier's host: scans, imports and downloads run
+    local_agent: bool  # the built-in local agent does this tier's file work
+    has_agent: bool    # an agent works on this tier: scans, imports and downloads run
 
 
 class TierIn(BaseModel):
@@ -57,6 +57,7 @@ class TierIn(BaseModel):
     role: Role = "ready"
     host: str = ""
     root: str = ""
+    local_agent: bool = False
     budget_gb: float | None = Field(default=None, gt=0)
     high_water: float = Field(default=0.90, gt=0, le=1)
     low_water: float = Field(default=0.80, gt=0, le=1)
@@ -68,6 +69,7 @@ class TierPatch(BaseModel):
     role: Role | None = None
     host: str | None = None
     root: str | None = None
+    local_agent: bool | None = None
     budget_gb: float | None = Field(default=None, gt=0)
     clear_budget: bool = False
     high_water: float | None = Field(default=None, gt=0, le=1)
@@ -97,7 +99,6 @@ def _get(session: Session, tier_id: int) -> Tier:
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
-    hosts = switch.hosts(session, cfg)
     out = []
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
@@ -108,7 +109,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,
             copies=copy_count(session, t), role=t.role,  # type: ignore[arg-type]
-            has_agent=t.host in hosts,
+            local_agent=t.local_agent, has_agent=t.local_agent,
         ))
     return out
 

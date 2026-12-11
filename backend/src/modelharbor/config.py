@@ -23,6 +23,9 @@ class TierConfig(BaseModel):
     role: Literal["serving", "ready", "archive"] | None = None
     host: str
     root: str
+    # The built-in local agent does this tier's file work (`root` is then a path on the
+    # service's own machine). Changed afterwards with the checkbox on the Tiers page.
+    local_agent: bool = False
     budget_gb: float | None = None
     high_water: float = 0.90
     low_water: float = 0.80
@@ -60,24 +63,6 @@ class LLMConfig(BaseModel):
     enabled: bool = True
 
 
-class LocalAgentConfig(BaseModel):
-    """The agent built into the service. It runs a job only when every tier the job touches
-    has this host name, so it never reaches for another machine's storage."""
-
-    # Only the default: the user switches the agent on and off in Settings, and that choice
-    # (kept in the database) wins. Ask agent.switch whether it is on, not this field.
-    enabled: bool = False
-    host: str = "local"
-    # Other hosts whose storage is mounted on this machine (for example a NAS share), so
-    # this agent can do their file work too.
-    also_hosts: list[str] = []
-
-    @property
-    def all_hosts(self) -> frozenset[str]:
-        """Host names this agent works for when it is on."""
-        return frozenset({self.host, *self.also_hosts})
-
-
 class DownloadsConfig(BaseModel):
     # Download staging: a folder per job, relative to the destination tier's root so the
     # final move is a rename on one filesystem. Never a folder an engine reads.
@@ -90,7 +75,6 @@ class JobsConfig(BaseModel):
 
 class Settings(BaseModel):
     database_url: str = "sqlite:///data/modelharbor.db"
-    local_agent: LocalAgentConfig = Field(default_factory=LocalAgentConfig)
     downloads: DownloadsConfig = Field(default_factory=DownloadsConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
