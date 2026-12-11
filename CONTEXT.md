@@ -73,7 +73,7 @@ An artifact with no source to download it from again: found on a tier and matche
 _Avoid_: "manifest" alone
 
 **Dependency**:
-Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact.
+Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
 The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.

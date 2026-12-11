@@ -169,6 +169,13 @@ export default function Library() {
                 <td>
                   {a.superseded ? (
                     <span className="muted">—</span>
+                  ) : a.follows.length > 0 ? (
+                    <span
+                      className="muted small"
+                      title={`A dependency takes the tier of the models that use it: ${a.follows.join(", ")}`}
+                    >
+                      {a.assigned_tier ?? "Automatic"} · follows {a.follows.join(", ")}
+                    </span>
                   ) : (
                     <select
                       className="assign"
@@ -186,7 +193,7 @@ export default function Library() {
                   )}
                 </td>
                 <td>
-                  {a.superseded || a.assigned_tier_id !== null ? (
+                  {a.superseded || a.assigned_tier_id !== null || a.follows.length > 0 ? (
                     <span className="muted">—</span>
                   ) : (
                     <select

@@ -30,6 +30,8 @@ Budgets are soft limits for weights only; the values below are the template defa
 
 Each artifact is assigned to a tier or left on automatic; the storage policy follows from that (serving tier → `pinned`, a ready tier → `nas-only`, archive tier → `archived`, automatic → `cached`). The registry's `storage_policy` places an artifact once, when it is first imported; after that only the user changes the assignment.
 
+A **dependency** has no assignment of its own while a current artifact uses it: it takes the hottest assignment among the artifacts that depend on it, ranked serving tier, automatic, ready tiers by level, archive tier (`catalog/follow.py`). A draft shared by a pinned model and a ready one stays on the serving tier; one used by an automatic model stays automatic, since a demand promotion takes it along. The rule runs after every write to an artifact or a dependency, so every way of assigning ends the same, and a dependency of a dependency follows too. Assigning a dependency directly, or asking to move it, is refused with the models it follows; the Library shows "follows …" in place of its tier choice. A dependency that no current artifact uses is assigned like any other artifact.
+
 Assigning is the approval for moving that artifact. An `assignment` evaluation runs rules 1, 5 and 7 only and its actions are queued as transfer jobs at once (`tiers/jobs.py`); it never evicts another artifact to make room. The background pass adds approved move requests and the automation rules that are not off; see "Automation".
 
 - **Assigned hotter**: the artifact is copied to the assigned tier; colder copies stay.

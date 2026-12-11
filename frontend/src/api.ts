@@ -89,6 +89,7 @@ export interface Artifact {
   purpose: string[];
   copies: { tier: string; state: string; path: string }[];
   dependencies: string[];
+  follows: string[]; // a dependency takes the tier of these models; empty otherwise
   note: string | null; // the user's own text; read-only on a superseded artifact
 }
 

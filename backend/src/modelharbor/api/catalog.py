@@ -8,10 +8,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
 from modelharbor.api.jobs import wake
+from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import NOTE_MAX, Artifact, Tier
 from modelharbor.config import Settings
@@ -55,11 +56,12 @@ class ArtifactOut(BaseModel):
     purpose: list[str]
     copies: list[CopyOut]
     dependencies: list[str]
+    follows: list[str]  # the models whose tier this dependency takes; empty for others
     files: list[FileOut]  # the lock
     note: str | None  # the user's own text; read-only on a superseded artifact
 
 
-def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
+def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]]) -> ArtifactOut:
     return ArtifactOut(
         id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
@@ -71,6 +73,7 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value, path=c.path) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
+        follows=[] if a.superseded else sorted(u.label for u in users.get(a.id, [])),
         files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
         note=a.user_note,
     )
@@ -78,7 +81,9 @@ def _out(a: Artifact, labels: dict[int, str]) -> ArtifactOut:
 
 def out_one(a: Artifact) -> ArtifactOut:
     """One artifact on its own, with the labels of its dependencies looked up."""
-    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies})
+    session = object_session(a)
+    users = dependents(session) if session is not None else {}
+    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users)
 
 
 @router.get("/artifacts", response_model=list[ArtifactOut])
@@ -89,7 +94,8 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
         .order_by(Artifact.alias, Artifact.superseded_by_id.is_not(None), Artifact.id)
     ).all()
     labels = {a.id: a.label for a in rows}
-    return [_out(a, labels) for a in rows]
+    users = dependents(session)
+    return [_out(a, labels, users) for a in rows]
 
 
 class ArtifactPatch(BaseModel):
@@ -116,6 +122,11 @@ def change_artifact(
     if "assigned_tier_id" in body.model_fields_set:
         if art.superseded:
             raise HTTPException(409, "a superseded artifact cannot be assigned to a tier")
+        using = dependents(session).get(art.id)
+        if using:
+            names = ", ".join(sorted(u.label for u in using))
+            raise HTTPException(409, f"{art.alias} is a dependency and follows {names}: "
+                                "change the tier of the model that uses it")
         if body.assigned_tier_id is not None and session.get(Tier, body.assigned_tier_id) is None:
             raise HTTPException(404, f"no tier {body.assigned_tier_id}")
         art.assigned_tier_id = body.assigned_tier_id
@@ -136,7 +147,7 @@ def change_artifact(
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
-    return _out(session.get(Artifact, artifact_id), labels)
+    return _out(session.get(Artifact, artifact_id), labels, dependents(session))
 
 
 @router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])
@@ -152,7 +163,8 @@ def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
         | {a.superseded_by_id for a in rows if a.superseded_by_id}
     labels = {a.id: a.label
               for a in session.scalars(select(Artifact).where(Artifact.id.in_(wanted)))}
-    return [_out(a, labels) for a in rows]
+    users = dependents(session)
+    return [_out(a, labels, users) for a in rows]
 
 
 @router.get("/lookup")

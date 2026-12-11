@@ -22,13 +22,18 @@ _SessionLocal: sessionmaker[Session] | None = None
 
 def init_db(url: str) -> Engine:
     global _engine, _SessionLocal
-    from modelharbor.catalog import models  # noqa: F401  (register tables)
+    from modelharbor.catalog import follow, models  # noqa: F401  (tables; dependency rule)
 
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     _engine = create_engine(url, connect_args=connect_args)
     _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
     Base.metadata.create_all(_engine)
     add_missing_columns(_engine, Base.metadata)
+    with _SessionLocal() as session:   # a database written before the rule existed
+        changed = follow.follow_dependents(session)
+        session.commit()
+    for alias in changed:
+        log.info("%s is a dependency: its tier now follows the models that use it", alias)
     return _engine
 
 
