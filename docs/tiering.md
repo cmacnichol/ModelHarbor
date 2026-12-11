@@ -36,8 +36,8 @@ Assigning is the approval for moving that artifact. An `assignment` evaluation r
 - **Waiting**: an action a guard blocks (for example the serving copy is in use, or the tier has no room) is not queued. It is re-checked every `jobs.interval_s` seconds (default 30) and queued when the guard clears.
 - **Agents run jobs**: a job waits as `queued` until an agent on the right host takes it. The agent checks the guards again before it starts. The built-in local agent takes a job only when every tier it touches has `local_agent.host` as its host.
 - **Copy**: files go to a temp folder on the destination, each is checked against its sha256 and size, then renamed into `<tier root>/hf/<owner>/<repo>`. A failed copy leaves nothing in place; a failed job is retried by the user, not in a loop.
-- **Remove**: only the artifact's own files are deleted, so another variant in the same repo folder keeps its files; emptied folders are pruned up to the tier root.
-- A job that is no longer wanted (the assignment changed) is cancelled while queued. A job left running by a stopped service is marked failed at the next start.
+- **Remove**: only the artifact's own files are deleted, and a file that another artifact's copy on the same tier also lists (a projector shared by two quantizations) is kept; emptied folders are pruned up to the tier root.
+- A job that is no longer wanted (the assignment changed) is cancelled while queued. A job left running by a stopped service is marked failed at the next start, and its unfinished copy record is cleared so a retry starts clean.
 
 ## Rules, in evaluation order
 
@@ -80,7 +80,7 @@ Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rul
 
 - A rule in **propose** mode leaves a transfer job in state `proposed`. The user approves it (it becomes `queued`) or dismisses it; a dismissed proposal is not raised again for `dismiss_days`. A proposed job nobody wants any more is withdrawn.
 - A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure` and `protected` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
-- A promotion pushes other artifacts off the serving tier only when `pressure` is automatic and the window is open. Otherwise it waits for room.
+- A promotion pushes other artifacts off the serving tier only when `pressure` is automatic and the window is open. Otherwise it waits for room. Those removals follow the promotion they make room for: proposed while it is proposed, queued once it is approved, withdrawn if it is dismissed. The copy then waits until they have run.
 - Guards apply to every rule in every mode, and are checked again when the job runs.
 
 The settings are stored in the database (`setting` key `automation`), not the config file; `policy.idle_days` in the config is only the default.
@@ -99,7 +99,7 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 - A **one-time move** (`assign: false`) copies the artifact to the tier. If the tier is colder than a tier that holds it, those hotter copies are removed after the new copy verifies. It applies only to automatic artifacts, and never targets the archive tier. Rules may move the artifact again later.
 - With `assign: true` the request assigns the artifact to the tier, which lasts.
 - Each source has a mode: **automatic** (approved at once), **propose** (waits as `pending` for the user) or **off** (refused). `mcp` defaults to propose because the client is usually a model, and a model does not approve a transfer. The others default to automatic.
-- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. A newer request for the same artifact replaces an open one.
+- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved.
 
 The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, `request_move`, `list_moves`, `report_usage`. It runs over stdio by default (`modelharbor-mcp`), or `--transport streamable-http`; `MODELHARBOR_URL` says where the service is.
 

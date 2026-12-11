@@ -64,9 +64,19 @@ def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
     req.state, req.detail, req.finished = state.value, detail, utcnow()
 
 
+def _replace(session: Session, req: MoveRequest, states: tuple[str, ...]) -> None:
+    """Cancel the artifact's other requests in `states`: `req` takes their place."""
+    for old in session.scalars(select(MoveRequest).where(
+            MoveRequest.artifact_id == req.artifact_id, MoveRequest.id != req.id,
+            MoveRequest.state.in_(states))):
+        _finish(old, MoveState.cancelled, "replaced by a newer request")
+
+
 def _apply(session: Session, req: MoveRequest) -> None:
-    """Approve a request. An assignment is done at once (its transfers follow from the
-    assignment rules); a one-time move stays approved until its copies are in place."""
+    """Approve a request. It replaces every other open request for the artifact. An
+    assignment is done at once (its transfers follow from the assignment rules); a
+    one-time move stays approved until its copies are in place."""
+    _replace(session, req, OPEN)
     if req.assign:
         req.artifact.assigned_tier = req.tier
         _finish(req, MoveState.done, f"assigned to {req.tier.name}")
@@ -106,15 +116,16 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
     if not assign and here is not None and here.state == CopyState.verified and not hotter:
         raise MoveError(f"{art.alias} is already on {dest.name}")
 
-    for old in session.scalars(select(MoveRequest).where(
-            MoveRequest.artifact_id == art.id, MoveRequest.state.in_(OPEN))):
-        _finish(old, MoveState.cancelled, "replaced by a newer request")
     req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
                       remove_hotter=hotter and not assign, note=(note or None))
     session.add(req)
     session.flush()
     if mode == "auto":
         _apply(session, req)
+    else:
+        # A request that waits for the user replaces only other waiting ones. A move the
+        # user already approved stands until this one is approved too.
+        _replace(session, req, (MoveState.pending.value,))
     session.commit()
     return req
 

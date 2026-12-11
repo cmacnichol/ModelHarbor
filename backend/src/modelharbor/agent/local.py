@@ -8,6 +8,7 @@ the tiers live on other hosts) leaves every job for those hosts' agents.
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -85,9 +86,10 @@ class LocalAgent:
         for job in queued:
             if not self.handles(job):
                 continue
-            if job.op == jobq.DOWNLOAD:
-                # The budget guard: a download that does not fit waits, with the reason.
-                reason = jobq.download_blocked(session, job)
+            if job.op != "remove":
+                # A download that does not fit, and a copy or download that would replace
+                # an in-use older revision, wait with the reason shown.
+                reason = jobq.blocked(session, job)
                 if reason != job.detail:
                     job.detail = reason
                     session.commit()
@@ -100,12 +102,22 @@ class LocalAgent:
         """Clear what this host's cancelled downloads left: staging folders, and a copy
         record still marked transferring because the service stopped before the running
         download saw the cancel."""
-        cancelled = session.scalars(select(TransferJob).where(
-            TransferJob.op == jobq.DOWNLOAD, TransferJob.state == JobState.cancelled)).all()
-        if not cancelled:
-            return
         open_keys = {(j.artifact_id, j.tier_id) for j in session.scalars(
             select(TransferJob).where(TransferJob.state.in_(OPEN_JOB_STATES)))}
+        # A copy job that failed or was interrupted leaves its temporary folder behind.
+        for job in session.scalars(select(TransferJob).where(
+                TransferJob.op == "copy", TransferJob.state == JobState.failed)):
+            if self.handles(job):
+                shutil.rmtree(copy_dir(job.tier, job.artifact) / f".modelharbor-job{job.id}.tmp",
+                              ignore_errors=True)
+        # A copy record still transferring with no job behind it would block every later
+        # action on the artifact: nothing is under way, so it is not a copy.
+        for row in session.scalars(select(Copy).where(Copy.state == CopyState.transferring)):
+            if row.tier.host in self.hosts and (row.artifact_id, row.tier_id) not in open_keys:
+                session.delete(row)
+        session.commit()
+        cancelled = session.scalars(select(TransferJob).where(
+            TransferJob.op == jobq.DOWNLOAD, TransferJob.state == JobState.cancelled)).all()
         for job in cancelled:
             if not self.handles(job):
                 continue
@@ -163,12 +175,28 @@ class LocalAgent:
         """A new revision has just verified in the folder it shares with older revisions:
         delete the files only the older ones had, and their copy records. Without this a
         later removal of the old copy would delete the new revision's files by name."""
-        keep = {f.path for f in artifact.files}
-        for old in jobq.replaced_copies(session, artifact, tier):
+        replaced = jobq.replaced_copies(session, artifact, tier)
+        keep = {f.path for f in artifact.files} | self._shared_paths(
+            session, tier, directory, {artifact.id, *(c.artifact_id for c in replaced)})
+        for old in replaced:
             stale = [s for s in _specs(old.artifact) if s.path not in keep]
             if stale:
                 remove_files(directory, stale, Path(tier.root))
             session.delete(old)
+
+    def _shared_paths(self, session: Session, tier: Tier, directory: Path,
+                      excluding: set[int]) -> set[str]:
+        """File paths in `directory` that copies of other artifacts on this tier list.
+        Variants of one repository share a folder and may share files (a projector), so
+        removing one artifact's copy must leave these."""
+        paths: set[str] = set()
+        for other in session.scalars(select(Copy).where(Copy.tier_id == tier.id)):
+            if other.artifact_id in excluding or other.state == CopyState.missing:
+                continue
+            where = Path(other.path) if other.path else copy_dir(tier, other.artifact)
+            if where == directory:
+                paths |= {f.path for f in other.artifact.files}
+        return paths
 
     def _copy_row(self, session: Session, job: TransferJob, tier: Tier) -> Copy | None:
         return session.scalar(
@@ -278,7 +306,9 @@ class LocalAgent:
         if row is None:
             return
         directory = Path(row.path) if row.path else copy_dir(job.tier, job.artifact)
-        remove_files(directory, _specs(job.artifact), Path(job.tier.root))
+        shared = self._shared_paths(session, job.tier, directory, {job.artifact_id})
+        own = [s for s in _specs(job.artifact) if s.path not in shared]
+        remove_files(directory, own, Path(job.tier.root))
         session.delete(row)
         job.bytes_done = job.bytes_total
 

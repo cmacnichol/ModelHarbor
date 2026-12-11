@@ -45,7 +45,9 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             selectinload(Artifact.copies).selectinload(Copy.tier),
             selectinload(Artifact.dependencies),
             selectinload(Artifact.assigned_tier),
-        )
+        # The worker keeps one session across jobs: read copies as they are now, not as
+        # this session first loaded them.
+        ).execution_options(populate_existing=True)
     ).all()
     labels = {a.id: a.label for a in rows}
     busy = in_use_ids(session, loaded_ids)

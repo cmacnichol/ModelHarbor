@@ -15,10 +15,21 @@ from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
 from modelharbor.app import create_app
-from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, Tier, utcnow
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    JobState,
+    Tier,
+    TransferJob,
+    Workload,
+    utcnow,
+)
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
 from modelharbor.mcp_server import build
+from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.automation import Automation
 
 LONG_AGO = utcnow() - dt.timedelta(days=60)
@@ -380,3 +391,171 @@ def test_mcp_tools_list_and_request_moves_that_wait_for_approval(env):
     with pytest.raises(ToolError, match="404.*no artifact"):
         asyncio.run(server.call_tool("request_move", {"model": "nope", "tier": "ssd"}))
     assert "recorded" in str(_call(server, "report_usage", model="m"))
+
+
+# ------------------------------------------------------------------ shared folders
+def _variant(alias: str, repo: str, files: dict[str, bytes], on: tuple[str, ...],
+             revision: str = "a" * 40) -> int:
+    """An artifact of `repo` with the given files and a verified copy on each tier in `on`."""
+    with new_session() as session:
+        art = Artifact(alias=alias, repo=repo, format="gguf", revision=revision,
+                       total_bytes=sum(len(d) for d in files.values()))
+        for path, data in files.items():
+            art.files.append(ArtifactFile(path=path, size=len(data),
+                                          sha256=hashlib.sha256(data).hexdigest()))
+        for name in on:
+            tier = session.scalars(select(Tier).where(Tier.name == name)).one()
+            for path, data in files.items():
+                target = copy_dir(tier, art) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            session.add(Copy(artifact=art, tier=tier, path=str(copy_dir(tier, art)),
+                             state=CopyState.verified, verified_at=utcnow()))
+        session.commit()
+        return art.id
+
+
+def _tier_id(client, name: str) -> int:
+    return next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == name)
+
+
+def _assign(client, artifact: int, tier: str) -> None:
+    r = client.patch(f"/api/catalog/artifacts/{artifact}",
+                     json={"assigned_tier_id": _tier_id(client, tier)})
+    assert r.status_code == 200, r.text
+
+
+def test_removing_a_variant_keeps_files_another_variant_shares(env):
+    client, worker, root = env
+    projector = b"p" * 300
+    q4 = _variant("q4", "org/m", {"m-Q4.gguf": b"4" * 900, "mmproj.gguf": projector},
+                  on=("ssd", "flash"))
+    _variant("q8", "org/m", {"m-Q8.gguf": b"8" * 1500, "mmproj.gguf": projector},
+             on=("ssd", "flash"))
+    _assign(client, q4, "flash")
+    worker.tick()
+    assert _copies(client, "q4") == {"flash": "verified"}
+    folder = root / "ssd" / "hf" / "org" / "m"
+    assert sorted(p.name for p in folder.iterdir()) == ["m-Q8.gguf", "mmproj.gguf"]
+    assert (folder / "mmproj.gguf").read_bytes() == projector
+
+
+# ------------------------------------------------------------------ in-use older revision
+def test_a_copy_waits_while_the_older_revision_it_replaces_is_in_use(env):
+    client, worker, root = env
+    old = _variant("m", "org/m", {"model.safetensors": b"old" * 300}, on=("ssd",))
+    with new_session() as session:   # take it out of "current" before the new revision
+        session.get(Artifact, old).superseded_by_id = old
+        session.commit()
+    new = _variant("m", "org/m", {"model.safetensors": b"new" * 300}, on=("flash",),
+                   revision="b" * 40)
+    with new_session() as session:
+        session.get(Artifact, old).superseded_by_id = new
+        session.add(Workload(name="chat", artifact_id=old, engine="omlx"))
+        session.commit()
+    _assign(client, new, "ssd")
+    worker.tick()
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert (job["op"], job["state"]) == ("copy", "queued") and "in use" in job["detail"]
+    served = root / "ssd" / "hf" / "org" / "m" / "model.safetensors"
+    assert served.read_bytes() == b"old" * 300
+
+    with new_session() as session:
+        session.delete(session.scalars(select(Workload)).one())
+        session.commit()
+    worker.tick()
+    assert client.get("/api/jobs").json()["jobs"][0]["state"] == "done"
+    assert served.read_bytes() == b"new" * 300
+
+
+# ------------------------------------------------------------------ interrupted copy
+def test_an_interrupted_copy_job_can_be_retried(env):
+    client, worker, root = env
+    art = _add("m")
+    _move(client, "m", "ssd")
+    with new_session() as session:   # the service stops mid-copy
+        jobq.reconcile(session)
+        job = session.scalars(select(TransferJob)).one()
+        job.state = JobState.running
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        folder = copy_dir(ssd, session.get(Artifact, art))
+        tmp = folder / f".modelharbor-job{job.id}.tmp"
+        tmp.mkdir(parents=True)
+        (tmp / "model.safetensors").write_bytes(b"half")
+        session.add(Copy(artifact_id=art, tier_id=ssd.id, path=str(folder),
+                         state=CopyState.transferring))
+        session.commit()
+        job_id = job.id
+        assert jobq.fail_interrupted(session) == 1
+    assert _copies(client, "m") == {"flash": "verified"}
+    worker.tick()   # a failed job is not retried on its own, but its leftovers are cleared
+    assert not tmp.exists()
+    assert client.post(f"/api/jobs/{job_id}/retry").status_code == 200
+    worker.tick()
+    assert _copies(client, "m") == {"ssd": "verified", "flash": "verified"}
+
+
+def test_a_copy_left_transferring_with_no_job_is_repaired(env):
+    client, worker, _ = env
+    art = _add("m")
+    with new_session() as session:
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        session.add(Copy(artifact_id=art, tier_id=ssd.id, path="", state=CopyState.transferring))
+        session.commit()
+    worker.tick()
+    assert _copies(client, "m") == {"flash": "verified"}
+
+
+# ------------------------------------------------------------------ evictions and approval
+def test_evictions_for_a_proposed_promotion_wait_for_its_approval(env):
+    client, worker, _ = env
+    _set(client, demand="propose", pressure="auto", idle="off")
+    _add("old", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
+    _add("new", size=6000)
+    client.post("/api/usage", json={"artifact": "new"})
+    worker.tick()
+    assert sorted(_jobs(client)) == [("copy", "new", "ssd", "demand", "proposed"),
+                                     ("remove", "old", "ssd", "pressure", "proposed")]
+    assert _copies(client, "old") == {"ssd": "verified", "flash": "verified"}
+
+    copy = next(j["id"] for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "copy")
+    assert client.post(f"/api/jobs/{copy}/approve").status_code == 200
+    worker.tick()
+    assert _copies(client, "new") == {"ssd": "verified", "flash": "verified"}
+    assert _copies(client, "old") == {"flash": "verified"}
+
+
+def test_dismissing_a_promotion_withdraws_its_evictions(env):
+    client, worker, _ = env
+    _set(client, demand="propose", pressure="auto", idle="off")
+    _add("old", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
+    _add("new", size=6000)
+    client.post("/api/usage", json={"artifact": "new"})
+    worker.tick()
+    copy = next(j["id"] for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "copy")
+    client.post(f"/api/jobs/{copy}/cancel")
+    worker.tick()
+    assert sorted(j[-1] for j in _jobs(client)) == ["cancelled", "cancelled"]
+    assert _copies(client, "old") == {"ssd": "verified", "flash": "verified"}
+
+
+# ------------------------------------------------------------------ requests and authority
+def test_a_pending_request_does_not_cancel_an_approved_move(env):
+    client, worker, _ = env
+    _add("m")
+    mine = _move(client, "m", "ssd").json()["id"]
+    theirs = _move(client, "m", "ssd", source="mcp").json()["id"]
+    states = {m["id"]: m["state"] for m in client.get("/api/moves").json()}
+    assert states == {mine: "approved", theirs: "pending"}
+    worker.tick()
+    assert _copies(client, "m") == {"ssd": "verified", "flash": "verified"}
+
+
+def test_approving_a_pending_request_replaces_the_approved_one(env):
+    client, _, _ = env
+    _add("m")
+    mine = _move(client, "m", "ssd").json()["id"]
+    theirs = _move(client, "m", "ssd", source="mcp").json()["id"]
+    assert client.post(f"/api/moves/{theirs}/approve").json()["state"] == "approved"
+    states = {m["id"]: m["state"] for m in client.get("/api/moves").json()}
+    assert states == {mine: "cancelled", theirs: "approved"}

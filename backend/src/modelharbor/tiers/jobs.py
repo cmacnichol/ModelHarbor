@@ -74,14 +74,21 @@ def replaced_copies(session: Session, artifact: Artifact, tier: Tier) -> list[Co
     ))
 
 
-def download_blocked(session: Session, job: TransferJob) -> str | None:
-    """Why a queued download must wait, or None when it may start."""
+def blocked(session: Session, job: TransferJob) -> str | None:
+    """Why a queued download or copy must wait, or None when it may start."""
     from modelharbor.tiers.state import in_use_ids
 
     busy = in_use_ids(session)
     if any(c.artifact_id in busy for c in replaced_copies(session, job.artifact, job.tier)):
         return (f"waiting: the older revision on {job.tier.name} is in use, and this "
-                "download replaces it in place")
+                f"{job.op} replaces it in place")
+    if job.op != DOWNLOAD:
+        # A copy that needed room waits for the removals that make it.
+        making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
+            TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
+            TransferJob.artifact_id != job.artifact_id,
+            TransferJob.state.in_(OPEN_JOB_STATES)))
+        return f"waiting: making room on {job.tier.name}" if making_room else None
     free = free_bytes(session, job.tier, excluding=job.artifact_id)
     if free is not None and job.bytes_total > free:
         return (f"waiting: {job.tier.name} has {max(free, 0) / GB:.1f} GB free under its "
@@ -202,27 +209,44 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     settings = auto.load(session)
     _, tiers = _ids(session)
 
+    arts, _ = _ids(session)
     jobs = session.scalars(select(TransferJob).order_by(TransferJob.id)).all()
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
+
+    def decide(action: Action) -> str:
+        """queue, propose or hold. A removal that only makes room for a promotion follows
+        that promotion's job: it is not approved before the promotion is."""
+        if action.enables is None:
+            return settings.decide(action.rule)
+        parent = latest.get(("copy", arts.get(action.enables), tiers.get(action.tier)))
+        if parent is None:
+            return "hold"
+        if parent.state in OPEN_JOB_STATES:
+            return "queue"
+        return "propose" if parent.state == JobState.proposed else "hold"
+
     for job in jobs:
         if job.op == DOWNLOAD or job.state not in (JobState.queued, JobState.proposed):
             continue
         action = actions.get((job.op, job.artifact_id, job.tier_id))
-        if action is None:
+        decision = decide(action) if action is not None else None
+        if action is None or (action.enables is not None and decision == "hold"):
             job.state, job.finished = JobState.cancelled, utcnow()
-            job.detail = "no longer needed, or blocked by a guard"
+            job.detail = ("no longer needed, or blocked by a guard" if action is None else
+                          f"the promotion of {action.enables} it made room for is not going ahead")
             out.cancelled.append(job)
-        elif job.state == JobState.proposed and settings.decide(action.rule) == "queue":
-            job.state = JobState.queued  # the user has since set this rule to automatic
+        elif job.state == JobState.proposed and decision == "queue":
+            job.state = JobState.queued  # the rule is now automatic, or the promotion approved
             out.queued.append(job)
 
-    for key, action in actions.items():
+    # Promotions before the removals that make room for them, so those can follow them.
+    for key, action in sorted(actions.items(), key=lambda kv: kv[1].enables is not None):
         last = latest.get(key)
         if last is not None and last.state in (*OPEN_JOB_STATES, JobState.proposed):
             continue
         if last is not None and last.state == JobState.failed:
             continue  # a failed job is retried by the user, not in a loop
-        decision = settings.decide(action.rule)
+        decision = decide(action)
         if decision == "hold" or _snoozed(last, settings, action.rule):
             continue
         job = TransferJob(
@@ -232,6 +256,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
             state=JobState.queued if decision == "queue" else JobState.proposed,
         )
         session.add(job)
+        latest[key] = job
         (out.queued if decision == "queue" else out.proposed).append(job)
     session.commit()
     return out
@@ -290,9 +315,11 @@ def fail_interrupted(session: Session) -> int:
     for job in stuck:
         job.state, job.finished = JobState.failed, utcnow()
         job.detail = "interrupted: the service stopped while this job was running"
-        if job.op == DOWNLOAD:
-            row = _copy_row(session, job)
-            if row is not None and row.state == CopyState.transferring:
-                row.state = CopyState.partial
+        row = _copy_row(session, job)
+        if row is not None and row.state == CopyState.transferring:
+            if job.op == DOWNLOAD:
+                row.state = CopyState.partial  # staging is kept, so a retry resumes
+            else:
+                session.delete(row)  # nothing was renamed into place: no copy exists
     session.commit()
     return len(stuck)

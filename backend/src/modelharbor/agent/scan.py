@@ -1,0 +1,130 @@
+"""Scan a tier for model files no copy record covers. A scan reads; it changes no file.
+
+`recognise` is pure: a listing of paths (relative to the tier root, POSIX separators) and
+sizes in, found models out. `list_tier` is the only part that touches the filesystem.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from modelharbor.sources.variants import (
+    _DOC_SUFFIXES,
+    _WEIGHT_SUFFIXES,
+    RepoFile,
+    detect_format,
+    group_variants,
+)
+
+_PARTIAL_SUFFIXES = (".part", ".partial", ".incomplete", ".tmp", ".lock", ".download",
+                     ".crdownload")
+_SKIP_ROOTS = ("manifests", "staging")
+_CACHE_REPO = re.compile(r"^models--(.+)$")
+
+
+@dataclass(frozen=True)
+class FoundFile:
+    path: str  # relative to the found model's folder
+    size: int
+
+
+@dataclass
+class Found:
+    """One variant's files on a tier, as a scan saw them."""
+
+    path: str                 # folder, relative to the tier root ("" for the root itself)
+    key: str                  # quantization token, or "default" for a whole-folder model
+    layout: str               # library | hf-cache | owner-repo | folder | loose
+    format: str
+    quantization: str | None
+    repo: str | None = None       # hint from the location
+    revision: str | None = None   # hint from the location
+    files: list[FoundFile] = field(default_factory=list)   # weights and projectors
+    extras: list[FoundFile] = field(default_factory=list)  # small files beside them
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(f.size for f in self.files)
+
+
+def _skipped(parts: tuple[str, ...]) -> bool:
+    if any(p.startswith(".") for p in parts) or parts[0] in _SKIP_ROOTS:
+        return True
+    return parts[-1].lower().endswith(_PARTIAL_SUFFIXES)
+
+
+def _root(parts: tuple[str, ...]) -> tuple[str, str, str | None, str | None] | None:
+    """(folder, layout, repo hint, revision hint) for one file, or None when it is not part
+    of a model folder (a cache's blob store, for example)."""
+    dirs = parts[:-1]
+    for i, part in enumerate(dirs):
+        m = _CACHE_REPO.match(part)
+        if not m:
+            continue
+        if len(dirs) < i + 3 or dirs[i + 1] != "snapshots":
+            return None
+        return "/".join(dirs[:i + 3]), "hf-cache", m.group(1).replace("--", "/", 1), dirs[i + 2]
+    if dirs[:1] == ("hf",):
+        if len(dirs) < 3:
+            return None
+        return "/".join(dirs[:3]), "library", "/".join(dirs[1:3]), None
+    if len(dirs) >= 2:
+        return "/".join(dirs[:2]), "owner-repo", "/".join(dirs[:2]), None
+    if len(dirs) == 1:
+        return dirs[0], "folder", None, None
+    return "", "loose", None, None
+
+
+def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str] = frozenset(),
+              ) -> list[Found]:
+    """Group a tier's files into found models. `covered` holds the paths (relative to the
+    tier root) that copy records already account for."""
+    folders: dict[str, tuple[str, str | None, str | None, list[RepoFile]]] = {}
+    for path, size in listing:
+        parts = tuple(p for p in path.replace("\\", "/").split("/") if p)
+        if not parts or _skipped(parts):
+            continue
+        where = _root(parts)
+        if where is None:
+            continue
+        folder, layout, repo, revision = where
+        rel = "/".join(parts)[len(folder):].lstrip("/")
+        folders.setdefault(folder, (layout, repo, revision, []))[3].append(RepoFile(rel, size))
+
+    out: list[Found] = []
+    for folder, (layout, repo, revision, files) in sorted(folders.items()):
+        if not any(f.path.lower().endswith(_WEIGHT_SUFFIXES) for f in files):
+            continue
+        name = repo or folder or "model"
+        small = [FoundFile(f.path, f.size or 0) for f in files
+                 if not f.path.lower().endswith((*_DOC_SUFFIXES, *_WEIGHT_SUFFIXES))]
+        gguf = detect_format(name, files) == "gguf"
+        for v in group_variants(name, files):
+            mine = [FoundFile(f.path, f.size or 0) for f in (*v.files, *v.dependencies)]
+            weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
+            prefix = f"{folder}/" if folder else ""
+            if not weights or all(prefix + f.path in covered for f in weights):
+                continue
+            out.append(Found(path=folder, key=v.key, layout=layout, format=v.format,
+                             quantization=v.quantization, repo=repo, revision=revision,
+                             files=mine, extras=small if gguf else []))
+    return out
+
+
+def list_tier(root: Path) -> list[tuple[str, int]]:
+    """Every file under a tier root with its size. Links are followed, so a cache
+    snapshot's files report the size of what they point to."""
+    listing: list[tuple[str, int]] = []
+    for base, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in names:
+            full = Path(base) / name
+            try:
+                size = full.stat().st_size
+            except OSError:
+                continue  # a dangling link or a file that went away mid-scan
+            listing.append((full.relative_to(root).as_posix(), size))
+    return listing

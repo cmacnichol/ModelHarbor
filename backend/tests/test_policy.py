@@ -226,3 +226,17 @@ def test_a_serving_tier_is_required():
     import pytest
     with pytest.raises(ValueError, match="serving tier"):
         evaluate([TierSpec("nas", 2, 800 * GB)], [], Trigger("schedule"), NOW)
+
+
+def test_only_the_removals_a_promotion_itself_needs_are_tied_to_it():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    arts = [
+        art("a", 30, copies=hot, last_used=NOW - dt.timedelta(days=9)),
+        art("b", 30, copies=hot, last_used=NOW - dt.timedelta(days=5)),
+        art("c", 35, copies=hot, last_used=NOW - dt.timedelta(days=1)),
+        art("big", 40),
+    ]   # 95 GB used, high water 90: the tier needs relief whether or not big is promoted
+    p = evaluate(TIERS, arts, Trigger("demand", ("big",)), NOW)
+    removed = {a.alias: a.enables for a in p.actions if a.op == "remove"}
+    assert removed == {"a": None, "b": "big"}
+    assert ("copy", "big", "mac-ssd") in ops(p)

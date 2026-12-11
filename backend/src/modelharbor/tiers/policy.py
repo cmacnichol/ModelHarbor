@@ -83,6 +83,9 @@ class Action:
     rule: str
     reason: str
     source_tier: str | None = None  # for copies
+    # For a removal made only to fit a promotion: the alias being promoted to this tier.
+    # Such a removal runs only once that promotion is approved.
+    enables: str | None = None
 
 
 @dataclass
@@ -205,7 +208,8 @@ class _Planner:
         return None
 
     # ------------------------------------------------------------ operations
-    def remove(self, alias: str, tier: str, rule: str, reason: str) -> bool:
+    def remove(self, alias: str, tier: str, rule: str, reason: str,
+               enables: str | None = None) -> bool:
         if alias not in self.present[tier]:
             return False
         why = self.removal_guard(alias, tier)
@@ -213,7 +217,8 @@ class _Planner:
             self._block("remove", alias, tier, rule, why)
             return False
         self.present[tier].discard(alias)
-        self.p.actions.append(Action("remove", alias, tier, self.arts[alias].bytes, rule, reason))
+        self.p.actions.append(Action("remove", alias, tier, self.arts[alias].bytes, rule, reason,
+                                     enables=enables))
         return True
 
     def _evictable(self, tier: str, keep: set[str]) -> list[str]:
@@ -227,8 +232,10 @@ class _Planner:
         cands.sort(key=lambda a: self._last_active(a) or floor)
         return [a.alias for a in cands]
 
-    def make_room(self, tier: str, target: int, keep: set[str], rule: str) -> bool:
-        """Remove LRU cached copies until usage <= target. All-or-nothing."""
+    def make_room(self, tier: str, target: int, keep: set[str], rule: str,
+                  enables: str | None = None) -> bool:
+        """Remove LRU cached copies until usage <= target. All-or-nothing. `enables` names
+        the promotion this makes room for, if that is the only reason."""
         usage = self._usage(tier)
         if usage <= target:
             return True
@@ -241,7 +248,8 @@ class _Planner:
         if usage - freed > target:
             return False
         for alias in chosen:
-            self.remove(alias, tier, rule, f"free space on {tier}")
+            why = f"make room on {tier} for {enables}" if enables else f"free space on {tier}"
+            self.remove(alias, tier, rule, why, enables)
         return True
 
     def promote(self, alias: str, tier: str, rule: str, reason: str,
@@ -278,7 +286,10 @@ class _Planner:
         if high is not None:
             keep = {alias, *a.deps} | {x for x, t in self.adding if t == tier}
             if self.may_evict:
-                fits = self.make_room(tier, high - a.bytes, keep, "pressure")
+                # Relief the tier needs anyway is plain pressure and does not wait for this
+                # promotion; only the further removals are made for it.
+                self.make_room(tier, high, keep, "pressure")
+                fits = self.make_room(tier, high - a.bytes, keep, "pressure", enables=alias)
             else:
                 fits = self._usage(tier) + a.bytes <= high
             if not fits:
