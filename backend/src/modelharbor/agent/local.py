@@ -16,8 +16,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent import switch
+from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import list_tier, recognise
 from modelharbor.agent.transfer import (
     Cancelled,

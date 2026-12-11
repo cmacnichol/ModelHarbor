@@ -193,8 +193,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         <p className="muted small">
           No agent works on {[...new Set(noAgent.map((t) => t.host))].join(", ")} (
           {noAgent.map((t) => t.name).join(", ")}): scans and imports there wait. To have this service do
-          the file work for storage it can reach, enable <span className="mono">local_agent</span> in the
-          configuration and list the host.
+          the file work for storage it can reach, turn on the local agent in Settings; a host other than
+          the service's own must also be listed in <span className="mono">local_agent.also_hosts</span> in
+          the configuration.
         </p>
       )}
       {[...latest.values()]

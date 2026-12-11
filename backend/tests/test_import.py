@@ -162,6 +162,30 @@ def test_with_the_local_agent_off_a_scan_waits_even_when_the_folder_is_readable(
     assert all(t["has_agent"] is False for t in client.get("/api/tiers").json())
 
 
+def test_the_local_agent_is_switched_on_and_off_in_settings(tmp_path):
+    client, worker, _, root = _make(tmp_path, enabled=False)
+    _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
+    assert client.get("/api/settings").json()["local_agent"] == {
+        "enabled": False, "host": "local", "also_hosts": []}
+    waiting = _scan(client, worker)
+    assert waiting["state"] == "waiting"
+
+    # Switched on, the same worker takes the waiting scan up: no restart, no config change.
+    r = client.put("/api/settings/local-agent", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    assert all(t["has_agent"] for t in client.get("/api/tiers").json())
+    worker.tick()
+    [scan] = client.get("/api/scans").json()
+    assert (scan["id"], scan["state"], scan["found"]) == (waiting["id"], "done", 1)
+
+    # Switched off, the setting wins over the config default too, and scans wait again.
+    worker.settings.local_agent.enabled = True
+    client.put("/api/settings/local-agent", json={"enabled": False})
+    assert client.get("/api/settings").json()["local_agent"]["enabled"] is False
+    assert _scan(client, worker)["state"] == "waiting"
+    assert client.get("/api/jobs").json()["local_agent"] is None
+
+
 def test_a_scan_of_another_hosts_tier_waits_until_the_agent_works_for_that_host(tmp_path):
     tiers = _tiers(tmp_path, host="nas")
     client, worker, _, root = _make(tmp_path, tiers)   # the agent works on "local" only

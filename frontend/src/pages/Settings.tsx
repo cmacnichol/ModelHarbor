@@ -1,7 +1,15 @@
-// Settings: values the user changes at run time. Today: the inference host's memory, which
-// decides the fit badge on every model page.
+// Settings: values the user changes at run time: the inference host's memory (which decides
+// the fit badge on every model page), automation, and whether the local agent is on.
 import { Fragment, useEffect, useState } from "react";
-import { api, type AppSettings, type Automation, type AutomationState, type Mode, type MoveSource } from "../api";
+import {
+  api,
+  type AppSettings,
+  type Automation,
+  type AutomationState,
+  type LocalAgentSetting,
+  type Mode,
+  type MoveSource,
+} from "../api";
 
 const RULES: { key: "demand" | "idle" | "pressure" | "protected"; label: string; help: string }[] = [
   { key: "demand", label: "Demand", help: "Promote a recently used automatic model to the serving tier" },
@@ -132,6 +140,54 @@ function AutomationBox() {
   );
 }
 
+function LocalAgentBox({ initial }: { initial: LocalAgentSetting }) {
+  const [agent, setAgent] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const hosts = [agent.host, ...agent.also_hosts];
+
+  async function toggle(enabled: boolean) {
+    setBusy(true);
+    setNote(null);
+    try {
+      setAgent(await api.setLocalAgent(enabled));
+      setNote({
+        ok: true,
+        text: enabled
+          ? "On. Waiting scans and queued jobs for these hosts start now."
+          : "Off. A job that is running finishes; nothing else starts.",
+      });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="side-box">
+      <h3>Local agent</h3>
+      <p className="muted small">
+        The agent built into this service. On, it does the file work (scans, downloads, imports, copies
+        and removals) for tiers on {hosts.length > 1 ? "the hosts" : "the host"}{" "}
+        <span className="mono">{hosts.join(", ")}</span>, using the folders this machine can reach. Off,
+        the service reads and writes no tier folder, and that work waits for an agent on the tier's host.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={agent.enabled} disabled={busy}
+               onChange={(e) => toggle(e.target.checked)} />
+        Enable the local agent
+      </label>
+      <p className="muted small">
+        Which hosts it works for is set in the configuration file (<span className="mono">local_agent.host</span>{" "}
+        and <span className="mono">local_agent.also_hosts</span>), because that describes what is mounted on
+        this machine.
+      </p>
+      {note && <p className={note.ok ? "note" : "error"}>{note.text}</p>}
+    </section>
+  );
+}
+
 const SOURCE: Record<string, string> = {
   manual: "Set here",
   config: "Default from the config file",
@@ -235,6 +291,8 @@ export default function SettingsPage() {
       </section>
 
       <AutomationBox />
+
+      <LocalAgentBox initial={settings.local_agent} />
 
       <section className="side-box">
         <h3>Detect automatically</h3>

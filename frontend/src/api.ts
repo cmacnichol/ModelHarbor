@@ -61,8 +61,15 @@ export interface Hardware {
   source: "manual" | "config" | "detected";
 }
 
+export interface LocalAgentSetting {
+  enabled: boolean;
+  host: string;
+  also_hosts: string[];
+}
+
 export interface AppSettings {
   hardware: Hardware;
+  local_agent: LocalAgentSetting;
   host: string;
   fit_overhead: number;
   fits_below: number;
@@ -318,6 +325,11 @@ export const api = {
       body: JSON.stringify({ memory_gb, memory_budget_gb }),
     }),
   resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
+  setLocalAgent: (enabled: boolean) =>
+    req<LocalAgentSetting>("/api/settings/local-agent", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {
