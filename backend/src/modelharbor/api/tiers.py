@@ -13,6 +13,7 @@ from modelharbor.api import deps
 from modelharbor.catalog.models import Tier
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers.paths import native_root
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
 from modelharbor.tiers.store import (
@@ -98,7 +99,8 @@ def tiers(session: SessionDep) -> list[TierOut]:
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
         out.append(TierOut(
-            id=t.id, name=t.name, level=t.level, host=t.host, root=t.root,
+            id=t.id, name=t.name, level=t.level, host=t.host,
+            root=native_root(t.root),
             budget_gb=t.budget_gb,
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,

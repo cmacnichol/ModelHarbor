@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import TIER_LEVELS, Artifact, Copy, Tier, TierRole
 from modelharbor.config import Settings
+from modelharbor.tiers.paths import native_root
 
 
 class TierError(ValueError):
@@ -46,8 +47,9 @@ def seed_from_config(session: Session, settings: Settings) -> int:
     for t in settings.tiers:
         # Without an explicit serving tier, the hottest one serves.
         role = t.role or ("serving" if not explicit and t.level == hottest else "ready")
-        session.add(Tier(name=t.name, level=t.level, role=role, host=t.host, root=t.root,
-                         budget_gb=t.budget_gb, high_water=t.high_water, low_water=t.low_water))
+        session.add(Tier(name=t.name, level=t.level, role=role, host=t.host,
+                         root=native_root(t.root), budget_gb=t.budget_gb,
+                         high_water=t.high_water, low_water=t.low_water))
     session.commit()
     return len(settings.tiers)
 
@@ -92,7 +94,7 @@ def create_tier(session: Session, change: TierChange) -> Tier:
     tier = Tier(
         name=(change.name or "").strip(), level=change.level or 0,
         role=change.role or TierRole.ready.value, host=change.host or "",
-        root=change.root or "", budget_gb=change.budget_gb,
+        root=native_root(change.root or ""), budget_gb=change.budget_gb,
         high_water=0.90 if change.high_water is None else change.high_water,
         low_water=0.80 if change.low_water is None else change.low_water,
     )
@@ -115,6 +117,7 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
             value = getattr(change, field)
             if value is not None:
                 setattr(tier, field, value.strip() if isinstance(value, str) else value)
+        tier.root = native_root(tier.root)
         if change.clear_budget:
             tier.budget_gb = None
         try:

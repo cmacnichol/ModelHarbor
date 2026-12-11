@@ -31,6 +31,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves
+from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.policy import OCCUPYING, Action, Blocked, Proposal, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
 
@@ -274,8 +275,9 @@ def queue_import(session: Session, artifact: Artifact, tier: Tier, found: FoundM
     caller has checked that the artifact has no verified copy there."""
     _mark_transferring(session, artifact, tier, row)
     found.state, found.artifact = FoundState.importing.value, artifact
+    where = native_relative(tier.root, found.path) or "the tier folder"
     job = TransferJob(op=IMPORT, artifact=artifact, tier=tier, rule="import",
-                      reason=f"Import of the files found in {found.path or 'the tier folder'}",
+                      reason=f"Import of the files found in {where}",
                       bytes_total=sum(f.size for f in artifact.files))
     session.add(job)
     session.flush()

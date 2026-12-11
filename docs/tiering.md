@@ -14,6 +14,7 @@ Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set
 - Copies refer to tiers by id, so renaming a tier is safe.
 - A tier can be removed only when it holds no copies, and at least one tier must remain.
 - Changing a role moves nothing; the next evaluation proposes the moves.
+- A tier's path is written in the style of the system its storage is on (`tiers/paths.py`): a path that starts with a drive letter or two slashes (a network share) is a Windows path and is saved and shown with backslashes; any other path is a POSIX path and is kept as typed.
 
 The rules and guards below name the default tiers: read `mac-ssd` as the serving tier and `nas-archive` as the archive tier.
 

@@ -147,14 +147,14 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                       {ready && (
                         <input
                           type="checkbox"
-                          aria-label={`Select ${f.path || f.files[0]?.path}`}
+                          aria-label={`Select ${f.display_path || f.files[0]?.path}`}
                           checked={picked.has(f.id)}
                           onChange={() => toggle(f.id)}
                         />
                       )}
                     </td>
                     <td className="small">
-                      {f.tier} · <span className="mono">{f.path || "(tier folder)"}</span>
+                      {f.tier} · <span className="mono">{f.display_path || "(tier folder)"}</span>
                       <div className="muted">{f.files.map((x) => x.path).join(", ")}</div>
                     </td>
                     <td>

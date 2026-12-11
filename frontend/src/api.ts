@@ -156,6 +156,7 @@ export interface FoundModel {
   tier: string;
   tier_id: number;
   path: string;
+  display_path: string;
   key: string;
   layout: string;
   format: string;

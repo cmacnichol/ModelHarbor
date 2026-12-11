@@ -17,24 +17,37 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     FoundModel,
+    OPEN_SCAN_STATES,
     FoundState,
-    JobState,
     Scan,
+    ScanState,
     Tier,
 )
 from modelharbor.sources.base import Source
 
 
 def queue_scan(session: Session, tier: Tier) -> Scan:
-    """A scan of `tier`, or the one already waiting to run."""
-    waiting = session.scalars(select(Scan).where(
-        Scan.tier_id == tier.id, Scan.state == JobState.queued.value)).first()
-    if waiting is not None:
-        return waiting
+    """A scan of `tier`, or the one already under way. One that waits for an agent is
+    queued again, so the service tries the folder once more."""
+    current = session.scalars(select(Scan).where(
+        Scan.tier_id == tier.id, Scan.state.in_(OPEN_SCAN_STATES))).first()
+    if current is not None:
+        if current.state == ScanState.waiting.value:
+            current.state, current.detail = ScanState.queued.value, None
+        return current
     scan = Scan(tier=tier)
     session.add(scan)
     session.flush()
     return scan
+
+
+def cancel_scan(scan: Scan) -> None:
+    """Cancel a scan that has not finished. One that is running stops at the next folder
+    and records nothing. Raises ValueError for a finished scan."""
+    if scan.state not in OPEN_SCAN_STATES:
+        raise ValueError(f"a {scan.state} scan cannot be cancelled")
+    scan.state, scan.detail = ScanState.cancelled.value, "cancelled by the user"
+    scan.finished = utcnow()
 
 
 def covered_paths(session: Session, tier: Tier) -> set[str]:

@@ -42,6 +42,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api", tags=["found"])
@@ -89,7 +90,8 @@ class FoundOut(BaseModel):
     id: int
     tier: str
     tier_id: int
-    path: str
+    path: str          # relative to the tier root, always with `/`
+    display_path: str  # the same, with the separators of the tier's system
     key: str
     layout: str
     format: str
@@ -127,6 +129,7 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
     return FoundOut(
         match=cands[0] if cands else None, candidates=cands,
         id=row.id, tier=row.tier.name, tier_id=row.tier_id, path=row.path, key=row.key,
+        display_path=native_relative(row.tier.root, row.path),
         layout=row.layout, format=row.format, quantization=row.quantization, repo=row.repo,
         revision=row.revision, total_bytes=row.total_bytes,
         files=[FoundFileOut(**f) for f in row.files], state=row.state,

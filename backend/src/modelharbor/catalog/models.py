@@ -381,14 +381,27 @@ class FoundState(StrEnum):
     ignored = "ignored"
 
 
+class ScanState(StrEnum):
+    queued = "queued"        # asked for; the service has not tried the tier's folder yet
+    running = "running"
+    waiting = "waiting"      # the service cannot read the folder; waits for an agent there
+    done = "done"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+OPEN_SCAN_STATES = (ScanState.queued.value, ScanState.running.value, ScanState.waiting.value)
+
+
 class Scan(Base):
-    """One request to list the model files on a tier. An agent runs it; it changes no file."""
+    """One request to list the model files on a tier. The service runs it when it can read
+    the tier's folder itself, an agent on the tier's host otherwise; it changes no file."""
 
     __tablename__ = "scan"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
-    state: Mapped[str] = mapped_column(String(20), default=JobState.queued.value)
+    state: Mapped[str] = mapped_column(String(20), default=ScanState.queued.value)
     detail: Mapped[str | None] = mapped_column(String(500))
     found: Mapped[int] = mapped_column(default=0)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
