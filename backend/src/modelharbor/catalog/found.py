@@ -6,6 +6,7 @@ the import job; this module keeps the records.
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 
 from sqlalchemy import null, select
@@ -110,6 +111,11 @@ def record(session: Session, tier: Tier, found: list[Found]) -> int:
             row.artifact_id = None
             if row.state == FoundState.imported.value:
                 row.state = FoundState.new.value
+        elif row.hint != f.hint and not _by_hand(row):
+            # The header says something new (a row recorded before headers were read, for
+            # one): match again with it, unless the user chose the match by hand.
+            row.candidates = null()
+        row.hint = f.hint
         row.layout, row.format, row.quantization = f.layout, f.format, f.quantization
         row.repo, row.revision, row.total_bytes = f.repo, f.revision, f.total_bytes
         row.files = files
@@ -120,6 +126,29 @@ def record(session: Session, tier: Tier, found: list[Found]) -> int:
     session.flush()
     return sum(1 for (key, row) in rows.items() if key in seen
                and row.state == FoundState.new.value) + len(seen - set(rows))
+
+
+def _by_hand(row: FoundModel) -> bool:
+    return bool((row.candidates or [{}])[0].get("by_hand"))
+
+
+def local_defaults(row: FoundModel) -> tuple[str, str | None]:
+    """The name and quantization an import as a local artifact starts from: the GGUF
+    header's, else the folder's or file's name and the quantization in the file name. A
+    header name becomes a name only as a safe token: letters, digits, `.`, `_`, `-`."""
+    hint = row.hint or {}
+    files = [*row.files, *row.extras]
+    stem = (row.path.rsplit("/", 1)[-1] if row.path
+            else files[0]["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0] if files else "model")
+    named = _token(hint.get("name")) or _token(hint.get("basename"))
+    return named or stem, hint.get("file_type") or row.quantization
+
+
+def _token(text: object) -> str | None:
+    if not isinstance(text, str):
+        return None
+    out = re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-.")[:80].strip("-.")
+    return out or None
 
 
 def match_new(session: Session, src: Source) -> int:
@@ -155,17 +184,19 @@ def registry_entry(session: Session, row: FoundModel) -> Artifact | None:
     its format may not look like what is on disk. A repository the user chose by hand at
     another commit wins over the entry."""
     best = (row.candidates or [None])[0]
-    repo = (best or {}).get("repo") or row.repo
-    if not repo:
-        return None
-    entries = session.scalars(select(Artifact).where(
-        Artifact.superseded_by_id.is_(None), Artifact.repo == repo,
-        Artifact.revision.is_not(None)).order_by(Artifact.id))
-    for art in entries:
-        if (best or {}).get("by_hand") and best.get("revision") not in (None, art.revision):
-            continue
-        if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]):
-            return art
+    if (best or {}).get("by_hand"):
+        repos = [best["repo"]]
+    else:   # the match's repository, the folder's, then those the GGUF header names
+        repos = [(best or {}).get("repo"), row.repo, *((row.hint or {}).get("repos") or [])]
+    for repo in dict.fromkeys(r for r in repos if r):
+        entries = session.scalars(select(Artifact).where(
+            Artifact.superseded_by_id.is_(None), Artifact.repo == repo,
+            Artifact.revision.is_not(None)).order_by(Artifact.id))
+        for art in entries:
+            if (best or {}).get("by_hand") and best.get("revision") not in (None, art.revision):
+                continue
+            if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]):
+                return art
     return None
 
 

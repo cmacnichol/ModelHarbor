@@ -30,6 +30,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const [editing, setEditing] = useState<number | null>(null);
   const [settingMatch, setSettingMatch] = useState(false);
   const [alias, setAlias] = useState("");
+  // An import as a local artifact: its name and quantization, from the GGUF header if any.
+  const [localName, setLocalName] = useState("");
+  const [localQuant, setLocalQuant] = useState("");
   // Choices for the artifact an import adds: one found model's, and the selected rows'.
   const [assignment, setAssignment] = useState("automatic");
   const [personal, setPersonal] = useState(false);
@@ -105,6 +108,8 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     setEditing(editing === f.id ? null : f.id);
     setSettingMatch(false);
     setAlias("");
+    setLocalName(f.local_name);
+    setLocalQuant(f.local_quantization ?? "");
     // What an import does when nothing is chosen: automatic, or the archive tier it is on.
     const on = tiers.find((t) => t.id === f.tier_id);
     setAssignment(on?.role === "archive" ? String(on.id) : "automatic");
@@ -286,6 +291,14 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                     <td>
                       {f.format}
                       {f.quantization && <span className="muted"> · {f.quantization}</span>}
+                      {f.hint && (f.hint.name || f.hint.file_type) && (
+                        <div className="muted small" title="What the file's GGUF header says it is: a hint for the match, not proof">
+                          {f.hint.name ?? f.hint.basename}
+                          {(f.hint.name ?? f.hint.basename) && f.hint.file_type && " · "}
+                          {f.hint.file_type}
+                          {f.hint.quantized_by && ` · by ${f.hint.quantized_by}`}
+                        </div>
+                      )}
                     </td>
                     <td className="num">{gb(f.total_bytes)}</td>
                     <td className="small">
@@ -377,6 +390,19 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           </label>
                         </div>
                         <div className="row">
+                          <input
+                            aria-label="Local artifact name"
+                            title="A local artifact's name: its repository is local/<name>"
+                            placeholder="name"
+                            value={localName}
+                            onChange={(e) => setLocalName(e.target.value)}
+                          />
+                          <input
+                            aria-label="Local artifact quantization"
+                            placeholder="quantization"
+                            value={localQuant}
+                            onChange={(e) => setLocalQuant(e.target.value)}
+                          />
                           {ready && (
                             <button
                               className="primary"
@@ -388,7 +414,17 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           <button
                             disabled={!hasAgent}
                             title="No source: the files' own hashes become its lock, and it cannot be downloaded again"
-                            onClick={() => run(api.importFound(f.id, { ...choices(), local: true, alias: alias || null }))}
+                            onClick={() =>
+                              run(
+                                api.importFound(f.id, {
+                                  ...choices(),
+                                  local: true,
+                                  alias: alias || null,
+                                  name: localName.trim() || null,
+                                  quantization: localQuant.trim() || null,
+                                }),
+                              )
+                            }
                           >
                             Import as a local artifact
                           </button>
@@ -453,7 +489,7 @@ function MatchEditor({
   found: FoundModel;
   onConfirm: (body: { repo: string; variant: string | null; revision: string | null }) => void;
 }) {
-  const start = found.match?.repo ?? found.repo ?? "";
+  const start = found.match?.repo ?? found.repo ?? found.hint?.repos[0] ?? "";
   const [query, setQuery] = useState(start);
   const [hits, setHits] = useState<ModelSummary[]>([]);
   const [searching, setSearching] = useState(false);

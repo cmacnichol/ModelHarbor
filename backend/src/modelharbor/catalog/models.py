@@ -557,6 +557,10 @@ class FoundModel(Base):
     revision: Mapped[str | None] = mapped_column(String(64))   # hint from the location
     files: Mapped[list[dict]] = mapped_column(JSON, default=list)   # weights, projectors
     extras: Mapped[list[dict]] = mapped_column(JSON, default=list)  # small files beside them
+    # What the GGUF header says (name, basename, file_type, quantized_by, repos): untrusted
+    # text, a match hint only. None for other formats, unreadable headers, and rows a scan
+    # recorded before headers were read (a rescan fills it in).
+    hint: Mapped[dict | None] = mapped_column(JSON)
     total_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     state: Mapped[str] = mapped_column(String(20), default=FoundState.new.value)
     # Candidates, best first; None until matching has run.

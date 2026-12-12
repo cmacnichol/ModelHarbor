@@ -57,7 +57,7 @@ _Avoid_: pin file
 A separate Git repo that provisions the inference host. Its registry and lock (`storage/models.yml`, `storage/models.lock.json`) came before ModelHarbor's: ModelHarbor reads them once, as a registry import, and never writes them back.
 
 **Scan**:
-An agent reads a tier's folders and reports the model files it finds. A scan changes no file.
+An agent reads a tier's folders and reports the model files it finds, with what each GGUF file's header says it is (a hint for the match, never proof). It reads no weight content: names, sizes and a bounded number of header bytes per GGUF variant. A scan changes no file.
 
 **Found model**:
 One variant's files on a tier that no copy record covers, as a scan reported them. It waits until the user imports or ignores it.

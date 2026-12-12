@@ -203,6 +203,15 @@ export interface Candidate {
   alias: string | null;
 }
 
+// What a GGUF header says: untrusted text from the file, shown as plain text only.
+export interface FoundHint {
+  name: string | null;
+  basename: string | null;
+  file_type: string | null; // the quantization the header names
+  quantized_by: string | null;
+  repos: string[];
+}
+
 export interface FoundModel {
   id: number;
   tier: string;
@@ -217,6 +226,9 @@ export interface FoundModel {
   revision: string | null;
   total_bytes: number;
   files: { path: string; size: number }[];
+  hint: FoundHint | null; // null for other formats, an unreadable header, or an older scan
+  local_name: string; // an import as a local artifact starts from these
+  local_quantization: string | null;
   state: "new" | "importing" | "imported" | "ignored";
   artifact_id: number | null;
   match: Candidate | null;
@@ -227,6 +239,7 @@ export interface ImportRequest {
   alias?: string | null;
   local?: boolean;
   name?: string | null;
+  quantization?: string | null;
   assignment?: number | "automatic" | null;
   protected?: boolean | null;
   personal_use?: boolean | null;

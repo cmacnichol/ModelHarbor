@@ -17,6 +17,9 @@ from modelharbor.agent.transfer import FileSpec
 # agent sends none, and the service treats its access as not checked (never as failed).
 # 3: scans (`/api/agent/scans/...`) and `import` jobs, whose description carries `on_disk`.
 # An agent below 3 is never given either (docs/host-agent.md, "Scans and imports").
+# A found model's optional `hint` (what a GGUF header says, agent/gguf.py) needs no new
+# version: a protocol 3 agent that sends none is accepted, and a service that does not know
+# the field ignores it.
 PROTOCOL = 3
 SCAN, IMPORT = "scan", "import"
 OPS = ("copy", "remove", "download", SCAN, IMPORT)
@@ -25,6 +28,9 @@ SCAN_PROTOCOL = 3                         # scans and imports need this protocol
 # A scan report is sent in pages of found models, never splitting one: a page holds up to
 # SCAN_PAGE_FILES file entries (files and extras together), or one found model if it alone
 # has more. The service refuses a page over SCAN_PAGE_MAX entries or SCAN_PAGE_MODELS models.
+# A hint's fields are bounded (agent/gguf.py: at most 1,340 characters a found model), so
+# hints add at most about 670,000 characters to a page; the service cleans a reported hint
+# with the same bounds and drops a malformed one.
 SCAN_PAGE_FILES = 2000
 SCAN_PAGE_MAX = 10000
 SCAN_PAGE_MODELS = 500

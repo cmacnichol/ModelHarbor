@@ -3,6 +3,12 @@
 Metadata calls to the source only; nothing is downloaded and no file is read. A match made
 here is at best "likely" (names and sizes agree): it becomes exact when an agent has hashed
 the files during the import.
+
+The order: a repository the folder names; then the repositories a GGUF header names (the
+scan's hint), checked the same way but by size, since a renamed file keeps its size and not
+its name; then a source search, by the header's name and quantized-by when it has them, by
+the file or folder name otherwise. The hint is untrusted text: it is only ever a repository
+id to look up or a search query.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from modelharbor.sources.variants import _SHARD, _WEIGHT_SUFFIXES
 LIKELY, REPOSITORY, NONE = "likely", "repository", "none"
 MAX_COMMITS = 20
 MAX_SEARCH = 5
+MAX_HINT_REPOS = 4
 
 
 class Findable(Protocol):
@@ -28,6 +35,7 @@ class Findable(Protocol):
     revision: str | None
     files: list[dict]
     extras: list[dict]
+    hint: dict | None
 
 
 @dataclass
@@ -97,9 +105,10 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
     first = revision or found.revision
     detail = src.detail(repo, first, 0)
     v, ok = _variant(found, detail.variants, repo, variant, by_size)
+    what = "file sizes" if by_size else "file names and sizes"
     if ok and v is not None:
         commit = v.revision or detail.revision
-        return Candidate(LIKELY, f"file names and sizes agree with {repo} at {(commit or '')[:8]}",
+        return Candidate(LIKELY, f"{what} agree with {repo} at {(commit or '')[:8]}",
                          repo, v.key, commit, detail.license)
     if revision is None:
         commits = [c for c in src.revisions(repo) if c != detail.revision][:MAX_COMMITS]
@@ -107,7 +116,7 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
             older = src.detail(repo, commit, 0)
             v2, ok = _variant(found, older.variants, repo, variant, by_size)
             if ok and v2 is not None:
-                return Candidate(LIKELY, f"file names and sizes agree with {repo} at the "
+                return Candidate(LIKELY, f"{what} agree with {repo} at the "
                                  f"older commit {commit[:8]}", repo, v2.key, commit,
                                  older.license)
     return Candidate(REPOSITORY, f"{repo} has no commit whose files agree with these "
@@ -126,29 +135,67 @@ def _query(found: Findable) -> str:
     return re.sub(r"\.(gguf|safetensors|bin)$", "", name, flags=re.IGNORECASE)
 
 
+def _slug(text: str) -> str:
+    """Header text as a search term: runs of anything but letters, digits, `.`, `_` and `-`
+    become one `-` (a header's "Qwen3 8B" is the Hub's "Qwen3-8B")."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-.")[:100]
+
+
+def hint_queries(found: Findable) -> list[str]:
+    """What to search the source for from a GGUF header: the quantizer's repository of that
+    name first (`owner/name` narrows the Hub's search to it), then the name alone. Empty
+    when the header has no name."""
+    hint = found.hint or {}
+    name = next((s for s in (_slug(hint.get("name") or ""), _slug(hint.get("basename") or ""))
+                 if s), "")
+    if not name:
+        return []
+    by = _slug(hint.get("quantized_by") or "")
+    return list(dict.fromkeys(([f"{by}/{name}"] if by else []) + [name]))
+
+
 def candidates(found: Findable, src: Source) -> list[dict]:
     """Ranked candidates, best first; never empty. One repository that cannot be read does
     not stop the others."""
     out: list[Candidate] = []
     errors: list[str] = []
 
-    def consider(repo: str, searched: bool = False) -> None:
-        if any(c.repo == repo for c in out):
+    def consider(repo: str, searched: bool = False, header: bool = False) -> None:
+        # One candidate per repository. The header's check by size may still upgrade a
+        # repository-only candidate the folder's check by name gave the same repository
+        # (a renamed file in its repository's folder); a likely one is never re-checked.
+        had = next((i for i, c in enumerate(out) if c.repo == repo), None)
+        if had is not None and (not header or out[had].confidence == LIKELY):
             return
         try:
-            c = check(found, src, repo)
+            c = check(found, src, repo, by_size=header)
         except Exception as e:  # missing, gated, unreachable: say so and go on
             errors.append(f"{repo}: {e}")
+            return
+        if header:
+            c.reason = f"the GGUF header names {repo}; {c.reason}"
+        if had is not None:
+            if c.confidence == LIKELY:
+                out[had] = c
             return
         # A search hit is only a similar name: it counts when its files agree.
         if c.confidence == LIKELY or not searched:
             out.append(c)
 
+    def likely() -> bool:
+        return any(c.confidence == LIKELY for c in out)
+
     if found.repo:
         consider(found.repo)
-    if not any(c.confidence == LIKELY for c in out):
+    for repo in ((found.hint or {}).get("repos") or [])[:MAX_HINT_REPOS]:
+        if likely():
+            break
+        consider(repo, header=True)
+    for query in hint_queries(found) or [_query(found)]:
+        if likely():
+            break
         try:
-            for hit in src.search(_query(found), "any", "best", MAX_SEARCH):
+            for hit in src.search(query, "any", "best", MAX_SEARCH):
                 for repo in (hit.members or [hit.repo]):
                     consider(repo, searched=True)
         except Exception as e:

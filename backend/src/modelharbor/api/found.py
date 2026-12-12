@@ -87,6 +87,16 @@ class MatchIn(BaseModel):
     revision: str | None = None
 
 
+class HintOut(BaseModel):
+    """What a GGUF header says: untrusted text from a file, shown as plain text."""
+
+    name: str | None = None
+    basename: str | None = None
+    file_type: str | None = None      # the quantization the header names
+    quantized_by: str | None = None
+    repos: list[str] = []
+
+
 class FoundOut(BaseModel):
     id: int
     tier: str
@@ -101,6 +111,9 @@ class FoundOut(BaseModel):
     revision: str | None
     total_bytes: int
     files: list[FoundFileOut]
+    hint: HintOut | None   # None for other formats, an unreadable header, or an older scan
+    local_name: str                  # what an import as a local artifact is named by default
+    local_quantization: str | None   # and its default quantization
     state: str
     artifact_id: int | None
     match: CandidateOut | None      # the best candidate; None until matching has run
@@ -143,8 +156,11 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
             reason=f"file names and sizes agree with the registry entry {entry.alias} "
                    f"at {(entry.revision or '')[:8]}",
         ), *[c for c in cands if c.repo != entry.repo]]
+    local_name, local_quant = store.local_defaults(row)
     return FoundOut(
         match=cands[0] if cands else None, candidates=cands,
+        hint=HintOut(**row.hint) if row.hint else None,
+        local_name=local_name, local_quantization=local_quant,
         id=row.id, tier=row.tier.name, tier_id=row.tier_id, path=row.path, key=row.key,
         display_path=native_relative(row.tier.root, row.path),
         layout=row.layout, format=row.format, quantization=row.quantization, repo=row.repo,
@@ -259,13 +275,12 @@ class BulkItem(BaseModel):
 
 def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
     files = [*row.files, *row.extras]
-    stem = (row.path.rsplit("/", 1)[-1] if row.path
-            else files[0]["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0])
-    name = (body.name or stem).strip().strip("/")
+    default_name, default_quant = store.local_defaults(row)
+    name = (body.name or default_name).strip().strip("/")
     if not name or "/" in name or name in (".", ".."):
         raise EntryError(422, "a local artifact needs a name without '/'")
     repo = f"local/{name}"
-    quant = body.quantization if body.quantization is not None else row.quantization
+    quant = body.quantization if body.quantization is not None else default_quant
     if session.scalars(select(Artifact).where(Artifact.repo == repo)).first() is not None:
         raise EntryError(409, f"a local artifact named {name} is already in the registry")
     check_alias(body.alias)

@@ -1,7 +1,9 @@
 """Scan a tier for model files no copy record covers. A scan reads; it changes no file.
 
 `recognise` is pure: a listing of paths (relative to the tier root, POSIX separators) and
-sizes in, found models out. `list_tier` is the only part that touches the filesystem.
+sizes in, found models out. `list_tier` and `add_hints` are the parts that touch the
+filesystem: names and sizes, and a bounded number of header bytes per GGUF variant
+(agent/gguf.py). No weight content is read.
 """
 
 from __future__ import annotations
@@ -13,18 +15,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modelharbor.agent import gguf
 from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
     _WEIGHT_SUFFIXES,
     RepoFile,
     detect_format,
     group_variants,
+    is_projector,
 )
 
 _PARTIAL_SUFFIXES = (".part", ".partial", ".incomplete", ".tmp", ".lock", ".download",
                      ".crdownload")
 _SKIP_ROOTS = ("manifests", "staging")
 _CACHE_REPO = re.compile(r"^models--(.+)$")
+_FIRST_SHARD = re.compile(r"-0*1-of-\d+\.gguf$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,8 @@ class Found:
     revision: str | None = None   # hint from the location
     files: list[FoundFile] = field(default_factory=list)   # weights and projectors
     extras: list[FoundFile] = field(default_factory=list)  # small files beside them
+    # What a GGUF header says (agent/gguf.py): untrusted, a match hint only.
+    hint: dict[str, Any] | None = None
 
     @property
     def total_bytes(self) -> int:
@@ -61,7 +68,7 @@ class Found:
                 "format": self.format, "quantization": self.quantization, "repo": self.repo,
                 "revision": self.revision,
                 "files": [[f.path, f.size] for f in self.files],
-                "extras": [[f.path, f.size] for f in self.extras]}
+                "extras": [[f.path, f.size] for f in self.extras], "hint": self.hint}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Found:
@@ -76,7 +83,8 @@ class Found:
                    else str(d["quantization"])[:40],
                    repo=None if d.get("repo") is None else str(d["repo"])[:200],
                    revision=None if d.get("revision") is None else str(d["revision"])[:64],
-                   files=files(d.get("files") or []), extras=files(d.get("extras") or []))
+                   files=files(d.get("files") or []), extras=files(d.get("extras") or []),
+                   hint=gguf.checked(d.get("hint")))
 
 
 def _skipped(parts: tuple[str, ...]) -> bool:
@@ -162,11 +170,41 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
     return listing
 
 
+def first_gguf(found: Found) -> FoundFile | None:
+    """The file whose header a GGUF variant's hint comes from: its first shard, or its one
+    weight file; never a projector."""
+    weights = sorted((f for f in found.files if f.path.lower().endswith(".gguf")
+                      and not is_projector(f.path)), key=lambda f: f.path)
+    first = [f for f in weights if _FIRST_SHARD.search(f.path)]
+    return (first or weights or [None])[0]
+
+
+def add_hints(root: Path, found: list[Found], check: Callable[[], None] | None = None,
+              limit: int | None = None) -> None:
+    """Read each GGUF variant's header hint: one read-only read of at most `limit` bytes
+    (gguf.HEADER_LIMIT unless given) of its first file. A header that cannot be read leaves
+    the hint empty and fails nothing."""
+    limit = gguf.HEADER_LIMIT if limit is None else limit
+    for f in found:
+        if f.format != "gguf":
+            continue
+        first = first_gguf(f)
+        if first is None:
+            continue
+        if check is not None:
+            check()
+        folder = root.joinpath(*f.path.split("/")) if f.path else root
+        f.hint = gguf.read_hint(folder.joinpath(*first.path.split("/")), root, limit)
+
+
 def scan_tier(root: Path, covered: frozenset[str] | set[str],
-              check: Callable[[], None] | None = None) -> list[Found]:
-    """The scan both agents run: list the tier root, then recognise what no copy record
-    covers. Reads only."""
-    return recognise(list_tier(root, check), covered)
+              check: Callable[[], None] | None = None,
+              limit: int | None = None) -> list[Found]:
+    """The scan both agents run: list the tier root, recognise what no copy record covers,
+    and read each GGUF variant's header hint. Reads only."""
+    found = recognise(list_tier(root, check), covered)
+    add_hints(root, found, check, limit)
+    return found
 
 
 def pages(found: list[Found], limit: int, models: int) -> list[list[Found]]:
