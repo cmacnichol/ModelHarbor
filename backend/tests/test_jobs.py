@@ -339,6 +339,58 @@ def test_a_copy_that_fails_or_stops_while_placing_leaves_no_model_folder(tmp_pat
     assert not dst.exists() and not staging.exists()
 
 
+def _link(link, target) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this platform cannot create a symlink here: {e}")
+
+
+def _no_links(folder) -> bool:
+    return not any(p.is_symlink() for p in folder.rglob("*"))
+
+
+def test_a_link_at_a_copys_staging_name_never_changes_its_target(tmp_path):
+    specs, data = _source(tmp_path)
+    staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"
+    library = tmp_path / "tier/hf/org/other"            # another artifact's folder
+    library.mkdir(parents=True)
+    (library / "model.safetensors").write_bytes(b"keep")
+    _link(staging, library)
+    copy_verified(tmp_path / "src", staging, dst, specs)
+    assert (library / "model.safetensors").read_bytes() == b"keep"
+    assert (dst / "model.safetensors").read_bytes() == data["model.safetensors"]
+    assert _no_links(dst) and not staging.exists() and not staging.is_symlink()
+
+
+def test_a_link_left_in_a_downloads_staging_is_never_written_through_or_placed(tmp_path):
+    from modelharbor.agent.transfer import download_verified
+
+    data = {"model.gguf": b"w" * 64, "partial.gguf": b"p" * 64}
+    specs = [FileSpec(p, len(b), hashlib.sha256(b).hexdigest()) for p, b in data.items()]
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "same.gguf").write_bytes(data["model.gguf"])    # what the lock asks for
+    (outside / "other.gguf").write_bytes(b"other")
+    staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"
+    _link(staging / "model.gguf", outside / "same.gguf")
+    _link(staging / ".cache/partial.gguf.incomplete", outside / "other.gguf")
+
+    def fetch(path, directory, progress):   # resumes a partial file, as the source does
+        part = directory / ".cache" / f"{path}.incomplete"
+        part.parent.mkdir(parents=True, exist_ok=True)
+        with part.open("ab") as f:
+            f.write(data[path])
+        os.replace(part, directory / path)
+
+    download_verified(fetch, staging, dst, specs)
+    assert (outside / "same.gguf").read_bytes() == data["model.gguf"]
+    assert (outside / "other.gguf").read_bytes() == b"other"
+    assert _no_links(dst)
+    assert {p.name: p.read_bytes() for p in dst.iterdir()} == data
+
+
 def test_a_copy_into_a_folder_another_variant_uses_keeps_that_variants_files(tmp_path):
     specs, data = _source(tmp_path)
     staging, dst = tmp_path / "tier/.modelharbor-staging/job1", tmp_path / "tier/hf/org/m"

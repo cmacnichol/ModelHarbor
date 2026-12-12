@@ -13,11 +13,12 @@ import secrets
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.scan import Found
 from modelharbor.agent.spec import (
     IMPORT,
+    KEEP_PROTOCOL,
     OPS_V2,
     PROTOCOL,
     SCAN,
@@ -176,9 +177,15 @@ class Runner:
         return self.agent_id is None
 
 
+IMPORT_KEEP = "import+keep"  # an import that must leave files another copy needs
+
+
 def supports(agent: Agent, op: str) -> bool:
     """The agent said in its hello that it runs `op`. Scans and imports also need protocol
-    3, so an older agent is never given one (docs/host-agent.md, "Versions")."""
+    3, and an import that leaves files in place (`keep`) protocol 4, so an older agent is
+    never given one (docs/host-agent.md, "Versions")."""
+    if op == IMPORT_KEEP:
+        return supports(agent, IMPORT) and (agent.protocol or 0) >= KEEP_PROTOCOL
     if op not in (agent.ops or OPS_V2):
         return False
     return op not in (SCAN, IMPORT) or (agent.protocol or 0) >= SCAN_PROTOCOL
@@ -201,6 +208,9 @@ def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
     if agent is not None:
         if not connected(agent, settings, now):
             why = "is not connected"
+        elif op == IMPORT_KEEP and supports(agent, IMPORT):
+            why = (f"speaks protocol {agent.protocol or 1}, and this import leaves files "
+                   f"another copy needs, which needs {KEEP_PROTOCOL}: upgrade it")
         elif not supports(agent, op):
             what = "scan" if op == SCAN else "import"
             why = (f"cannot {what} (it speaks protocol {agent.protocol or 1}; scans and "
@@ -225,7 +235,9 @@ def runner(job: TransferJob, settings: Settings,
     """Who runs a job now, or None and the reason it waits ("Which agent runs a job")."""
     tier, source = job.tier, job.source_tier
     if job.op == jobq.IMPORT:
-        return tier_runner(tier, WRITE, IMPORT, settings, now)
+        session = object_session(job)
+        keeps = session is not None and bool(import_keep(session, job))
+        return tier_runner(tier, WRITE, IMPORT_KEEP if keeps else IMPORT, settings, now)
     if job.op == "copy" and source is not None:
         # Reads the source, writes the destination: the destination tier's agent first,
         # then the source tier's, then the local agent.
@@ -360,7 +372,50 @@ def job_folders(job: TransferJob) -> list[tuple[int, str]]:
     folders = [(job.tier_id, job.artifact.library_folder.lower())]
     if job.source_tier_id is not None:
         folders.append((job.source_tier_id, job.artifact.library_folder.lower()))
+    if job.op == IMPORT:   # it also reads, and moves out of, the found model's folder
+        session = object_session(job)
+        found = jobq.importing(session, job) if session is not None else None
+        if found is not None and found.path.lower() != folders[0][1]:
+            folders.append((job.tier_id, found.path.lower()))
     return folders
+
+
+def import_keep(session: Session, job: TransferJob, found: FoundModel | None = None,
+                on_disk: dict[str, str] | None = None) -> list[str]:
+    """The lock paths of an import whose file another copy record on the tier also lists at
+    that place (any state but missing; a shared projector or config file, or a file of the
+    artifact the found model sits beside). The agent copies those into the library folder
+    and leaves them; it moves the rest. A file already at its library place stays anyway.
+    Case is ignored, as a Windows or SMB tier would."""
+    from modelharbor.catalog.found import file_map
+
+    found = found or jobq.importing(session, job)
+    if found is None:
+        return []
+    files = job.artifact.files
+    if on_disk is None:
+        try:
+            on_disk = file_map(found, [(f.path, f.size) for f in files])
+        except LookupError:
+            return []
+    others: set[str] = set()
+    for row in session.scalars(select(Copy).where(Copy.tier_id == job.tier_id,
+                                                  Copy.artifact_id != job.artifact_id)):
+        where = folder_of(row)
+        if row.state == CopyState.missing or where is None:
+            continue
+        others |= {_join(where, f.path).lower() for f in row.artifact.files}
+    folder = job.artifact.library_folder
+    keep = []
+    for f in files:
+        src = _join(found.path, on_disk.get(f.path, f.path)).lower()
+        if src != _join(folder, f.path).lower() and src in others:
+            keep.append(f.path)
+    return keep
+
+
+def _join(folder: str, path: str) -> str:
+    return f"{folder.strip('/')}/{path}" if folder.strip("/") else path
 
 
 def held_folders(session: Session) -> tuple[set[tuple[int, str]], set[int]]:
@@ -510,6 +565,11 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         except LookupError as e:
             raise _Fail(f"{e.args[0]} is not among the files found") from e
         spec.source = Place(tier.name, found.path)
+        spec.keep = import_keep(session, job, found, spec.on_disk)
+        if spec.keep and job.agent is not None and (job.agent.protocol or 0) < KEEP_PROTOCOL:
+            # runner() never hands such an import to an older agent; never let one move.
+            raise _Fail("this import must leave files another copy needs: it needs an agent "
+                        f"of protocol {KEEP_PROTOCOL} or the local agent")
     elif job.op == "copy":
         source = job.source_tier
         if source is None:
