@@ -45,7 +45,6 @@ tiers:
 
 policy:
   idle_days: 14                  # default; the user changes it in Settings, Automation
-  schedule: '0 3 * * *'          # unused: rules run on every worker pass
 
 sources:
   huggingface:
