@@ -19,7 +19,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import dispatch
 from modelharbor.tiers.paths import native_root
-from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate
+from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
 from modelharbor.tiers.state import artifact_views, tier_specs
 from modelharbor.tiers.store import (
     TierChange,
@@ -61,6 +61,12 @@ class TierOut(BaseModel):
     # ("Write failed: Permission denied"); jobs that need that access wait.
     access_error: str | None
     has_agent: bool    # an agent may write this tier now: scans, imports and downloads run
+    # The free and total bytes an agent last reported for the archive tier; None otherwise.
+    reported_free: int | None = None
+    reported_total: int | None = None
+    # The archive tier is past the high-water mark the user set (by its budget or the
+    # reported free space): nothing is removed from it to make room, so this only warns.
+    water_warning: str | None = None
 
 
 class TierIn(BaseModel):
@@ -113,9 +119,12 @@ def _get(session: Session, tier_id: int) -> Tier:
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
+    specs = {s.name: s for s in tier_specs(session)}
     out = []
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
+        spec = specs[t.name]
+        water = past_high_water(spec, used) if t.role == "archive" else None
         warning = None
         if t.agent is not None:
             if t.agent.revoked:
@@ -137,6 +146,8 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             marker_written=t.marker_written is not None,
             access_error=dispatch.access_error(t, cfg),
             has_agent=dispatch.tier_has_agent(t, cfg),
+            reported_free=spec.free_bytes, reported_total=spec.total_bytes,
+            water_warning=water,
         ))
     return out
 
