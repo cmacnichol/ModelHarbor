@@ -8,7 +8,7 @@ import struct
 import pytest
 
 from modelharbor.agent import gguf
-from modelharbor.agent.gguf import checked, parse, read_hint, repo_id
+from modelharbor.agent.gguf import checked, parse, read_header, read_hint, repo_id
 
 U8, U32, U64, F32, STR, ARR = 0, 4, 10, 6, 8, 9
 
@@ -28,16 +28,16 @@ def _value(vtype: int, v) -> bytes:
 
 
 def header(kvs: list[tuple[str, int, object]], version: int = 3, count: int | None = None,
-           tail: bytes = b"\0" * 64) -> bytes:
-    """A GGUF file: magic, version, no tensors, the key-value pairs, then `tail` (where
-    tensor infos and weights would follow)."""
+           tail: bytes = b"\0" * 64, tensors: int = 0) -> bytes:
+    """A GGUF file: magic, version, the tensor count, the key-value pairs, then `tail`
+    (where tensor infos and weights would follow)."""
     body = b"".join(_s(k) + struct.pack("<I", t) + _value(t, v) for k, t, v in kvs)
     n = len(kvs) if count is None else count
-    return b"GGUF" + struct.pack("<IQQ", version, 0, n) + body + tail
+    return b"GGUF" + struct.pack("<IQQ", version, tensors, n) + body + tail
 
 
 def model(name="Qwen3 8B", repo="https://huggingface.co/org/m-GGUF", file_type=15,
-          vocab: int = 50, **extra) -> bytes:
+          vocab: int = 50, tensors: int = 0, tail: bytes = b"\0" * 64, **extra) -> bytes:
     """A header laid out the way llama.cpp writes one: general keys, then the tokenizer."""
     kvs: list[tuple[str, int, object]] = [("general.architecture", STR, "qwen3")]
     if name is not None:
@@ -49,7 +49,17 @@ def model(name="Qwen3 8B", repo="https://huggingface.co/org/m-GGUF", file_type=1
     kvs += [(k, STR, v) for k, v in extra.items()]
     kvs += [("tokenizer.ggml.tokens", ARR, (STR, [f"tok{i}" for i in range(vocab)])),
             ("tokenizer.ggml.scores", ARR, (F32, [0.0] * vocab))]
-    return header(kvs)
+    return header(kvs, tensors=tensors, tail=tail)
+
+
+def meta_end(data: bytes, tail: bytes) -> int:
+    return len(data) - len(tail)
+
+
+def infos(tensors: int) -> bytes:
+    """Tensor infos the way llama.cpp writes them: name, 2 dimensions, type, offset."""
+    return b"".join(_s(f"blk.{i}.attn_q.weight") + struct.pack("<IQQIQ", 2, 64, 64, 8, 0)
+                    for i in range(tensors))
 
 
 def test_the_general_fields_are_read():
@@ -225,3 +235,119 @@ def test_a_link_out_of_the_tier_root_is_not_followed(tmp_path):
         pytest.skip("this system does not let the test make links")
     assert read_hint(root / "out.gguf", root) is None
     assert read_hint(root / "in.gguf", root)["name"] == "Qwen3 8B"
+
+
+# ------------------------------------------------------------ reading in steps
+class Counting:
+    """A file object that records every read asked of it."""
+
+    def __init__(self, data: bytes, most: int | None = None) -> None:
+        self.data, self.pos, self.asked, self.most = data, 0, [], most
+
+    def read(self, n: int) -> bytes:
+        self.asked.append(n)
+        n = n if self.most is None else min(n, self.most)   # a short read, like a share's
+        out = self.data[self.pos:self.pos + n]
+        self.pos += len(out)
+        return out
+
+    def hint(self, limit: int = gguf.HEADER_LIMIT):
+        return read_header(self.read, min(limit, len(self.data)))
+
+
+WEIGHTS = b"\xee" * (3 * 2**20)   # stands for tensor data: never to be read
+
+
+def test_a_small_header_is_read_without_its_tensor_data():
+    tail = infos(300) + WEIGHTS
+    data = model(vocab=10, tensors=300, tail=tail)
+    end = meta_end(data, tail)
+    f = Counting(data)
+    assert f.hint()["name"] == "Qwen3 8B"
+    assert f.asked[0] == 24                     # the fixed header first
+    assert end <= f.pos <= end + 24 * 300       # at most the tensor infos' minimum past it
+    assert f.pos < len(data) - len(WEIGHTS)
+
+
+def test_a_header_without_tensors_is_read_in_one_step_of_64_kib():
+    data = model(vocab=10, tail=WEIGHTS)
+    f = Counting(data)
+    assert f.hint()["name"] == "Qwen3 8B"
+    assert f.asked == [24, gguf.FIRST_STEP - 24] and f.pos == gguf.FIRST_STEP
+
+
+def test_a_large_vocabulary_takes_several_steps_and_still_gives_the_hint():
+    tail = infos(400) + WEIGHTS
+    data = model(vocab=60000, tensors=400, tail=tail)
+    end = meta_end(data, tail)
+    assert end > 4 * gguf.FIRST_STEP
+    f = Counting(data)
+    assert f.hint()["name"] == "Qwen3 8B"
+    assert 3 <= len(f.asked) <= 40
+    assert end <= f.pos <= end + 24 * 400
+    assert sum(f.asked) == f.pos                # no byte asked for twice
+
+
+def test_short_reads_give_the_same_hint():
+    tail = infos(50) + WEIGHTS
+    data = model(vocab=3000, tensors=50, tail=tail)
+    f = Counting(data, most=1000)
+    assert f.hint() == parse(data)
+    assert meta_end(data, tail) <= f.pos <= meta_end(data, tail) + 24 * 50
+
+
+def test_metadata_over_the_limit_reads_no_more_than_the_limit():
+    data = model(vocab=5000, tensors=10, tail=infos(10) + WEIGHTS)
+    f = Counting(data)
+    assert f.hint(limit=4096) is None
+    assert f.pos <= 4096
+    g = Counting(data[:6000] + WEIGHTS)         # a file cut inside its metadata
+    assert g.hint() is None
+
+
+@pytest.mark.parametrize("make", [
+    # a key-value count, a key length, a string length and an array count that no file
+    # under the limit can hold: refused at the first read that shows them
+    lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 2**40),
+    lambda: b"GGUF" + struct.pack("<IQQQ", 3, 10, 1, 2**40),
+    lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("general.name")
+    + struct.pack("<IQ", STR, gguf.HEADER_LIMIT),
+    lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("tokenizer.ggml.tokens")
+    + struct.pack("<IIQ", ARR, STR, 2**21),
+    lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("tokenizer.ggml.scores")
+    + struct.pack("<IIQ", ARR, F32, 2**22),
+])
+def test_a_declared_size_beyond_the_limit_stops_at_once(make):
+    data = make() + WEIGHTS * 6                 # 18 MiB: more than the limit
+    f = Counting(data)
+    assert f.hint() is None
+    assert f.pos <= gguf.FIRST_STEP
+
+
+def test_a_truncated_file_gives_no_hint_and_reads_no_more_than_it_holds():
+    data = model(vocab=2000, tensors=5, tail=infos(5))
+    for cut in (0, 3, 24, 30, 100, len(data) // 2, meta_end(data, infos(5)) - 1):
+        f = Counting(data[:cut])
+        assert f.hint() is None, cut
+        assert f.pos <= cut
+    assert Counting(data).hint() is not None
+
+
+def test_too_many_reads_give_no_hint(monkeypatch):
+    data = model(vocab=60000, tensors=400, tail=infos(400) + WEIGHTS)
+    monkeypatch.setattr(gguf, "MAX_READS", 3)
+    f = Counting(data)
+    assert f.hint() is None and len(f.asked) == 3
+
+
+def test_reading_in_steps_agrees_with_parsing_the_bytes():
+    import random
+    rng = random.Random(61)
+    base = model(vocab=300, tensors=3, tail=infos(3))
+    for _ in range(300):
+        data = bytearray(base)
+        for _ in range(rng.randint(1, 8)):
+            data[rng.randrange(len(data))] = rng.randrange(256)
+        cut = bytes(data[:rng.randint(0, len(data))])
+        limit = rng.choice([len(cut), 64, 1000, gguf.HEADER_LIMIT])
+        assert Counting(cut).hint(limit) == parse(cut[:limit])
