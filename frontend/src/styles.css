@@ -238,6 +238,55 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
 .held-offer { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 6px; padding: 8px 12px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
 .held-offer p { margin: 0; }
 .held-offer label { display: inline-flex; align-items: center; gap: 6px; }
+/* Library at narrow widths (issue 58). The alias cell's badges and a dependency's "follows" text
+   wrap only when the table would otherwise grow past its column. Below 1100px the columns the user
+   does not act on hide, and the detail row's facts list (.row-facts) shows them instead; below
+   640px Format and Size go there too and the sidebar becomes a top bar. */
+.library-models > tbody > tr > td:first-child { white-space: normal; min-width: 14ch; }
+.library-models .alias-toggle { overflow-wrap: anywhere; text-align: left; }
+.library-models .badge { white-space: nowrap; display: inline-block; margin-bottom: 2px; }
+.library-models .tier-cell > span { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+.row-facts { display: none; margin: 2px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); gap: 6px 28px; flex-wrap: wrap; }
+.row-facts div { min-width: 0; }
+.row-facts dt { color: var(--muted); font-size: 12px; }
+.row-facts dd { margin: 0; overflow-wrap: anywhere; }
+.row-facts .phone-fact { display: none; }
+.jobs li { overflow-wrap: anywhere; }
+.found-panel td { white-space: normal; }
+.found-panel td.small { overflow-wrap: anywhere; min-width: 18ch; }
+.found-panel td .badge, .found-panel td.num { white-space: nowrap; }
+.library-filter { max-width: 100%; }
+@media (max-width: 1100px) {
+  .library-models > * > tr > :is(th, td):is(:nth-child(2), :nth-child(6), :nth-child(7), :nth-child(8)):not([colspan]) { display: none; }
+  .row-facts { display: flex; }
+  .library tr.copies-row td td { white-space: normal; }
+  .library table.copies td.path { min-width: 12ch; }
+  .artifact-controls { gap: 12px 24px; }
+  .artifact-controls > div { flex-basis: 240px; min-width: 0; }
+  .remove-confirm input { width: 100%; max-width: 220px; margin-left: 0; }
+  .remove-confirm table.copies td:not(.path) { white-space: nowrap; }
+  .match-editor input[aria-label="Repository"], .match-editor input[aria-label="Revision"] { min-width: 0; flex: 1 1 220px; }
+}
+@media (max-width: 640px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { flex-direction: row; align-items: center; overflow-x: auto; padding: 6px 8px; border-right: none; border-bottom: 1px solid var(--line); }
+  .brand { padding: 4px 8px; }
+  .sidebar button { flex: none; padding: 6px 8px; gap: 6px; }
+  .page { padding: 14px 12px; }
+  .library-models > * > tr > :is(th, td):is(:nth-child(3), :nth-child(4)):not([colspan]) { display: none; }
+  .library-models { table-layout: fixed; }
+  .library-models > thead > tr > th:first-child { width: 52%; }
+  .library-models > thead > tr > th:nth-child(5) { width: 48%; }
+  .row-facts .phone-fact { display: block; }
+  .library-models .tier-cell { flex-wrap: wrap; }
+  .library-models select.assign { max-width: 100%; }
+  .library table.copies, .library table.copies tbody { display: block; }
+  .library table.copies thead { display: none; }
+  .library table.copies tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .library table.copies td, .remove-confirm table.copies td:not(.path) { padding: 0; white-space: normal; overflow-wrap: anywhere; }
+  .library table.copies td.path { flex-basis: 100%; max-width: none; min-width: 0; }
+  .library-filter { margin-left: 0; width: 100%; }
+}
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
 .note-editor textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }
 .note-editor textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -264,6 +313,7 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
 .found-panel > summary h3 { margin: 0; font-size: 15px; }
 .found-panel[open] > summary { border-bottom: 1px solid var(--line); }
 .found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.found-panel > table { width: calc(100% - 28px); }
 .match-editor { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); max-width: 760px; }
 .match-editor input[aria-label="Repository"] { min-width: 320px; }
 .match-editor input[aria-label="Revision"] { min-width: 280px; }

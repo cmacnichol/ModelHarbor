@@ -219,7 +219,7 @@ export default function Library() {
         <p className="muted">Every model in the catalog was removed. Tick Show removed to see them.</p>
       )}
       {rows && shown.length > 0 && (
-        <table className="library">
+        <table className="library library-models">
           <thead>
             <tr>
               <SortTh label="Alias" k="alias" sort={sort} onSort={onSort} />
@@ -388,6 +388,39 @@ export default function Library() {
               {openCopies === a.id && (
                 <tr className="copies-row">
                   <td colSpan={COLS}>
+                    {/* The columns a narrow window hides (styles.css, "Library at narrow widths"). */}
+                    <dl className="row-facts">
+                      <div>
+                        <dt>Repository</dt>
+                        <dd>
+                          {a.repo}
+                          {a.revision && <span className="mono muted"> @{a.revision.slice(0, 8)}</span>}
+                        </dd>
+                      </div>
+                      <div className="phone-fact">
+                        <dt>Format</dt>
+                        <dd>
+                          {a.format}
+                          {a.quantization && <span className="muted"> · {a.quantization}</span>}
+                        </dd>
+                      </div>
+                      <div className="phone-fact">
+                        <dt>Size</dt>
+                        <dd>{gb(a.total_bytes)}</dd>
+                      </div>
+                      <div>
+                        <dt>Last used</dt>
+                        <dd title={a.last_used ?? undefined}>{since(a.last_used)}</dd>
+                      </div>
+                      <div>
+                        <dt>Requests (30 d)</dt>
+                        <dd>{a.requests_30d}</dd>
+                      </div>
+                      <div>
+                        <dt>Depends on</dt>
+                        <dd>{a.dependencies.join(", ") || "—"}</dd>
+                      </div>
+                    </dl>
                     <ArtifactControls artifact={a} onChanged={load} />
                     <table className="copies">
                       <thead>
