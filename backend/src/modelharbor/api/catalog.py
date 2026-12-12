@@ -129,6 +129,10 @@ class Usage:
 
 _JOB_WORDS = {"proposed": "copy proposed: waits for your approval", "queued": "copy queued",
               "running": "copying", "cancelling": "copy being cancelled"}
+# A download from the source in place of a copy (rule redownload, docs/tiering.md).
+_DOWNLOAD_WORDS = {"proposed": "download from the source proposed in place of a copy: waits "
+                               "for your approval", "queued": "download queued",
+                   "running": "downloading", "cancelling": "download being cancelled"}
 
 
 def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
@@ -165,7 +169,9 @@ def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
                 out[a.id] = ArchiveOut(state="waiting", detail=waits)
             else:
                 out[a.id] = ArchiveOut(state="not archived yet",
-                                       detail=_JOB_WORDS.get(job.state.value, job.state.value))
+                                       detail=(_DOWNLOAD_WORDS if job.op == "download"
+                                               else _JOB_WORDS).get(job.state.value,
+                                                                    job.state.value))
         else:
             rest.append(a)
     if rest:

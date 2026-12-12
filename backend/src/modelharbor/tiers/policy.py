@@ -7,10 +7,12 @@ proposes. Agents re-check guards when they execute an approved action.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-Op = Literal["copy", "remove"]
+# "download" only as rule `redownload`'s proposal, in place of a copy no agent can make.
+Op = Literal["copy", "remove", "download"]
 TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment",
                       "automation"]
 # Rules the user switches on for the automation pass; the assignment rules always run in it.
@@ -22,6 +24,10 @@ OCCUPYING: tuple[State, ...] = ("verified", "transferring", "partial")
 # The rule that removes the copies of an artifact the user removed from the library.
 REMOVE_MODEL = "remove-model"
 REMOVED = "removed from the library"
+# Downloading an artifact's locked commit from its source to a colder tier, in place of a
+# copy that no configured agent can make (issue 33). Only ever proposed: nothing but the
+# user approves it, whatever approved the action it replaces (docs/tiering.md, "Copy routing").
+REDOWNLOAD = "redownload"
 
 
 @dataclass(frozen=True)
@@ -102,6 +108,9 @@ class ArtifactView:
     # Rule `remove-model` removes every copy of it, the archive copy included and the last
     # copy included; no other rule copies, promotes or removes it.
     removed: bool = False
+    # The lock names a commit and every file's sha256, so a download from the source can be
+    # checked against it file by file. Read only for a download in place of a copy.
+    lock_complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -162,7 +171,10 @@ class Proposal:
 
 class _Planner:
     def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
-                 now: dt.datetime, idle_days: int):
+                 now: dt.datetime, idle_days: int,
+                 no_copy: Mapping[tuple[str, str], str] | None = None):
+        # (source tier, destination tier) -> why no configured agent copies between them.
+        self.no_copy = dict(no_copy or {})
         self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
         serving = [t.name for t in self.tiers if t.role == "serving"]
@@ -652,10 +664,43 @@ class _Planner:
         if why:
             self._block("copy", a.alias, tier, rule, why)
             return
+        # A source no configured agent copies from to this tier is passed over for one
+        # that has such an agent. With none, and the tier colder than every verified copy,
+        # a download from the source takes the copy's place, as a proposal only.
+        routed = [t for t in src if (t.name, tier) not in self.no_copy]
+        if not routed and all(t.level < level for t in src):
+            self._download_instead(a, tier, rule, reason, self.no_copy[(src[0].name, tier)])
+            return
         self.present[tier].add(a.alias)
         self.adding.add((a.alias, tier))
         self.p.actions.append(Action("copy", a.alias, tier, a.bytes, rule, reason,
-                                     source_tier=src[0].name))
+                                     source_tier=(routed or src)[0].name))
+
+    def _no_source(self, a: ArtifactView) -> str | None:
+        """Why an artifact cannot be downloaded again from its source, or None."""
+        if a.local:
+            return "a local artifact has no source to download it from again"
+        if a.superseded:
+            return "superseded: an older revision is not downloaded again"
+        if not a.lock_complete:
+            return ("its lock lacks a commit or a file's sha256, so a download could not be "
+                    "checked against it")
+        return None
+
+    def _download_instead(self, a: ArtifactView, tier: str, rule: str, reason: str,
+                          why: str) -> None:
+        """No configured agent can copy `a` to the colder `tier` (`why` says what is
+        missing). Propose downloading its locked commit from the source to that tier instead
+        (rule `redownload`, which only the user approves), or, with no source, wait."""
+        no = self._no_source(a)
+        if no:
+            self._block("copy", a.alias, tier, rule, f"waiting: {why}; {no}")
+            return
+        self.present[tier].add(a.alias)
+        self.adding.add((a.alias, tier))
+        self.p.actions.append(Action(
+            "download", a.alias, tier, a.bytes, REDOWNLOAD,
+            f"download from the source in place of a copy ({reason}): {why}"))
 
     def rule_removed(self) -> None:
         """Remove model (issue 30): every copy of an artifact the user removed from the
@@ -714,11 +759,17 @@ def evaluate(
     trigger: Trigger,
     now: dt.datetime | None = None,
     idle_days: int = 14,
+    no_copy: Mapping[tuple[str, str], str] | None = None,
 ) -> Proposal:
-    """Return the proposal for one trigger. See docs/tiering.md for rule order."""
+    """Return the proposal for one trigger. See docs/tiering.md for rule order.
+
+    `no_copy` maps (source tier, destination tier) to why no configured agent copies between
+    them; a copy to a colder tier that only such pairs could make becomes a proposed
+    download from the source (rule `redownload`) or, with no source, waits."""
     if not tiers:
         raise ValueError("at least one tier is required")
-    pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days)
+    pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days,
+                  no_copy)
     k = trigger.kind
     if k == "manual" and trigger.aliases:
         pl.manual(trigger)
