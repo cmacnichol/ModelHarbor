@@ -32,7 +32,12 @@ from modelharbor.app import create_app
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.config import Settings
 from modelharbor.db import new_session
-from modelharbor.sources.base import ModelSummary
+from modelharbor.sources.base import (
+    ModelSummary,
+    SourceGated,
+    SourceNotFound,
+    SourceUnavailable,
+)
 
 REPO = "org/m-GGUF"
 
@@ -54,10 +59,10 @@ class Source(Hub):
 
     def detail(self, repo, revision, memory_budget_gb):
         if self.down:
-            raise ConnectionError("the source is unreachable")
+            raise SourceUnavailable("the source is unreachable")
         self.read.append(revision)
         if repo not in self.known:
-            raise LookupError(f"{repo} not found")
+            raise SourceNotFound(f"{repo} not found", repo)
         now = self.content
         self.content = self.at.get(revision, now)
         if repo != REPO:   # another repository holds other files
@@ -69,7 +74,7 @@ class Source(Hub):
 
     def revisions(self, repo, limit=None):
         if self.down:
-            raise ConnectionError("the source is unreachable")
+            raise SourceUnavailable("the source is unreachable")
         self.limits.append(limit)
         return list(self.history)[:limit]
 
@@ -1152,3 +1157,58 @@ def test_a_rescan_that_finds_other_files_forgets_the_kept_hashes(env):
     _put(root, "flash", REPO, {"m-Q4.gguf": b"n" * 10})   # other files in the same place
     _scan(client, worker)
     assert _one_found(client, f["id"])["hash_check"] is None
+
+
+# ------------------------------------------------------------------ source errors
+SOURCE_ERRORS = [(SourceNotFound(f"{REPO} not found", REPO), 404),
+                 (SourceGated(f"{REPO} is gated; set HF_TOKEN with access", REPO), 403),
+                 (SourceUnavailable(f"the source did not answer for {REPO}", REPO), 502)]
+
+
+def _raising(error):
+    def fn(*args, **kwargs):
+        raise error
+    return fn
+
+
+@pytest.mark.parametrize(("error", "status"), SOURCE_ERRORS)
+def test_a_match_by_hand_answers_as_the_source_failed(env, monkeypatch, error, status):
+    client, worker, hub, root = env
+    _put(root, "flash", REPO, Q4)
+    f = _one(client, worker)
+    monkeypatch.setattr(hub, "detail", _raising(error))
+    r = client.post(f"/api/found/{f['id']}/match", json={"repo": REPO, "variant": "Q4"})
+    assert (r.status_code, r.json()["detail"]) == (status, str(error))
+    assert _one_found(client, f["id"])["match"] == f["match"]
+
+
+def _older_found(env) -> dict:
+    """m-gguf-q4 in the registry at REV (its download cancelled); files of the older commit
+    REV2 found on flash."""
+    client, worker, hub, root = env
+    _start(client)
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    old = Q4 | {"m-Q4.gguf": b"o" * 1000}
+    hub.history, hub.at = [REV, REV2], {REV2: hub.content | old}
+    _put(root, "flash", f"hf/{REPO}", old)
+    f = _one(client, worker)
+    assert f["match"]["revision"] == REV2
+    return f
+
+
+@pytest.mark.parametrize("method", ["detail", "revisions"])
+@pytest.mark.parametrize(("error", "status"), SOURCE_ERRORS)
+def test_an_import_answers_as_the_source_failed(env, monkeypatch, method, error, status):
+    """Reading the matched commit (detail), or the commits to tell older from newer
+    (revisions), fails: the import answers as the model browser does, and records nothing."""
+    client, _, hub, _ = env
+    f = _older_found(env)
+    before = sorted(a["label"] for a in client.get("/api/catalog/artifacts").json())
+    monkeypatch.setattr(hub, method, _raising(error))
+    r = _import(client, f["id"])
+    assert (r.status_code, r.json()["detail"]) == (status, str(error))
+    bulk = client.post("/api/found/import", json={"ids": [f["id"]]}).json()
+    assert bulk == [{"id": f["id"], "ok": False, "error": str(error), "artifact": None,
+                     "job_id": None}]
+    assert sorted(a["label"] for a in client.get("/api/catalog/artifacts").json()) == before
+    assert _state(client, f["id"]) == "new"

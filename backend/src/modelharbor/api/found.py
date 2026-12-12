@@ -15,6 +15,7 @@ from modelharbor.api.catalog import ArtifactOut
 from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
+from modelharbor.api.sources import reading_source, source_http_error
 from modelharbor.catalog import found as store
 from modelharbor.catalog import match as matching
 from modelharbor.catalog.models import (
@@ -42,7 +43,7 @@ from modelharbor.catalog.registry import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import Source, SourceError
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import removal
 from modelharbor.tiers.paths import native_relative
@@ -247,10 +248,8 @@ def _get(session: Session, found_id: int) -> FoundModel:
 def rematch(found_id: int, body: MatchIn, session: SessionDep, src: SourceDep) -> FoundOut:
     """Run matching again, or name the repository (and variant, commit) by hand."""
     row = _get(session, found_id)
-    try:
+    with reading_source():   # the named repository is missing (404), gated (403), unreachable
         store.rematch(session, row, src, body.repo, body.variant, body.revision)
-    except Exception as e:  # the named repository is missing, gated or unreachable
-        raise HTTPException(404, f"{body.repo} could not be read at the source: {e}") from e
     return _found_out(session, row)
 
 
@@ -335,6 +334,13 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
     return art
 
 
+def _entry_error(e: SourceError) -> EntryError:
+    """A source error as the answer `reading_source` gives, kept an EntryError so a bulk
+    import reports it for that one found model and goes on."""
+    http = source_http_error(e)
+    return EntryError(http.status_code, http.detail)
+
+
 def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
     entry = store.registry_entry(session, row)
     if entry is not None:
@@ -348,8 +354,8 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
     repo, revision = best["repo"], best["revision"]
     try:
         detail = src.detail(repo, revision, 0)
-    except Exception as e:
-        raise EntryError(502, f"{repo} could not be read at the source: {e}") from e
+    except SourceError as e:
+        raise _entry_error(e) from e
     v = next((x for x in detail.variants
               if x.key == best["variant"] and x.repo in ("", repo)), None)
     if v is None:
@@ -357,8 +363,13 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
     same = None if body.new_alias else pick_entry(session, repo, v, revision, body.alias)
     check_held(session, same, revision)   # before the folder check: say it is held
     older = False
-    if same is not None and same.revision and same.revision != revision:
-        commits = src.revisions(repo)   # newest first
+    # A removed entry has no copy to protect (one still being removed is refused when the
+    # import restores it): the import restores the alias at this commit, older or not.
+    if same is not None and same.revision and same.revision != revision and not same.removed:
+        try:
+            commits = src.revisions(repo)   # newest first
+        except SourceError as e:
+            raise _entry_error(e) from e
         older = (revision in commits and same.revision in commits
                  and commits.index(revision) > commits.index(same.revision))
         if older and row.hashes and row.artifact_id == same.id and not same.copies:

@@ -759,6 +759,154 @@ def test_importing_found_files_at_a_newer_commit_restores_the_dependencies(env):
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
 
 
+def _removed_at_newer_commit(env) -> None:
+    """m-gguf-q4 downloaded at REV2 (the source's newest) with a note, then removed; REV's
+    files put back on flash by hand and found by a scan."""
+    client, worker, hub, root = env
+    _newer(hub)
+    _downloaded(env, "Q4")
+    client.patch(f"/api/catalog/artifacts/{_id(client, 'm-gguf-q4')}",
+                 json={"note": "keep for later"})
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    _put(root, "flash", "org/m-GGUF", Q4)
+    _scan(client, worker)
+
+
+def test_importing_found_files_at_an_older_commit_restores_the_alias_at_that_commit(env):
+    """Issue 62: the removed entry has no copies, so there is nothing newer to protect. The
+    alias is current again at the imported commit, with its note and the dependency links
+    the removed entry had; the removed revision stays a superseded, removed record."""
+    client, worker, _, root = env
+    _removed_at_newer_commit(env)
+    [f] = _found(client)
+    assert (f["match"]["revision"], f["match"]["alias"]) == (REV, "m-gguf-q4")
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["label"], art["revision"], art["superseded"], art["removed"], art["note"]) == (
+        "m-gguf-q4", REV, False, None, "keep for later")
+    old = _artifact(client, f"m-gguf-q4@{REV2[:8]}")
+    assert (old["superseded"], old["removed"], old["copies"]) == (True, "removed", [])
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _files(root, "flash") == set(Q4_FILES)
+    assert (root / "flash" / FOLDER / "m-Q4.gguf").read_bytes() == WEIGHTS
+
+
+def test_an_older_commit_brings_back_the_dependencies_the_removed_entry_had(env):
+    client, worker, hub, root = env
+    _downloaded(env, "Q8")
+    _newer(hub)
+    _downloaded(env, "Q4")   # at REV2
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+    _put(root, "flash", "org/m-GGUF", Q4)
+    _scan(client, worker)
+    [f] = _found(client)
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["revision"], art["removed"], art["dependencies"]) == (REV, None, ["m-gguf-q8"])
+    assert _artifact(client, "m-gguf-q8")["removed"] is None   # in the library, no copy yet
+
+
+def test_an_older_revision_already_in_the_library_becomes_current_again(env):
+    """The removed entry already had a superseded revision at the imported commit (the
+    UniqueConstraint allows one row per alias and commit): that row is current again, with
+    its own lock, the alias's note, and its own dependency, which was removed, restored.
+    The newer entry never needed that dependency, which was removed on its own."""
+    client, worker, hub, root = env
+    _downloaded(env, "Q4")   # at REV
+    rev_id, lock = _id(client, "m-gguf-q4"), _artifact(client, "m-gguf-q4")["files"]
+    _newer(hub)
+    assert _start(client).status_code == 201   # REV2 to flash: replaces REV there in place
+    worker.tick()
+    old = f"m-gguf-q4@{REV[:8]}"
+    assert _copies(client, old) == {}
+    _downloaded(env, "Q8")
+    _db(lambda s: s.add(Dependency(artifact_id=rev_id, requires_id=_art_id(s, "m-gguf-q8"),
+                                   kind=DependencyKind.draft)))
+    assert _remove(client, "m-gguf-q8").status_code == 200   # no model in the library needs it
+    client.patch(f"/api/catalog/artifacts/{_id(client, 'm-gguf-q4')}",
+                 json={"note": "keep for later"})
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+    assert _artifact(client, "m-gguf-q4")["dependencies"] == []
+    _put(root, "flash", "org/m-GGUF", Q4)
+    _scan(client, worker)
+    [f] = _found(client)
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["id"], art["label"], art["revision"], art["removed"], art["note"]) == (
+        rev_id, "m-gguf-q4", REV, None, "keep for later")
+    assert (art["files"], art["dependencies"]) == (lock, ["m-gguf-q8"])
+    assert _artifact(client, "m-gguf-q8")["removed"] is None
+    gone = _artifact(client, f"m-gguf-q4@{REV2[:8]}")
+    assert (gone["superseded"], gone["removed"]) == (True, "removed")
+    assert sorted(a["label"] for a in client.get("/api/catalog/artifacts").json()
+                  if a["alias"] == "m-gguf-q4") == ["m-gguf-q4", f"m-gguf-q4@{REV2[:8]}"]
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_download_again_of_an_older_revision_already_in_the_library_restores_it(env):
+    client, worker, hub, _ = env
+    _downloaded(env, "Q4")   # at REV
+    rev_id = _id(client, "m-gguf-q4")
+    _newer(hub)
+    assert _start(client).status_code == 201
+    worker.tick()
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    hub.content = hub.at[REV]   # the fake serves its current content, whatever the commit
+    r = _start(client, revision=REV)
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["id"], art["label"], art["revision"], art["removed"]) == (
+        rev_id, "m-gguf-q4", REV, None)
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+
+
+def test_an_older_commit_is_not_imported_while_the_removal_is_unfinished(env):
+    client, worker, hub, root = env
+    _newer(hub)
+    _downloaded(env, "Q4")
+    client.patch(f"/api/tiers/{_tier_id(client, 'archive')}", json={"local_agent": False})
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    assert _artifact(client, "m-gguf-q4")["removed"] == "removing"
+    _put(root, "flash", "org/m-GGUF", Q4)
+    _scan(client, worker)
+    [f] = _found(client)
+    r = _import(client, f["id"])
+    assert r.status_code == 409 and "still being removed" in r.json()["detail"], r.text
+    art = _artifact(client, "m-gguf-q4")
+    assert (art["revision"], art["removed"]) == (REV2, "removing")
+    assert [a["label"] for a in client.get("/api/catalog/artifacts").json()
+            if a["alias"] == "m-gguf-q4"] == ["m-gguf-q4"]
+    assert _found(client)[0]["state"] == "new"
+
+
+def test_a_removed_entry_held_at_another_commit_still_refuses_an_older_import(env):
+    """Remove model clears the hold, so this is a database an older version left: the hold
+    still wins over the restore, as it does for any held entry."""
+    client, worker, _, root = env
+    _removed_at_newer_commit(env)
+    _db(lambda s: setattr(s.get(Artifact, _art_id(s, "m-gguf-q4")), "held", True))
+    [f] = _found(client)
+    r = _import(client, f["id"])
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["held"]["requested"] == REV
+    art = _artifact(client, "m-gguf-q4")
+    assert (art["revision"], art["removed"]) == (REV2, "removed")
+
+
 def test_a_new_alias_of_a_removed_variant_inherits_no_removed_dependency(env):
     client, worker, hub, _ = env
     _downloaded(env, "Q4", "Q8")

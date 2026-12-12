@@ -154,7 +154,9 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
                   new_alias: bool = False) -> Artifact:
     """The registry entry for this exact variant and commit: the one that exists, a new
     revision of it, or a new entry. `older` says the commit is older than the entry's own:
-    it is then recorded as a superseded artifact and the alias stays where it is. An entry
+    it is then recorded as a superseded artifact and the alias stays where it is, unless the
+    entry is removed (it has no copies to protect: the alias moves, and the caller restores
+    it). A commit the alias had before is that revision's row, current again. An entry
     held at another commit raises HeldError. `new_alias` adds the commit as a new entry
     beside the variant's others (Add as a new alias), in a folder of its own."""
     check_alias(alias)
@@ -166,15 +168,19 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
         if same.revision == revision:
             return same
         check_held(session, same, revision)
-        if older and same.revision:
-            had = session.scalars(select(Artifact).where(
-                Artifact.alias == same.alias, Artifact.revision == revision)).first()
+        had = session.scalars(select(Artifact).where(
+            Artifact.alias == same.alias, Artifact.revision == revision)).first()
+        if older and same.revision and not same.removed:
             if had is not None:
                 return had
             art = Artifact(alias=same.alias, role=same.role, engines=list(same.engines or []),
                            superseded_by_id=same.id, personal_use=same.personal_use,
                            folder=same.folder)
             session.add(art)
+        elif had is not None and same.revision:
+            # The alias moves to a commit it had before: that revision is current again,
+            # with its own lock (as Download again of the same commit keeps it).
+            return supersede(session, same, had)
         else:
             art = supersede(session, same) if same.revision else same
     else:
