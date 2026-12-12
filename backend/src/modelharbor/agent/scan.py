@@ -185,9 +185,10 @@ def first_gguf(found: Found) -> FoundFile | None:
 
 def add_hints(root: Path, found: list[Found], check: Callable[[], None] | None = None,
               limit: int | None = None) -> None:
-    """Read each GGUF variant's header hint: one read-only read of at most `limit` bytes
-    (gguf.HEADER_LIMIT unless given) of its first file. A header that cannot be read leaves
-    the hint empty and fails nothing."""
+    """Read each GGUF variant's header hint from its first file: read-only, in growing
+    steps that stop where the metadata ends, at most `limit` bytes in all
+    (gguf.HEADER_LIMIT unless given). A header that cannot be read leaves the hint empty
+    and fails nothing."""
     limit = gguf.HEADER_LIMIT if limit is None else limit
     for f in found:
         if f.format != "gguf":
