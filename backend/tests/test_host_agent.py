@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -25,6 +26,9 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Copy,
     CopyState,
+    EngineProfile,
+    EngineState,
+    Scan,
     TransferJob,
     utcnow,
 )
@@ -38,7 +42,7 @@ FILES = {"model.safetensors": b"w" * 4096, "sub/config.json": b"{}"}
 @pytest.fixture
 def world(tmp_path):
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name="ssd", level=1, role="serving", host="ai-01",
                           root="/Users/x/AI/models", budget_gb=1),
                TierConfig(name="flash", level=2, role="ready", host="nas",
@@ -219,6 +223,20 @@ def test_an_old_protocol_is_told_to_upgrade(world):
     r = client.post("/api/agent/hello", json={"protocol": 1}, headers=_auth(token))
     assert r.status_code == 426 and r.json()["min_protocol"] == 2
     assert client.get("/api/agents").json()["agents"][0]["needs_upgrade"] is True
+
+
+def test_a_hello_with_a_long_version_and_os_is_stored_cut_to_size(world):
+    """PostgreSQL refuses a value longer than its column, where SQLite kept it."""
+    client, _, _ = world
+    _, token = _add_agent(client, tiers=())
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": 3, "version": "1." + "9" * 60, "os": "x" * 300})
+    assert r.status_code == 200
+    with new_session() as session:
+        agent = session.scalars(select(Agent)).one()
+        assert (len(agent.version), len(agent.os)) == (40, 100)
+    r = client.post("/api/agent/ping", json={"version": "1." + "9" * 60}, headers=_auth(token))
+    assert r.status_code == 200 and not r.json().get("hello")
 
 
 # ------------------------------------------------------------------ claims
@@ -913,6 +931,51 @@ def test_a_host_agent_scans_a_tier_and_imports_what_it_found(world):
     # A scan now finds nothing new: the copy record covers the files.
     again = _scan(client)
     assert agent.once() is True and _scan_now(client, again["id"])["found"] == 0
+
+
+def test_an_agent_that_scanned_ran_jobs_and_reported_engines_can_be_removed(world):
+    """Every row that names the agent (finished scans and jobs, engine states and the
+    profiles its reports made) is cleared or deleted with it; a scan it is running refuses
+    the removal, as a running job does."""
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _put(roots["flash"], "org/m", GGUF)
+    _entry()
+    scan = _scan(client)
+    assert agent.once() is True and _scan_now(client, scan["id"])["state"] == "done"
+    [f] = _found(client)
+    assert client.post(f"/api/found/{f['id']}/import", json={}).status_code == 201
+    assert agent.once() is True and _jobs(client)[-1][2] == "done"
+    with new_session() as session:   # what its engine reports left
+        agent_id = session.scalars(select(Agent.id)).one()
+        art_id = session.scalars(select(Artifact.id)).one()
+        session.add_all([
+            EngineState(agent_id=agent_id, engine="llama", model="m", artifact_id=art_id),
+            EngineProfile(host="ai-01", agent_id=agent_id, engine="llama", name="p",
+                          artifact_id=art_id, active=True)])
+        session.commit()
+    for t in ("ssd", "flash"):
+        client.patch(f"/api/tiers/{_tier_id(client, t)}", json={"clear_agent": True})
+
+    with new_session() as session:   # a scan it holds right now
+        running = Scan(tier_id=_tier_id(client, "flash"), state="running", agent_id=agent_id,
+                       claim_id="c1")
+        session.add(running)
+        session.commit()
+        running_id = running.id
+    r = client.delete(f"/api/agents/{agent_id}")
+    assert r.status_code == 409 and "scan" in r.json()["detail"]
+    with new_session() as session:
+        session.get(Scan, running_id).state = "done"
+        session.commit()
+
+    assert client.delete(f"/api/agents/{agent_id}").status_code == 204
+    with new_session() as session:
+        assert session.get(Agent, agent_id) is None
+        assert {s.agent_id for s in session.scalars(select(Scan))} == {None}
+        assert {j.agent_id for j in session.scalars(select(TransferJob))} == {None}
+        assert session.scalars(select(EngineState)).all() == []
+        assert session.scalars(select(EngineProfile)).all() == []
 
 
 def test_with_no_agent_connected_scans_and_imports_wait_and_say_why(world):

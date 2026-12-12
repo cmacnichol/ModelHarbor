@@ -9,6 +9,7 @@ from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
+from sqlalchemy.engine import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GB = 1_000_000_000
@@ -136,6 +137,12 @@ def load_settings(path: Path | None = None) -> Settings:
     path = path or config_path()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     settings = Settings.model_validate(data or {})
+    # A database password is a secret: never in the config file. It comes from the
+    # environment, as PGPASSWORD or in a whole URL in MODELHARBOR_DATABASE_URL.
+    if "database_url" in (data or {}) and make_url(settings.database_url).password:
+        raise ValueError(f"{path}: database_url holds a password; set it in the environment "
+                         "(PGPASSWORD, or the whole URL in MODELHARBOR_DATABASE_URL)")
+    settings.database_url = os.environ.get("MODELHARBOR_DATABASE_URL") or settings.database_url
     # Resolve a relative SQLite path against the repo root so the DB lands in data/.
     prefix = "sqlite:///"
     if settings.database_url.startswith(prefix):

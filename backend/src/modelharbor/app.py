@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         """The service's own health. It never depends on an agent: an inactive agent does
         not make the service unhealthy (docs/host-agent.md, "Health ping")."""
+        from modelharbor import db
         from modelharbor.catalog.models import Agent
         from modelharbor.tiers.dispatch import connected
 
@@ -64,7 +65,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             never = sum(1 for a in rows if a.last_ping is None)
         return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled,
                 "agents": {"active": active, "inactive": len(rows) - active - never,
-                           "never_connected": never}}
+                           "never_connected": never},
+                # Rows referring to missing rows at the last start (logged one by one).
+                "database": db.health()}
 
     for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router,
               settings_api.router, downloads.router, automation.router, found.router,

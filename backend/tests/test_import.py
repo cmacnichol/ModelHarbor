@@ -5,6 +5,7 @@ temporary tier folders."""
 from __future__ import annotations
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_downloads import (
@@ -79,7 +80,7 @@ class Source(Hub):
 
 def _make(tmp_path, tiers=None, enabled: bool = True):
     tmp_path.mkdir(parents=True, exist_ok=True)
-    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+    s = Settings(database_url=database_url(tmp_path),
                  tiers=tiers or _tiers(tmp_path))
     s.llm.enabled = False
     for t in s.tiers:   # the local agent works on this machine's tiers, not another host's

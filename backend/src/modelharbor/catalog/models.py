@@ -130,7 +130,7 @@ class Tier(Base):
     low_water: Mapped[float] = mapped_column(Float, default=0.80)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
-    copies: Mapped[list[Copy]] = relationship(back_populates="tier")
+    copies: Mapped[list[Copy]] = relationship(back_populates="tier", order_by="Copy.id")
     agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
 
 
@@ -277,16 +277,19 @@ class Artifact(Base):
         """Unique display name: the alias, or alias@revision for a superseded artifact."""
         return f"{self.alias}@{(self.revision or '?')[:8]}" if self.superseded else self.alias
 
+    # Ordered by id, the order they were written: PostgreSQL returns rows without ORDER BY
+    # in no fixed order (an updated row moves), and downloads fetch files in this order.
     files: Mapped[list[ArtifactFile]] = relationship(
-        back_populates="artifact", cascade="all, delete-orphan"
+        back_populates="artifact", cascade="all, delete-orphan", order_by="ArtifactFile.id"
     )
     copies: Mapped[list[Copy]] = relationship(
-        back_populates="artifact", cascade="all, delete-orphan"
+        back_populates="artifact", cascade="all, delete-orphan", order_by="Copy.id"
     )
     dependencies: Mapped[list[Dependency]] = relationship(
         back_populates="artifact",
         cascade="all, delete-orphan",
         foreign_keys="Dependency.artifact_id",
+        order_by="Dependency.id",
     )
 
 

@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -86,7 +87,7 @@ class Hub:
 
 def _make(tmp_path, tiers, enabled: bool = True):
     tmp_path.mkdir(parents=True, exist_ok=True)
-    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}", tiers=tiers)
+    s = Settings(database_url=database_url(tmp_path), tiers=tiers)
     s.llm.enabled = False
     for t in s.tiers:   # the local agent works on this machine's tiers, not another host's
         t.local_agent = enabled and t.host == "local"
@@ -643,7 +644,7 @@ def test_an_artifact_stored_with_an_old_label_is_found_after_the_upgrade(tmp_pat
 
     client, _, _, _ = _make(tmp_path, _tiers(tmp_path))
     client.app.state.hf = DwqHub()
-    repo, url = "org/M-MLX-4bit-DWQ", f"sqlite:///{(tmp_path / 't.db').as_posix()}"
+    repo, url = "org/M-MLX-4bit-DWQ", database_url(tmp_path)
     with new_session() as session:  # written by a version that labelled it "dwq"
         session.add_all([
             Artifact(alias="m-mlx-4bit-dwq", repo=repo, format="mlx", quantization="dwq",

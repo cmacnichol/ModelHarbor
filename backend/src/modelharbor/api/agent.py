@@ -159,7 +159,9 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
 @router.post("/hello")
 def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     now = utcnow()
-    agent.version, agent.protocol, agent.os = body.version, body.protocol, body.os
+    # Cut to the column sizes: PostgreSQL refuses a longer value, where SQLite kept it.
+    agent.version, agent.protocol = (body.version or "")[:40] or None, body.protocol
+    agent.os = (body.os or "")[:100] or None
     agent.ops = [op for op in body.ops if op in OPS and (
         op not in (SCAN, IMPORT) or body.protocol >= SCAN_PROTOCOL)]
     agent.engines = body.engines or None
@@ -197,7 +199,7 @@ def access(body: AccessIn, agent: AgentDep, session: SessionDep) -> dict:
 def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
     if agent.last_hello is None or agent.last_hello < dispatch.STARTED:
         return True
-    if body.version and agent.version and body.version != agent.version:
+    if body.version and agent.version and body.version[:40] != agent.version:
         return True
     reported = set((agent.tiers or {}).keys())
     for tier in session.scalars(select(Tier).where(Tier.agent_id == agent.id)):

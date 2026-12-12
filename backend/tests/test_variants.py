@@ -53,7 +53,8 @@ def test_suggested_alias_keeps_the_bit_width():
     assert suggest_alias("org/Model-MLX", "4bit-dwq") == "model-mlx-4bit-dwq"
 
 
-def test_upgrade_brings_stored_mlx_labels_up_to_date():
+def test_upgrade_brings_stored_mlx_labels_up_to_date(tmp_path):
+    from databases import database_url
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import Session
 
@@ -61,7 +62,7 @@ def test_upgrade_brings_stored_mlx_labels_up_to_date():
     from modelharbor.db import Base
     from modelharbor.tiers.upgrade import quantization_labels
 
-    engine = create_engine("sqlite://")
+    engine = create_engine(database_url(tmp_path))
     Base.metadata.create_all(engine)
     with Session(engine) as s:
         current = Artifact(alias="a", repo="org/M-4bit-DWQ", format="mlx", quantization="dwq")

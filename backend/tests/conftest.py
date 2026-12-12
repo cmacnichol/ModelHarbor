@@ -4,6 +4,7 @@ import json
 import textwrap
 
 import pytest
+from databases import database_url, drop_test_databases
 from fastapi.testclient import TestClient
 
 from modelharbor.app import create_app
@@ -32,6 +33,13 @@ class FakeSource:
 
     def card(self, repo, revision):
         return "# card"
+
+
+@pytest.fixture(autouse=True)
+def _drop_test_databases():
+    """On PostgreSQL, each test's schemas go when it ends (tests/databases.py)."""
+    yield
+    drop_test_databases()
 
 
 @pytest.fixture
@@ -63,7 +71,7 @@ def provisioning_repo(tmp_path):
 @pytest.fixture
 def settings(tmp_path, provisioning_repo):
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name="mac-ssd", level=1, role="serving", host="ai-01", root="/x",
                           budget_gb=300),
                TierConfig(name="nas-flash", level=2, host="nas", root="/y", budget_gb=800)],
