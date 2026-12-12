@@ -467,6 +467,13 @@ function MatchEditor({
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [revision, setRevision] = useState("");
+  // The revision the variant list is loaded at, a moment after the user stops typing; empty
+  // is the newest commit.
+  const [at, setAt] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setAt(revision.trim()), 500);
+    return () => clearTimeout(timer);
+  }, [revision]);
 
   // Search as the user types, unless the text is the repository already shown.
   useEffect(() => {
@@ -490,7 +497,7 @@ function MatchEditor({
     };
   }, [query, repo]);
 
-  // The chosen repository's variants at its newest commit.
+  // The chosen repository's variants at the revision given, or at its newest commit.
   useEffect(() => {
     setDetail(null);
     setError(null);
@@ -498,7 +505,7 @@ function MatchEditor({
     if (!repo) return;
     let stale = false;
     api
-      .detail(repo)
+      .detail(repo, at || null)
       .then((d) => {
         if (stale) return;
         setDetail(d);
@@ -509,11 +516,16 @@ function MatchEditor({
           d.variants.find((v) => v.repo === found.match?.repo && v.key === found.match?.variant);
         setChosen(pick?.id ?? null);
       })
-      .catch((e) => !stale && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (stale) return;
+        const why = e instanceof Error ? e.message : String(e);
+        // The source answers an unknown revision with a server error, not a 404.
+        setError(at ? `${repo} could not be read at revision ${at}: no such commit, branch or tag, or the source did not answer (${why}).` : why);
+      });
     return () => {
       stale = true;
     };
-  }, [repo]);
+  }, [repo, at]);
 
   const open = (r: string) => {
     setQuery(r);
@@ -558,19 +570,42 @@ function MatchEditor({
           ))}
         </ul>
       )}
+      {repo && (
+        <div className="row">
+          <input
+            aria-label="Revision"
+            className="mono"
+            placeholder="revision (optional): newest commit"
+            value={revision}
+            onChange={(e) => setRevision(e.target.value)}
+          />
+          <span className="muted">
+            {at ? `Variants at ${at.slice(0, 12)}` : "Variants at the newest commit"}
+          </span>
+        </div>
+      )}
       {error && <div className="error">{error}</div>}
-      {repo && !detail && !error && <div className="muted">Loading {repo}…</div>}
+      {repo && !detail && !error && <div className="muted">Loading {repo}{at ? ` at ${at.slice(0, 12)}` : ""}…</div>}
       {detail && (
         <>
           {variants.length === 0 ? (
-            <div className="warn-text">{repo} has no downloadable weights to match.</div>
+            <div className="warn-text">
+              {repo} has no downloadable weights to match{at ? ` at ${at.slice(0, 12)}` : ""}.
+            </div>
           ) : (
-            !anyAgrees && (
+            !anyAgrees &&
+            (at ? (
+              <div className="warn-text">
+                No variant of {repo} at {at.slice(0, 12)} has the sizes of these files: the match will be repository
+                only and Import is not offered.
+              </div>
+            ) : (
               <div className="warn-text">
                 No variant of {repo} at its newest commit has the sizes of these files. Setting the match still
                 checks up to 20 older commits; if none agrees, the match is repository only and Import is not offered.
+                A variant that only an older commit has is listed when that commit is entered as the revision.
               </div>
-            )
+            ))
           )}
           <VariantPicker
             label="Variants to match"
@@ -590,25 +625,20 @@ function MatchEditor({
             }}
           />
           <div className="row">
-            <input
-              aria-label="Revision"
-              className="mono"
-              placeholder="revision (optional): newest commit"
-              value={revision}
-              onChange={(e) => setRevision(e.target.value)}
-            />
             <button
               className="primary"
-              disabled={variants.length > 0 && !picked}
+              // The list shown must be the one at the revision typed.
+              disabled={(variants.length > 0 && !picked) || revision.trim() !== at}
               onClick={() =>
                 onConfirm({
                   repo: picked?.repo || repo!,
                   variant: picked?.key ?? null,
-                  revision: revision.trim() || null,
+                  revision: at || null,
                 })
               }
             >
               {picked ? `Match ${picked.quantization ?? picked.key} of ${picked.repo || repo}` : `Match ${repo}`}
+              {at ? ` at ${at.slice(0, 12)}` : ""}
             </button>
           </div>
           <div className="muted">

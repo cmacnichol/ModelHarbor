@@ -392,7 +392,10 @@ export const api = {
     req<ModelSummary[]>(
       `/api/sources/hf/models?${new URLSearchParams({ q, format, sort, limit: String(limit) })}`,
     ),
-  detail: (repo: string) => req<ModelDetail>(`/api/sources/hf/models/${enc(repo)}`),
+  detail: (repo: string, revision?: string | null) =>
+    req<ModelDetail>(
+      `/api/sources/hf/models/${enc(repo)}` + (revision ? `?${new URLSearchParams({ revision })}` : ""),
+    ),
   card: (repo: string) => req<string>(`/api/sources/hf/card/${enc(repo)}`, undefined, true),
   lookup: (repos: string[]) =>
     req<Record<string, string[]>>(
