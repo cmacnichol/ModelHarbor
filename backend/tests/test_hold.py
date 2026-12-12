@@ -9,10 +9,24 @@ import json
 import textwrap
 
 from sqlalchemy import text
-from test_downloads import FOLDER, REV, REV2, WEIGHTS, _artifact, _copies, _jobs, _start, _tier_id
-from test_import import Q4, _found, _import, _make, _put, _scan, _tree
+from test_downloads import (
+    CONFIG,
+    FOLDER,
+    PROJECTOR,
+    REV,
+    REV2,
+    WEIGHTS,
+    _artifact,
+    _copies,
+    _jobs,
+    _start,
+    _tier_id,
+    sha,
+)
+from test_import import Q4, Source, _found, _import, _make, _put, _scan, _tree
 
 from modelharbor.agent import scan as scanner
+from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
 from modelharbor.catalog.models import Artifact
 from modelharbor.catalog.registry import folder_for, new_alias_for
@@ -281,6 +295,72 @@ def test_a_bulk_import_reports_the_hold(tmp_path):
     [f] = _found(client)
     [item] = client.post("/api/found/import", json={"ids": [f["id"]]}).json()
     assert not item["ok"] and "held" in item["error"]
+
+
+class SharedHub(Source):
+    """Q8 needs the projector and config.json too: the two variants share those files."""
+
+    def detail(self, repo, revision, memory_budget_gb):
+        d = super().detail(repo, revision, memory_budget_gb)
+        q8 = next(v for v in d.variants if v.key == "Q8")
+        q8.dependencies = [self._file("mmproj.gguf"), self._file("config.json", hashed=False)]
+        q8.total_bytes += len(PROJECTOR) + len(CONFIG)
+        return d
+
+
+def _shared(tmp_path):
+    client, _, _, root = _make(tmp_path)
+    hub = SharedHub()
+    client.app.state.hf = hub
+    return client, Worker(client.app.state.settings, fetch=hub.fetch, source=hub), hub, root
+
+
+def test_a_new_alias_import_copies_the_files_another_copy_in_that_folder_needs(tmp_path):
+    client, worker, hub, root = _shared(tmp_path)
+    assert _start(client, tier_id=_tier_id(client, "ssd")).status_code == 201   # Q4 at REV
+    worker.tick()
+    assert _hold(client, "m-gguf-q4").status_code == 200
+    assert _start(client, variant="Q8").status_code == 201    # Q8 on flash, same folder
+    worker.tick()
+    q8 = {"m-Q8.gguf": WEIGHTS * 2, "mmproj.gguf": PROJECTOR, "config.json": CONFIG}
+    assert _copies(client, "m-gguf-q8")["flash"] == "verified"
+    _newer(hub)
+    _put(root, "flash", HELD_FOLDER, {"m-Q4.gguf": NEW})   # Q4 at REV2, beside Q8
+    _scan(client, worker, "flash")
+    [f] = _found(client)
+    assert {x["path"] for x in f["files"]} >= {"m-Q4.gguf", "mmproj.gguf"}
+    assert _import(client, f["id"]).status_code == 409           # held
+    r = _import(client, f["id"], alias="chat-next", new_alias=True)
+    assert r.status_code == 201, r.text
+    worker.tick()
+    assert _copies(client, "chat-next") == {"flash": "verified"}
+    # The new alias has its own complete set ...
+    new = root / "flash" / NEW_FOLDER
+    assert {p.name: p.read_bytes() for p in new.iterdir()} == {
+        "m-Q4.gguf": NEW, "mmproj.gguf": PROJECTOR, "config.json": CONFIG}
+    # ... and the Q8 copy still has every file it lists, with the bytes its lock says.
+    held = root / "flash" / HELD_FOLDER
+    assert {name: sha((held / name).read_bytes()) for name in q8} == {
+        name: sha(data) for name, data in q8.items()}
+    assert not (held / "m-Q4.gguf").exists()          # its own weights moved
+    assert _copies(client, "m-gguf-q8")["flash"] == "verified"
+    assert _scan(client, worker, "flash")["found"] == 0
+
+
+def test_an_import_that_keeps_files_is_never_given_to_an_agent_below_protocol_4():
+    from modelharbor.agent.spec import IMPORT, JobSpec, Place
+    from modelharbor.catalog.models import Agent
+    from modelharbor.tiers.dispatch import IMPORT_KEEP, supports
+
+    ops = ["copy", "remove", "download", "scan", "import"]
+    assert supports(Agent(ops=ops, protocol=3), IMPORT)
+    assert not supports(Agent(ops=ops, protocol=3), IMPORT_KEEP)
+    assert supports(Agent(ops=ops, protocol=4), IMPORT_KEEP)
+    assert not supports(Agent(ops=ops[:3], protocol=4), IMPORT_KEEP)
+    spec = JobSpec(job=1, claim="c", op="import", dest=Place("flash", NEW_FOLDER), files=[],
+                   keep=["mmproj.gguf"])
+    assert JobSpec.from_dict(spec.to_dict()).keep == ["mmproj.gguf"]
+    assert JobSpec.from_dict({**spec.to_dict(), "keep": None}).keep == []
 
 
 # ------------------------------------------------------------------ registry import

@@ -206,13 +206,16 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
                     on_disk: dict[str, str], stop_at: Path,
                     progress: Callable[[int], None] = lambda n: None,
                     status: Callable[[str], None] = lambda text: None,
-                    before_move: Callable[[], None] = lambda: None) -> dict[str, str]:
+                    before_move: Callable[[], None] = lambda: None,
+                    keep: frozenset[str] | set[str] = frozenset()) -> dict[str, str]:
     """Check files that are already on the tier, then move them into dst_dir on the same
     filesystem. `on_disk` maps each lock path to where the file is under src_dir. A file not
     there is looked for at its place in dst_dir (another variant's import may have moved a
-    shared file already). Every file is hashed before any is moved, so a failure leaves the
-    tier as it was. Returns the sha256 of every file. `status` may raise to stop;
-    `before_move` runs just before the first file moves and may raise to stop.
+    shared file already). A lock path in `keep` is a file another copy needs where it is: it
+    is copied into dst_dir (through a temporary name, then one rename) and left in place.
+    Every file is hashed before any is moved, so a failure leaves the tier as it was.
+    Returns the sha256 of every file. `status` may raise to stop; `before_move` runs just
+    before the first file moves and may raise to stop.
 
     Confined to the tier root `stop_at`: a file, or a link, whose real place is outside it
     is refused before anything is hashed or moved, and so is a destination that resolves
@@ -231,6 +234,7 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
 
     total = len(files)
     moves: list[tuple[Path, Path]] = []
+    copies: list[tuple[Path, Path, int]] = []   # files another copy needs where they are
     hashes: dict[str, str] = {}
     found: dict[str, str] = {}   # path under src_dir -> sha256, for a mismatch report
     wrong: list[str] = []
@@ -256,13 +260,24 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
             continue
         hashes[spec.path] = digest
         if src != final:
-            moves.append((src, final))
+            if spec.path in keep:
+                copies.append((src, final, spec.size))
+            else:
+                moves.append((src, final))
     if wrong:
         more = f" and {len(wrong) - 3} more" if len(wrong) > 3 else ""
         raise HashMismatch(f"sha256 mismatch for {', '.join(wrong[:3])}{more}", found)
     status("moving the files into the library folder")
-    if moves:
+    if moves or copies:
         before_move()
+    for src, final, size in copies:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        part = final.with_name(f".{final.name}.modelharbor-copy")
+        shutil.copyfile(src.resolve(), part)
+        if part.stat().st_size != size:
+            part.unlink()
+            raise TransferError(f"the copy of {final.name} came out the wrong size")
+        os.replace(part, final)
     for src, final in moves:
         final.parent.mkdir(parents=True, exist_ok=True)
         if src.is_symlink():
