@@ -25,7 +25,14 @@ from modelharbor.agent.transfer import FileSpec
 # folder, at most IMPORT_HASHES_MAX of them. No new version either: an agent that sends none
 # leaves the service nothing to look for the files' commit with, and a service that does not
 # know the field ignores it. The service checks every entry and drops a malformed report.
-PROTOCOL = 3
+# 4: an `import` job's description may carry `keep`, the lock paths whose file another
+# copy record on the tier also lists (a projector or config file two variants share): the
+# agent copies those into the library folder and leaves them where they are. An agent below
+# 4 would ignore the field and move them, so the service never gives it an import with a
+# non-empty `keep`; that import waits for an agent of protocol 4 or the local agent
+# (docs/host-agent.md, "Versions"). Imports without one still go to protocol 3 agents.
+PROTOCOL = 4
+KEEP_PROTOCOL = 4
 SCAN, IMPORT = "scan", "import"
 OPS = ("copy", "remove", "download", SCAN, IMPORT)
 OPS_V2 = ("copy", "remove", "download")  # what an agent that lists no ops can run
@@ -77,6 +84,9 @@ class JobSpec:
     # An import: lock path -> where the file is under `source.dir` (the found model's
     # folder on the same tier as `dest`).
     on_disk: dict[str, str] = field(default_factory=dict)
+    # An import: lock paths whose file another copy on the tier needs where it is. They
+    # are copied into `dest`, never moved (protocol 4).
+    keep: list[str] = field(default_factory=list)
     v: int = PROTOCOL
 
     @property
@@ -106,6 +116,7 @@ class JobSpec:
             delete_after=list(data.get("delete_after") or []),
             markers=dict(data.get("markers") or {}),
             on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
+            keep=[str(p) for p in data.get("keep") or []],
             v=int(data.get("v", PROTOCOL)),
         )
 

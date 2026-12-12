@@ -181,7 +181,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             try:
                 hashes = import_verified(found_dir, dst_dir, spec.files, spec.on_disk,
                                          dest_root, progress, report.status,
-                                         before_move=irreversible)
+                                         before_move=irreversible, keep=set(spec.keep))
             except HashMismatch as e:
                 # Nothing moved. The hashes go back so the service can look for the commit
                 # these files came from (docs/tiering.md, "Importing models ...").

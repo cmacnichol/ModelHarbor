@@ -8,9 +8,11 @@ has no hash), and only then do the files reach the model folder (see `place`).
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import os
 import shutil
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -52,12 +54,68 @@ def safe_relative(path: str) -> Path:
     return Path(*pure.parts)
 
 
+# Open flags for a file created at a predictable name: never through a link (where the
+# system has O_NOFOLLOW), and never with text-mode translation (Windows).
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
+def clear_leftover(path: Path) -> None:
+    """Remove what a stopped run left at a predictable name: a file, or a link itself
+    (never what it points to). A folder there raises IsADirectoryError."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(errno.EISDIR, f"a folder is in the way of {path.name}")
+    os.unlink(path)
+
+
+def open_new(path: Path, mode: int = 0o644) -> int:
+    """Create `path` as a new regular file and return a descriptor open for writing. It is
+    created exclusively and not through a link, so an entry already there is an error,
+    never opened; call clear_leftover first."""
+    return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | NOFOLLOW, mode)
+
+
+def copy_new(src: Path, part: Path, size: int) -> None:
+    """Copy `src` to the temporary name `part` as a new regular file, whatever stood there
+    (see clear_leftover, open_new), and check its size. The temporary file is removed on
+    any failure."""
+    clear_leftover(part)
+    fd = open_new(part)
+    try:
+        with os.fdopen(fd, "wb") as out, src.open("rb") as fin:
+            shutil.copyfileobj(fin, out, CHUNK)
+        if os.lstat(part).st_size != size:
+            raise TransferError(f"the copy of {src.name} came out the wrong size")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(part)
+        raise
+
+
+def drop_links(folder: Path) -> None:
+    """Unlink every link in `folder` and below, and `folder` itself when it is one: a
+    staging folder kept for a retry has predictable names, and a link there would be
+    written through or placed in the library. Regular files stay, so a retry resumes."""
+    if folder.is_symlink():
+        folder.unlink()
+        return
+    for top, dirs, names in os.walk(folder):  # links to folders are listed, not entered
+        for name in dirs + names:
+            entry = Path(top) / name
+            if entry.is_symlink():
+                entry.unlink()
+
+
 def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], None]) -> None:
     if not src.is_file():
         raise TransferError(f"source file is missing: {spec.path}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     digest, size = hashlib.sha256(), 0
-    with src.open("rb") as fin, dst.open("wb") as fout:
+    clear_leftover(dst)
+    with src.open("rb") as fin, os.fdopen(open_new(dst), "wb") as fout:
         while chunk := fin.read(CHUNK):
             fout.write(chunk)
             digest.update(chunk)
@@ -158,6 +216,8 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]  # every path is checked before any fetch
+    if staging.exists() or staging.is_symlink():
+        drop_links(staging)  # the source's own partial files there are resumed, so no link
     hashes: dict[str, str] = {}
     total = len(files)
     for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
@@ -206,13 +266,16 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
                     on_disk: dict[str, str], stop_at: Path,
                     progress: Callable[[int], None] = lambda n: None,
                     status: Callable[[str], None] = lambda text: None,
-                    before_move: Callable[[], None] = lambda: None) -> dict[str, str]:
+                    before_move: Callable[[], None] = lambda: None,
+                    keep: frozenset[str] | set[str] = frozenset()) -> dict[str, str]:
     """Check files that are already on the tier, then move them into dst_dir on the same
     filesystem. `on_disk` maps each lock path to where the file is under src_dir. A file not
     there is looked for at its place in dst_dir (another variant's import may have moved a
-    shared file already). Every file is hashed before any is moved, so a failure leaves the
-    tier as it was. Returns the sha256 of every file. `status` may raise to stop;
-    `before_move` runs just before the first file moves and may raise to stop.
+    shared file already). A lock path in `keep` is a file another copy needs where it is: it
+    is copied into dst_dir (through a temporary name, then one rename) and left in place.
+    Every file is hashed before any is moved, so a failure leaves the tier as it was.
+    Returns the sha256 of every file. `status` may raise to stop; `before_move` runs just
+    before the first file moves and may raise to stop.
 
     Confined to the tier root `stop_at`: a file, or a link, whose real place is outside it
     is refused before anything is hashed or moved, and so is a destination that resolves
@@ -231,6 +294,7 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
 
     total = len(files)
     moves: list[tuple[Path, Path]] = []
+    copies: list[tuple[Path, Path, int]] = []   # files another copy needs where they are
     hashes: dict[str, str] = {}
     found: dict[str, str] = {}   # path under src_dir -> sha256, for a mismatch report
     wrong: list[str] = []
@@ -256,13 +320,32 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
             continue
         hashes[spec.path] = digest
         if src != final:
-            moves.append((src, final))
+            if spec.path in keep:
+                copies.append((src, final, spec.size))
+            else:
+                moves.append((src, final))
     if wrong:
         more = f" and {len(wrong) - 3} more" if len(wrong) > 3 else ""
         raise HashMismatch(f"sha256 mismatch for {', '.join(wrong[:3])}{more}", found)
     status("moving the files into the library folder")
-    if moves:
+    if moves or copies:
         before_move()
+    # Kept files are copied to temporary names first, all of them, so a copy that fails
+    # leaves nothing placed and nothing moved.
+    parts: list[tuple[Path, Path]] = []
+    try:
+        for src, final, size in copies:
+            final.parent.mkdir(parents=True, exist_ok=True)
+            part = final.with_name(f".{final.name}.modelharbor-copy")
+            copy_new(src, part, size)
+            parts.append((part, final))
+    except BaseException:
+        for part, _ in parts:
+            with contextlib.suppress(OSError):
+                os.unlink(part)
+        raise
+    for part, final in parts:
+        os.replace(part, final)
     for src, final in moves:
         final.parent.mkdir(parents=True, exist_ok=True)
         if src.is_symlink():
@@ -277,7 +360,11 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
 
 
 def remove_staging(staging: Path) -> None:
-    """Delete one job's staging folder, and the staging root when that leaves it empty."""
+    """Delete one job's staging folder, and the staging root when that leaves it empty. A
+    link at the staging name is unlinked, never followed."""
+    if staging.is_symlink():
+        with contextlib.suppress(OSError):
+            staging.unlink()
     shutil.rmtree(staging, ignore_errors=True)
     with contextlib.suppress(OSError):
         staging.parent.rmdir()

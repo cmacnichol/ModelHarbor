@@ -119,7 +119,14 @@ export default function DownloadPanel({
     return <p className="muted small">Add a serving or ready tier on the Tiers page to download.</p>;
 
   const tier = options.tiers.find((t) => t.id === tierId) ?? options.tiers[0];
-  const have = existing?.copies.find((c) => c.tier === tier.name && c.state === "verified");
+  // The entry's copy counts as "already there" only for the variant's own commit. Another
+  // commit goes to the service: it supersedes, or, for a held entry, is refused with the
+  // Add as a new alias offer.
+  const sameCommit = !variant.revision || !existing?.revision || existing.revision === variant.revision;
+  const heldElsewhere = !!existing?.held && !sameCommit;
+  const have = sameCommit
+    ? existing?.copies.find((c) => c.tier === tier.name && c.state === "verified")
+    : undefined;
   const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
   const archive = options.tiers.find((t) => t.role === "archive");
   // A download straight to the archive tier starts a model that is not in the library yet
@@ -202,12 +209,12 @@ export default function DownloadPanel({
               This does not fit the tier's budget. The download will wait until there is room.
             </p>
           )}
-          {existing?.held && variant.revision && existing.revision && variant.revision !== existing.revision && (
+          {heldElsewhere && existing?.revision && variant.revision && (
             <p className="small muted wide">
               <span className="mono">{existing.alias}</span> is held at{" "}
               <span className="mono">{existing.revision.slice(0, 8)}</span>: this commit (
-              <span className="mono">{variant.revision.slice(0, 8)}</span>) is not downloaded over it. It can be added
-              as a new alias instead.
+              <span className="mono">{variant.revision.slice(0, 8)}</span>) is not downloaded over it. Download offers to
+              add it as a new alias instead.
             </p>
           )}
           {!tier.has_agent && (
