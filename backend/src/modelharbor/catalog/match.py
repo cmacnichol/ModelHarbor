@@ -212,33 +212,71 @@ def candidates(found: Findable, src: Source) -> list[dict]:
     return [c.as_dict() for c in out]
 
 
-def _hashes_agree(found: Findable, v: VariantInfo, hashes: dict[str, str]) -> bool:
-    """Every weight file of the variant has a found file of the same name (or, for a renamed
-    file, the one file of its size) whose sha256 as read is the source's. A file the source
-    gives no sha256 for proves nothing, so such a variant does not agree."""
+AGREE, DISAGREE, UNCHECKED = "agree", "disagree", "unchecked"
+
+
+def _hash_outcome(found: Findable, v: VariantInfo, hashes: dict[str, str]) -> str:
+    """Whether the variant is these files by sha256. Each weight file of the variant needs a
+    found file of the same name (or, for a renamed file, the one file of its size).
+
+    AGREE: every such file's sha256 as read is the one the source lists. DISAGREE: a file is
+    not there, or a sha256 the source lists differs. UNCHECKED: every sha256 the source lists
+    agrees, but it lists none for one or more of the files (stored without LFS), so the
+    variant can be neither proven nor ruled out."""
     want = [(f.path, f.size or 0, f.sha256) for f in (*v.files, *v.dependencies)
             if is_weight(f.path)]
     have = [(f["path"], f["size"]) for f in (*found.files, *found.extras)]
     if not want:
-        return False
+        return DISAGREE
+    unlisted = False
     for path, size, digest in want:
-        if not digest:
-            return False
         named = [p for p, s in have if _name(p) == _name(path) and s == size]
         sized = [p for p, s in have if s == size]
         pick = named or (sized if len(sized) == 1 else [])
-        if not pick or hashes.get(pick[0]) != digest.lower():
-            return False
-    return True
+        if not pick:
+            return DISAGREE
+        if not digest:
+            unlisted = True
+        elif hashes.get(pick[0]) != digest.lower():
+            return DISAGREE
+    return UNCHECKED if unlisted else AGREE
+
+
+def _commits(n: int) -> str:
+    return f"{n} commit" if n == 1 else f"{n} commits"
+
+
+@dataclass
+class HashSearch:
+    """How a search by hash ended: the commit found, or None; how many commits were read;
+    and of those, how many could not be checked because the source lists no sha256 for one
+    or more of the files (no variant of the commit agrees, and one would but for that)."""
+
+    found: Candidate | None
+    checked: int
+    unchecked: int = 0
+
+    def reason(self, repo: str) -> str:
+        """Why no commit was found, as the found model's row says it. Commits that could not
+        be checked are named first: that is the more useful fact."""
+        n, u = self.checked, self.unchecked
+        if not u:
+            return f"the hashes read agree with no other commit of {repo} among the {n} checked"
+        why = "the source lists no sha256 for one or more of these files"
+        if u == n:
+            where = "the 1 commit" if n == 1 else f"any of the {n} commits"
+            return f"no commit of {repo} could be checked: {why} at {where} read"
+        return (f"{u} of the {n} commits of {repo} read could not be checked ({why}), and "
+                f"the hashes read agree with none of the other {n - u}")
 
 
 def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
-            skip: str | None = None, variant: str | None = None) -> tuple[Candidate | None, int]:
+            skip: str | None = None, variant: str | None = None) -> HashSearch:
     """The commit of `repo` whose files have these sha256 values, among the newest
     HASH_COMMITS (`skip`, the commit the failed import was checked against, is not read
-    again), and how many commits were read. Metadata calls only; raises what the source
-    raises."""
-    checked = 0
+    again), with how many commits were read and how many of those could not be checked.
+    Metadata calls only; raises what the source raises."""
+    checked = unchecked = 0
     for commit in src.revisions(repo, limit=HASH_COMMITS)[:HASH_COMMITS]:
         if commit == skip:
             continue
@@ -246,8 +284,13 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
         checked += 1
         own = [v for v in detail.variants if v.repo in ("", repo)]
         named = [v for v in own if v.key == (variant or found.key)]
+        outcomes = set()
         for v in [*named, *(v for v in own if v not in named)]:
-            if _hashes_agree(found, v, hashes):
-                return Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}", repo,
-                                 v.key, commit, detail.license, by_hash=True), checked
-    return None, checked
+            outcome = _hash_outcome(found, v, hashes)
+            if outcome == AGREE:
+                return HashSearch(Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}",
+                                            repo, v.key, commit, detail.license, by_hash=True),
+                                  checked, unchecked)
+            outcomes.add(outcome)
+        unchecked += UNCHECKED in outcomes
+    return HashSearch(None, checked, unchecked)
