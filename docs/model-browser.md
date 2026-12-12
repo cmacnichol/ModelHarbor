@@ -48,7 +48,7 @@ Selecting a variant shows a form: **Alias** (suggested from the repository name 
 1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.
    - Not in the registry: a new artifact under the alias. A taken alias is refused.
    - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
-   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded.
+   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded. The new artifact starts with a copy of the old one's note; the superseded artifact keeps its own, read-only, so a later edit changes only the current one. The same holds wherever an alias moves to a newer revision (Import of a found model, a registry import). A new artifact that supersedes nothing starts without a note.
 2. **Lock.** The commit and every file's size and sha256 come from the source. A projector the variant needs is part of the artifact's file list. Small files the source does not hash are verified by size, and the agent records the sha256 it computes.
 3. **Download job.** A transfer job with the operation `download` and no source tier. The copy on the destination tier is `transferring` until the job ends.
 
