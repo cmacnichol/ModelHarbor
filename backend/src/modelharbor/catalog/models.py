@@ -214,6 +214,9 @@ class Artifact(Base):
     # Storage policy: the tier the user assigned, or unset for automatic placement.
     assigned_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
     protected: Mapped[bool] = mapped_column(default=False)
+    # The user's Download click approved a copy to the archive tier once the download
+    # verifies (docs/tiering.md, rule 9). Cleared when the user cancels that copy.
+    archive_approved: Mapped[bool | None] = mapped_column(Boolean)
 
     # Compatibility / validation notes (free-form until benchmarks exist)
     validation: Mapped[dict | None] = mapped_column(JSON)

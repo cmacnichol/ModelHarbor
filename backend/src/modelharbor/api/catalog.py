@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -16,9 +16,21 @@ from modelharbor.api import deps
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
-from modelharbor.catalog.models import NOTE_MAX, Artifact, Copy, CopyState, Tier, utcnow
+from modelharbor.catalog.models import (
+    NOTE_MAX,
+    OPEN_JOB_STATES,
+    Artifact,
+    Copy,
+    CopyState,
+    JobState,
+    Tier,
+    TierRole,
+    TransferJob,
+    utcnow,
+)
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers import automation as auto
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.paths import display_path
 
@@ -37,6 +49,13 @@ class FileOut(BaseModel):
     path: str
     size: int
     sha256: str | None
+
+
+class ArchiveOut(BaseModel):
+    """Whether the artifact has its archive copy (docs/tiering.md, "Archive tier")."""
+
+    state: Literal["archived", "not archived yet", "waiting"]
+    detail: str | None = None  # what the copy is doing, or why it waits
 
 
 class ArtifactOut(BaseModel):
@@ -66,6 +85,8 @@ class ArtifactOut(BaseModel):
     last_used: str | None = None   # last time an engine or client reported it used
     requests_30d: int = 0          # requests over 30 days (estimates included)
     loaded_on: list[str] = []      # engines that report it loaded now
+    # None with no archive tier, and for a superseded artifact without an archive copy
+    archive: ArchiveOut | None = None
 
 
 @dataclass
@@ -86,8 +107,67 @@ class Usage:
         return cls(requests=requests_since(session, since), loaded=loaded)
 
 
+_JOB_WORDS = {"proposed": "copy proposed: waits for your approval", "queued": "copy queued",
+              "running": "copying", "cancelling": "copy being cancelled"}
+
+
+def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
+                   cfg: Settings | None = None) -> dict[int, ArchiveOut]:
+    """Each artifact's archive state: archived (its archive copy is verified), not archived
+    yet (a copy is proposed, queued or running, or nothing plans one), or waiting with the
+    reason a guard gives. Empty with no archive tier."""
+    archive = session.scalars(select(Tier).where(Tier.role == TierRole.archive)).first()
+    if archive is None:
+        return {}
+    out: dict[int, ArchiveOut] = {}
+    jobs = {j.artifact_id: j for j in session.scalars(
+        select(TransferJob).where(
+            TransferJob.tier_id == archive.id, TransferJob.op.in_(("copy", "download")),
+            TransferJob.state.in_((*OPEN_JOB_STATES, JobState.proposed)))
+        .order_by(TransferJob.id))}
+    rest: list[Artifact] = []
+    for a in rows:
+        copy = next((c for c in a.copies if c.tier_id == archive.id), None)
+        if copy is not None and copy.state == CopyState.verified:
+            out[a.id] = ArchiveOut(state="archived")
+        elif a.superseded:
+            continue
+        elif a.id in jobs:
+            job = jobs[a.id]
+            waits = job.wait_reason
+            if waits is None and cfg is not None and job.state == JobState.queued:
+                from modelharbor.tiers import dispatch
+
+                waits = dispatch.runner(job, cfg)[1]
+            if waits:
+                out[a.id] = ArchiveOut(state="waiting", detail=waits)
+            else:
+                out[a.id] = ArchiveOut(state="not archived yet",
+                                       detail=_JOB_WORDS.get(job.state.value, job.state.value))
+        else:
+            rest.append(a)
+    if rest:
+        from modelharbor.tiers.jobs import current_proposal
+
+        proposal = current_proposal(session, idle_days)
+        why = {b.alias: b.reason for b in (proposal.blocked if proposal else [])
+               if b.op == "copy" and b.tier == archive.name}
+        rule = auto.load(session).archive
+        for a in rest:
+            if a.label in why:
+                out[a.id] = ArchiveOut(state="waiting", detail=why[a.label])
+            elif not any(c.state == CopyState.verified for c in a.copies):
+                out[a.id] = ArchiveOut(state="not archived yet",
+                                       detail="no verified copy to archive yet")
+            else:
+                out[a.id] = ArchiveOut(state="not archived yet", detail=(
+                    "the archive rule is off" if rule == "off" else None))
+    return out
+
+
 def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
-         usage: Usage | None = None) -> ArtifactOut:
+         usage: Usage | None = None,
+         archive: dict[int, ArchiveOut] | None = None) -> ArtifactOut:
     return ArtifactOut(
         id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
@@ -107,6 +187,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         last_used=a.last_used.isoformat() if a.last_used else None,
         requests_30d=usage.requests.get(a.id, 0) if usage else 0,
         loaded_on=sorted(set(usage.loaded.get(a.id, []))) if usage else [],
+        archive=(archive or {}).get(a.id),
     )
 
 
@@ -115,11 +196,14 @@ def out_one(a: Artifact) -> ArtifactOut:
     session = object_session(a)
     users = dependents(session) if session is not None else {}
     usage = Usage.read(session) if session is not None else None
-    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users, usage)
+    archive = archive_states(session, [a]) if session is not None else None
+    return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users, usage,
+                archive)
 
 
 @router.get("/artifacts", response_model=list[ArtifactOut])
-def artifacts(session: SessionDep) -> list[ArtifactOut]:
+def artifacts(session: SessionDep,
+              cfg: Annotated[Settings, Depends(deps.settings)]) -> list[ArtifactOut]:
     rows = session.scalars(
         select(Artifact)
         .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
@@ -128,7 +212,8 @@ def artifacts(session: SessionDep) -> list[ArtifactOut]:
     labels = {a.id: a.label for a in rows}
     users = dependents(session)
     usage = Usage.read(session)
-    return [_out(a, labels, users, usage) for a in rows]
+    archive = archive_states(session, list(rows), cfg.policy.idle_days, cfg)
+    return [_out(a, labels, users, usage, archive) for a in rows]
 
 
 class ArtifactPatch(BaseModel):
@@ -180,7 +265,9 @@ def change_artifact(
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
-    return _out(session.get(Artifact, artifact_id), labels, dependents(session))
+    art = session.get(Artifact, artifact_id)
+    return _out(art, labels, dependents(session), None,
+                archive_states(session, [art], cfg.policy.idle_days, cfg))
 
 
 @router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])

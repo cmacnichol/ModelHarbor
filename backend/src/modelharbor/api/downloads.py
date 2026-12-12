@@ -72,14 +72,15 @@ class OptionsOut(BaseModel):
 
 
 def destinations(session: Session) -> list[Tier]:
-    """Tiers a download may land on: every tier but the archive tier, hottest first."""
-    return [t for t in list_tiers(session) if t.role != TierRole.archive]
+    """Tiers a download may land on: every tier, the archive tier included, hottest first."""
+    return list_tiers(session)
 
 
 def default_tier(tiers: list[Tier]) -> Tier | None:
     """The hottest ready tier, or the serving tier when no tier is ready."""
     ready = [t for t in tiers if t.role == TierRole.ready]
-    return (ready or tiers or [None])[0]
+    working = [t for t in tiers if t.role != TierRole.archive]
+    return (ready or working or [None])[0]
 
 
 @router.get("/options", response_model=OptionsOut)
@@ -124,8 +125,6 @@ def _tier(session: Session, tier_id: int | None) -> Tier:
     tier = session.get(Tier, tier_id)
     if tier is None:
         raise HTTPException(404, f"no tier {tier_id}")
-    if tier.role == TierRole.archive:
-        raise HTTPException(422, f"{tier.name} is the archive tier; nothing downloads to it")
     return tier
 
 
@@ -168,6 +167,14 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
 
     if body.assignment is not None:
         art.assigned_tier = assign
+    elif tier.role == TierRole.archive and not any(
+            c.state == CopyState.verified for c in art.copies):
+        art.assigned_tier = tier  # a download straight to the archive starts it retired
+    archive = next((t for t in list_tiers(session) if t.role == TierRole.archive), None)
+    if archive is not None and tier.id != archive.id:
+        # The same click approves the copy to the archive tier once this download
+        # verifies (docs/tiering.md, rule 9).
+        art.archive_approved = True
     if body.personal_use is not None:
         art.personal_use = body.personal_use
     job = jobq.queue_download(session, art, tier, row)

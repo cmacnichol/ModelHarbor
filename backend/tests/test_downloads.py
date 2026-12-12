@@ -116,6 +116,11 @@ def _start(client, **body):
     return client.post("/api/downloads", json={"repo": "org/m-GGUF", "variant": "Q4"} | body)
 
 
+def _jobs(client) -> list[tuple[str, str, str, str]]:
+    return [(j["op"], j["tier"], j["rule"], j["state"])
+            for j in reversed(client.get("/api/jobs").json()["jobs"])]
+
+
 def _job(client, job_id: int) -> dict:
     return next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == job_id)
 
@@ -147,7 +152,9 @@ def test_download_adds_a_registry_entry_and_a_verified_copy(env):
     worker.tick()
     done = _job(client, job["id"])
     assert done["state"] == "done" and done["bytes_done"] == done["bytes_total"] > 0
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    # The same click approved the copy to the archive tier, which follows the download.
+    assert _jobs(client)[1:] == [("copy", "archive", "download", "done")]
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
     folder = (root / "flash").joinpath(*FOLDER)
     assert (folder / "m-Q4.gguf").read_bytes() == WEIGHTS
     assert (folder / "mmproj.gguf").read_bytes() == PROJECTOR   # the projector comes along
@@ -160,7 +167,7 @@ def test_the_destination_tier_can_be_chosen(env):
     r = _start(client, tier_id=_tier_id(client, "ssd"))
     assert r.status_code == 201 and r.json()["job"]["tier"] == "ssd"
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"ssd": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"ssd": "verified", "archive": "verified"}
     assert (root / "ssd").joinpath(*FOLDER, "m-Q4.gguf").is_file()
 
 
@@ -169,12 +176,61 @@ def test_default_destination_is_the_serving_tier_when_no_tier_is_ready(tmp_path)
     assert _start(client).json()["job"]["tier"] == "ssd"
 
 
-def test_the_archive_tier_and_unknown_tiers_are_refused(env):
+def test_unknown_tiers_are_refused(env):
     client, _, _, _ = env
-    r = _start(client, tier_id=_tier_id(client, "archive"))
-    assert r.status_code == 422 and "archive" in r.json()["detail"]
     assert _start(client, tier_id=999).status_code == 404
     assert client.get("/api/catalog/artifacts").json() == []
+
+
+def test_a_download_to_the_archive_tier_starts_the_artifact_retired(env):
+    client, worker, _, root = env
+    r = _start(client, tier_id=_tier_id(client, "archive"))
+    assert r.status_code == 201, r.text
+    assert r.json()["artifact"]["assigned_tier"] == "archive"
+    worker.tick()
+    assert _jobs(client) == [("download", "archive", "download", "done")]   # nothing follows
+    assert _copies(client, "m-gguf-q4") == {"archive": "verified"}
+    assert _artifact(client, "m-gguf-q4")["archive"] == {"state": "archived", "detail": None}
+    assert (root / "archive").joinpath(*FOLDER, "m-Q4.gguf").is_file()
+
+
+def test_the_model_is_usable_before_its_archive_copy_verifies(env):
+    client, worker, _, _ = env
+    archive = _tier_id(client, "archive")
+    client.patch(f"/api/tiers/{archive}", json={"local_agent": False})   # no agent writes it
+    _start(client)
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _jobs(client)[1:] == [("copy", "archive", "download", "queued")]
+    state = _artifact(client, "m-gguf-q4")["archive"]
+    assert state["state"] == "waiting" and "archive" in state["detail"], state
+    # A one-time move to the serving tier runs meanwhile.
+    assert client.post("/api/moves", json={"artifact": "m-gguf-q4", "tier": "ssd"}).status_code \
+        == 201
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
+
+
+def test_cancelling_the_archive_copy_leaves_it_to_the_archive_rule(env):
+    client, worker, _, _ = env
+    archive = _tier_id(client, "archive")
+    client.patch(f"/api/tiers/{archive}", json={"local_agent": False})
+    _start(client)
+    worker.tick()
+    copy = next(j for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "copy")
+    assert client.post(f"/api/jobs/{copy['id']}/cancel").status_code == 200
+    worker.tick()   # not queued again: the archive rule may propose it after dismiss_days
+    assert [j for j in _jobs(client) if j[0] == "copy"] == [
+        ("copy", "archive", "download", "cancelled")]
+    assert _artifact(client, "m-gguf-q4")["archive"]["state"] == "not archived yet"
+
+
+def test_with_no_archive_tier_a_download_queues_nothing_more(tmp_path):
+    client, worker, _, _ = _make(tmp_path, _tiers(tmp_path)[:2])
+    _start(client)
+    worker.tick()
+    assert _jobs(client) == [("download", "flash", "download", "done")]
+    assert _artifact(client, "m-gguf-q4")["archive"] is None
 
 
 def test_unknown_variant_is_refused(env):
@@ -217,7 +273,7 @@ def test_retry_resumes_the_files_already_fetched(env):
     worker.tick()
     assert _job(client, job["id"])["state"] == "done"
     assert hub.fetched == ["mmproj.gguf"]
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
 
 
 def test_an_unsafe_path_in_the_lock_writes_nothing(env):
@@ -304,7 +360,7 @@ def test_a_failed_download_can_be_cancelled_and_started_again(env):
     assert again.status_code == 201 and again.json()["artifact"]["id"] == \
         _artifact(client, "m-gguf-q4")["id"]
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
 
 
 # ------------------------------------------------------------------ registry rules
@@ -325,7 +381,8 @@ def test_an_artifact_in_the_registry_can_be_downloaded_to_another_tier(env):
     r = _start(client, tier_id=_tier_id(client, "ssd"))
     assert r.status_code == 201
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified",
+                                            "archive": "verified"}
     assert len(client.get("/api/catalog/artifacts").json()) == 1
 
 
@@ -351,10 +408,12 @@ def test_a_newer_commit_supersedes_under_the_same_alias(env):
     assert labels == ["m-gguf-q4", f"m-gguf-q4@{REV[:8]}"]
     assert _start(client).status_code == 409   # one download per alias at a time
 
-    # The new revision replaces the old one in the folder they share.
+    # The new revision replaces the old one in the folder they share, on the archive tier
+    # too.
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
-    assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == b"n" * 4096
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+    for tier in ("flash", "archive"):
+        assert (root / tier).joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == b"n" * 4096
     assert _copies(client, f"m-gguf-q4@{REV[:8]}") == {}
 
 
@@ -456,6 +515,54 @@ def test_a_download_over_the_tier_budget_waits_with_a_reason(tmp_path):
     assert _job(client, job["id"])["state"] == "done"
 
 
+Q4_BYTES = len(WEIGHTS) + len(CONFIG) + len(PROJECTOR)
+
+
+def _archive_budget(tmp_path, budget_bytes: int):
+    tiers = _tiers(tmp_path)
+    tiers[2].budget_gb = budget_bytes / 1e9
+    return _make(tmp_path, tiers)
+
+
+def test_a_download_to_the_archive_may_fill_its_budget_past_the_high_water_mark(tmp_path):
+    # 4.6 kB into an empty 5 kB archive: past its 90% mark, within its budget.
+    client, worker, _, _ = _archive_budget(tmp_path, 5000)
+    archive = next(t for t in client.get("/api/downloads/options").json()["tiers"]
+                   if t["name"] == "archive")
+    assert archive["free_bytes"] == 5000   # the panel shows the archive's own limit
+    job = _start(client, tier_id=archive["id"]).json()["job"]
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "done"
+    assert _copies(client, "m-gguf-q4") == {"archive": "verified"}
+
+
+def test_a_download_over_the_archive_budget_waits_with_the_archive_reason(tmp_path):
+    client, worker, hub, _ = _archive_budget(tmp_path, 4000)
+    job = _start(client, tier_id=_tier_id(client, "archive")).json()["job"]
+    worker.tick()
+    waiting = _job(client, job["id"])
+    assert waiting["state"] == "queued" and hub.fetched == []
+    assert waiting["detail"] == (f"waiting: does not fit on archive, 0.0 GB left in its budget "
+                                 f"and {Q4_BYTES / 1e9:.1f} GB needed")
+
+
+def test_a_download_to_the_archive_leaves_an_existing_models_assignment_alone(env):
+    client, worker, _, root = env
+    _start(client)   # automatic, verified on flash, then archived by the same click
+    worker.tick()
+    with new_session() as session:   # as if its archive copy had never been made
+        from modelharbor.catalog.models import Copy
+        session.query(Copy).filter(Copy.tier_id == _tier_id(client, "archive")).delete()
+        session.commit()
+    r = _start(client, tier_id=_tier_id(client, "archive"))   # no assignment sent
+    assert r.status_code == 201 and r.json()["artifact"]["assigned_tier"] is None
+    worker.tick()
+    worker.tick()
+    assert _artifact(client, "m-gguf-q4")["assigned_tier"] is None
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+    assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").is_file()
+
+
 def test_no_agent_for_the_host_leaves_the_download_queued(tmp_path):
     client, worker, hub, _ = _make(tmp_path, _tiers(tmp_path, host="nas"))
     job = _start(client).json()["job"]
@@ -469,7 +576,8 @@ def test_assignment_given_with_the_download_runs_after_it_verifies(env):
     r = _start(client, assignment=_tier_id(client, "ssd"))
     assert r.json()["artifact"]["assigned_tier"] == "ssd" and r.json()["job"]["tier"] == "flash"
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified",
+                                            "archive": "verified"}
     assert (root / "ssd").joinpath(*FOLDER, "mmproj.gguf").is_file()
 
 
@@ -484,7 +592,7 @@ def test_options_report_the_default_tier_and_free_budget(env):
                      params={"repo": "org/m_GGUF", "quantization": "Q4_K_M"}).json()
     assert out["alias"] == "m-gguf-q4-k-m"
     assert out["default_tier_id"] == _tier_id(client, "flash")
-    assert [t["name"] for t in out["tiers"]] == ["ssd", "flash"]   # no archive tier
+    assert [t["name"] for t in out["tiers"]] == ["ssd", "flash", "archive"]
     assert out["tiers"][0]["free_bytes"] == 900_000_000 and out["tiers"][0]["has_agent"] is True
 
 
@@ -515,7 +623,7 @@ def test_the_local_agent_serves_another_hosts_tier_once_enabled_for_it(tmp_path)
     r = client.patch(f"/api/tiers/{flash['id']}", json={"local_agent": True})
     assert r.status_code == 200 and r.json()["local_agent"] and r.json()["host"] == "nas"
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
 
 
 # ------------------------------------------------------------------ stored quantization labels

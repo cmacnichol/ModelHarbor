@@ -119,7 +119,6 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     personal_use: personal,
     protected: protect,
   });
-  const noArchive = !tiers.some((t) => t.role === "archive");
 
   const toggle = (id: number) => {
     const next = new Set(picked);
@@ -215,7 +214,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
               <input type="checkbox" checked={bulkPersonal} onChange={(e) => setBulkPersonal(e.target.checked)} />
               Personal use only
             </label>
-            <label className="check">
+            <label className="check" title="Cannot be downloaded again: it will not be removed from the library while this is set">
               <input type="checkbox" checked={bulkProtect} onChange={(e) => setBulkProtect(e.target.checked)} />
               Protected
             </label>
@@ -370,7 +369,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                             <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
                             Personal use only
                           </label>
-                          <label className="check" title="Cannot be downloaded again: always keeps a verified copy on the archive tier">
+                          <label className="check" title="Cannot be downloaded again: it will not be removed from the library while this is set">
                             <input type="checkbox" checked={protect} onChange={(e) => setProtect(e.target.checked)} />
                             Protected
                           </label>
@@ -397,11 +396,6 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           <div className="muted">
                             {m.alias} is already in the registry and keeps its assignment and flags; the choices
                             above apply only to an import as a local artifact.
-                          </div>
-                        )}
-                        {protect && noArchive && (
-                          <div className="warn-text">
-                            There is no archive tier, so a protected artifact has nowhere to keep its archive copy.
                           </div>
                         )}
                         {m && <div className="muted">{m.reason}</div>}

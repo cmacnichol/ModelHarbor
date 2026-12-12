@@ -14,7 +14,7 @@ Op = Literal["copy", "remove"]
 TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment",
                       "automation"]
 # Rules the user switches on for the automation pass; the assignment rules always run in it.
-AUTOMATION_RULES = ("demand", "idle", "pressure", "protected")
+AUTOMATION_RULES = ("demand", "idle", "pressure", "archive")
 Policy = Literal["pinned", "cached", "nas-only", "archived"]
 State = Literal["verified", "transferring", "partial", "missing"]
 
@@ -29,6 +29,48 @@ class TierSpec:
     high_water: float = 0.90
     low_water: float = 0.80
     role: Literal["serving", "ready", "archive"] = "ready"
+    # Free and total bytes of the tier's filesystem as an agent last reported them; None
+    # when no agent reports it. Read for the archive tier only (docs/tiering.md, "Archive
+    # space").
+    free_bytes: int | None = None
+    total_bytes: int | None = None
+
+
+def archive_room(spec: TierSpec, used: int, planned: int = 0) -> tuple[int, str] | None:
+    """What the archive tier can still take, and what limits it ("budget" or "reported"):
+    up to its budget (100%, not the high-water mark) and up to the free space an agent
+    reports, less the `planned` bytes not yet on its disk. None when neither is known. Copies
+    and downloads to the archive both use this (docs/tiering.md, "Archive space")."""
+    rooms = []
+    if spec.budget_bytes is not None:
+        rooms.append((spec.budget_bytes - used, "budget"))
+    if spec.free_bytes is not None:
+        rooms.append((spec.free_bytes - planned, "reported"))
+    return min(rooms) if rooms else None
+
+
+def archive_wait(tier: str, room: tuple[int, str], need: int) -> str:
+    """Why something of `need` bytes waits for room on the archive tier."""
+    left, limit = max(room[0], 0) / 1e9, need / 1e9
+    if room[1] == "budget":
+        return (f"waiting: does not fit on {tier}, {left:.1f} GB left in its budget and "
+                f"{limit:.1f} GB needed")
+    return (f"waiting: does not fit on {tier}, an agent reports {left:.1f} GB free and "
+            f"{limit:.1f} GB needed")
+
+
+def past_high_water(spec: TierSpec, used: int) -> str | None:
+    """Why a tier is past its high-water mark, by its budget or by the free space an agent
+    reports, or None when it is not."""
+    if spec.budget_bytes is not None and used > spec.budget_bytes * spec.high_water:
+        return (f"{spec.name} is past its high-water mark: {used / 1e9:.1f} of "
+                f"{spec.budget_bytes / 1e9:.1f} GB used")
+    if spec.free_bytes is not None and spec.total_bytes:
+        full = 1 - spec.free_bytes / spec.total_bytes
+        if full > spec.high_water:
+            return (f"{spec.name} is past its high-water mark: its disk is {full:.0%} full, "
+                    "as an agent reports")
+    return None
 
 
 @dataclass
@@ -49,6 +91,13 @@ class ArtifactView:
     hot_since: dt.datetime | None = None
     # The ready tier the user assigned, when policy is nas-only. Unset: any colder copy will do.
     home: str | None = None
+    local: bool = False  # a local artifact: no source to download it from again
+    # The user's Download click approved a copy to the archive tier once the download
+    # verifies (docs/tiering.md, rule 9).
+    archive_approved: bool = False
+    # Removed from the library (Remove model, issue 30; nothing sets it yet): never copied
+    # back to the archive.
+    removed: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +181,9 @@ class _Planner:
         # An assignment approves moving that artifact only, so it never evicts others.
         self.may_evict = trigger.kind != "assignment" and trigger.evict
         self.in_use = self._in_use_closure()
+        # Bytes of serving-tier promotions this evaluation wanted but could not fit. With an
+        # archive tier, pressure counts them as if they were planned (rule 4).
+        self.wanted_room = 0
         self.p.usage_before = self._usage_all()
 
     def _in_use_closure(self) -> set[str]:
@@ -190,22 +242,32 @@ class _Planner:
             self.p.blocked.append(Blocked(op, alias, tier, rule, reason))
 
     # ------------------------------------------------------------ guards
-    def removal_guard(self, alias: str, tier: str) -> str | None:
+    def _held(self, alias: str, tier: str) -> str | None:
+        """Guards that keep a copy where it is, whatever other copies exist."""
         a = self.arts[alias]
+        if tier == self.archive:
+            # ADR 0004: no rule, assignment or request removes an archive copy; only
+            # removing the model from the library will (issue 30).
+            return "an archive copy is removed only with its model"
         if self._transferring(alias):
             return "a copy is transferring"
         if tier == self.hot and alias in self.in_use:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
             return "pinned"
-        if tier == self.archive and a.protected:
-            return "protected: keeps its archive copy"
+        return None
+
+    def _required(self, alias: str, tier: str) -> str | None:
+        deps = self._dependents_staying(alias, tier)
+        return f"required by {', '.join(deps)} on {tier}" if deps else None
+
+    def removal_guard(self, alias: str, tier: str) -> str | None:
+        why = self._held(alias, tier)
+        if why:
+            return why
         if not self._verified_colder(alias, tier):
             return "no other verified copy on a colder tier"
-        deps = self._dependents_staying(alias, tier)
-        if deps:
-            return f"required by {', '.join(deps)} on {tier}"
-        return None
+        return self._required(alias, tier)
 
     # ------------------------------------------------------------ operations
     def remove(self, alias: str, tier: str, rule: str, reason: str,
@@ -227,6 +289,10 @@ class _Planner:
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+            # With an archive tier, a current artifact leaves the serving tier only for a
+            # verified copy on a ready tier: never to live on the archive alone.
+            and (tier != self.hot or self.archive is None or self.arts[a].superseded
+                 or self._ready_copy(self.arts[a]) is not None)
         ]
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)
         cands.sort(key=lambda a: self._last_active(a) or floor)
@@ -295,6 +361,8 @@ class _Planner:
             if not fits:
                 self._block("copy", alias, tier, rule,
                             f"not enough room on {tier} below the high-water mark")
+                if tier == self.hot:
+                    self.wanted_room += a.bytes
                 return False
         self.present[tier].add(alias)
         self.adding.add((alias, tier))
@@ -351,12 +419,12 @@ class _Planner:
                 continue
             since = self._last_active(a)
             if since is None:
-                self.remove(a.alias, self.hot, "idle", "never used")
+                self.take_off(a.alias, "idle", "never used")
             elif self.now - since >= self.idle:
                 days = (self.now - since).days
                 why = (f"unused for {days} days" if a.last_used is not None
                        else f"never used; on {self.hot} for {days} days")
-                self.remove(a.alias, self.hot, "idle", why)
+                self.take_off(a.alias, "idle", why)
 
     def rule_home(self) -> None:
         """An artifact assigned to a ready tier gets a verified copy there; once it has one,
@@ -396,7 +464,19 @@ class _Planner:
     def rule_pressure(self) -> None:
         for t in self.tiers:
             high, low = self._limit(t.name, "high_water"), self._limit(t.name, "low_water")
-            if high is None or low is None or self._usage(t.name) <= high:
+            if t.name == self.archive:
+                # Nothing is removed from the archive to make room: past its mark, it warns.
+                why = past_high_water(t, self._usage(t.name))
+                if why:
+                    self.p.warnings.append(f"{why}; nothing is removed from the archive "
+                                           "to make room")
+                continue
+            if high is None or low is None:
+                continue
+            if t.name == self.hot and self.archive is not None:
+                self._take_off_pressure(high, low)
+                continue
+            if self._usage(t.name) <= high:
                 continue
             if t.name != self.hot:
                 self.p.warnings.append(f"{t.name} is above its high-water mark; "
@@ -410,29 +490,132 @@ class _Planner:
                     self.remove(alias, t.name, "pressure", f"free space on {t.name}")
                 self.p.warnings.append(f"{t.name} stays above its low-water mark")
 
-    def _no_archive(self, what: str, wanted: bool) -> bool:
-        if self.archive is None and wanted:
-            self.p.warnings.append(f"no archive tier: {what}")
-        return self.archive is None
+    def _take_off_pressure(self, high: int, low: int) -> None:
+        """Rule 4 with an archive tier: when the serving tier would cross its high-water
+        mark, counting the promotions this evaluation planned or wanted, take least recently
+        used automatic artifacts off it until it would be below low water."""
+        usage = self._usage(self.hot) + self.wanted_room
+        if usage <= high:
+            return
+        cands = [
+            self.arts[a] for a in self.present[self.hot]
+            if (self.arts[a].policy == "cached" or self.arts[a].superseded)
+            and (a, self.hot) not in self.adding
+            and self._held(a, self.hot) is None and self._required(a, self.hot) is None
+        ]
+        floor = dt.datetime.min.replace(tzinfo=dt.UTC)
+        cands.sort(key=lambda a: (self._last_active(a) or floor, a.alias))
+        leaving = 0
+        for a in cands:
+            if usage - leaving <= low:
+                break
+            if self.take_off(a.alias, "pressure", f"free space on {self.hot}"):
+                leaving += a.bytes
+        if usage - leaving > low:
+            self.p.warnings.append(f"{self.hot} stays above its low-water mark")
 
-    def rule_archive(self) -> None:
-        if self._no_archive("archived artifacts stay where they are",
-                            any(a.policy == "archived" for a in self.arts.values())):
+    def _ready_copy(self, a: ArtifactView) -> str | None:
+        """A ready tier that holds a verified copy this proposal keeps, hottest first."""
+        return next((t.name for t in self.tiers if t.role == "ready"
+                     and self._state(a.alias, t.name) == "verified"
+                     and a.alias in self.present[t.name]), None)
+
+    def _fits(self, tier: str, a: ArtifactView) -> str | None:
+        """Why a copy of `a` does not fit on `tier`, or None. The archive takes copies up to
+        its budget and the free space an agent reports; any other tier, up to high water."""
+        if tier != self.archive:
+            high = self._limit(tier, "high_water")
+            if high is not None and self._usage(tier) + a.bytes > high:
+                return f"not enough room on {tier} below the high-water mark"
+            return None
+        planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
+        room = archive_room(self.tier[tier], self._usage(tier), planned)
+        if room is not None and a.bytes > room[0]:
+            return archive_wait(tier, room, a.bytes)
+        return None
+
+    def take_off(self, alias: str, rule: str, reason: str) -> bool:
+        """Take an automatic artifact off the serving tier (rules 3 and 4). With no archive
+        tier, or for a superseded artifact, that is removing the serving copy. Otherwise:
+        remove it when a ready tier holds a verified copy; else copy it to the hottest ready
+        tier with room first, and the serving copy goes on a later pass, once that copy is
+        verified. With no room on a ready tier, it waits. True when it is leaving."""
+        a = self.arts[alias]
+        if self.archive is None or a.superseded or self._ready_copy(a) is not None:
+            return self.remove(alias, self.hot, rule, reason)
+        ready = [t.name for t in self.tiers if t.role == "ready"]
+        if any((alias, t) in self.adding for t in ready):
+            return True
+        why = self._held(alias, self.hot) or self._required(alias, self.hot)
+        if why:
+            self._block("remove", alias, self.hot, rule, why)
+            return False
+        land = next((t for t in ready if self._fits(t, a) is None), None)
+        if land is None:
+            self._block("remove", alias, self.hot, rule,
+                        f"waiting: no room on a ready tier to take it off {self.hot}" if ready
+                        else f"waiting: no ready tier to take it off {self.hot} to")
+            return False
+        self._copy_to(a, land, rule, f"to take it off {self.hot}: {reason}")
+        return (alias, land) in self.adding
+
+    def _current(self, a: ArtifactView) -> bool:
+        """An artifact the archive keeps a copy of: not superseded and not removed."""
+        return not a.superseded and not a.removed
+
+    def _needs_archive(self, a: ArtifactView) -> bool:
+        """Current, with a verified copy to take one from, and none on the archive yet."""
+        archive = self.archive
+        return (archive is not None and self._current(a)
+                and self._state(a.alias, archive) in (None, "missing")
+                and (a.alias, archive) not in self.adding
+                and any(s == "verified" for s in a.copies.values()))
+
+    def rule_retire(self) -> None:
+        """Rule 5: an artifact assigned to the archive tier keeps only its archive copy.
+        When that copy exists, its working copies are removed; otherwise it is made first."""
+        if self.archive is None:
+            if any(a.policy == "archived" for a in self.arts.values()):
+                self.p.warnings.append("no archive tier: archived artifacts stay where they are")
             return
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if a.policy != "archived":
                 continue
             state = self._state(a.alias, self.archive)
             if state is None or state == "missing":
-                self._copy_to_archive(a, "archive", "archive policy")
+                self._copy_to(a, self.archive, "retire", "retired: assigned to the archive tier")
             elif state == "verified":
-                # Archive copy confirmed: warmer copies can go (guards still apply).
+                # Archive copy confirmed: the working copies go (guards still apply).
                 for t in self.tiers:
                     if t.name != self.archive and a.alias in self.present[t.name]:
-                        self.remove(a.alias, t.name, "archive", "archive copy verified")
+                        self.remove(a.alias, t.name, "retire", "retired; archive copy verified")
 
-    def _copy_to_archive(self, a: ArtifactView, rule: str, reason: str) -> None:
-        self._copy_to(a, self.archive, rule, reason)
+    def rule_download_archive(self) -> None:
+        """Rule 9: once a download to another tier verifies, its copy to the archive tier,
+        approved by the same Download click."""
+        if self.archive is None:
+            return
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if a.archive_approved and self._needs_archive(a) and not self._transferring(a.alias):
+                self._copy_to(a, self.archive, "download", "archive copy of a download")
+
+    def rule_archive(self) -> None:
+        """Rule 6: every current artifact, dependencies and local artifacts included, gets a
+        verified archive copy from its nearest verified copy. The hardest to replace first:
+        protected and local artifacts, then those whose only copy is on the serving tier,
+        then the rest; smallest first within each."""
+        if self.archive is None:
+            return
+
+        def rank(a: ArtifactView) -> tuple[int, int, str]:
+            verified = {t for t, s in a.copies.items() if s == "verified"}
+            group = 0 if a.protected or a.local else 1 if verified == {self.hot} else 2
+            return group, a.bytes, a.alias
+
+        why = ("cannot be downloaded again", f"its only copy is on {self.hot}",
+               "every model keeps an archive copy")
+        for a in sorted((a for a in self.arts.values() if self._needs_archive(a)), key=rank):
+            self._copy_to(a, self.archive, "archive", why[rank(a)[0]])
 
     def _copy_to(self, a: ArtifactView, tier: str, rule: str, reason: str) -> None:
         """Copy to a ready or archive tier from the nearest verified copy, in either direction."""
@@ -452,24 +635,14 @@ class _Planner:
         if not src:
             self._block("copy", a.alias, tier, rule, "no verified source")
             return
-        high = self._limit(tier, "high_water")
-        if high is not None and self._usage(tier) + a.bytes > high:
-            self._block("copy", a.alias, tier, rule,
-                        f"not enough room on {tier} below the high-water mark")
+        why = self._fits(tier, a)
+        if why:
+            self._block("copy", a.alias, tier, rule, why)
             return
         self.present[tier].add(a.alias)
         self.adding.add((a.alias, tier))
         self.p.actions.append(Action("copy", a.alias, tier, a.bytes, rule, reason,
                                      source_tier=src[0].name))
-
-    def rule_protected(self) -> None:
-        """A protected artifact always keeps a verified archive copy."""
-        if self._no_archive("protected artifacts have no archive copy",
-                            any(a.protected for a in self.arts.values())):
-            return
-        for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.protected and self._state(a.alias, self.archive) in (None, "missing"):
-                self._copy_to_archive(a, "protected", "protected artifacts keep an archive copy")
 
     # ------------------------------------------------------------ manual
     def manual(self, trig: Trigger) -> None:
@@ -511,28 +684,31 @@ def evaluate(
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()
-        pl.rule_archive()
+        pl.rule_retire()
+        pl.rule_download_archive()
     elif k == "automation":
         # What runs in the background: the assignments, approved move requests, and the
         # rules the user switched on. Who may run unattended is decided by the caller.
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()
-        pl.rule_archive()
+        pl.rule_retire()
+        pl.rule_download_archive()
         pl.rule_requests(trigger.moves)
         if "demand" in trigger.rules:
             pl.rule_demand(trigger.aliases)
         if "idle" in trigger.rules:
             pl.rule_idle()
-        if "protected" in trigger.rules:
-            pl.rule_protected()
+        if "archive" in trigger.rules:
+            pl.rule_archive()
     else:  # schedule, or manual without aliases: full evaluation
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()
         pl.rule_idle()
+        pl.rule_retire()
+        pl.rule_download_archive()
         pl.rule_archive()
-        pl.rule_protected()
     if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):
         pl.rule_pressure()
     pl.p.usage_after = pl._usage_all()
