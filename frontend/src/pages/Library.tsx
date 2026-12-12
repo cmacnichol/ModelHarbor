@@ -221,7 +221,19 @@ export default function Library() {
                       superseded
                     </span>
                   )}
-                  {a.protected && <span className="badge lib" title="keeps an archive copy">protected</span>}
+                  {a.protected && (
+                    <span className="badge lib" title="Cannot be downloaded again: it will not be removed from the library while this is set">
+                      protected
+                    </span>
+                  )}
+                  {a.archive && (
+                    <span
+                      className={`badge${a.archive.state === "archived" ? " lib" : a.archive.state === "waiting" ? " warn" : ""}`}
+                      title={a.archive.detail ?? (a.archive.state === "archived" ? "Its archive copy is verified" : "No verified archive copy yet")}
+                    >
+                      {a.archive.state}
+                    </span>
+                  )}
                   {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
                   {a.loaded_on.length > 0 && (
                     <span className="badge lib" title={`Loaded on ${a.loaded_on.join(", ")}`}>
