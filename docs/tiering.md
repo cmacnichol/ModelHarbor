@@ -88,7 +88,7 @@ Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rul
 
 | Rule | Does | Reads |
 |---|---|---|
-| `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`) |
+| `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`; from MCP clients only when the user turned that on, see "Move requests") |
 | `idle` | Takes an automatic artifact unused for `idle_days` off the serving tier (rule 3) | `last_used`, or when the serving copy was verified |
 | `pressure` | Takes least-recently-used automatic artifacts off the serving tier when it would cross high water (rule 4) | Copy sizes against the tier budget, and the promotions planned |
 | `archive` | Copies every current artifact without an archive copy to the archive tier (rule 6) | Copies per tier; the archive tier's budget and reported free space |
@@ -119,6 +119,11 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 - States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved.
 
 The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, `request_move`, `list_moves`, `report_usage`. It runs over stdio by default (`modelharbor-mcp`), or `--transport streamable-http`; `MODELHARBOR_URL` says where the service is.
+
+Two switches in Settings, section "MCP clients and the assistant" (`setting` key `mcp_assistant`, `PUT /api/settings/mcp-assistant`), decide what the MCP server may do beyond moves:
+
+- **Notes in the MCP model list** (on by default): `list_models` includes a model's note when it has one. The MCP server reads the switch on every call. No tool takes a note or reaches the artifact update call, so an MCP client reads a note and never writes or clears it.
+- **Usage reports from MCP clients** (off by default; user decision 2026-12-11, issue 16): `report_usage` posts `POST /api/usage` with `source: "mcp"` (the other sources are `api`, the default, `agent` and `gateway`). While the switch is off the service refuses such a report (`403`) and records nothing, and the tool, still listed, answers that MCP usage reports are turned off. On, the report counts like any other use, the `demand` rule included, so with `demand` automatic an MCP client can cause a promotion. A database from before the switch behaves as off. The API has no authentication, so `source` is whatever the caller says ([plan](plan.md), "Requester identity"): the switch stops an honest MCP server and is not a security boundary.
 
 ## Execution
 

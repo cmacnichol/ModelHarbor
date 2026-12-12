@@ -434,7 +434,7 @@ What each source can give:
 Plan:
 
 - A `usage_hour` table: artifact, engine, agent, hour (UTC), requests, tokens in, tokens out, seconds loaded. The agent sends differences with its engine report; the service adds them to the row of the hour they arrive in and sets `last_used`. One row per artifact, engine and hour in which something happened: at most about 8,800 rows a year for a model in use around the clock, so nothing is thinned out for now.
-- `demand` counts requests from `usage_hour` instead of `UsageEvent` rows; `POST /api/usage` and the MCP `report_usage` tool add to the same table, so a client can still report.
+- `demand` counts requests from `usage_hour` instead of `UsageEvent` rows; `POST /api/usage` and the MCP `report_usage` tool add to the same table, so a client can still report. A report from an MCP client (`source: "mcp"`) is refused unless the user turned MCP usage reports on in Settings ([tiering.md](tiering.md), "Move requests").
 - Where an engine has no counters, a poll that finds the model busy counts as one use for that poll. This is enough for `idle` and `demand`, and is labelled as an estimate in the UI.
 - Never recorded: prompts, responses, client addresses or user names.
 - UI: the Library shows last used and requests over 30 days, and can sort by them; a model's page shows its use by hour of day and by day. That is also the evidence for what to retire, and for when the housekeeping window should be.
