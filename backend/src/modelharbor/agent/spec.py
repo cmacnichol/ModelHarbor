@@ -20,6 +20,11 @@ from modelharbor.agent.transfer import FileSpec
 # A found model's optional `hint` (what a GGUF header says, agent/gguf.py) needs no new
 # version: a protocol 3 agent that sends none is accepted, and a service that does not know
 # the field ignores it.
+# An import that fails because a hash disagrees with the lock sends `found_hashes` with its
+# result (issue 25): the sha256 of each file it read, by path under the found model's
+# folder, at most IMPORT_HASHES_MAX of them. No new version either: an agent that sends none
+# leaves the service nothing to look for the files' commit with, and a service that does not
+# know the field ignores it. The service checks every entry and drops a malformed report.
 PROTOCOL = 3
 SCAN, IMPORT = "scan", "import"
 OPS = ("copy", "remove", "download", SCAN, IMPORT)
@@ -34,6 +39,7 @@ SCAN_PROTOCOL = 3                         # scans and imports need this protocol
 SCAN_PAGE_FILES = 2000
 SCAN_PAGE_MAX = 10000
 SCAN_PAGE_MODELS = 500
+IMPORT_HASHES_MAX = SCAN_PAGE_FILES   # at most 2,000 x (path + 64) characters a result
 MARKER_FILE = ".modelharbor-tier"
 STAGING_ROOT = ".modelharbor-staging"
 PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
@@ -111,6 +117,9 @@ class JobResult:
     hashes: dict[str, str] = field(default_factory=dict)  # sha256 of fetched files
     touched: bool = False   # a file was renamed into place or deleted
     bytes_done: int = 0
+    # A failed import whose hashes disagree with the lock: path under the found model's
+    # folder -> sha256 as read. Untrusted on the service side (catalog/found.keep_hashes).
+    found_hashes: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -119,4 +128,15 @@ class JobResult:
     def from_dict(cls, data: dict[str, Any]) -> JobResult:
         return cls(status=data["status"], reason=data.get("reason"),
                    hashes=dict(data.get("hashes") or {}), touched=bool(data.get("touched")),
-                   bytes_done=int(data.get("bytes_done") or 0))
+                   bytes_done=int(data.get("bytes_done") or 0),
+                   found_hashes=_hash_map(data.get("found_hashes")))
+
+
+def _hash_map(value: Any) -> dict[str, str]:
+    """`found_hashes` as sent, or nothing when it is not a bounded map of strings: a
+    malformed report is dropped, never a reason to refuse the job's result."""
+    if not isinstance(value, dict) or len(value) > IMPORT_HASHES_MAX:
+        return {}
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        return {}
+    return dict(value)

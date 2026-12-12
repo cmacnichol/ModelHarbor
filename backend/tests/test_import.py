@@ -48,10 +48,13 @@ class Source(Hub):
         self.results: list[str] = []              # what search returns
         self.queries: list[str] = []              # what was searched for
         self.down = False
+        self.read: list[str | None] = []          # the commits detail was asked for
+        self.limits: list[int | None] = []        # the limits revisions was asked for
 
     def detail(self, repo, revision, memory_budget_gb):
         if self.down:
             raise ConnectionError("the source is unreachable")
+        self.read.append(revision)
         if repo not in self.known:
             raise LookupError(f"{repo} not found")
         now = self.content
@@ -63,8 +66,11 @@ class Source(Hub):
         finally:
             self.content = now
 
-    def revisions(self, repo):
-        return list(self.history)
+    def revisions(self, repo, limit=None):
+        if self.down:
+            raise ConnectionError("the source is unreachable")
+        self.limits.append(limit)
+        return list(self.history)[:limit]
 
     def search(self, query, fmt, sort, limit):
         self.queries.append(query)
@@ -929,3 +935,219 @@ def test_a_cache_snapshot_is_imported_at_the_commit_its_folder_names(env):
     worker.tick()
     assert sorted(_tree(root / "flash")) == [
         f"hf/{REPO}/{n}" for n in ("config.json", "m-Q4.gguf", "mmproj.gguf")]
+
+
+# ------------------------------------------------------------------ after a mismatch (issue 25)
+SAME_SIZE = b"o" * len(WEIGHTS)   # the Q4 weights of another commit: same size, other bytes
+
+
+def _from_older_commit(hub, root, folder: str = REPO) -> dict[str, bytes]:
+    """Files downloaded from the older commit REV2, whose Q4 weights have the size of the
+    newest commit's: matching by size stops at the newest, REV."""
+    old = Q4 | {"m-Q4.gguf": SAME_SIZE}
+    hub.history, hub.at = [REV, REV2], {REV2: hub.content | old}
+    _put(root, "flash", folder, old)
+    return old
+
+
+def _fail_once(client, worker, f: dict) -> dict:
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    worker.tick()   # the import fails on the mismatch
+    failed = _job(client, r.json()["job"]["id"])
+    assert failed["state"] == "failed" and "sha256 mismatch for m-Q4.gguf" in failed["detail"]
+    return failed
+
+
+def _one_found(client, found_id: int) -> dict:
+    return next(x for x in _found(client) if x["id"] == found_id)
+
+
+def test_after_a_hash_mismatch_the_commit_the_files_came_from_is_found(env):
+    """Acceptance: files that match commit A by size but came from commit B. The first
+    import fails and moves nothing, the found model then shows a likely match to B, and
+    importing it ends with a verified copy and an artifact locked to B."""
+    client, worker, hub, root = env
+    old = _from_older_commit(hub, root)
+    f = _one(client, worker)
+    assert (f["match"]["revision"], f["hash_check"]) == (REV, None)
+    before = _tree(root)
+    _fail_once(client, worker, f)
+    assert _tree(root) == before                       # a failed import moves no file
+    assert _copies(client, "m-gguf-q4") == {}
+    searching = _one_found(client, f["id"])
+    assert searching["state"] == "new" and searching["hash_check"]["state"] == "searching"
+    assert searching["hash_check"]["failed"] == REV
+
+    worker.tick()   # the worker searches the history; nothing is imported by itself
+    after = _one_found(client, f["id"])
+    m = after["match"]
+    assert (m["confidence"], m["revision"], m["variant"], m["by_hash"]) == (
+        "likely", REV2, "Q4", True)
+    assert m["reason"] == f"hashes agree with {REPO} at {REV2[:8]}"
+    assert (after["hash_check"]["state"], after["hash_check"]["revision"]) == ("found", REV2)
+    assert after["state"] == "new" and _tree(root) == before
+    assert hub.fetched == []
+
+    r = _import(client, f["id"])          # the user's click
+    assert r.status_code == 201, r.text
+    assert (r.json()["artifact"]["revision"], r.json()["artifact"]["label"]) == (
+        REV2, "m-gguf-q4")   # the alias moves: its entry at REV never had a copy
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    art = _artifact(client, "m-gguf-q4")
+    assert art["revision"] == REV2
+    files = {x["path"]: x["sha256"] for x in art["files"]}
+    assert files["m-Q4.gguf"] == sha(old["m-Q4.gguf"])
+    assert _tree(root / "flash")[f"hf/{REPO}/m-Q4.gguf"] == SAME_SIZE
+    assert _state(client, f["id"]) == "imported" and hub.fetched == []
+
+
+def test_the_import_after_the_search_hashes_the_files_again(env):
+    """The commit the hashes found is not proof for the next import: it reads every file
+    again, so a file changed in between fails it."""
+    client, worker, hub, root = env
+    _from_older_commit(hub, root)
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    worker.tick()
+    assert _one_found(client, f["id"])["match"]["revision"] == REV2
+    (root / "flash" / REPO / "m-Q4.gguf").write_bytes(b"z" * len(WEIGHTS))  # same size
+    before = _tree(root)
+    job = _import(client, f["id"]).json()["job"]
+    worker.tick()
+    failed = _job(client, job["id"])
+    assert failed["state"] == "failed" and "sha256 mismatch for m-Q4.gguf" in failed["detail"]
+    assert _tree(root) == before and _state(client, f["id"]) == "new"
+    assert not any(c["state"] == "verified"
+                   for a in client.get("/api/catalog/artifacts").json() for c in a["copies"])
+
+
+def test_hashes_that_agree_with_no_commit_say_so_and_import_as_local(env):
+    """Acceptance: no commit checked has these hashes. The found model says so, Import of
+    the source match is not offered, and import as a local artifact works, its lock the
+    kept hashes, checked by hashing again."""
+    client, worker, hub, root = env
+    mine = Q4 | {"m-Q4.gguf": b"x" * len(WEIGHTS)}
+    _put(root, "flash", REPO, mine)
+    f = _one(client, worker)
+    before = _tree(root)
+    _fail_once(client, worker, f)
+    worker.tick()
+    after = _one_found(client, f["id"])
+    assert after["hash_check"]["state"] == "none"
+    assert "agree with no other commit" in after["hash_check"]["reason"]
+    assert (after["match"]["confidence"], after["match"]["repo"]) == ("repository", REPO)
+    assert after["match"]["alias"] == "m-gguf-q4"   # the entry the failed import wrote
+    assert _import(client, f["id"]).status_code == 422
+    assert _tree(root) == before
+
+    r = _import(client, f["id"], local=True, name="mine")
+    assert r.status_code == 201, r.text
+    label = r.json()["artifact"]["label"]
+    lock = {x["path"]: x["sha256"] for x in r.json()["artifact"]["files"]}
+    assert lock["m-Q4.gguf"] == sha(mine["m-Q4.gguf"])   # the kept hashes, checked again
+    worker.tick()
+    assert _copies(client, label) == {"flash": "verified"}
+
+
+def test_import_as_local_still_hashes_and_fails_on_a_changed_file(env):
+    client, worker, hub, root = env
+    _put(root, "flash", REPO, Q4 | {"m-Q4.gguf": b"x" * len(WEIGHTS)})
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    worker.tick()
+    (root / "flash" / REPO / "m-Q4.gguf").write_bytes(b"y" * len(WEIGHTS))
+    job = _import(client, f["id"], local=True, name="mine").json()["job"]
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "failed"
+    assert _state(client, f["id"]) == "new"
+
+
+def test_an_unreachable_source_during_the_search_leaves_the_match_and_says_why(env):
+    """Acceptance: the source cannot be read during the check. The found model stays as it
+    was, with the reason; searching again once it is back finds the commit."""
+    client, worker, hub, root = env
+    _from_older_commit(hub, root)
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    was = _one_found(client, f["id"])
+    hub.down = True
+    worker.tick()
+    after = _one_found(client, f["id"])
+    assert after["hash_check"]["state"] == "error"
+    assert "unreachable" in after["hash_check"]["reason"]
+    assert (after["match"], after["candidates"], after["state"]) == (
+        was["match"], was["candidates"], "new")
+
+    hub.down = False
+    r = client.post(f"/api/found/{f['id']}/hash-check")
+    assert r.status_code == 200 and r.json()["hash_check"]["state"] == "searching"
+    worker.tick()
+    assert _one_found(client, f["id"])["match"]["revision"] == REV2
+
+
+def test_searching_again_needs_a_failed_import(env):
+    client, worker, _, root = env
+    _put(root, "flash", REPO, Q4)
+    f = _one(client, worker)
+    assert client.post(f"/api/found/{f['id']}/hash-check").status_code == 409
+    assert client.post("/api/found/999/hash-check").status_code == 404
+
+
+def test_the_search_reads_a_bounded_number_of_commits(env):
+    """The newest commit and 20 older ones, as matching walks: a commit further back is
+    not found, and no more commits are listed or read than that."""
+    from modelharbor.catalog.match import HASH_COMMITS
+
+    client, worker, hub, root = env
+    old = Q4 | {"m-Q4.gguf": SAME_SIZE}
+    history = [f"{i:040x}" for i in range(1, 31)]   # 30 commits, newest first
+    hub.history, hub.revision = history, history[0]
+    hub.at = {history[25]: hub.content | old}        # the files' commit is the 26th
+    _put(root, "flash", REPO, old)
+    f = _one(client, worker)
+    assert f["match"]["revision"] == history[0]
+    _fail_once(client, worker, f)
+    hub.read.clear()
+    worker.tick()
+    after = _one_found(client, f["id"])
+    assert after["hash_check"]["state"] == "none"
+    assert f"among the {HASH_COMMITS - 1} checked" in after["hash_check"]["reason"]
+    assert hub.limits[-1] == HASH_COMMITS
+    assert len(hub.read) == HASH_COMMITS - 1 and history[0] not in hub.read
+    assert set(hub.read) <= set(history[:HASH_COMMITS])
+
+
+def test_a_match_set_by_hand_is_not_replaced_but_the_commit_is_offered(env):
+    client, worker, hub, root = env
+    _from_older_commit(hub, root, folder="mine/m-GGUF")
+    f = _one(client, worker)
+    r = client.post(f"/api/found/{f['id']}/match", json={"repo": REPO, "variant": "Q4"})
+    assert r.json()["match"]["revision"] == REV
+    _fail_once(client, worker, f)
+    worker.tick()
+    after = _one_found(client, f["id"])
+    assert after["match"]["reason"].startswith("chosen by hand")
+    assert after["match"]["revision"] == REV                       # the user's choice stays
+    assert (after["hash_check"]["state"], after["hash_check"]["revision"],
+            after["hash_check"]["variant"]) == ("found", REV2, "Q4")
+
+    # Taking the offered commit is the user's choice too; Import is still a click.
+    r = client.post(f"/api/found/{f['id']}/match",
+                    json={"repo": REPO, "variant": "Q4", "revision": REV2})
+    assert r.status_code == 200 and r.json()["match"]["revision"] == REV2
+    assert _import(client, f["id"]).status_code == 201
+    worker.tick()
+    assert _artifact(client, "m-gguf-q4")["revision"] == REV2
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_a_rescan_that_finds_other_files_forgets_the_kept_hashes(env):
+    client, worker, hub, root = env
+    _from_older_commit(hub, root)
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    _put(root, "flash", REPO, {"m-Q4.gguf": b"n" * 10})   # other files in the same place
+    _scan(client, worker)
+    assert _one_found(client, f["id"])["hash_check"] is None

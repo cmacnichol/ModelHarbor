@@ -27,8 +27,8 @@ class FakeSource:
         return ModelDetail(summary=ModelSummary(repo=repo), revision="a" * 40, license="mit",
                            variants=[v])
 
-    def revisions(self, repo):
-        return ["a" * 40]
+    def revisions(self, repo, limit=None):
+        return ["a" * 40][:limit]
 
     def card(self, repo, revision):
         return "# card"

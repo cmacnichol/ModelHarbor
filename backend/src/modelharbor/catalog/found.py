@@ -109,6 +109,7 @@ def record(session: Session, tier: Tier, found: list[Found]) -> int:
             # Different files in the same place: it is a new find, so match it again.
             row.candidates = null()
             row.artifact_id = None
+            row.hashes = row.hash_check = null()
             if row.state == FoundState.imported.value:
                 row.state = FoundState.new.value
         elif row.hint != f.hint and not _by_hand(row):
@@ -164,9 +165,12 @@ def match_new(session: Session, src: Source) -> int:
 def rematch(session: Session, row: FoundModel, src: Source, repo: str | None = None,
             variant: str | None = None, revision: str | None = None) -> None:
     """Run matching again, or put the repository the user names first. Raises what the
-    source raises when that repository cannot be read."""
+    source raises when that repository cannot be read. Matching again also searches again
+    for the commit of hashes a failed import kept (the worker's next pass)."""
     if repo is None:
         row.candidates = match.candidates(row, src)
+        if row.hashes and row.hash_check:
+            row.hash_check = {**row.hash_check, "state": SEARCHING, "reason": None}
     else:
         chosen = match.check(row, src, repo, variant, revision, by_size=True)
         chosen.reason, chosen.by_hand = f"chosen by hand; {chosen.reason}", True
@@ -195,9 +199,23 @@ def registry_entry(session: Session, row: FoundModel) -> Artifact | None:
         for art in entries:
             if (best or {}).get("by_hand") and best.get("revision") not in (None, art.revision):
                 continue
-            if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]):
+            if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]) \
+                    and not hashes_disagree(row, art):
                 return art
     return None
+
+
+def hashes_disagree(row: FoundModel, art: Artifact) -> bool:
+    """A failed import read these files, and a sha256 in the artifact's lock is not what it
+    read: the files are not that artifact, whatever their names and sizes say."""
+    if not row.hashes:
+        return False
+    try:
+        where = file_map(row, [(f.path, f.size) for f in art.files])
+    except LookupError:
+        return False
+    return any(f.sha256 and row.hashes.get(where[f.path], f.sha256.lower()) != f.sha256.lower()
+               for f in art.files)
 
 
 def found_entries(session: Session) -> dict[str, list[str]]:
@@ -232,3 +250,81 @@ def file_map(row: FoundModel, wanted: list[tuple[str, int]]) -> dict[str, str]:
             raise LookupError(path)
         out[path] = pick[0]
     return out
+
+
+# ------------------------------------------------------------------ after a hash mismatch
+SEARCHING, FOUND, NOT_FOUND, ERROR = "searching", "found", "none", "error"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def keep_hashes(row: FoundModel, reported: dict[str, str], art: Artifact) -> bool:
+    """Keep the sha256 an import that failed on a hash mismatch read, and ask the worker to
+    look for the commit they came from. The report is an agent's, so it is checked: no
+    more entries than the lock has files, every value 64 hex characters, or the report is
+    dropped whole (False) and changes nothing. Only the found model's own files are kept: a
+    lock file a scan never lists (a model card) is hashed too, and proves nothing here. For
+    a local artifact (no source) the hashes are kept with no search."""
+    paths = {f["path"] for f in (*row.files, *row.extras)}
+    if not reported or len(reported) > len(art.files):
+        return False
+    if not all(isinstance(v, str) and _SHA256.fullmatch(v.lower()) for v in reported.values()):
+        return False
+    clean = {k: v.lower() for k, v in reported.items() if k in paths}
+    if not clean:
+        return False
+    row.hashes = clean
+    if art.source == "local" or not art.repo or not art.revision:
+        row.hash_check = null()
+        return True
+    best = (row.candidates or [{}])[0]
+    row.hash_check = {"state": SEARCHING, "repo": art.repo, "failed": art.revision,
+                      "variant": best.get("variant") if best.get("repo") == art.repo
+                      else None, "revision": None, "reason": None}
+    return True
+
+
+def check_hashes(session: Session, src: Source) -> int:
+    """Look for the commit whose files have the sha256 a failed import kept, for each found
+    model waiting for that search. Metadata calls only, bounded (match.HASH_COMMITS).
+
+    Found: the match becomes that commit, shown as found by hash; the user still clicks
+    Import. A match the user set by hand is not replaced: the commit is offered beside it.
+    None: the match says no commit checked agrees, so Import is not offered; the user sets
+    the match by hand or imports a local artifact. A source error leaves the match as it was
+    and says why; the user searches again."""
+    rows = session.scalars(select(FoundModel).where(
+        FoundModel.state == FoundState.new.value, FoundModel.hash_check.is_not(None))).all()
+    done = 0
+    for row in rows:
+        check = dict(row.hash_check or {})
+        if check.get("state") != SEARCHING or not row.hashes:
+            continue
+        repo = check["repo"]
+        try:
+            found, n = match.by_hash(row, src, repo, row.hashes, check.get("failed"),
+                                     check.get("variant"))
+        except Exception as e:  # unreachable, gated, gone: the match stays as it was
+            row.hash_check = {**check, "state": ERROR,
+                              "reason": f"{repo} could not be read at the source: {e}"[:300]}
+            session.commit()
+            continue
+        cands = list(row.candidates or [])
+        by_hand = _by_hand(row)
+        if found is not None:
+            row.hash_check = {**check, "state": FOUND, "revision": found.revision,
+                              "variant": found.variant, "reason": found.reason}
+            if not by_hand:
+                row.candidates = [found.as_dict(), *[c for c in cands if c["repo"] != repo]]
+        else:
+            why = (f"the hashes read agree with no other commit of {repo} among the {n} "
+                   "checked")
+            row.hash_check = {**check, "state": NOT_FOUND, "reason": why}
+            if not by_hand:
+                failed = next((c for c in cands if c["repo"] == repo), {})
+                row.candidates = [match.Candidate(
+                    match.REPOSITORY, why, repo, failed.get("variant"), None,
+                    failed.get("license")).as_dict(),
+                    *[c for c in cands if c["repo"] != repo]]
+        session.commit()
+        done += 1
+    return done

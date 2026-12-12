@@ -567,6 +567,13 @@ class FoundModel(Base):
     candidates: Mapped[list[dict] | None] = mapped_column(JSON)
     artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # After an import failed on a hash mismatch (issue 25): the sha256 of the files as the
+    # agent read them, by path under the folder (checked, catalog/found.keep_hashes), and
+    # the search for the commit they came from: state (searching, found, none, error), repo,
+    # failed (the commit the import was checked against), revision and variant when found,
+    # reason. None until such a failure; a rescan that finds other files clears both.
+    hashes: Mapped[dict | None] = mapped_column(JSON)
+    hash_check: Mapped[dict | None] = mapped_column(JSON)
 
     tier: Mapped[Tier] = relationship()
     artifact: Mapped[Artifact | None] = relationship()
