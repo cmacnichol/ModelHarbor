@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from test_api import _relock
+from test_downloads import REV, REV2, _start, _tiers
+from test_downloads import _make as _make_download
+from test_import import Q4, REPO, _import, _one, _put, _start_job_id
+from test_import import _make as _make_import
 
 from modelharbor.catalog.models import NOTE_MAX, Artifact
 from modelharbor.db import new_session
@@ -77,3 +82,58 @@ def test_a_superseded_artifacts_note_is_read_only(client):
     r = _patch(client, old, note="edited")
     assert r.status_code == 409 and "superseded" in r.json()["detail"]
     assert _arts(client)["big@bbbbbbbb"]["note"] == "about the old revision"
+
+
+# ------------------------------------------------------------------ carried to a newer revision
+def _note_follows_the_alias(client, alias: str, old_label: str) -> None:
+    """After the alias moved: both revisions show the note, only the current one is
+    editable, and editing it leaves the superseded artifact's note as it was."""
+    arts = _arts(client)
+    assert arts[alias]["note"] == "keep this" and not arts[alias]["superseded"]
+    assert arts[old_label]["note"] == "keep this" and arts[old_label]["superseded"]
+    assert _patch(client, arts[old_label], note="edited").status_code == 409
+    assert _patch(client, arts[alias], note="newer only").json()["note"] == "newer only"
+    assert _arts(client)[old_label]["note"] == "keep this"
+
+
+def test_a_download_of_a_newer_revision_carries_the_note(tmp_path):
+    client, worker, hub, _ = _make_download(tmp_path, _tiers(tmp_path))
+    _start(client)
+    worker.tick()
+    _patch(client, _arts(client)["m-gguf-q4"], note="keep this")
+    hub.revision = REV2
+    assert _start(client).status_code == 201
+    _note_follows_the_alias(client, "m-gguf-q4", f"m-gguf-q4@{REV[:8]}")
+
+
+def test_a_registry_import_that_supersedes_carries_the_note(client, provisioning_repo):
+    client.post("/api/catalog/import/registry")
+    _patch(client, _arts(client)["big"], note="keep this")
+    _relock(provisioning_repo, "big", "d" * 40)
+    assert client.post("/api/catalog/import/registry").json()["superseded"] == [
+        "big: bbbbbbbb -> dddddddd"]
+    _note_follows_the_alias(client, "big", "big@bbbbbbbb")
+
+
+def test_an_import_of_a_newer_commit_found_on_a_tier_carries_the_note(tmp_path):
+    client, worker, hub, root = _make_import(tmp_path)
+    _start(client)
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    _patch(client, _arts(client)["m-gguf-q4"], note="keep this")
+    new = Q4 | {"m-Q4.gguf": b"n" * 1000}
+    hub.history, hub.at, hub.revision = [REV2, REV], {REV: dict(hub.content)}, REV2
+    hub.content = hub.content | new
+    _put(root, "flash", f"hf/{REPO}", new)
+    f = _one(client, worker)
+    assert _import(client, f["id"]).json()["artifact"]["revision"] == REV2
+    _note_follows_the_alias(client, "m-gguf-q4", f"m-gguf-q4@{REV[:8]}")
+
+
+def test_a_new_artifact_that_supersedes_nothing_starts_without_a_note(tmp_path):
+    client, worker, _, _ = _make_download(tmp_path, _tiers(tmp_path))
+    _start(client)
+    worker.tick()
+    _patch(client, _arts(client)["m-gguf-q4"], note="about Q4 only")
+    # Another variant of the same repository is a new artifact, not a new revision.
+    assert _start(client, variant="Q8").json()["artifact"]["note"] is None
+    assert _arts(client)["m-gguf-q8"]["note"] is None

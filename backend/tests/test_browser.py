@@ -73,6 +73,22 @@ def test_detail_combines_sibling_repos_on_one_page():
     assert all(v.revision == "a" * 40 for v in d.variants)
 
 
+def test_each_family_variant_carries_its_own_repository_and_commit():
+    class DwqHub(FakeHub):
+        sizes = {"org/M-MLX-4bit": 20, "org/M-MLX-4bit-DWQ": 21}
+
+        def model_info(self, repo, revision=None, files_metadata=False):
+            info = super().model_info(repo, revision, files_metadata)
+            info.sha = ("d" if repo.endswith("DWQ") else "b") * 40
+            return info
+
+    src = HuggingFaceSource()
+    src.api = DwqHub()
+    d = src.detail("org/M-MLX-4bit", None, 96)
+    assert [(v.repo, v.quantization, v.revision) for v in d.variants] == [
+        ("org/M-MLX-4bit", "4bit", "b" * 40), ("org/M-MLX-4bit-DWQ", "4bit-dwq", "d" * 40)]
+
+
 def test_a_broken_sibling_does_not_hide_the_page():
     src = _source()
     src.api.broken = True

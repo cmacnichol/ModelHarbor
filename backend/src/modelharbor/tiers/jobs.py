@@ -1,8 +1,11 @@
-"""Transfer jobs: turn tier assignments into queued file actions for agents.
+"""Transfer jobs: turn what the policy engine wants into proposed or queued file actions.
 
-Assigning an artifact to a tier is the user's approval for moving that artifact, so the
-actions the assignment rules produce are queued without a further step. Everything else the
-policy engine proposes (idle, pressure, protected) still waits for manual approval.
+Every worker pass evaluates the tier assignments, approved move requests and the automation
+rules that are not off (docs/tiering.md, "Automation"). An assignment or an approved move
+request is the user's approval, so its actions are queued at once. An automation rule's
+actions are queued when the user set the rule to automatic, and otherwise left as proposed
+jobs for the user to approve or dismiss. Downloads and imports are queued by the user's
+click. Jobs nobody wants any more are withdrawn.
 
 Nothing here touches a file. Agents run the jobs (see modelharbor.agent).
 """
