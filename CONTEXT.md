@@ -141,7 +141,7 @@ An artifact whose licence permits only private use. Route it only to local-only 
 An event that makes the policy engine evaluate: a worker pass (every `jobs.interval_s`; there is no cron schedule), a tier crossing its high-water mark, a workload request for an artifact that is not on `mac-ssd`, an idle timeout, or a manual request.
 
 **Proposal**:
-The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user.
+The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user, and so does a download from the source in place of a copy no agent can make, whatever approved the copy it replaces.
 
 **Automation rule**:
 A rule the policy engine may act on without a tier assignment: demand, idle, pressure or archive (which copies any artifact without an archive copy to the archive tier). The user sets each to off, propose or automatic. Automatic is the user's approval for that rule's actions.
@@ -151,7 +151,7 @@ A request, from the user, an API client, an agent or an MCP client, to move one 
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, and confirming Remove model the removal of that model's copies. States: proposed (an automation rule proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, and confirming Remove model the removal of that model's copies. States: proposed (an automation rule, or a download in place of a copy no agent can make, proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:

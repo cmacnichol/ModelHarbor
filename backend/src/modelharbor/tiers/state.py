@@ -128,6 +128,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             selectinload(Artifact.copies).selectinload(Copy.tier),
             selectinload(Artifact.dependencies),
             selectinload(Artifact.assigned_tier),
+            selectinload(Artifact.files),
         # The worker keeps one session across jobs: read copies as they are now, not as
         # this session first loaded them.
         ).execution_options(populate_existing=True)
@@ -152,6 +153,84 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             local=a.source == "local",
             archive_approved=bool(a.archive_approved),
             removed=a.removed,
+            lock_complete=bool(a.revision) and bool(a.files)
+            and all(f.sha256 for f in a.files),
         )
         for a in rows
     ]
+
+
+def _copier_lacks(agent: Agent, source: Tier, dest: Tier) -> str | None:
+    """What keeps a host agent from copying `source` to `dest` by its configuration, or None
+    when it may: its last report maps both tiers and does not have `dest` read-only. An agent
+    that has not said hello yet has reported no map: it is given the benefit of the doubt."""
+    if agent.last_hello is None:
+        return None
+    tiers = agent.tiers or {}
+    lacks = [f"does not have {t.name} in its agent.yml" for t in (source, dest)
+             if t.name not in tiers]
+    if dest.name in tiers and (tiers[dest.name] or {}).get("read_only"):
+        lacks.append(f"has {dest.name} read-only")
+    return " and ".join(lacks) or None
+
+
+def _may_download(dest: Tier) -> bool:
+    """A configured agent could write `dest`: the local agent ticked there, or its host agent
+    (not revoked) mapping it writable, or not having reported its map yet."""
+    if dest.local_agent:
+        return True
+    agent = dest.agent
+    if agent is None or agent.revoked:
+        return False
+    if agent.last_hello is None:
+        return True
+    info = (agent.tiers or {}).get(dest.name)
+    return info is not None and not (info or {}).get("read_only")
+
+
+def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
+    """(source tier, destination tier) -> why no configured agent copies between them, for
+    every ordered pair of tiers where none does (issue 33; docs/tiering.md, "Copy routing").
+
+    The candidates are those `dispatch.runner` tries for a copy: the destination tier's
+    agent, the source tier's agent, and the local agent when both tiers have Local agent
+    ticked (as their agent or as the fallback). This reads configuration, not the moment: an
+    agent that is not connected, or whose last read or write check failed, still counts, so
+    a restart or a dropped share does not turn copies into downloads; the copy waits with
+    the reason instead. A revoked agent does not count. A pair is listed only when a
+    configured agent could write the destination, so that a download could run there."""
+    tiers = list_tiers(session)
+    out: dict[tuple[str, str], str] = {}
+    for dest in tiers:
+        for source in tiers:
+            if source.id == dest.id:
+                continue
+            notes: list[str] = []
+            routed = source.local_agent and dest.local_agent
+            seen: set[int] = set()
+            for agent in (dest.agent, source.agent):
+                if routed or agent is None or agent.id in seen or agent.revoked:
+                    continue
+                seen.add(agent.id)
+                lacks = _copier_lacks(agent, source, dest)
+                if lacks is None:
+                    routed = True
+                else:
+                    notes.append(f"{agent.name} {lacks}")
+            if routed or not _may_download(dest):
+                # A copy that can run, or a destination no configured agent writes, where a
+                # download could not run either: the copy stays, and waits with its reason.
+                continue
+            if source.local_agent or dest.local_agent:
+                off = source if not source.local_agent else dest
+                notes.append(f"the local agent does not work {off.name}")
+            mapped = dest.agent is not None and not dest.agent.revoked and \
+                source.name not in (dest.agent.tiers or {})
+            if mapped:
+                what = (f"the serving tier {source.name}" if source.role == TierRole.serving
+                        else source.name)
+                notes.append(f"map {what} on {dest.agent.name}'s agent "
+                             "(`read_only: true` is enough)")
+            head = f"no agent reads {source.name} and writes {dest.name}"
+            out[(source.name, dest.name)] = head + (": " + "; ".join(notes) if notes else "")
+    return out

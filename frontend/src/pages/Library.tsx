@@ -32,6 +32,10 @@ function jobAgent(j: Job) {
   return null;
 }
 
+// A download from the source in place of a copy no agent can make (rule redownload,
+// docs/tiering.md "Copy routing"): only ever proposed; the user's approval is the only one.
+const REDOWNLOAD = "redownload";
+
 // A removal that Remove model started is not cancelled: the model stays removed.
 const cancellable = (j: Job) =>
   j.rule !== "remove-model" &&
@@ -463,6 +467,7 @@ export default function Library() {
                                   <div key={j.id}>
                                     <span className={`op job-${j.state}`}>{j.state}</span> {j.op}
                                     {j.op === "copy" && j.source_tier && <span className="muted"> from {j.source_tier}</span>}
+                                    {j.rule === REDOWNLOAD && <span className="muted"> from the source, in place of a copy</span>}
                                     {j.state === "running" && j.bytes_total > 0 && (
                                       <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
                                     )}
@@ -563,13 +568,19 @@ export default function Library() {
               <li key={j.id}>
                 <span className={`op job-${j.state}`}>{j.state === "proposed" ? "proposed" : j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
-                {j.op === "copy" ? `${j.source_tier} → ${j.tier}` : j.op === "download" ? `to ${j.tier}` : j.op === "import" ? `on ${j.tier}` : `from ${j.tier}`} ·{" "}
+                {j.op === "copy"
+                  ? `${j.source_tier} → ${j.tier}`
+                  : j.rule === REDOWNLOAD
+                    ? `to ${j.tier} from the source, in place of a copy`
+                    : j.op === "download" ? `to ${j.tier}` : j.op === "import" ? `on ${j.tier}` : `from ${j.tier}`} ·{" "}
                 {gb(j.bytes_total)}
                 {j.state === "running" && j.bytes_total > 0 && (
                   <span> · {Math.floor((100 * j.bytes_done) / j.bytes_total)}%</span>
                 )}
                 {jobAgent(j)}
-                {j.state === "proposed" && <span className="muted"> · {j.rule}: {j.reason}</span>}
+                {j.state === "proposed" && (
+                  <span className="muted"> · {j.rule === REDOWNLOAD ? j.reason : `${j.rule}: ${j.reason}`}</span>
+                )}
                 {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
                 {j.state === "proposed" && (
                   <>

@@ -6,6 +6,8 @@ request is the user's approval, so its actions are queued at once. An automation
 actions are queued when the user set the rule to automatic, and otherwise left as proposed
 jobs for the user to approve or dismiss. Downloads and imports are queued by the user's
 click, and so is the copy to the archive tier that follows a download (rule `download`).
+A download from the source in place of a copy no configured agent can make (rule
+`redownload`) is only ever proposed: the user's approval of that job is the only approval.
 Jobs nobody wants any more are withdrawn.
 
 Nothing here touches a file. Agents run the jobs (see modelharbor.agent).
@@ -38,6 +40,7 @@ from modelharbor.tiers import moves
 from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.policy import (
     OCCUPYING,
+    REDOWNLOAD,
     REMOVE_MODEL,
     Action,
     Blocked,
@@ -48,7 +51,7 @@ from modelharbor.tiers.policy import (
     archive_wait,
     evaluate,
 )
-from modelharbor.tiers.state import artifact_views, tier_specs
+from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
 
 
 @dataclass
@@ -198,7 +201,8 @@ def current_proposal(session: Session, idle_days: int = 14,
         evict=settings.may_evict(),
     )
     return evaluate(specs, artifact_views(session), trigger, now=now,
-                    idle_days=settings.idle_days or idle_days)
+                    idle_days=settings.idle_days or idle_days,
+                    no_copy=no_copy_routes(session))
 
 
 def _ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
@@ -263,7 +267,10 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         return "propose" if parent.state == JobState.proposed else "hold"
 
     for job in jobs:
-        if job.op in USER_OPS or job.state not in (JobState.queued, JobState.proposed):
+        if job.state not in (JobState.queued, JobState.proposed):
+            continue
+        if job.op in USER_OPS and not (job.rule == REDOWNLOAD and job.state == JobState.proposed):
+            # The user's click (or approval of a download in place of a copy) stands.
             continue
         action = actions.get((job.op, job.artifact_id, job.tier_id))
         decision = decide(action) if action is not None else None
@@ -289,7 +296,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         job = TransferJob(
             op=action.op, artifact_id=key[1], tier_id=key[2],
             source_tier_id=tiers.get(action.source_tier) if action.source_tier else None,
-            rule=action.rule, reason=action.reason, bytes_total=action.bytes,
+            rule=action.rule, reason=action.reason[:300], bytes_total=action.bytes,
             state=JobState.queued if decision == "queue" else JobState.proposed,
         )
         session.add(job)
@@ -340,12 +347,39 @@ def _not_removed(job: TransferJob) -> None:
 
 
 def approve(session: Session, job: TransferJob) -> None:
-    """The user approves a proposed job; an agent may now run it."""
+    """The user approves a proposed job; an agent may now run it. A download in place of a
+    copy (rule `redownload`) then downloads the artifact's locked commit, like a Download
+    click: its copy on the tier is marked transferring."""
     if job.state != JobState.proposed:
         raise ValueError(f"a {job.state.value} job cannot be approved")
     _not_removed(job)
+    if job.op == DOWNLOAD:
+        _check_redownload(session, job)
+        _mark_transferring(session, job.artifact, job.tier, _copy_row(session, job))
     job.state, job.detail = JobState.queued, None
     session.commit()
+
+
+def _check_redownload(session: Session, job: TransferJob) -> None:
+    """A proposed download is still one the source can serve as locked."""
+    art = job.artifact
+    if art.superseded:
+        raise ValueError(f"{art.label} is superseded by a newer revision")
+    if art.source == "local":
+        raise ValueError(f"{art.label} is a local artifact: it has no source to download from")
+    if not art.revision or not art.files or not all(f.sha256 for f in art.files):
+        raise ValueError(f"{art.label}'s lock lacks a commit or a file's sha256")
+    # Every revision of an alias shares one folder per tier, so one download at a time, as
+    # for a Download click (api/downloads.py).
+    busy = session.scalars(select(TransferJob).join(
+        Artifact, TransferJob.artifact_id == Artifact.id).where(
+        Artifact.alias == art.alias, TransferJob.op == DOWNLOAD,
+        TransferJob.state.in_(OPEN_JOB_STATES))).first()
+    if busy is not None:
+        raise ValueError(f"{art.alias} is already downloading to {busy.tier.name}")
+    row = _copy_row(session, job)
+    if row is not None and row.state != CopyState.missing:
+        raise ValueError(f"{job.tier.name} already has a copy of {art.label} ({row.state.value})")
 
 
 def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
@@ -362,7 +396,8 @@ def cancel(session: Session, job: TransferJob) -> None:
     running: it becomes cancelling, and the agent running it stops, cleans up and reports,
     which makes it cancelled. A failed download may be cancelled to give up its partial
     copy."""
-    allowed = {DOWNLOAD: (JobState.queued, JobState.running, JobState.failed),
+    allowed = {DOWNLOAD: (JobState.queued, JobState.proposed, JobState.running,
+                          JobState.failed),
                IMPORT: (JobState.queued, JobState.running),
                "copy": (JobState.queued, JobState.proposed, JobState.running)}.get(
                    job.op, (JobState.queued, JobState.proposed))
@@ -374,7 +409,8 @@ def cancel(session: Session, job: TransferJob) -> None:
         raise ValueError("a removal that Remove model started cannot be cancelled")
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
-    if job.op == DOWNLOAD or (job.op == "copy" and job.rule == "download"):
+    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD) or (
+            job.op == "copy" and job.rule == "download"):
         # The user gave up the download, or the archive copy its click approved: from now on
         # the archive rule proposes that copy, by its own mode. A cancelled archive copy
         # also counts as a dismissal of it.
@@ -385,7 +421,7 @@ def cancel(session: Session, job: TransferJob) -> None:
         session.commit()
         return
     dismissed = job.state == JobState.proposed
-    if job.op == DOWNLOAD and job.state != JobState.running:
+    if job.op == DOWNLOAD and job.state not in (JobState.running, JobState.proposed):
         # Only the record goes here. Staged files are deleted by an agent, never a request:
         # the folder goes on the cleanup list.
         row = _copy_row(session, job)
