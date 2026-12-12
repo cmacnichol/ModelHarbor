@@ -2,7 +2,18 @@
 // one adds it to the registry; an agent hashes the files where they are and then moves them
 // into the library folder layout on the same tier.
 import { useEffect, useState } from "react";
-import { api, gb, type FoundModel, type ImportRequest, type Scan, type Tier } from "../api";
+import VariantPicker from "../components/VariantPicker";
+import {
+  api,
+  gb,
+  type FoundModel,
+  type ImportRequest,
+  type ModelDetail,
+  type ModelSummary,
+  type Scan,
+  type Tier,
+  type Variant,
+} from "../api";
 
 const CONFIDENCE: Record<string, string> = {
   likely: "names and sizes agree",
@@ -17,8 +28,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const [scans, setScans] = useState<Scan[]>([]);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState<number | null>(null);
-  const [repo, setRepo] = useState("");
-  const [variant, setVariant] = useState("");
+  const [settingMatch, setSettingMatch] = useState(false);
   const [alias, setAlias] = useState("");
   // Choices for the artifact an import adds: one found model's, and the selected rows'.
   const [assignment, setAssignment] = useState("automatic");
@@ -54,17 +64,20 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     return () => clearInterval(timer);
   }, [busy]);
 
-  async function run(action: Promise<unknown>) {
+  async function run(action: Promise<unknown>): Promise<boolean> {
     setNote(null);
+    let ok = true;
     try {
       const out = await action;
       const warning = (out as { warning?: string | null } | undefined)?.warning;
       if (warning) setNote(warning);
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
+      ok = false;
     }
     load();
     onChange();
+    return ok;
   }
 
   async function importPicked() {
@@ -90,8 +103,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
 
   function edit(f: FoundModel) {
     setEditing(editing === f.id ? null : f.id);
-    setRepo(f.match?.repo ?? f.repo ?? "");
-    setVariant(f.match?.variant ?? f.key);
+    setSettingMatch(false);
     setAlias("");
     // What an import does when nothing is chosen: automatic, or the archive tier it is on.
     const on = tiers.find((t) => t.id === f.tier_id);
@@ -313,26 +325,19 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                       <td></td>
                       <td colSpan={columns - 1} className="small">
                         <div className="row">
-                          <input
-                            aria-label="Repository"
-                            placeholder="owner/repository"
-                            value={repo}
-                            onChange={(e) => setRepo(e.target.value)}
-                          />
-                          <input
-                            aria-label="Variant"
-                            placeholder="variant, e.g. Q4_K_M"
-                            value={variant}
-                            onChange={(e) => setVariant(e.target.value)}
-                          />
-                          <button
-                            disabled={!repo.includes("/")}
-                            onClick={() => run(api.matchFound(f.id, { repo, variant: variant || null }))}
-                          >
-                            Set match
+                          <button aria-expanded={settingMatch} onClick={() => setSettingMatch(!settingMatch)}>
+                            {settingMatch ? "Close Set match" : "Set match"}
                           </button>
                           <button onClick={() => run(api.matchFound(f.id, {}))}>Match again</button>
                         </div>
+                        {settingMatch && (
+                          <MatchEditor
+                            found={f}
+                            onConfirm={(body) =>
+                              run(api.matchFound(f.id, body)).then((ok) => ok && setSettingMatch(false))
+                            }
+                          />
+                        )}
                         {m && m.confidence !== "none" && f.candidates.length > 1 && (
                           <div className="muted">
                             Other candidates:{" "}
@@ -421,5 +426,197 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         )}
       </p>
     </details>
+  );
+}
+
+// Weight files decide a match; the backend's list (sources/variants.py) is the same.
+const WEIGHT = /\.(safetensors|bin|gguf|npz|pt|pth|onnx)$/i;
+
+type Agreement = { state: "all" | "some" | "none"; agree: number; of: number };
+
+// How a variant's weight files compare with the files found on disk, by size only: a match
+// set by hand accepts a renamed file of the right size.
+function agreement(found: FoundModel, v: Variant): Agreement {
+  const want = [...v.files, ...v.dependencies].filter((x) => WEIGHT.test(x.path));
+  const sizes = new Set(found.files.map((x) => x.size));
+  const agree = want.filter((x) => x.size != null && sizes.has(x.size)).length;
+  const state = want.length > 0 && agree === want.length ? "all" : agree > 0 ? "some" : "none";
+  return { state, agree, of: want.length };
+}
+
+const AGREEMENT_BADGE: Record<Agreement["state"], { className: string; text: (a: Agreement) => string }> = {
+  all: { className: "badge lib", text: () => "sizes agree" },
+  some: { className: "badge warn", text: (a) => `${a.agree} of ${a.of} sizes agree` },
+  none: { className: "badge", text: () => "no sizes agree" },
+};
+
+// Set match: find a repository with the source search Discover uses, then pick its variant.
+function MatchEditor({
+  found,
+  onConfirm,
+}: {
+  found: FoundModel;
+  onConfirm: (body: { repo: string; variant: string | null; revision: string | null }) => void;
+}) {
+  const start = found.match?.repo ?? found.repo ?? "";
+  const [query, setQuery] = useState(start);
+  const [hits, setHits] = useState<ModelSummary[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [repo, setRepo] = useState<string | null>(start.includes("/") ? start : null);
+  const [detail, setDetail] = useState<ModelDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [revision, setRevision] = useState("");
+
+  // Search as the user types, unless the text is the repository already shown.
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2 || q === repo) {
+      setHits([]);
+      return;
+    }
+    let stale = false;
+    const timer = setTimeout(() => {
+      setSearching(true);
+      api
+        .search(q, "any", "best", 8)
+        .then((r) => !stale && setHits(r))
+        .catch(() => !stale && setHits([]))
+        .finally(() => !stale && setSearching(false));
+    }, 350);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [query, repo]);
+
+  // The chosen repository's variants at its newest commit.
+  useEffect(() => {
+    setDetail(null);
+    setError(null);
+    setChosen(null);
+    if (!repo) return;
+    let stale = false;
+    api
+      .detail(repo)
+      .then((d) => {
+        if (stale) return;
+        setDetail(d);
+        const agreeing = d.variants.filter((v) => agreement(found, v).state === "all");
+        const pick =
+          agreeing.find((v) => v.key === found.key) ??
+          agreeing[0] ??
+          d.variants.find((v) => v.repo === found.match?.repo && v.key === found.match?.variant);
+        setChosen(pick?.id ?? null);
+      })
+      .catch((e) => !stale && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      stale = true;
+    };
+  }, [repo]);
+
+  const open = (r: string) => {
+    setQuery(r);
+    setHits([]);
+    setRepo(r);
+  };
+  const variants = detail?.variants ?? [];
+  const agreements = new Map(variants.map((v) => [v.id, agreement(found, v)]));
+  const anyAgrees = [...agreements.values()].some((a) => a.state === "all");
+  const picked = variants.find((v) => v.id === chosen) ?? null;
+
+  return (
+    <div className="match-editor">
+      <div className="row">
+        <input
+          aria-label="Repository"
+          placeholder="search the source, or owner/repository"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && query.trim().includes("/")) open(query.trim());
+          }}
+        />
+        <button disabled={!query.trim().includes("/") || query.trim() === repo} onClick={() => open(query.trim())}>
+          Show variants
+        </button>
+        {searching && <span className="muted">searching…</span>}
+      </div>
+      {hits.length > 0 && (
+        <ul className="match-hits" aria-label="Search results">
+          {hits.map((h) => (
+            <li key={h.repo}>
+              <button className="link" onClick={() => open(h.repo)}>
+                {h.members.length > 1 ? h.family : h.repo}
+              </button>{" "}
+              <span className="muted">
+                {h.formats.join(", ")}
+                {h.quantizations.length > 0 && ` · ${h.quantizations.length} quantizations`}
+                {h.members.length > 1 && ` · ${h.members.length} repositories`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <div className="error">{error}</div>}
+      {repo && !detail && !error && <div className="muted">Loading {repo}…</div>}
+      {detail && (
+        <>
+          {variants.length === 0 ? (
+            <div className="warn-text">{repo} has no downloadable weights to match.</div>
+          ) : (
+            !anyAgrees && (
+              <div className="warn-text">
+                No variant of {repo} at its newest commit has the sizes of these files. Setting the match still
+                checks up to 20 older commits; if none agrees, the match is repository only and Import is not offered.
+              </div>
+            )
+          )}
+          <VariantPicker
+            label="Variants to match"
+            variants={variants}
+            chosen={chosen}
+            onChoose={setChosen}
+            keep={(v) => agreements.get(v.id)?.state !== "none"}
+            tags={(v) => {
+              const a = agreements.get(v.id);
+              if (!a) return null;
+              const badge = AGREEMENT_BADGE[a.state];
+              return (
+                <span className={badge.className} title="Weight file sizes compared with the files found">
+                  {badge.text(a)}
+                </span>
+              );
+            }}
+          />
+          <div className="row">
+            <input
+              aria-label="Revision"
+              className="mono"
+              placeholder="revision (optional): newest commit"
+              value={revision}
+              onChange={(e) => setRevision(e.target.value)}
+            />
+            <button
+              className="primary"
+              disabled={variants.length > 0 && !picked}
+              onClick={() =>
+                onConfirm({
+                  repo: picked?.repo || repo!,
+                  variant: picked?.key ?? null,
+                  revision: revision.trim() || null,
+                })
+              }
+            >
+              {picked ? `Match ${picked.quantization ?? picked.key} of ${picked.repo || repo}` : `Match ${repo}`}
+            </button>
+          </div>
+          <div className="muted">
+            Without a revision, the newest commit is checked first and then older ones. The files are hashed when
+            they are imported.
+          </div>
+        </>
+      )}
+    </div>
   );
 }
