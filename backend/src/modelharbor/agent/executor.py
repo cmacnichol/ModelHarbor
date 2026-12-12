@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Protocol
 
 from modelharbor.agent.fetch import Fetch
-from modelharbor.agent.spec import IMPORT, MARKER_FILE, JobResult, JobSpec
+from modelharbor.agent.spec import IMPORT, IMPORT_HASHES_MAX, MARKER_FILE, JobResult, JobSpec
 from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
+    HashMismatch,
     TransferError,
     copy_verified,
     download_verified,
@@ -177,8 +178,16 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             # Hash the found files where they are; move them into the library folder on the
             # same tier only when every one agrees with the lock (docs/tiering.md).
             found_dir = inside(dest_root, spec.source.dir if spec.source else "")
-            hashes = import_verified(found_dir, dst_dir, spec.files, spec.on_disk, dest_root,
-                                     progress, report.status, before_move=irreversible)
+            try:
+                hashes = import_verified(found_dir, dst_dir, spec.files, spec.on_disk,
+                                         dest_root, progress, report.status,
+                                         before_move=irreversible)
+            except HashMismatch as e:
+                # Nothing moved. The hashes go back so the service can look for the commit
+                # these files came from (docs/tiering.md, "Importing models ...").
+                kept = dict(list(e.found.items())[:IMPORT_HASHES_MAX])
+                return JobResult("failed", str(e)[:500], touched=touched, bytes_done=done,
+                                 found_hashes=kept)
             if spec.delete_after:
                 irreversible()
                 try:

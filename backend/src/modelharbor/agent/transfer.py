@@ -22,6 +22,16 @@ class TransferError(RuntimeError):
     pass
 
 
+class HashMismatch(TransferError):
+    """An import's files disagree with the lock's sha256. `found` holds the sha256 of every
+    file read where it was found, by its path under the found model's folder: what the
+    service looks for the files' own commit with (issue 25)."""
+
+    def __init__(self, message: str, found: dict[str, str]):
+        super().__init__(message)
+        self.found = found
+
+
 class Cancelled(Exception):
     """The user cancelled the job while it was running."""
 
@@ -206,7 +216,10 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
 
     Confined to the tier root `stop_at`: a file, or a link, whose real place is outside it
     is refused before anything is hashed or moved, and so is a destination that resolves
-    outside it (a linked folder in the way)."""
+    outside it (a linked folder in the way).
+
+    A sha256 that disagrees does not stop the hashing: every file is read, nothing moves,
+    and HashMismatch carries the hashes of the files read where they were found."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     root = stop_at.resolve()
@@ -219,9 +232,12 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
     total = len(files)
     moves: list[tuple[Path, Path]] = []
     hashes: dict[str, str] = {}
+    found: dict[str, str] = {}   # path under src_dir -> sha256, for a mismatch report
+    wrong: list[str] = []
     for i, spec in enumerate(files, start=1):
         final = dst_dir / safe_relative(spec.path)
-        here = src_dir / safe_relative(on_disk.get(spec.path, spec.path))
+        rel = safe_relative(on_disk.get(spec.path, spec.path))
+        here = src_dir / rel
         src = here if here.is_file() else final
         status(f"verifying file {i} of {total}: {final.name}")
         if not src.is_file():
@@ -232,12 +248,18 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
             raise TransferError(
                 f"size mismatch for {spec.path}: {src.stat().st_size} != {spec.size}")
         digest = sha256_of(src)
-        if spec.sha256 and digest != spec.sha256.lower():
-            raise TransferError(f"sha256 mismatch for {spec.path}")
-        hashes[spec.path] = digest
+        if src == here:
+            found[rel.as_posix()] = digest
         progress(spec.size)
+        if spec.sha256 and digest != spec.sha256.lower():
+            wrong.append(spec.path)
+            continue
+        hashes[spec.path] = digest
         if src != final:
             moves.append((src, final))
+    if wrong:
+        more = f" and {len(wrong) - 3} more" if len(wrong) > 3 else ""
+        raise HashMismatch(f"sha256 mismatch for {', '.join(wrong[:3])}{more}", found)
     status("moving the files into the library folder")
     if moves:
         before_move()

@@ -201,6 +201,17 @@ export interface Candidate {
   revision: string | null;
   license: string | null; // as the source states it
   alias: string | null;
+  by_hash: boolean; // the hashes a failed import read agree with this commit
+}
+
+// After an import failed on a hash mismatch: the search for the commit the files came from.
+export interface HashCheck {
+  state: "searching" | "found" | "none" | "error";
+  repo: string | null;
+  failed: string | null; // the commit whose hashes disagreed
+  revision: string | null; // the commit whose hashes agree, when found
+  variant: string | null;
+  reason: string | null;
 }
 
 // What a GGUF header says: untrusted text from the file, shown as plain text only.
@@ -233,6 +244,7 @@ export interface FoundModel {
   artifact_id: number | null;
   match: Candidate | null;
   candidates: Candidate[];
+  hash_check: HashCheck | null; // null unless an import failed on a hash mismatch
 }
 
 export interface ImportRequest {
@@ -529,6 +541,7 @@ export const api = {
       "/api/found/import",
       post({ ids, ...choices }),
     ),
+  hashCheckFound: (id: number) => req<FoundModel>(`/api/found/${id}/hash-check`, { method: "POST" }),
   ignoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/ignore`, { method: "POST" }),
   restoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/restore`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),

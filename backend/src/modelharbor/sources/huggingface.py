@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from itertools import zip_longest
+from itertools import islice, zip_longest
 from typing import Any
 
 import httpx
@@ -274,9 +274,17 @@ class HuggingFaceSource:
             variants=variants,
         )
 
-    def revisions(self, repo: str) -> list[str]:
-        """The repository's commits on its main branch, newest first."""
-        return [c.commit_id for c in self.api.list_repo_commits(repo)]
+    def revisions(self, repo: str, limit: int | None = None) -> list[str]:
+        """The repository's commits on its main branch, newest first. With `limit`, only the
+        pages that hold the first `limit` commits are requested (the Hub pages this list;
+        `list_repo_commits` would read every page)."""
+        if limit is None:
+            return [c.commit_id for c in self.api.list_repo_commits(repo)]
+        from huggingface_hub.utils import build_hf_headers, paginate
+
+        pages = paginate(f"{self.endpoint}/api/models/{repo}/commits/main", params={},
+                         headers=build_hf_headers(token=self.token))
+        return [str(item["id"]) for item in islice(pages, max(limit, 0))]
 
     def card(self, repo: str, revision: str | None = None) -> str:
         url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/README.md"
