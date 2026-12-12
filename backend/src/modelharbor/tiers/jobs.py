@@ -35,7 +35,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves
-from modelharbor.tiers.paths import copy_folder, native_relative
+from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.policy import (
     OCCUPYING,
     Action,
@@ -142,7 +142,7 @@ def _copy_row(session: Session, job: TransferJob) -> Copy | None:
 
 def _mark_transferring(session: Session, artifact: Artifact, tier: Tier,
                        row: Copy | None) -> None:
-    path = copy_folder(artifact.repo)
+    path = artifact.library_folder
     if row is None:
         session.add(Copy(artifact=artifact, tier=tier, path=path,
                          state=CopyState.transferring))

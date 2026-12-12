@@ -34,8 +34,9 @@ from modelharbor.catalog.models import (
 from modelharbor.catalog.registry import (
     EntryError,
     check_alias,
-    current_entry,
+    check_held,
     new_entry,
+    pick_entry,
     resolve_entry,
     suggest_alias,
 )
@@ -278,6 +279,9 @@ class ImportIn(BaseModel):
     assignment: int | Literal["automatic"] | None = None
     protected: bool | None = None
     personal_use: bool | None = None
+    # Add as a new alias: the match's commit becomes a new registry entry beside the held
+    # one, and the files move into its own folder (hf/<owner>/<repo>@<short commit>).
+    new_alias: bool = False
 
 
 class ImportOut(BaseModel):
@@ -328,7 +332,7 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
 def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
     entry = store.registry_entry(session, row)
     if entry is not None:
-        if body.alias and body.alias != entry.alias:
+        if (body.alias and body.alias != entry.alias) or body.new_alias:
             raise EntryError(409, f"these files are the registry entry {entry.alias}")
         return entry
     best = (row.candidates or [None])[0]
@@ -344,7 +348,8 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
               if x.key == best["variant"] and x.repo in ("", repo)), None)
     if v is None:
         raise EntryError(404, f"variant {best['variant']} is not in {repo}")
-    same = current_entry(session, repo, v.format, v.quantization)
+    same = None if body.new_alias else pick_entry(session, repo, v, revision, body.alias)
+    check_held(session, same, revision)   # before the folder check: say it is held
     older = False
     if same is not None and same.revision and same.revision != revision:
         commits = src.revisions(repo)   # newest first
@@ -359,7 +364,7 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
             raise EntryError(409, f"{same.alias} already has a copy of a newer commit on "
                              f"{row.tier.name}; the two would share one folder")
     return resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
-                         note="Imported from files found on a tier.")
+                         note="Imported from files found on a tier.", new_alias=body.new_alias)
 
 
 def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> TransferJob:
@@ -449,9 +454,9 @@ def import_one(found_id: int, body: ImportIn, request: Request, session: Session
     row = _get(session, found_id)
     try:
         job = _import(session, row, body, src)
-    except EntryError as e:
+    except EntryError as e:   # a held entry answers with what Add as a new alias needs
         session.rollback()
-        raise HTTPException(e.status, e.detail) from e
+        raise HTTPException(e.status, e.payload()) from e
     session.commit()
     wake(request)
     return ImportOut(artifact=artifact_out(job.artifact), job=job_out(job, cfg),

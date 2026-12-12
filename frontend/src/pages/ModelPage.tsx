@@ -107,12 +107,20 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
   const commit = combined ? chosenVariant?.revision : detail.revision;
   const current = library.filter((a) => !a.superseded);
   const perRepo = (r: string) => detail.variants.filter((v) => v.repo === r).length;
-  const inLibrary = (v: Variant) =>
-    current.find(
+  // A variant can have more than one entry when a commit was added as a new alias beside a held
+  // one: the entry at the variant's commit, else the one a new commit goes to (the service's order).
+  const inLibrary = (v: Variant) => {
+    const same = current.filter(
       (a) =>
         a.repo === v.repo &&
         (perRepo(v.repo) === 1 || (a.quantization ?? "default") === (v.quantization ?? "default")),
     );
+    return (
+      same.find((a) => v.revision && a.revision === v.revision) ??
+      same.find((a) => !a.folder.includes("@")) ??
+      same[0]
+    );
+  };
   const facts: [string, string | null][] = [
     ["Parameters", params(detail.parameters)],
     ["Architecture", detail.architecture],
@@ -297,6 +305,11 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 <div className="mono">
                   {a.label}
                   {a.superseded && <span className="badge">superseded</span>}
+                  {a.held && (
+                    <span className="badge lib" title="Hold revision is ticked in the Library">
+                      held
+                    </span>
+                  )}
                 </div>
                 <div className="small muted">
                   {a.quantization ?? a.format} · {gb(a.total_bytes)} · {a.assigned_tier ?? "automatic"}
@@ -304,6 +317,8 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 {!a.superseded && a.revision && detail.revision && a.revision !== detail.revision && (
                   <div className="small warn-text" title={`Locked at ${a.revision.slice(0, 10)}`}>
                     A newer revision is on the source.
+                    {a.held &&
+                      ` Held at ${a.revision.slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
                   </div>
                 )}
                 <div className="small muted">

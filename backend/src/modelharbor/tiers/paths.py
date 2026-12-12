@@ -42,8 +42,16 @@ def display_path(root: str, relative: str) -> str:
 
 def copy_folder(repo: str) -> str:
     """Where an artifact of `repo` lives on any tier, relative to the tier root with `/`
-    separators: hf/<owner>/<repo> (no revision in the path). The one layout rule."""
+    separators: hf/<owner>/<repo> (no revision in the path). The default layout; an artifact
+    added as a new alias beside a held one stores its own folder (`commit_folder`)."""
     return "/".join(("hf", *repo.split("/")))
+
+
+def commit_folder(repo: str, short: str) -> str:
+    """The folder of an artifact added as a new alias at commit `short` (a prefix of the
+    commit): hf/<owner>/<repo>@<short>. A repository name cannot hold `@`, so the folder
+    never collides with another repository's."""
+    return f"{copy_folder(repo)}@{short}"
 
 
 def is_absolute(path: str) -> bool:

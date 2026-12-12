@@ -107,7 +107,11 @@ def _root(parts: tuple[str, ...]) -> tuple[str, str, str | None, str | None] | N
     if dirs[:1] == ("hf",):
         if len(dirs) < 3:
             return None
-        return "/".join(dirs[:3]), "library", "/".join(dirs[1:3]), None
+        # hf/<owner>/<repo>@<short commit> holds an artifact added as a new alias beside a
+        # held one. A repository name has no `@`; the short commit is no revision to read
+        # the source at, so matching checks the commits itself.
+        name = dirs[2].partition("@")[0] or dirs[2]
+        return "/".join(dirs[:3]), "library", f"{dirs[1]}/{name}", None
     if len(dirs) >= 2:
         return "/".join(dirs[:2]), "owner-repo", "/".join(dirs[:2]), None
     if len(dirs) == 1:

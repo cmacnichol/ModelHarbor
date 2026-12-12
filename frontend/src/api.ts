@@ -95,6 +95,8 @@ export interface Artifact {
   superseded: boolean;
   superseded_by: string | null;
   protected: boolean;
+  held: boolean; // Hold revision: another commit is refused and offered as a new alias
+  folder: string; // its folder on every tier, relative to the tier root
   repo: string;
   revision: string | null;
   format: string;
@@ -182,6 +184,30 @@ export interface DownloadRequest {
   tier_id: number | null;
   assignment: number | "automatic" | null;
   personal_use: boolean | null;
+  new_alias?: boolean; // Add as a new alias, beside a held entry of the variant
+}
+
+// A download or import refused because the variant's entry is held at another commit.
+export interface HeldRefusal {
+  alias: string; // the held entry
+  revision: string; // the commit it is held at
+  requested: string; // the commit asked for
+  suggested_alias: string; // proposed for Add as a new alias
+}
+
+// An API error. `body` is the error detail as the service sent it; a held refusal carries
+// what Add as a new alias needs.
+export class ApiError extends Error {
+  body: unknown;
+  constructor(message: string, body: unknown) {
+    super(message);
+    this.body = body;
+  }
+}
+
+export function heldRefusal(e: unknown): HeldRefusal | null {
+  const body = e instanceof ApiError ? (e.body as { held?: HeldRefusal } | null) : null;
+  return body && typeof body === "object" && body.held ? body.held : null;
 }
 
 export interface Scan {
@@ -255,6 +281,7 @@ export interface ImportRequest {
   assignment?: number | "automatic" | null;
   protected?: boolean | null;
   personal_use?: boolean | null;
+  new_alias?: boolean; // Add as a new alias, beside a held entry of the variant
 }
 
 export type Mode = "off" | "propose" | "auto";
@@ -458,7 +485,10 @@ async function req<T>(path: string, init?: RequestInit, text = false, retried = 
     }
     // FastAPI validation errors are a list of {loc, msg}.
     if (Array.isArray(detail)) detail = detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ");
-    throw new Error(String(detail));
+    // A structured error (a held refusal) has a message, and data for the caller.
+    if (detail && typeof detail === "object" && "message" in detail)
+      throw new ApiError(String((detail as { message: unknown }).message), detail);
+    throw new ApiError(String(detail), detail);
   }
   if (r.status === 204) return undefined as T;
   return (text ? r.text() : r.json()) as Promise<T>;
@@ -485,7 +515,14 @@ export const api = {
     ),
   artifacts: () => req<Artifact[]>("/api/catalog/artifacts"),
   importRegistry: () =>
-    req<{ created: string[]; updated: string[]; unlocked: string[]; warnings: string[] }>(
+    req<{
+      created: string[];
+      updated: string[];
+      unlocked: string[];
+      superseded: string[];
+      skipped: string[]; // held aliases the lock has at another commit
+      warnings: string[];
+    }>(
       "/api/catalog/import/registry",
       { method: "POST" },
     ),
@@ -506,6 +543,8 @@ export const api = {
     }),
   setProtected: (id: number, value: boolean) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ protected: value }) }),
+  setHeld: (id: number, value: boolean) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ held: value }) }),
   setNote: (id: number, note: string | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),

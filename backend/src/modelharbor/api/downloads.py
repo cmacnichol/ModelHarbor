@@ -48,6 +48,9 @@ class DownloadIn(BaseModel):
     # None leaves an existing artifact's assignment alone (a new one starts automatic).
     assignment: int | Literal["automatic"] | None = None
     personal_use: bool | None = None
+    # Add as a new alias: the commit becomes a new registry entry beside the variant's
+    # held one, in its own folder, under `alias` (proposed when omitted).
+    new_alias: bool = False
 
 
 class DownloadOut(BaseModel):
@@ -131,9 +134,10 @@ def _tier(session: Session, tier_id: int | None) -> Tier:
 def _entry(session: Session, body: DownloadIn, v: VariantInfo, revision: str,
            license_: str | None) -> Artifact:
     try:
-        return resolve_entry(session, body.repo, v, revision, license_, body.alias)
-    except EntryError as e:
-        raise HTTPException(e.status, e.detail) from e
+        return resolve_entry(session, body.repo, v, revision, license_, body.alias,
+                             new_alias=body.new_alias)
+    except EntryError as e:   # a held entry answers with what Add as a new alias needs
+        raise HTTPException(e.status, e.payload()) from e
 
 
 @router.post("", response_model=DownloadOut, status_code=201)

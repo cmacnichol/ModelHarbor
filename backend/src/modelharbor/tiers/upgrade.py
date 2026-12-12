@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from modelharbor.catalog.models import Artifact, Copy, Setting, Tier, TransferJob
 from modelharbor.sources.variants import mlx_quant
 from modelharbor.tiers import automation as auto_settings
-from modelharbor.tiers.paths import copy_folder, is_absolute, relative_under
+from modelharbor.tiers.paths import is_absolute, relative_under
 
 log = logging.getLogger("modelharbor.upgrade")
 
@@ -61,7 +61,7 @@ def copy_paths(session: Session) -> int:
         path = row.path or ""
         if path and not is_absolute(path):
             continue  # already relative
-        expected = copy_folder(row.artifact.repo)
+        expected = row.artifact.library_folder
         if not path:
             row.path = expected
             n += 1

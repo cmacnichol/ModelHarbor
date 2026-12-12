@@ -1,6 +1,6 @@
 // The per-artifact part of the Library's detail row: why the model is in use, and the marks the
-// user sets on it. Later per-artifact controls (Hold revision, Remove model) belong here too, so
-// the Library table itself stays one line per model.
+// user sets on it (Protected, Hold revision). Later per-artifact controls (Remove model) belong
+// here too, so the Library table itself stays one line per model.
 import { useState } from "react";
 import { api, type Artifact, type InUse } from "../api";
 
@@ -29,6 +29,10 @@ const PROTECTED_HELP =
   "fine-tune. While it is set, the model cannot be removed from the library. It does not change " +
   "where copies live: every model keeps its archive copy, protected or not.";
 
+const HELD_HELP =
+  "Hold revision keeps this commit: a download, import or registry import of another commit is " +
+  "refused, and you can add that commit as a new alias instead. Clearing it changes nothing else.";
+
 export default function ArtifactControls({
   artifact: a,
   onChanged,
@@ -39,11 +43,11 @@ export default function ArtifactControls({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function setProtected(value: boolean) {
+  async function save(change: Promise<unknown>) {
     setSaving(true);
     setError(null);
     try {
-      await api.setProtected(a.id, value);
+      await change;
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -77,7 +81,7 @@ export default function ArtifactControls({
             type="checkbox"
             checked={a.protected}
             disabled={saving || a.superseded}
-            onChange={(e) => setProtected(e.target.checked)}
+            onChange={(e) => save(api.setProtected(a.id, e.target.checked))}
           />
           Protected
         </label>
@@ -85,6 +89,36 @@ export default function ArtifactControls({
           {PROTECTED_HELP}
           {a.superseded && " The mark of a superseded revision is read-only."}
         </p>
+        <div className="hold">
+          <label
+            className="check"
+            title={
+              a.superseded
+                ? "The hold of a superseded revision is read-only"
+                : !a.revision
+                  ? "Not locked to a commit: there is no revision to hold"
+                  : undefined
+            }
+          >
+            <input
+              type="checkbox"
+              checked={a.held}
+              disabled={saving || a.superseded || (!a.held && !a.revision)}
+              onChange={(e) => save(api.setHeld(a.id, e.target.checked))}
+            />
+            Hold revision
+          </label>
+          <p className="muted small">
+            {HELD_HELP}
+            {a.revision && (
+              <>
+                {" "}
+                {a.held ? "Held" : "Now"} at <span className="mono">{a.revision.slice(0, 8)}</span>.
+              </>
+            )}
+            {a.superseded && " The hold of a superseded revision is read-only."}
+          </p>
+        </div>
         {error && <p className="small error-text">{error}</p>}
       </div>
     </div>

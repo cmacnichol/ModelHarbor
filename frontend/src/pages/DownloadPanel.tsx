@@ -1,7 +1,17 @@
 // Download one variant: choose the alias, the tier it lands on and its tier assignment, then
 // follow the download job (docs/model-browser.md, "Download").
 import { useEffect, useRef, useState } from "react";
-import { api, gb, type Artifact, type DownloadOptions, type Job, type Variant } from "../api";
+import {
+  api,
+  gb,
+  heldRefusal,
+  type Artifact,
+  type DownloadOptions,
+  type HeldRefusal,
+  type Job,
+  type Variant,
+} from "../api";
+import HeldOffer from "../components/HeldOffer";
 
 const OPEN = ["queued", "running", "cancelling"];
 
@@ -24,6 +34,7 @@ export default function DownloadPanel({
   const [personal, setPersonal] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [held, setHeld] = useState<HeldRefusal | null>(null); // the last click met a held entry
   const [busy, setBusy] = useState(false);
   const artifactId = useRef<number | null>(null);
   const lastState = useRef<string | null>(null); // the job state last seen, to notice it finishing
@@ -42,6 +53,7 @@ export default function DownloadPanel({
   useEffect(() => {
     setJob(null);
     setError(null);
+    setHeld(null);
     artifactId.current = existing?.id ?? null;
     setAlias(existing?.alias ?? "");
     setAssignment(existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic");
@@ -70,27 +82,32 @@ export default function DownloadPanel({
   async function act(fn: () => Promise<unknown>) {
     setBusy(true);
     setError(null);
+    setHeld(null);
     try {
       await fn();
       await refreshJob();
       onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const refusal = heldRefusal(e);
+      if (refusal) setHeld(refusal);
+      else setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   }
 
-  const start = () =>
+  // `newAlias`: Add as a new alias, after a click met a held entry.
+  const start = (newAlias?: string) =>
     act(async () => {
       const out = await api.startDownload({
         repo: variant.repo,
         variant: variant.key,
         revision: variant.revision,
-        alias: alias || null,
+        alias: newAlias ?? (alias || null),
         tier_id: tierId,
         assignment: !chosen ? null : assignment === "automatic" ? "automatic" : Number(assignment),
         personal_use: personal,
+        new_alias: newAlias !== undefined,
       });
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;
@@ -185,6 +202,14 @@ export default function DownloadPanel({
               This does not fit the tier's budget. The download will wait until there is room.
             </p>
           )}
+          {existing?.held && variant.revision && existing.revision && variant.revision !== existing.revision && (
+            <p className="small muted wide">
+              <span className="mono">{existing.alias}</span> is held at{" "}
+              <span className="mono">{existing.revision.slice(0, 8)}</span>: this commit (
+              <span className="mono">{variant.revision.slice(0, 8)}</span>) is not downloaded over it. It can be added
+              as a new alias instead.
+            </p>
+          )}
           {!tier.has_agent && (
             <p className="small warn-text wide">
               No agent serves <span className="mono">{tier.host}</span> yet. The download will wait in the queue.
@@ -235,6 +260,15 @@ export default function DownloadPanel({
         <p className="note">
           Downloaded to <span className="mono">{job.tier}</span> and verified.
         </p>
+      )}
+      {held && (
+        <HeldOffer
+          key={held.requested}
+          refusal={held}
+          busy={busy}
+          onAdd={(name) => start(name)}
+          onDismiss={() => setHeld(null)}
+        />
       )}
       {error && <div className="error">{error}</div>}
     </div>

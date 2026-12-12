@@ -73,6 +73,8 @@ class ArtifactOut(BaseModel):
     superseded: bool
     superseded_by: str | None  # label of the newer artifact
     protected: bool
+    held: bool  # Hold revision: another commit is refused and offered as a new alias
+    folder: str  # its folder on every tier, relative to the tier root, with `/`
     repo: str
     revision: str | None
     format: str
@@ -182,7 +184,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
     return ArtifactOut(
         id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
-        protected=a.protected, repo=a.repo, revision=a.revision, format=a.format,
+        protected=a.protected, held=bool(a.held), folder=a.library_folder, repo=a.repo,
+        revision=a.revision, format=a.format,
         quantization=a.quantization, role=a.role, total_bytes=a.total_bytes,
         storage_policy=a.storage_policy.value,
         assigned_tier=a.assigned_tier.name if a.assigned_tier else None,
@@ -232,6 +235,7 @@ def artifacts(session: SessionDep,
 class ArtifactPatch(BaseModel):
     assigned_tier_id: int | None = None  # send null for automatic placement
     protected: bool | None = None
+    held: bool | None = None  # Hold revision; only the user sets or clears it
     note: str | None = None  # the user's note; empty or null clears it
 
 
@@ -245,7 +249,8 @@ def change_artifact(
 
     The assignment is the approval for moving this artifact: the transfers it needs are
     queued at once and run in the background when no guard (such as in use) blocks them.
-    A note is only text: writing one changes no assignment and queues nothing.
+    A note is only text: writing one changes no assignment and queues nothing. Setting or
+    clearing the hold (Hold revision) changes nothing else either.
     """
     art = session.get(Artifact, artifact_id)
     if art is None:
@@ -265,6 +270,13 @@ def change_artifact(
         if art.superseded:
             raise HTTPException(409, "the protected mark of a superseded artifact is read-only")
         art.protected = body.protected
+    if body.held is not None and body.held != art.held:
+        if art.superseded:
+            raise HTTPException(409, "the hold of a superseded artifact is read-only")
+        if body.held and not art.revision:
+            raise HTTPException(409, f"{art.alias} is not locked to a commit: there is no "
+                                "revision to hold")
+        art.held = body.held   # changes nothing else: no copy, assignment or job
     if "note" in body.model_fields_set:
         if art.superseded:
             raise HTTPException(409, "the note of a superseded artifact is read-only")
@@ -275,7 +287,7 @@ def change_artifact(
         art.user_note = note or None
     session.commit()
     session.expire_all()
-    if body.model_fields_set - {"note"}:
+    if body.model_fields_set - {"note", "held"}:
         reconcile(session, cfg.policy.idle_days)
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()

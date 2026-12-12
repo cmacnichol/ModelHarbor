@@ -40,7 +40,7 @@ _Avoid_: "model" when the exact revision and variant matter
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
 **Held**:
-An artifact whose revision the user has fixed with the Hold revision checkbox. A download, import or registry import of another commit of it is refused, and offered as a new alias instead.
+An artifact whose revision the user has fixed with the Hold revision checkbox. A download, import or registry import of another commit of it is refused. A download or import offers that commit as a new alias instead, with its files in a folder of its own; a registry import skips the alias and reports it.
 _Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
 
 **Alias**:
