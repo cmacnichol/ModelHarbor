@@ -103,7 +103,9 @@ def folder_for(session: Session, repo: str, revision: str) -> str:
     """The folder of an entry added as a new alias: hf/<owner>/<repo>@<first 8 characters
     of the commit>, or more of the commit (12, 16, 24, then all 40) while the shorter
     folder is already an artifact's at another commit. Two commits never share a folder;
-    variants of one commit do, as variants of one repository share hf/<owner>/<repo>."""
+    variants of one commit do, as variants of one repository share hf/<owner>/<repo>.
+    Stored on the artifact and inherited by its newer revisions, never renamed
+    (docs/tiering.md, "Held revisions")."""
     for n in (SHORT, *LONGER):
         folder = commit_folder(repo, revision[:n])
         clash = session.scalars(select(Artifact).where(
