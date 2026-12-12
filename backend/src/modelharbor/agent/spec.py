@@ -15,8 +15,19 @@ from modelharbor.agent.transfer import FileSpec
 # Version of the job description and the agent calls. 2: `hello` and `POST
 # /api/agent/access` carry each tier's read and write checks and `read_only`; a protocol 1
 # agent sends none, and the service treats its access as not checked (never as failed).
-PROTOCOL = 2
-OPS = ("copy", "remove", "download")
+# 3: scans (`/api/agent/scans/...`) and `import` jobs, whose description carries `on_disk`.
+# An agent below 3 is never given either (docs/host-agent.md, "Scans and imports").
+PROTOCOL = 3
+SCAN, IMPORT = "scan", "import"
+OPS = ("copy", "remove", "download", SCAN, IMPORT)
+OPS_V2 = ("copy", "remove", "download")  # what an agent that lists no ops can run
+SCAN_PROTOCOL = 3                         # scans and imports need this protocol or later
+# A scan report is sent in pages of found models, never splitting one: a page holds up to
+# SCAN_PAGE_FILES file entries (files and extras together), or one found model if it alone
+# has more. The service refuses a page over SCAN_PAGE_MAX entries or SCAN_PAGE_MODELS models.
+SCAN_PAGE_FILES = 2000
+SCAN_PAGE_MAX = 10000
+SCAN_PAGE_MODELS = 500
 MARKER_FILE = ".modelharbor-tier"
 STAGING_ROOT = ".modelharbor-staging"
 PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
@@ -51,6 +62,9 @@ class JobSpec:
     resume_from: str | None = None    # an earlier claim's staging folder (downloads)
     delete_after: list[str] = field(default_factory=list)
     markers: dict[str, str | None] = field(default_factory=dict)  # tier -> marker id
+    # An import: lock path -> where the file is under `source.dir` (the found model's
+    # folder on the same tier as `dest`).
+    on_disk: dict[str, str] = field(default_factory=dict)
     v: int = PROTOCOL
 
     @property
@@ -78,7 +92,9 @@ class JobSpec:
             fetch=FetchFrom(**data["fetch"]) if data.get("fetch") else None,
             staging=data.get("staging"), resume_from=data.get("resume_from"),
             delete_after=list(data.get("delete_after") or []),
-            markers=dict(data.get("markers") or {}), v=int(data.get("v", PROTOCOL)),
+            markers=dict(data.get("markers") or {}),
+            on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
+            v=int(data.get("v", PROTOCOL)),
         )
 
 

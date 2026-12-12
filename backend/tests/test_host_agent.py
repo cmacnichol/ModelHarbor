@@ -816,3 +816,487 @@ def test_the_local_agent_checks_its_tiers(world, tmp_path, monkeypatch):
     with new_session() as session:
         tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
         assert tier.local_access is None
+
+
+# ------------------------------------------------------------------ scans and imports (issue 24)
+GGUF = {"m-Q4.gguf": b"q" * 3000, "config.json": b'{"a": 1}'}
+
+
+def _put(root: Path, folder: str, files: dict[str, bytes]) -> None:
+    for name, data in files.items():
+        target = root / folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def _entry(alias="m", repo="org/m", files=None) -> int:
+    """A registry entry with a lock (sizes and sha256) and no copy anywhere."""
+    files = files or GGUF
+    with new_session() as session:
+        art = Artifact(alias=alias, repo=repo, format="gguf", quantization="Q4",
+                       revision="a" * 40, total_bytes=sum(len(b) for b in files.values()))
+        for path, data in files.items():
+            art.files.append(ArtifactFile(path=path, size=len(data),
+                                          sha256=hashlib.sha256(data).hexdigest()))
+        session.add(art)
+        session.commit()
+        return art.id
+
+
+def _scan(client, tier="flash") -> dict:
+    r = client.post("/api/scans", json={"tier_id": _tier_id(client, tier)})
+    assert r.status_code == 201, r.text
+    return r.json()[0]
+
+
+def _scan_now(client, scan_id) -> dict:
+    return next(s for s in client.get("/api/scans").json() if s["id"] == scan_id)
+
+
+def _found(client) -> list[dict]:
+    return client.get("/api/found").json()
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and not p.name.startswith(".modelharbor")}
+
+
+def _ready(client, roots, **kw) -> HostAgent:
+    """A host agent that works both tiers, has their markers and said hello."""
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots, **kw)
+    agent.hello()
+    return agent
+
+
+def _disconnect(name="ai-01") -> None:
+    with new_session() as session:
+        agent = session.scalars(select(Agent).where(Agent.name == name)).one()
+        agent.last_ping = utcnow() - dt.timedelta(hours=1)
+        agent.active = False
+        session.commit()
+
+
+def test_a_host_agent_scans_a_tier_and_imports_what_it_found(world):
+    """Acceptance: with the local agent off and a host agent connected, a scan produces
+    found models, and an import ends with a verified copy in the library folder."""
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _put(roots["flash"], "org/m", GGUF)
+    art = _entry()
+    assert not any(t["local_agent"] for t in client.get("/api/tiers").json())
+
+    scan = _scan(client)
+    assert _scan_now(client, scan["id"])["state"] == "queued"  # an agent takes it up
+    before = _files(roots["flash"])
+    assert agent.once() is True
+    done = _scan_now(client, scan["id"])
+    assert (done["state"], done["found"]) == ("done", 1)
+    assert _files(roots["flash"]) == before  # a scan changes no file
+    [f] = _found(client)
+    assert (f["tier"], f["path"], f["layout"], f["key"]) == ("flash", "org/m", "owner-repo", "Q4")
+    assert f["match"]["alias"] == "m"
+
+    r = client.post(f"/api/found/{f['id']}/import", json={})
+    assert r.status_code == 201, r.text
+    job = r.json()["job"]
+    assert (job["op"], job["has_agent"], job["waits_for"]) == ("import", True, None)
+    assert agent.once() is True
+    assert _jobs(client)[-1] == ("import", "flash", "done", "ai-01")
+    assert _copies(client) == {"flash": "verified"}
+    assert _files(roots["flash"]) == {f"hf/org/m/{k}": v for k, v in GGUF.items()}
+    assert _found(client)[0]["state"] == "imported"
+    with new_session() as session:
+        assert session.get(Artifact, art).copies[0].path == "hf/org/m"
+    # A scan now finds nothing new: the copy record covers the files.
+    again = _scan(client)
+    assert agent.once() is True and _scan_now(client, again["id"])["found"] == 0
+
+
+def test_with_no_agent_connected_scans_and_imports_wait_and_say_why(world):
+    """Acceptance: no agent connected for the tier, the scan stays queued with the reason."""
+    client, settings, roots = world
+    scan = _scan(client)  # no agent, no local agent
+    s = _scan_now(client, scan["id"])
+    assert s["state"] == "waiting" and s["detail"] == (
+        "waiting: no agent works on flash: choose its agent on the Tiers page, or tick "
+        "Local agent for flash if this service reaches it")
+
+    agent = _ready(client, roots)
+    assert _scan_now(client, scan["id"])["state"] == "queued"
+    _disconnect()
+    s = _scan_now(client, scan["id"])
+    assert s["state"] == "waiting"
+    assert s["detail"] == "waiting for agent ai-01, which is not connected"
+    with new_session() as session:  # the worker's pass records it too
+        from modelharbor.catalog import found as store
+        store.park_scans(session, settings)
+    assert client.get("/api/scans").json()[0]["detail"] == s["detail"]
+
+    # Connected again, it runs; an import then waits the same way while it is gone.
+    agent.hello()
+    _put(roots["flash"], "org/m", GGUF)
+    _entry()
+    assert agent.once() is True and _scan_now(client, scan["id"])["state"] == "done"
+    _disconnect()
+    job = client.post(f"/api/found/{_found(client)[0]['id']}/import", json={}).json()["job"]
+    assert job["waits_for"] == "waiting for agent ai-01, which is not connected"
+    assert job["has_agent"] is False
+
+
+def test_a_hash_mismatch_on_a_host_agent_moves_nothing(world):
+    """Acceptance: a file that differs from the lock leaves every file where it was."""
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _entry()
+    _put(roots["flash"], "org/m", GGUF | {"m-Q4.gguf": b"x" * 3000})  # right size, wrong bytes
+    _scan(client)
+    agent.once()
+    before = _files(roots["flash"])
+    found_id = _found(client)[0]["id"]
+    assert client.post(f"/api/found/{found_id}/import", json={}).status_code == 201
+    assert agent.once() is True
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["state"] == "failed" and "sha256 mismatch for m-Q4.gguf" in job["detail"]
+    assert _files(roots["flash"]) == before
+    assert _copies(client) == {} and _found(client)[0]["state"] == "new"
+
+
+def test_a_read_only_tier_is_scanned_but_never_imported_into(world):
+    client, _, roots = world
+    agent = _ready(client, roots, read_only=("flash",))
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    scan = _scan(client)
+    assert agent.once() is True and _scan_now(client, scan["id"])["found"] == 1
+    before = _files(roots["flash"])
+    job = client.post(f"/api/found/{_found(client)[0]['id']}/import", json={}).json()["job"]
+    assert job["waits_for"] == "waiting for agent ai-01, which has flash read-only"
+    assert agent.once() is False
+    assert _jobs(client)[-1][2] == "queued" and _files(roots["flash"]) == before
+
+
+def test_an_older_agent_is_never_given_a_scan_or_an_import(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    info = ServiceClient("http://testserver", token, http=client).tiers(list(roots))["tiers"]
+    tiers = {n: {"path": str(p), "present": True, "marker": info[n]["marker_id"],
+                 "read": True, "write": True} for n, p in roots.items()}
+    # A protocol 2 agent: even listing the new ops does not make it get them.
+    r = client.post("/api/agent/hello", headers=_auth(token), json={
+        "protocol": 2, "tiers": tiers,
+        "ops": ["copy", "remove", "download", "scan", "import"]})
+    assert r.status_code == 200
+    with new_session() as session:
+        assert session.scalars(select(Agent)).one().ops == ["copy", "remove", "download"]
+    scan = _scan(client)
+    s = _scan_now(client, scan["id"])
+    assert s["state"] == "waiting" and s["detail"] == (
+        "waiting for agent ai-01, which cannot scan (it speaks protocol 2; scans and "
+        "imports need 3): upgrade it")
+    r = client.post("/api/agent/scans/claim", headers=_auth(token))
+    assert r.status_code == 204
+    # A protocol 3 agent that lists no ops runs only the protocol 2 ones.
+    client.post("/api/agent/hello", headers=_auth(token), json={"protocol": 3, "tiers": tiers})
+    assert client.post("/api/agent/scans/claim", headers=_auth(token)).status_code == 204
+
+
+def _claimed_scan(client, roots) -> tuple[str, dict]:
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    _host(client, token, roots).hello()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    r = client.post("/api/agent/scans/claim", headers=_auth(token))
+    assert r.status_code == 200, r.text
+    return token, r.json()
+
+
+def test_a_scan_claim_carries_the_tier_marker_and_what_copies_cover(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    assert desc["tier"] == "flash" and desc["marker"] and desc["covered"] == []
+    assert desc["page_files"] == 2000
+    # Claimed once only.
+    assert client.post("/api/agent/scans/claim", headers=_auth(token)).status_code == 204
+    # The scan holds the tier: no job there is handed out meanwhile.
+    with new_session() as session:
+        _, scanning = dispatch.held_folders(session)
+        assert _tier_id(client, "flash") in scanning
+
+
+def test_a_lease_that_expires_during_a_scan_fails_it_and_records_nothing(world):
+    client, settings, roots = world
+    token, desc = _claimed_scan(client, roots)
+    r = client.post("/api/agent/ping", headers=_auth(token), json={
+        "state": "running", "scan": desc["scan"], "scan_claim": desc["claim"]})
+    assert r.json()["cancel"] is False
+    with new_session() as session:
+        dispatch.expire(session, settings,
+                        utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
+    s = _scan_now(client, desc["scan"])
+    assert s["state"] == "failed" and s["detail"].startswith("the agent stopped reporting")
+    page = {"path": "org/m", "key": "Q4", "layout": "owner-repo", "format": "gguf",
+            "files": [["m-Q4.gguf", 3000]]}
+    r = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [page], "final": True})
+    assert r.status_code == 409 and _found(client) == []
+
+
+def test_a_restarted_agent_queues_its_scan_again(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    restarted = _host(client, token, roots)
+    assert restarted.hello()["released_scans"] == [desc["scan"]]
+    assert _scan_now(client, desc["scan"])["state"] == "queued"
+    assert restarted.once() is True and _scan_now(client, desc["scan"])["found"] == 1
+
+
+def test_a_cancelled_scan_stops_the_agent_and_records_nothing(world, monkeypatch):
+    from modelharbor.agent import runner
+
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _put(roots["flash"], "org/m", GGUF)
+    scan = _scan(client)
+    real = runner.scan_tier
+
+    def cancel_midway(root, covered, check=None):  # the user cancels while it lists
+        assert client.post(f"/api/scans/{scan['id']}/cancel").status_code == 200
+        return real(root, covered, check)
+    monkeypatch.setattr(runner, "scan_tier", cancel_midway)
+    monkeypatch.setattr(runner, "REPORT_EVERY_S", 0.0)
+    assert agent.once() is True
+    assert _scan_now(client, scan["id"])["state"] == "cancelled" and _found(client) == []
+
+
+def test_a_cancelled_scan_answers_cancel_to_progress_and_report(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    assert client.post(f"/api/scans/{desc['scan']}/cancel").status_code == 200
+    r = client.post(f"/api/agent/scans/{desc['scan']}/progress", headers=_auth(token),
+                    json={"claim": desc["claim"]})
+    assert r.json() == {"cancel": True}
+    r = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [], "final": True})
+    assert r.json()["cancel"] is True and _scan_now(client, desc["scan"])["state"] == "cancelled"
+
+
+def test_a_large_scan_report_is_sent_in_pages(world, monkeypatch):
+    client, _, roots = world
+    monkeypatch.setattr(dispatch, "SCAN_PAGE_FILES", 1)
+    agent = _ready(client, roots)
+    for name in ("a", "b", "c"):
+        _put(roots["flash"], f"org/{name}", {f"{name}-Q4.gguf": b"q" * 10})
+    sent: list[int] = []
+    real = agent.client.scan_report
+
+    def counting(scan, claim, page, found, final=False, error=None):
+        sent.append(len(found))
+        return real(scan, claim, page, found, final, error)
+    agent.client.scan_report = counting
+    scan = _scan(client)
+    assert agent.once() is True
+    assert sent == [1, 1, 1] and _scan_now(client, scan["id"])["found"] == 3
+
+
+def test_a_scan_report_page_over_the_bound_or_unsafe_is_refused(world):
+    from modelharbor.agent.spec import SCAN_PAGE_MAX
+
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    big = {"path": "org/m", "key": "Q4", "layout": "owner-repo", "format": "gguf",
+           "files": [[f"f{i}.gguf", 1] for i in range(SCAN_PAGE_MAX + 1)]}
+    url = f"/api/agent/scans/{desc['scan']}/report"
+    r = client.post(url, headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [big]})
+    assert r.status_code == 413
+    bad = {"path": "../outside", "key": "Q4", "layout": "folder", "format": "gguf",
+           "files": [["m.gguf", 1]]}
+    r = client.post(url, headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [bad]})
+    assert r.status_code == 422
+
+
+def test_a_scan_waits_while_a_job_holds_a_folder_on_its_tier(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _claimed(client, token, roots)  # a copy to ssd is running
+    _scan(client, "ssd")
+    assert client.post("/api/agent/scans/claim", headers=_auth(token)).status_code == 204
+
+
+def test_cancelling_a_host_agent_import_while_hashing_moves_nothing(world, monkeypatch):
+    from modelharbor.agent import transfer
+
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    agent.once()
+    before = _files(roots["flash"])
+    job = client.post(f"/api/found/{_found(client)[0]['id']}/import", json={}).json()["job"]
+    real = transfer.sha256_of
+
+    def hashing(path):
+        client.post(f"/api/jobs/{job['id']}/cancel")
+        return real(path)
+    monkeypatch.setattr(transfer, "sha256_of", hashing)
+    assert agent.once() is True
+    assert _jobs(client)[-1][2] == "cancelled"
+    assert _files(roots["flash"]) == before
+    assert _copies(client) == {} and _found(client)[0]["state"] == "new"
+
+
+def test_an_expired_import_lease_returns_the_found_model_and_a_late_finish_is_kept(world):
+    client, settings, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    agent.once()
+    client.post(f"/api/found/{_found(client)[0]['id']}/import", json={})
+    r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
+    spec = r.json()["spec"]
+    assert spec["op"] == "import" and spec["source"] == {"tier": "flash", "dir": "org/m"}
+    assert spec["on_disk"] == {"m-Q4.gguf": "m-Q4.gguf", "config.json": "config.json"}
+    with new_session() as session:
+        dispatch.expire(session, settings,
+                        utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
+    assert _found(client)[0]["state"] == "new"
+    assert _copies(client) == {"flash": "partial"}
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                    json={"claim": spec["claim"], "result": {"status": "done"}})
+    assert r.status_code == 200 and r.json()["state"] == "done"
+    assert _copies(client) == {"flash": "verified"} and _found(client)[0]["state"] == "imported"
+
+
+def test_an_import_refuses_a_link_that_leads_out_of_the_tier(tmp_path):
+    from modelharbor.agent.transfer import FileSpec, TransferError, import_verified
+
+    outside = tmp_path / "elsewhere" / "m-Q4.gguf"
+    outside.parent.mkdir()
+    outside.write_bytes(b"q" * 10)
+    root = tmp_path / "tier"
+    found = root / "org" / "m"
+    found.mkdir(parents=True)
+    try:
+        (found / "m-Q4.gguf").symlink_to(outside)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this platform cannot create a symlink here: {e}")
+    spec = [FileSpec("m-Q4.gguf", 10, hashlib.sha256(b"q" * 10).hexdigest())]
+    with pytest.raises(TransferError, match="outside the tier root"):
+        import_verified(found, root / "hf" / "org" / "m", spec, {}, root)
+    assert outside.read_bytes() == b"q" * 10 and (found / "m-Q4.gguf").is_symlink()
+    assert not (root / "hf").exists()
+
+
+# ------------------------------------------------------------------ review fixes (PR 46)
+def test_more_found_models_than_a_page_holds_are_split_by_count_too(world):
+    from modelharbor.agent.spec import SCAN_PAGE_MODELS
+
+    client, _, roots = world
+    agent = _ready(client, roots)
+    for i in range(SCAN_PAGE_MODELS + 1):  # single-file models: far under the file bound
+        _put(roots["flash"], f"m{i:03d}", {f"m{i:03d}-Q4.gguf": b"q"})
+    sent: list[int] = []
+    real = agent.client.scan_report
+
+    def counting(scan, claim, page, found, final=False, error=None):
+        sent.append(len(found))
+        return real(scan, claim, page, found, final, error)
+    agent.client.scan_report = counting
+    scan = _scan(client)
+    assert agent.once() is True
+    assert sent == [SCAN_PAGE_MODELS, 1]
+    done = _scan_now(client, scan["id"])
+    assert (done["state"], done["found"]) == ("done", SCAN_PAGE_MODELS + 1)
+
+
+def _page(name: str) -> dict:
+    return {"path": f"org/{name}", "key": "Q4", "layout": "owner-repo", "format": "gguf",
+            "files": [[f"{name}-Q4.gguf", 10]]}
+
+
+def test_a_repeated_scan_page_is_kept_once_and_a_skipped_one_is_refused(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    url = f"/api/agent/scans/{desc['scan']}/report"
+
+    def send(page, found, final=False):
+        return client.post(url, headers=_auth(token), json={
+            "claim": desc["claim"], "page": page, "found": found, "final": final})
+    assert send(0, [_page("a")]).status_code == 200
+    assert send(0, [_page("a")]).status_code == 200  # its answer was lost: sent again
+    assert send(2, [_page("c")]).status_code == 409  # page 1 never came
+    r = send(1, [_page("b")], final=True)
+    assert r.status_code == 200 and r.json()["state"] == "done"
+    assert _scan_now(client, desc["scan"])["found"] == 2
+    assert sorted(f["path"] for f in _found(client)) == ["org/a", "org/b"]
+    # The final page sent again after it was recorded is acknowledged, not recorded twice.
+    r = send(1, [_page("b")], final=True)
+    assert r.status_code == 200 and r.json() == {"cancel": False, "state": "done"}
+    assert len(_found(client)) == 2
+
+
+def _claimed_import(client, roots) -> tuple[str, dict]:
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    agent.once()
+    client.post(f"/api/found/{_found(client)[0]['id']}/import", json={})
+    r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
+    assert r.status_code == 200 and r.json()["spec"]["op"] == "import", r.text
+    return token, r.json()["spec"]
+
+
+def test_an_import_cancelled_while_its_agent_stops_returns_the_found_model(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    assert client.post(f"/api/jobs/{spec['job']}/cancel").status_code == 200
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token), json={
+        "claim": spec["claim"], "result": {"status": "released", "reason": "the agent stopped"}})
+    assert r.json()["state"] == "cancelled"
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+
+
+def test_an_ordinary_release_of_an_import_queues_it_again(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token), json={
+        "claim": spec["claim"], "result": {"status": "released", "reason": "the agent stopped"}})
+    assert r.json()["state"] == "queued"
+    assert _found(client)[0]["state"] == "importing"  # its job will run again
+    assert _copies(client) == {"flash": "transferring"}
+
+
+def test_every_other_end_of_an_import_leaves_the_found_model_actionable(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    # Failed on the agent.
+    client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                json={"claim": spec["claim"], "result": {"status": "failed", "reason": "x"}})
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+    # Cancelled while queued.
+    found_id = _found(client)[0]["id"]
+    job = client.post(f"/api/found/{found_id}/import", json={}).json()["job"]
+    assert client.post(f"/api/jobs/{job['id']}/cancel").json()["state"] == "cancelled"
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+    # Cancelling, then the agent restarts: its hello ends the job as cancelled.
+    job = client.post(f"/api/found/{found_id}/import", json={}).json()["job"]
+    claimed = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token)).json()["spec"]
+    assert claimed["job"] == job["id"]
+    client.post(f"/api/jobs/{job['id']}/cancel")
+    _host(client, token, roots).hello()
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}

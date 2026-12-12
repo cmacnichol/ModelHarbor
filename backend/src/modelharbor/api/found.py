@@ -1,5 +1,5 @@
-"""Scans and found models. A request only writes records; an agent on the tier's host reads
-the tier and, for an import, hashes and moves the files."""
+"""Scans and found models. A request only writes records; the tier's agent (a host agent, or
+the local agent) reads the tier and, for an import, hashes and moves the files."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from modelharbor.catalog.models import (
     FoundModel,
     FoundState,
     Scan,
+    ScanState,
     Tier,
     TierRole,
     TransferJob,
@@ -117,8 +118,16 @@ def _alias(session: Session, row: FoundModel, c: CandidateOut) -> str | None:
 
 
 def _scan_out(scan: Scan, cfg: Settings) -> ScanOut:
-    return ScanOut(id=scan.id, tier=scan.tier.name, tier_id=scan.tier_id, state=scan.state,
-                   detail=scan.detail, found=scan.found)
+    """A scan not yet started says which agent it waits for and why, as it is now."""
+    state, detail = scan.state, scan.detail
+    if state in (ScanState.queued.value, ScanState.waiting.value):
+        why = store.scan_wait(scan, cfg)
+        if why is not None:
+            state, detail = ScanState.waiting.value, why
+        elif state == ScanState.waiting.value:
+            state, detail = ScanState.queued.value, None  # an agent takes it up next
+    return ScanOut(id=scan.id, tier=scan.tier.name, tier_id=scan.tier_id, state=state,
+                   detail=detail, found=scan.found)
 
 
 def _found_out(session: Session, row: FoundModel) -> FoundOut:
@@ -148,8 +157,8 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
 @router.post("/scans", response_model=list[ScanOut], status_code=201)
 def start_scan(body: ScanIn, request: Request, session: SessionDep,
                cfg: SettingsDep) -> list[ScanOut]:
-    """Ask for one tier, or every tier, to be scanned. The request reads no file: an agent
-    on the tier's host runs the scan, and without one the scan waits."""
+    """Ask for one tier, or every tier, to be scanned. The request reads no file: the tier's
+    agent runs the scan, and without one the scan waits and says for which agent."""
     if body.all:
         tiers = list_tiers(session)
     else:

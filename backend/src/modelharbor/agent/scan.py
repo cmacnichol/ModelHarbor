@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
@@ -49,6 +50,33 @@ class Found:
     @property
     def total_bytes(self) -> int:
         return sum(f.size for f in self.files)
+
+    @property
+    def entries(self) -> int:
+        """File entries this found model adds to a scan report page."""
+        return len(self.files) + len(self.extras)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"path": self.path, "key": self.key, "layout": self.layout,
+                "format": self.format, "quantization": self.quantization, "repo": self.repo,
+                "revision": self.revision,
+                "files": [[f.path, f.size] for f in self.files],
+                "extras": [[f.path, f.size] for f in self.extras]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Found:
+        """A found model as a host agent reported it. Raises KeyError, TypeError or
+        ValueError for one that is malformed."""
+        def files(rows: list) -> list[FoundFile]:
+            return [FoundFile(str(p), int(s)) for p, s in rows]
+
+        return cls(path=str(d["path"]), key=str(d["key"])[:40], layout=str(d["layout"])[:20],
+                   format=str(d["format"])[:20],
+                   quantization=None if d.get("quantization") is None
+                   else str(d["quantization"])[:40],
+                   repo=None if d.get("repo") is None else str(d["repo"])[:200],
+                   revision=None if d.get("revision") is None else str(d["revision"])[:64],
+                   files=files(d.get("files") or []), extras=files(d.get("extras") or []))
 
 
 def _skipped(parts: tuple[str, ...]) -> bool:
@@ -132,3 +160,25 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
                 continue  # a dangling link or a file that went away mid-scan
             listing.append((full.relative_to(root).as_posix(), size))
     return listing
+
+
+def scan_tier(root: Path, covered: frozenset[str] | set[str],
+              check: Callable[[], None] | None = None) -> list[Found]:
+    """The scan both agents run: list the tier root, then recognise what no copy record
+    covers. Reads only."""
+    return recognise(list_tier(root, check), covered)
+
+
+def pages(found: list[Found], limit: int, models: int) -> list[list[Found]]:
+    """Split a scan's result into report pages of at most `limit` file entries and
+    `models` found models each; a found model is never split, so one with more entries
+    goes alone. Always at least one page (an empty one for a scan that found nothing)."""
+    out: list[list[Found]] = [[]]
+    size = 0
+    for f in found:
+        if out[-1] and (size + f.entries > limit or len(out[-1]) >= models):
+            out.append([])
+            size = 0
+        out[-1].append(f)
+        size += f.entries
+    return out

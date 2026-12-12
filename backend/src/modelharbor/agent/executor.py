@@ -1,4 +1,4 @@
-"""Run one job description on this machine: copy, remove or download.
+"""Run one job description on this machine: copy, remove, download or import.
 
 No database, no web framework: the local agent and `modelharbor-agent` both call `run`.
 The checks every host needs live here (docs/host-agent.md, step 3): paths confined to the
@@ -16,13 +16,14 @@ from pathlib import Path
 from typing import Protocol
 
 from modelharbor.agent.fetch import Fetch
-from modelharbor.agent.spec import MARKER_FILE, JobResult, JobSpec
+from modelharbor.agent.spec import IMPORT, MARKER_FILE, JobResult, JobSpec
 from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
     TransferError,
     copy_verified,
     download_verified,
+    import_verified,
     remove_files,
     remove_staging,
     safe_relative,
@@ -171,6 +172,21 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             except OSError as e:
                 raise _in_use_error(e, f"removing from {spec.dest.dir}") from e
             return JobResult("done", touched=True, bytes_done=spec.bytes)
+
+        if spec.op == IMPORT:
+            # Hash the found files where they are; move them into the library folder on the
+            # same tier only when every one agrees with the lock (docs/tiering.md).
+            found_dir = inside(dest_root, spec.source.dir if spec.source else "")
+            hashes = import_verified(found_dir, dst_dir, spec.files, spec.on_disk, dest_root,
+                                     progress, report.status, before_move=irreversible)
+            if spec.delete_after:
+                irreversible()
+                try:
+                    remove_files(dst_dir, [FileSpec(p, 0) for p in spec.delete_after],
+                                 dest_root)
+                except OSError as e:
+                    raise _in_use_error(e, "removing the older revision's files") from e
+            return JobResult("done", hashes=hashes, touched=touched, bytes_done=spec.bytes)
 
         if spec.op not in ("copy", "download"):
             raise TransferError(f"this agent cannot run {spec.op} jobs")
