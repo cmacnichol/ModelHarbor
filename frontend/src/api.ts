@@ -1,6 +1,18 @@
 // Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
 
-export type Format = "any" | "gguf" | "mlx" | "safetensors";
+export type Format = "gguf" | "mlx" | "safetensors"; // none selected: any format
+// Search filters, as the assistant suggests them and the Discover screen runs them.
+export interface SearchFilters {
+  query: string;
+  formats: Format[];
+  sort: Sort;
+  max_gb: number | null;
+}
+// One current artifact from a repository, with the tiers holding a verified copy.
+export interface LibraryEntry {
+  alias: string;
+  tiers: string[];
+}
 export type Sort = "best" | "downloads" | "likes" | "updated" | "trending";
 
 export interface ModelSummary {
@@ -17,6 +29,7 @@ export interface ModelSummary {
   family: string; // repo id without its quantization suffix
   members: string[]; // sibling repos folded into this entry, itself included
   quantizations: string[];
+  smallest_bytes: number | null; // only read for a search with a size limit
 }
 
 export interface FileInfo {
@@ -388,14 +401,16 @@ const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.strin
 const enc = (repo: string) => repo.split("/").map(encodeURIComponent).join("/");
 
 export const api = {
-  search: (q: string, format: Format, sort: Sort, limit = 40) =>
-    req<ModelSummary[]>(
-      `/api/sources/hf/models?${new URLSearchParams({ q, format, sort, limit: String(limit) })}`,
-    ),
+  search: (f: SearchFilters, limit = 40) => {
+    const p = new URLSearchParams({ q: f.query, sort: f.sort, limit: String(limit) });
+    f.formats.forEach((x) => p.append("format", x));
+    if (f.max_gb) p.set("max_gb", String(f.max_gb));
+    return req<ModelSummary[]>(`/api/sources/hf/models?${p}`);
+  },
   detail: (repo: string) => req<ModelDetail>(`/api/sources/hf/models/${enc(repo)}`),
   card: (repo: string) => req<string>(`/api/sources/hf/card/${enc(repo)}`, undefined, true),
   lookup: (repos: string[]) =>
-    req<Record<string, string[]>>(
+    req<Record<string, LibraryEntry[]>>(
       `/api/catalog/lookup?${new URLSearchParams({ repos: repos.join(",") })}`,
     ),
   artifacts: () => req<Artifact[]>("/api/catalog/artifacts"),
@@ -485,7 +500,7 @@ export const api = {
       post({ repo }),
     ),
   parseSearch: (text: string) =>
-    req<{ query: string; format: Format; sort: Sort; max_gb: number | null }>(
+    req<SearchFilters>(
       "/api/assistant/search",
       post({ text }),
     ),
