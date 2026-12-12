@@ -22,7 +22,7 @@ Many publishers put each quantization in its own repository (`<name>-4bit`, `<na
 
 - Search results show one entry per family, named without the suffix, with a chip per quantization. Downloads are summed.
 - The model page lists the variants of every repository in the family as download options, smallest first, and marks the best fit across all of them. Each variant keeps its own repository and commit, so the registry entry it prepares names the right one.
-- The header, model card and details come from the repository that was opened. A page opened at a pinned revision shows that repository alone.
+- The header, model card and details come from the repository that was opened, except the commit: on a family page the header shows the commit of the selected variant's repository. A page opened at a pinned revision shows that repository alone.
 - Grouping is by name only. Sibling repositories that fail to load are left out; at most 11 siblings are loaded.
 
 ## Model detail page
@@ -48,7 +48,7 @@ Selecting a variant shows a form: **Alias** (suggested from the repository name 
 1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.
    - Not in the registry: a new artifact under the alias. A taken alias is refused.
    - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
-   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded.
+   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded. The new artifact starts with a copy of the old one's note; the superseded artifact keeps its own, read-only, so a later edit changes only the current one. The same holds wherever an alias moves to a newer revision (Import of a found model, a registry import). A new artifact that supersedes nothing starts without a note.
 2. **Lock.** The commit and every file's size and sha256 come from the source. A projector the variant needs is part of the artifact's file list. Small files the source does not hash are verified by size, and the agent records the sha256 it computes.
 3. **Download job.** A transfer job with the operation `download` and no source tier. The copy on the destination tier is `transferring` until the job ends.
 
@@ -94,5 +94,5 @@ This is a hint, not a promise: context length and engine change the real number.
 `sources/variants.py`:
 
 - GGUF: group files by quantization token (`Q4_K_M`, `IQ3_XXS`, `Q8_0`, `BF16`, `MXFP4`, `Q2_0`, …). Split files `-00001-of-00003.gguf` and quant subfolders (`Q2_0/*`) join one variant. `mmproj*.gguf` is a dependency, not a variant.
-- MLX / safetensors: the whole repo minus docs is one variant; quantization comes from the repo name (`4bit`, `8bit`, `bf16`, `mxfp4`, `dwq`).
+- MLX / safetensors: the whole repo minus docs is one variant; quantization comes from the repo name (`4bit`, `8bit`, `bf16`, `mxfp4`, `dwq`). The label is the last run of adjacent markers, joined with `-`, so a bit width and a method stay together: `Model-4bit-DWQ` is `4bit-dwq`, never `dwq`. Two repositories of one family therefore share a label only when they are the same quantization.
 - The registry `include` filter for a GGUF variant is generated from its files, matching the registry's `include` convention.

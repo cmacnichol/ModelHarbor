@@ -102,6 +102,8 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
   const s = detail.summary;
   const combined = detail.repos.length > 1;
   const [author, name] = (combined ? s.family || repo : repo).split("/");
+  // A family page spans repositories: the header shows the selected variant's commit.
+  const commit = combined ? chosenVariant?.revision : detail.revision;
   const current = library.filter((a) => !a.superseded);
   const perRepo = (r: string) => detail.variants.filter((v) => v.repo === r).length;
   const inLibrary = (v: Variant) =>
@@ -145,8 +147,10 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
           <span title="downloads">↓ {compact(s.downloads)}</span>
           <span title="likes">♥ {compact(s.likes)}</span>
           <span>updated {ago(s.last_modified)}</span>
-          {!combined && detail.revision && (
-            <span className="mono" title="The commit a lock would pin">@{detail.revision.slice(0, 10)}</span>
+          {commit && (
+            <span className="mono" title={`The commit a lock would pin${combined ? ` (${chosenVariant?.repo})` : ""}`}>
+              @{commit.slice(0, 10)}
+            </span>
           )}
           <a href={`https://huggingface.co/${repo}`} target="_blank" rel="noreferrer">
             Hugging Face ↗

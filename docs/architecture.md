@@ -8,19 +8,20 @@ flowchart LR
     API --> CAT[(Catalog<br/>SQLite)]
     API --> POL[Policy engine<br/>pure, proposes only]
     API --> AST[Assistant<br/>LLM tasks]
-    TRG[Triggers<br/>schedule · watermark · demand · idle] --> POL
+    WRK[Worker pass<br/>assignments · move requests · automation rules] --> POL
+    POL --> JOBS[Transfer jobs]
     POL --> CAT
   end
   SRC --> HF[(huggingface.co)]
   AST --> GW[LLM gateway<br/>OpenAI-compatible]
   PR[Provisioning repo<br/>models.yml · lock] -- registry import --> CAT
-  AgInf[harbor-agent on inference host] -- pull approved jobs, report copies --> API
-  AgDl[harbor-agent on download host] -- pull approved jobs, report copies --> API
+  AgInf[modelharbor-agent on inference host] -- claim approved jobs, report copies and engines --> API
+  AgDl[modelharbor-agent on download host] -- claim approved jobs, report copies --> API
   AgInf --> SSD[(mac-ssd)]
   AgInf -. read .-> FLASH[(nas-flash)]
   AgDl --> FLASH
   AgDl --> ARCH[(nas-archive)]
-  API -. loaded models .-> ENG[Engines]
+  AgInf -. watch loaded models and usage .-> ENG[Engines]
 ```
 
 ## Modules (`backend/src/modelharbor/`)
@@ -28,21 +29,22 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
-| `db.py`, `catalog/models.py` | Catalog schema: Tier, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, TransferJob, UsageEvent, Scan, FoundModel | 0 |
+| `db.py`, `catalog/models.py` | Catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
-| `tiers/triggers.py` | Trigger constructors for the evaluate endpoint | 0 |
+| `tiers/triggers.py` | Trigger constructors and a high-water check; nothing calls them yet (the worker pass and the evaluate endpoint build their triggers themselves) | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
 | `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage) | 4 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
-| `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `local.py` the local agent and the background worker. Host agents (job pull, report): planned in [host-agent.md](host-agent.md) | 0 (local), 3 (host agents) |
+| `tiers/dispatch.py` | Which agent runs a job, claims with leases, job descriptions, applying an agent's result | 3 |
+| `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `executor.py` runs a job description for any agent; `local.py` the local agent and the background worker; `cli.py`, `client.py`, `runner.py` the `modelharbor-agent` host agent ([host-agent.md](host-agent.md)); `engines/` engine adapters | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
 
@@ -57,7 +59,7 @@ flowchart LR
 ## Security
 
 - The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.
-- Agents authenticate to the service with a per-host token (phase 3).
+- Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). See [plan.md](plan.md), "Access control" and "Known gaps", for what else is protected.
 - In production the UI sits behind a reverse proxy with SSO.
 - The assistant receives public model cards and catalog names; it never receives secrets.
 - The repository is public: environment details stay in gitignored local files (AGENTS.md, "Local context").
