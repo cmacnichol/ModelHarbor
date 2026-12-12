@@ -128,8 +128,9 @@ def cancel_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
 class UsageIn(BaseModel):
     artifact: str | int
     engine: str = Field(default="unknown", max_length=40)
-    # Who reports it, as the caller says: the API has no authentication, so this stops an
-    # honest MCP server while the user has MCP usage reports off; it is no security boundary.
+    # Who reports it, as the caller says: the admin token (when set) says only that the caller
+    # holds it, not who it is, so this stops an honest MCP server while the user has MCP usage
+    # reports off; it is no security boundary.
     source: Literal["api", "agent", "gateway", "mcp"] = "api"
 
 

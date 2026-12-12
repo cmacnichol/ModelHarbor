@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from modelharbor import __version__
@@ -23,6 +23,7 @@ from modelharbor.api import (
     tiers,
 )
 from modelharbor.api import settings as settings_api
+from modelharbor.api.auth import admin_rule
 from modelharbor.config import REPO_ROOT, Settings, get_settings
 from modelharbor.db import init_db, new_session
 from modelharbor.llm.client import LLMClient
@@ -46,7 +47,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         app.state.worker.stop()
 
-    app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan)
+    # The admin rule on every route: with an admin token set, everything but a read needs it,
+    # except a short, listed set (api/auth.py).
+    app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan,
+                  dependencies=[Depends(admin_rule)])
     app.state.settings = settings
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)

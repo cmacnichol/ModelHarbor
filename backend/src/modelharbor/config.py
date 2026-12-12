@@ -120,7 +120,8 @@ class Settings(BaseModel):
 
     @property
     def admin_token(self) -> str | None:
-        """When set, the routes that manage agents and choose a tier's agent require it."""
+        """When set, every route that is not a read requires it, with a few listed
+        exceptions (api/auth.py)."""
         return os.environ.get("MODELHARBOR_ADMIN_TOKEN") or None
 
 
