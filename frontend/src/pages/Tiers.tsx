@@ -9,7 +9,7 @@ const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
 const ROLE_HINT: Record<TierRole, string> = {
   serving: "inference reads here; must be the hottest tier",
   ready: "holds ready copies; a source for promotion",
-  archive: "retirement target, never served from; must be the coldest tier",
+  archive: "keeps a copy of every model, never served from; must be the coldest tier",
 };
 
 function blankTier(tiers: Tier[]): TierInput {
@@ -369,7 +369,13 @@ export default function Tiers() {
               </div>
               <div className="small muted">
                 {gb(t.used_bytes)} of {t.budget_bytes ? gb(t.budget_bytes) : "unset budget"} · {t.copies} copies
+                {t.reported_free !== null && ` · ${gb(t.reported_free)} free on disk, as an agent reports`}
               </div>
+              {t.water_warning && (
+                <div className="small warn-text" title="Nothing is removed from the archive to make room; a copy that does not fit waits">
+                  {t.water_warning}
+                </div>
+              )}
               <div className="row tier-actions">
                 <button onClick={() => move(t, -1)} disabled={editing !== null || t.level === 1}
                         title="Move hotter (lower level)" aria-label={`Move ${t.name} hotter`}>↑</button>

@@ -100,6 +100,14 @@ export default function DownloadPanel({
   const tier = options.tiers.find((t) => t.id === tierId) ?? options.tiers[0];
   const have = existing?.copies.find((c) => c.tier === tier.name && c.state === "verified");
   const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
+  const archive = options.tiers.find((t) => t.role === "archive");
+  // A download straight to the archive tier starts the model retired there.
+  const chooseTier = (id: number) => {
+    const next = options.tiers.find((t) => t.id === id);
+    if (next?.role === "archive" && assignment === "automatic") setAssignment(String(id));
+    else if (next?.role !== "archive" && archive && assignment === String(archive.id)) setAssignment("automatic");
+    setTierId(id);
+  };
   const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
@@ -126,10 +134,11 @@ export default function DownloadPanel({
           </label>
           <label>
             Download to
-            <select value={tier.id} onChange={(e) => setTierId(Number(e.target.value))}>
+            <select value={tier.id} onChange={(e) => chooseTier(Number(e.target.value))}>
               {options.tiers.map((t) => (
                 <option key={t.id} value={t.id}>
                   Tier {t.level} · {t.name}
+                  {t.role === "archive" ? " (archive)" : ""}
                   {t.id === options.default_tier_id ? " (default)" : ""}
                 </option>
               ))}
@@ -154,6 +163,9 @@ export default function DownloadPanel({
             {gb(variant.total_bytes)} to <span className="mono">{tier.name}</span>
             {tier.free_bytes !== null && ` · ${gb(Math.max(tier.free_bytes, 0))} free under its budget`}
             {assignment !== "automatic" && Number(assignment) !== tier.id && " · copied to the assigned tier once verified"}
+            {archive && tier.id !== archive.id && (
+              <> · then copied to <span className="mono">{archive.name}</span>, the archive tier; usable before that copy is done</>
+            )}
           </p>
           {tooBig && (
             <p className="small warn-text wide">

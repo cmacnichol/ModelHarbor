@@ -57,8 +57,9 @@ Rules:
 
 | Rule | Behaviour |
 |---|---|
-| Destination | Any serving or ready tier; never the archive tier. Default: the hottest ready tier, or the serving tier when no tier is ready (`GET /api/downloads/options`) |
-| Assignment | Stored on the artifact. Its transfers are queued by the usual assignment rules once the downloaded copy is verified |
+| Destination | Any tier, the archive tier included. Default: the hottest ready tier, or the serving tier when no tier is ready (`GET /api/downloads/options`) |
+| Assignment | Stored on the artifact. Its transfers are queued by the usual assignment rules once the downloaded copy is verified. A new artifact downloaded to the archive tier starts assigned to it; the page preselects that |
+| Archive copy | With an archive tier, a download to any other tier is followed by a copy to the archive tier once it verifies, approved by the same click ([tiering.md](tiering.md), rule 9). The model is usable before that copy is done, and the Library shows "not archived yet" until it is. Cancelling the download, or that copy, withdraws the approval; the `archive` automation rule then proposes the copy by its own mode |
 | Budget | A download larger than the room under the tier's high-water mark stays queued with the reason and starts when there is room |
 | Agent | Only an agent that works on the destination tier runs the job. Without one it stays queued and the page says so. Today that is the local agent only, on tiers that have Local agent ticked on the Tiers page |
 | Staging | `<tier root>/<downloads.staging_dir>/job<id>` (default `.modelharbor-staging`): on the tier's filesystem, outside the folders engines read |
