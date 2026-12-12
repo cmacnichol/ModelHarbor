@@ -8,6 +8,7 @@ and imports keep their own code. Nothing else in the service reads or writes a t
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import threading
 import time
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from modelharbor.agent import executor
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import list_tier, recognise
-from modelharbor.agent.spec import JobResult, JobSpec
+from modelharbor.agent.spec import ACCESS_INTERVAL_S, JobResult, JobSpec
 from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
@@ -31,6 +32,7 @@ from modelharbor.agent.transfer import (
 )
 from modelharbor.catalog import found
 from modelharbor.catalog.models import (
+    CLAIMED_JOB_STATES,
     OPEN_JOB_STATES,
     Artifact,
     Copy,
@@ -100,10 +102,12 @@ class LocalAgent:
 
     def __init__(self, fetch: Fetch | None = None,
                  staging_dir: str = ".modelharbor-staging",
-                 settings: Settings | None = None):
+                 settings: Settings | None = None,
+                 access_s: float = ACCESS_INTERVAL_S):
         self.fetch = fetch
         self.staging_dir = staging_dir
         self.settings = settings or Settings()
+        self.access_s = access_s  # how often the read and write checks run
         self.stop = threading.Event()
 
     def request_move(self, session: Session, artifact: str | int, tier: str | int,
@@ -150,6 +154,48 @@ class LocalAgent:
             spec.markers[name] = tier.marker_id
         session.commit()
         return None
+
+    # ------------------------------------------------------------ access checks
+    def check_access(self, session: Session, force: bool = False) -> list[str]:
+        """The read and write checks of each tier this agent works (as its agent or as the
+        fallback), the same as a host agent's: when a tier first has it, then every
+        `access_s`. A tier with a job of this agent's claimed is skipped until the job
+        ends. Results go to `Tier.local_access`. Returns the tiers checked."""
+        from modelharbor.agent.runner import check_access, probe_name
+
+        now = utcnow()
+        busy: set[int] = set()
+        for job in session.scalars(select(TransferJob).where(
+                TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_(None))):
+            busy.add(job.tier_id)
+            if job.source_tier_id is not None:
+                busy.add(job.source_tier_id)
+        ran = []
+        for tier in session.scalars(select(Tier).where(Tier.local_agent.is_(True))):
+            if tier.id in busy or not tier.root:
+                continue
+            last = (tier.local_access or {}).get("checked")
+            if not force and last is not None:
+                try:
+                    age = (now - dt.datetime.fromisoformat(last)).total_seconds()
+                except (TypeError, ValueError):
+                    age = None
+                if age is not None and age < self.access_s:
+                    continue
+            root = Path(tier.root)
+            try:
+                present = root.is_dir()
+            except OSError:
+                present = False
+            if present:
+                result = check_access(root, probe_name(dispatch.LOCAL))
+            else:
+                result = {"read": None, "read_why": "not checked: the folder is not there",
+                          "write": None, "write_why": None}
+            tier.local_access = {**result, "checked": now.isoformat()}
+            ran.append(tier.name)
+        session.commit()
+        return ran
 
     # ------------------------------------------------------------ jobs
     def next_job(self, session: Session) -> tuple[TransferJob, JobSpec | None] | None:
@@ -387,6 +433,7 @@ class Worker:
             self.watch_engines(session)
             jobq.reconcile(session, idle_days)
             self.agent.sweep(session)
+            self.agent.check_access(session)
             found.park_scans(session)
             self.agent.run_scans(session)
             if self.source is not None:

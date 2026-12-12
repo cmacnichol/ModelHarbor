@@ -1,7 +1,16 @@
 // Agents: the local agent and every host agent, what each reports, and their tokens
 // (docs/host-agent.md, "Agents page").
 import { useEffect, useState } from "react";
-import { api, gb, since, type AgentCreated, type Agents, type Engine, type HostAgent } from "../api";
+import {
+  api,
+  gb,
+  since,
+  type AgentCreated,
+  type Agents,
+  type AgentTierReport,
+  type Engine,
+  type HostAgent,
+} from "../api";
 
 const MIN_TOKEN = 24;
 
@@ -16,6 +25,27 @@ function StatusBadge({ status }: { status: HostAgent["status"] }) {
   return (
     <span className={`badge agent-${status.replace(" ", "-")}`} title={STATUS_HINT[status]}>
       {status}
+    </span>
+  );
+}
+
+// The read and write checks of one tier root (docs/host-agent.md, "Read and write checks").
+// A failed check is an error: jobs that need that access wait. Read-only is what the agent's
+// agent.yml asks for, so it is shown as expected.
+function Access({ t }: { t: AgentTierReport }) {
+  const when = t.checked ? `checked ${since(t.checked)}` : undefined;
+  if (t.error) return <span className="copy copy-missing" title={when}>{t.error}</span>;
+  if (t.read === null && t.write === null && !t.read_only) {
+    return <span className="muted" title={t.read_why ?? undefined}>not checked</span>;
+  }
+  return (
+    <span title={when}>
+      {t.read && <span className="copy copy-verified">read</span>}{" "}
+      {t.read_only ? (
+        <span className="badge" title="read_only: true in its agent.yml: no job writes here">read-only</span>
+      ) : (
+        t.write && <span className="copy copy-verified">write</span>
+      )}
     </span>
   );
 }
@@ -210,6 +240,7 @@ function AgentCard({
               <th>Tier</th>
               <th>Path on its host</th>
               <th>Reached</th>
+              <th>Access</th>
               <th className="num">Free</th>
             </tr>
           </thead>
@@ -228,6 +259,7 @@ function AgentCard({
                     </>
                   )}
                 </td>
+                <td className="small"><Access t={t} /></td>
                 <td className="num small">
                   {gb(t.free)}
                   {t.total !== null && <span className="muted"> of {gb(t.total)}</span>}
@@ -355,6 +387,29 @@ export default function AgentsPage() {
             <dd>{local.fallback_for.join(", ") || <span className="muted">no tier</span>}</dd>
           </div>
         </dl>
+        {local.tiers.length > 0 && (
+          <>
+            <h4>Access to its tiers</h4>
+            <table className="agent-tiers">
+              <thead>
+                <tr>
+                  <th>Tier</th>
+                  <th>Path on this machine</th>
+                  <th>Access</th>
+                </tr>
+              </thead>
+              <tbody>
+                {local.tiers.map((t) => (
+                  <tr key={t.tier}>
+                    <td>{t.tier}</td>
+                    <td className="mono small path">{t.path || <span className="muted">—</span>}</td>
+                    <td className="small"><Access t={t} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
         <h4>Engines on this machine</h4>
         <Engines engines={local.engines} />
       </section>

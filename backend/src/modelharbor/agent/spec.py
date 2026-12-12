@@ -12,10 +12,15 @@ from typing import Any, Literal
 
 from modelharbor.agent.transfer import FileSpec
 
-PROTOCOL = 1                       # version of the job description and the agent calls
+# Version of the job description and the agent calls. 2: `hello` and `POST
+# /api/agent/access` carry each tier's read and write checks and `read_only`; a protocol 1
+# agent sends none, and the service treats its access as not checked (never as failed).
+PROTOCOL = 2
 OPS = ("copy", "remove", "download")
 MARKER_FILE = ".modelharbor-tier"
 STAGING_ROOT = ".modelharbor-staging"
+PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
+ACCESS_INTERVAL_S = 1800.0             # the read and write checks run this often
 
 Status = Literal["done", "failed", "released", "cancelled", "lost"]
 

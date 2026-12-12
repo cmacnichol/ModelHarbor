@@ -37,6 +37,9 @@ def default_config_path() -> Path:
 class TierPath:
     path: Path
     mount: bool = False   # the path must be a mount point (a network share)
+    # This agent only reads the tier: no write check, and the service never gives it a job
+    # that writes there (docs/host-agent.md, "Read and write checks").
+    read_only: bool = False
 
 
 @dataclass
@@ -76,7 +79,8 @@ def load_config(path: Path | None = None) -> AgentConfig:
     tiers: dict[str, TierPath] = {}
     for name, value in (data.get("tiers") or {}).items():
         if isinstance(value, dict):
-            tiers[str(name)] = TierPath(Path(str(value["path"])), bool(value.get("mount")))
+            tiers[str(name)] = TierPath(Path(str(value["path"])), bool(value.get("mount")),
+                                        bool(value.get("read_only")))
         else:
             tiers[str(name)] = TierPath(Path(str(value)))
     return AgentConfig(service=service, name=str(data.get("name") or ""), tiers=tiers,

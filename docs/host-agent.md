@@ -1,6 +1,6 @@
 # Host agent: implementation plan
 
-Status: built in this checkout except where marked (2026-12-11): steps 1 to 8 and 10 to 13 in code, tests and templates; step 9 and the host checks of steps 12 and 13 need the real hosts and are not done. Engine endpoint shapes are from documentation only (see step 10). The plan text below is the design as built; "Built" notes under a step say where the code differs or what is unverified. It says how the built-in local agent becomes a host agent: the same file code run as its own process, as a native service on macOS first, then Windows, then Linux (see "Steps"), and how the app manages those agents. [plan.md](plan.md) owns the decisions and the status; [tiering.md](tiering.md) owns what a transfer job does to the files.
+Status: built in this checkout except where marked (2026-12-11): steps 1 to 8 and 10 to 13 in code, tests and templates; step 9 and the host checks of steps 12 and 13 need the real hosts and are not done. Engine endpoint shapes are from documentation only (see step 10). The read and write checks (issue 31) and `read_only` tiers are built too (2026-12-12; see "Read and write checks"). The plan text below is the design as built; "Built" notes under a step say where the code differs or what is unverified. It says how the built-in local agent becomes a host agent: the same file code run as its own process, as a native service on macOS first, then Windows, then Linux (see "Steps"), and how the app manages those agents. [plan.md](plan.md) owns the decisions and the status; [tiering.md](tiering.md) owns what a transfer job does to the files.
 
 ## Scope
 
@@ -52,8 +52,10 @@ Which agent runs a job:
 
 | Job | Runs on |
 |---|---|
-| Download, remove | The tier's agent while it is connected; otherwise the local agent when the tier allows the fallback |
-| Copy | The destination tier's agent, when it is connected and also reaches the source tier. Otherwise the source tier's agent, when it is connected and reaches the destination. Otherwise the local agent, when it may work both tiers: each tier has it as its agent, or as the fallback while that tier's own agent is not connected. Otherwise the job waits and says which tier no agent reaches |
+| Download, remove | The tier's agent while it is connected and may write the tier; otherwise the local agent when the tier allows the fallback and its own checks allow writing |
+| Copy | The destination tier's agent, when it is connected, may write the destination and may read the source. Otherwise the source tier's agent, when it is connected, may read the source and may write the destination. Otherwise the local agent, when it may work both tiers (each tier has it as its agent, or as the fallback while that tier's own agent is not connected) and its checks allow reading the source and writing the destination. Otherwise the job waits and says why (see "Copying out of the serving tier") |
+
+"May read" and "may write" mean the agent reaches the tier and its last read and write checks did not fail there; "may write" also needs the tier not to be `read_only` for that agent (see "Read and write checks"). An agent that has not reported checks (protocol 1) is not held back by them.
 | Scan, import | The local agent, when the tier has it as its agent or as the fallback (whatever the host agent's state, since both take the folder lock). A tier with a host agent and no fallback: they wait until they are built for host agents |
 
 A job that has started stays with the agent that claimed it; the fallback applies only to jobs not yet claimed.
@@ -93,6 +95,45 @@ A share that is not mounted leaves an empty folder at its mount point, and a wro
 - **Mandatory.** Every agent, the local agent included, runs a job only on tiers it reaches. Built: before running a job, the local agent writes the marker of a tier it works when the tier has no verified copies (creating the root folder if it is missing) or when at least one of its verified copies' folders is under the root; otherwise it releases the job with the reason, and the tier waits for **Write marker**. A host agent never writes a marker on its own: only `init-tier`.
 - **When it is read.** Before a job is claimed for running, and again just before each irreversible step: each rename into place, each deletion. Missing or different: the job is released with the reason shown, and the tier is reported as not reached. A destination share that drops during a copy is caught at the rename even where the operating system reports no error.
 - Scans already skip names that start with a dot.
+- The marker proves the agent looks at the right folder, not that its account may use it: that is the read and write checks below.
+
+### Read and write checks
+
+Built (issue 31). Each agent checks, per tier in its map, whether its account can read and write the tier root, and reports the result next to `present`, `reached`, `why`, `free` and `total`.
+
+| Check | What it does |
+|---|---|
+| Read | Lists the tier root and reads the tier marker. A missing marker is not a read failure: the reach check reports it |
+| Write | Creates, writes, reads back and deletes one small file in the tier root, `.modelharbor-probe-<agent name>` (`.modelharbor-probe-local` for the local agent). The name is fixed, so a probe left by a stopped check is recognised: the entry at that name is unlinked first (a symlink or hard link there is removed itself, never what it points to; a folder there fails the check), and the probe is then created exclusively (`O_CREAT | O_EXCL`, plus `O_NOFOLLOW` where the platform has it). An existing entry is never opened or truncated, and a probe that cannot be created exclusively fails the check. Model files, staging and the marker are never touched |
+
+- **Dry run.** An agent started without `--execute` changes no file: it runs only the read check and reports `write` as not checked, which, as for a protocol 1 agent, holds nothing back and is not shown as an error. The local agent has no dry run; with no tier ticked for it, it checks nothing.
+- **When.** At every `hello` (so when a tier first appears in the agent's map, and whenever the service asks for a fresh `hello`), then every 30 minutes (`ACCESS_INTERVAL_S` in `agent/spec.py`; the agent takes it as a constructor argument, so tests do not wait). A tier whose folder is not there, or not mounted where the map says `mount: true`, is not checked. A job running on a tier suspends that tier's checks; they run again once the job ends.
+- **Report.** `read` and `write` (true, false, or null when not checked) with `read_why` and `write_why`, the operating system's reason, in `hello` and in `POST /api/agent/access` on the schedule, so a permission that changes is seen without a restart. A tier whose read check failed is reported as not reached, with the reason.
+- **Read-only.** A tier entry in `agent.yml` may say `read_only: true`. The agent then skips the write check and reports the tier read-only, which the pages show as expected, not as an error. The service never gives that agent a job that writes there (a download, a removal, an import, or a copy whose destination is that tier), and the agent itself releases such a job if one reaches it; it may still be the reader of a copy out of that tier. Staging on it is not cleaned by that agent. Setting read-only access in the tier's settings instead is issue 32 (deferred).
+- **A failed check is an error on that agent's tier.** The Agents page shows it per reported tier ("Write failed: Permission denied"); the Tiers page shows it for the agent that does the tier's file work now. The agent gets no job that needs the failed access: the job waits with the error as its reason, and `has_agent` (the download panel, the jobs list, the Tiers page) counts only an agent that may write the tier.
+- **The local agent** runs the same checks on every tier with the Local agent box ticked, on the worker's pass, and keeps the result on the tier (`Tier.local_access`), cleared when the tier's root or the box changes.
+- **Protocol.** The checks came with protocol 2. The minimum stays 1: a protocol 1 agent sends no checks, and its access counts as not checked, never as failed.
+
+### Copying out of the serving tier
+
+A copy needs one agent that reads the source tier and writes the destination. In the planned layout the inference host's agent reads but does not write the NAS shares, and the download host's agent cannot see the inference host's SSD, so an artifact whose only verified copy is on the serving tier could not be copied colder (issue 33). Decided 2026-12-11: the download host reads the inference host's model folder.
+
+1. **Share the model folder read-only.** On the inference host, share the serving tier's root (for example `/Users/<service-user>/AI/models` on `ai-01.example.lan`) over SMB, read-only, to an account used only for this. On macOS: System Settings, Sharing, File Sharing, add the folder, and give that account Read Only.
+2. **Map it on the download host's agent** under the serving tier's name, with `read_only: true`:
+
+   ```yaml
+   # agent.yml on the download host
+   tiers:
+     nas-flash: '\\nas.example.lan\models-flash\models'
+     mac-ssd:
+       path: '\\ai-01.example.lan\models'
+       read_only: true
+   ```
+
+   The scheduled task's account needs the share's credentials stored for it (for example with `cmdkey` run as that account); the agent itself holds none.
+3. **The tier marker must be visible through the share.** The marker is in the serving tier's root, so sharing that root shows it; `modelharbor-agent check` on the download host must report `mac-ssd` reached. Never write the marker through the read-only share: it is written by the inference host's agent (`init-tier`).
+
+The routing above then runs such a copy on the download host's agent (the destination tier's agent, which also reads the source), and the NAS keeps a single writer. Until the share exists, the job waits and says what is missing, for example "waiting: no agent reads mac-ssd and writes nas-flash: workstation does not have mac-ssd in its agent.yml; ai-01 does not have nas-flash in its agent.yml; map the serving tier mac-ssd on workstation's agent (`read_only: true` is enough)". **Not done:** the check on the real hosts. **Later (issue 33, not built):** when nobody can copy and the artifact has a source, download it again to the colder tier.
 
 ### One job, self-contained
 
@@ -148,14 +189,15 @@ An agent is added on the Agents page first. That creates its **token**: generate
 
 | Call | Agent sends | Service does |
 |---|---|---|
-| `POST /api/agent/hello` | agent version, protocol version, the job ops it can run, OS, and for each tier in its map: the path, present, reached or not and why, free and total bytes | Records the agent as seen and what it reaches; answers with the poll, ping and lease settings, the marker id of each tier in its map, this agent's running and cancelling jobs with their claim ids, and its cleanup list. Answers `426` with the minimum version when the agent's protocol is too old |
-| `POST /api/agent/ping` | its state (`idle`, `running` with the job id and claim id, `stopping`), version, seconds since it started | Records the ping, marks the agent active and extends the named job's lease; answers with the ping interval, `{"cancel": true}` when that job is cancelling, and `{"hello": true}` when it wants a fresh `hello` |
+| `POST /api/agent/hello` | agent version, protocol version, the job ops it can run, OS, and for each tier in its map: the path, present, the marker it found and why not, free and total bytes, `read_only`, and the read and write checks (`read`, `read_why`, `write`, `write_why`; protocol 2) | Records the agent as seen, what it reaches and its checks; answers with the poll, ping and lease settings, the marker id of each tier in its map, this agent's running and cancelling jobs with their claim ids, and its cleanup list (tiers it may write only). Answers `426` with the minimum version when the agent's protocol is too old |
+| `POST /api/agent/access` | the same per-tier report as `hello`, sent when the 30-minute checks ran (protocol 2) | Records it as `hello` does, nothing else |
+| `POST /api/agent/ping` | its state (`idle`, `running` with the job id and claim id, `stopping`), version, seconds since it started | Records the ping, marks the agent active and extends the named job's lease; answers with the ping interval, `{"cancel": true}` when that job is cancelling, and `{"hello": true}` when it wants a fresh `hello` (which also reruns the read and write checks) |
 | `GET /api/agent/jobs/next` | (nothing) | The job `claim` would give this agent now, without claiming it: for `run` without `--execute` |
 | `POST /api/agent/jobs/claim` | (nothing) | Takes the oldest queued job this agent is to run (rules above, skipping back-off, blocked and folder-locked jobs, and ops the agent did not list), checks the guards again (`jobs.wanted`, `jobs.blocked`), marks it running under this agent with a claim id and a lease, and returns its description and the cleanup list; `204` when there is none |
 | `POST /api/agent/jobs/<id>/progress` | claim id, bytes done, the current step | Saves both, extends the lease, answers `{"cancel": true}` when the job is cancelling; `409` for a stale claim |
 | `POST /api/agent/jobs/<id>/finish` | claim id; `done`, `failed` with the reason, `released` with the reason, or `cancelled` | Applies the result (also after the lease ran out, see "A late finish"); a released job is queued again with its back-off; `409` for a stale claim |
 
-- `has_agent` (tiers and jobs in the API) is true when an agent that would run the work is connected, or the local agent would.
+- `has_agent` (tiers and jobs in the API) is true when an agent that would run the work is connected, or the local agent would. For a tier, that agent must also be allowed to write it by its read and write checks.
 - **Versions.** The job description and `hello` carry a protocol version. The service refuses `claim` to an agent below the minimum, and hands an agent only ops it listed, so a later op (import, engine jobs) never reaches an agent that cannot run it. Upgrading an agent is done on its host (`uv tool upgrade`, then a service restart); the Agents page shows each agent's version and flags one that needs an upgrade.
 - New records: an `agent` table (name, sha256 of the token, last seen, last ping, the state the last ping gave, when it last became active or inactive, version, protocol version, ops, OS, reported tiers with path, presence, reach and free space, revoked); on `Tier`, `agent_id`, `marker_id` and when the marker was written; on `TransferJob`, `agent_id`, `claim_id`, `lease_until`, `not_before` (the back-off) and `wait_reason`; a `staging_cleanup` table (tier, folder, since); the `cancelling` job state. All new columns are nullable, so `db.add_missing_columns` adds them. Foreign keys added this way are not created on an existing database (`db.py`), so every rule that depends on one (an agent is removed only when no tier chooses it) is enforced in code.
 - The agent routes always require an agent token, whatever the rest of the API does about access control (plan, "Access control"). Behind a reverse proxy with single sign-on, `/api/agent/` must reach the service without the sign-on step, since an agent cannot sign in. The routes that manage agents and choose a tier's agent are admin routes (step 4).
@@ -181,7 +223,7 @@ A new section of the app beside Tiers and Settings. It lists the local agent and
 
 | For each configured agent | |
 |---|---|
-| Shown | Name, active or inactive with the time of the last ping and of the last change, what the last ping said it was doing, version, OS, each tier it reports with its path there, reached or not and why, free space, the tiers that chose it, the job it is running |
+| Shown | Name, active or inactive with the time of the last ping and of the last change, what the last ping said it was doing, version, OS, each tier it reports with its path there, reached or not and why, its access (read, write, read-only, or the failed check with the reason), free space, the tiers that chose it, the job it is running |
 | Add | A name, and a token to generate or type in. The page then shows the token once, with the config file and environment variable to put on the host |
 | Replace the token | The old one stops working at once |
 | Replace or revoke while a job runs | The running job's calls are refused, so the agent does nothing irreversible and stops; the job ends by lease expiry, as in "Claims and leases" |
@@ -189,7 +231,7 @@ A new section of the app beside Tiers and Settings. It lists the local agent and
 | Remove | Only when no tier chooses it (checked in code; see "Connection") |
 | Engines | Each engine the agent watches, what it has loaded, its active profile (step 10) |
 
-The local agent has one row: built in, no token, the tiers it works on or is the fallback for. Which agent a tier uses is set on the Tiers page, not here.
+The local agent has one row: built in, no token, the tiers it works on or is the fallback for, and its access to each of those tiers' roots. Which agent a tier uses is set on the Tiers page, not here.
 
 ## Steps
 

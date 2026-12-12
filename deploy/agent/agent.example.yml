@@ -18,6 +18,11 @@
 #               path, or {path: ..., mount: true} to require that the path is a mount point
 #               (a network share): an unmounted share then counts as "not present" instead
 #               of an empty local folder. `mount` is checked on macOS and Linux only.
+#               Add `read_only: true` for a tier this agent only reads: it skips the write
+#               check there, and the service never gives it a job that writes to that tier
+#               (it may still read it as the source of a copy).
+#               The agent checks that it can read and write each tier root at start and
+#               every 30 minutes, with a probe file named .modelharbor-probe-<name>.
 #   engines     Inference engines on this machine to watch, over localhost (optional).
 #
 # Never put a token here. The agent token, HF_TOKEN and engine admin keys go in the file
@@ -62,6 +67,12 @@ tiers:
   # backslashes literal.
   nas-flash: '\\nas.example.lan\models-flash\models'
   nas-archive: '\\nas.example.lan\models-archive\models\retired'
+  # The inference host's model folder, shared read-only, so copies out of the serving tier
+  # run here (docs/host-agent.md, "Copying out of the serving tier"). Its tier marker must
+  # be visible through the share.
+  mac-ssd:
+    path: '\\ai-01.example.lan\models'
+    read_only: true
 engines:
   - name: lmstudio
     type: lm-studio

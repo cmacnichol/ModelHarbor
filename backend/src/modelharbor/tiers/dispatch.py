@@ -60,9 +60,12 @@ def connected(agent: Agent | None, settings: Settings, now: dt.datetime | None =
     return bool(agent.active) and now < STARTED + window  # start-up grace
 
 
+def _info(agent: Agent, tier: Tier) -> dict:
+    return (agent.tiers or {}).get(tier.name) or {}
+
+
 def reaches(agent: Agent, tier: Tier) -> bool:
-    info = (agent.tiers or {}).get(tier.name) or {}
-    return bool(info.get("reached"))
+    return bool(_info(agent, tier).get("reached"))
 
 
 def local_may(tier: Tier, settings: Settings, now: dt.datetime | None = None) -> bool:
@@ -71,6 +74,81 @@ def local_may(tier: Tier, settings: Settings, now: dt.datetime | None = None) ->
     if not tier.local_agent:
         return False
     return tier.agent_id is None or not connected(tier.agent, settings, now)
+
+
+# ------------------------------------------------------------------ read and write checks
+READ, WRITE = "read", "write"
+
+
+def failed(info: dict | None, need: str) -> tuple[str, str] | None:
+    """What in an agent's last checks of a tier rules out `need`: ("read", why),
+    ("write", why) or ("read-only", ""), or None. A check not made (an agent of protocol 1,
+    a tier not checked yet) rules out nothing. Writing also needs the read check, since a
+    job reads the tier marker before each irreversible step."""
+    info = info or {}
+    if info.get("read") is False:
+        return READ, str(info.get("read_why") or "no reason given")
+    if need == WRITE:
+        if info.get("read_only"):
+            return "read-only", ""
+        if info.get("write") is False:
+            return WRITE, str(info.get("write_why") or "no reason given")
+    return None
+
+
+def failure_text(info: dict | None, need: str = WRITE) -> str | None:
+    """A failed check as the Agents and Tiers pages show it."""
+    f = failed(info, need)
+    if f is None:
+        return None
+    kind, why = f
+    if kind == "read-only":
+        return "read-only for this agent (agent.yml)"
+    return f"{kind.capitalize()} failed: {why}"
+
+
+def can(agent: Agent, tier: Tier, need: str) -> bool:
+    """The agent reaches the tier and its last checks allow `need` there."""
+    return reaches(agent, tier) and failed(_info(agent, tier), need) is None
+
+
+def local_can(tier: Tier, need: str, settings: Settings,
+              now: dt.datetime | None = None) -> bool:
+    return local_may(tier, settings, now) and failed(tier.local_access, need) is None
+
+
+def writable(agent: Agent) -> set[str]:
+    """The tiers this agent reaches and may write: where it deletes staging."""
+    return {name for name, info in (agent.tiers or {}).items()
+            if info.get("reached") and failed(info, WRITE) is None}
+
+
+def _lack(agent: Agent, tier: Tier, need: str) -> str | None:
+    """What keeps a connected agent from `need` on a tier, in words, or None."""
+    if tier.name not in (agent.tiers or {}):
+        return f"does not have {tier.name} in its agent.yml"
+    info = _info(agent, tier)
+    if not info.get("reached"):
+        why = info.get("why")
+        return f"does not reach {tier.name}" + (f" ({why})" if why else "")
+    f = failed(info, need)
+    if f is None:
+        return None
+    if f[0] == "read-only":
+        return f"has {tier.name} read-only"
+    return f"cannot {f[0]} {tier.name} ({f[1]})"
+
+
+def access_error(tier: Tier, settings: Settings) -> str | None:
+    """A failed check of the agent that does this tier's file work now: the tier's own
+    agent while it is connected and reaches it, otherwise the local agent where it may."""
+    agent = tier.agent
+    if agent is not None and connected(agent, settings) and reaches(agent, tier):
+        return failure_text(_info(agent, tier))
+    if local_may(tier, settings):
+        text = failure_text(tier.local_access)
+        return f"local agent: {text}" if text else None
+    return None
 
 
 @dataclass(frozen=True)
@@ -88,35 +166,72 @@ def runner(job: TransferJob, settings: Settings,
     tier, source = job.tier, job.source_tier
     if job.op == jobq.IMPORT:
         if tier.local_agent:
+            text = failure_text(tier.local_access)
+            if text:
+                return None, f"waiting: the local agent cannot work {tier.name}: {text}"
             return Runner(None), None
         return None, f"imports on {tier.name} wait until they are built for host agents"
     if job.op == "copy" and source is not None:
-        for own, other in ((tier, source), (source, tier)):
+        # Reads the source, writes the destination: the destination tier's agent first,
+        # then the source tier's, then the local agent.
+        for own in (tier, source):
             agent = own.agent
             if agent is not None and connected(agent, settings, now) \
-                    and reaches(agent, own) and reaches(agent, other):
+                    and can(agent, source, READ) and can(agent, tier, WRITE):
                 return Runner(agent.id), None
-        if local_may(tier, settings, now) and local_may(source, settings, now):
+        if local_can(source, READ, settings, now) and local_can(tier, WRITE, settings, now):
             return Runner(None), None
-        missing = [t.name for t in (source, tier) if not _worked(t, settings, now)]
-        return None, ("waiting for an agent that reaches " + " and ".join(missing or
-                      [source.name, tier.name]))
+        return None, _copy_wait(tier, source, settings, now)
+    # Download, remove: they write the tier.
     agent = tier.agent
-    if agent is not None and connected(agent, settings, now) and reaches(agent, tier):
+    if agent is not None and connected(agent, settings, now) and can(agent, tier, WRITE):
         return Runner(agent.id), None
-    if local_may(tier, settings, now):
+    if local_can(tier, WRITE, settings, now):
         return Runner(None), None
     if agent is not None:
         why = "is not connected" if not connected(agent, settings, now) else \
-              f"does not reach {tier.name}"
+              _lack(agent, tier, WRITE)
         return None, f"waiting for agent {agent.name}, which {why}"
+    if local_may(tier, settings, now):
+        return None, (f"waiting: the local agent cannot write {tier.name}: "
+                      f"{failure_text(tier.local_access)}")
     return None, f"waiting: no agent works on {tier.name}"
 
 
-def _worked(tier: Tier, settings: Settings, now: dt.datetime | None) -> bool:
-    agent = tier.agent
-    return local_may(tier, settings, now) or (
-        agent is not None and connected(agent, settings, now) and reaches(agent, tier))
+def _copy_wait(tier: Tier, source: Tier, settings: Settings,
+               now: dt.datetime | None) -> str:
+    """Why no agent can run a copy: which agent lacks what, and what to map
+    (docs/host-agent.md, "Copying out of the serving tier")."""
+    notes: list[str] = []
+    seen: set[int] = set()
+    for agent in (tier.agent, source.agent):
+        if agent is None or agent.id in seen:
+            continue
+        seen.add(agent.id)
+        if not connected(agent, settings, now):
+            notes.append(f"{agent.name} is not connected")
+            continue
+        lacks = [x for x in (_lack(agent, source, READ), _lack(agent, tier, WRITE)) if x]
+        if lacks:
+            notes.append(f"{agent.name} " + " and ".join(lacks))
+    if tier.local_agent or source.local_agent:
+        lacks = []
+        for t, need in ((source, READ), (tier, WRITE)):
+            if not local_may(t, settings, now):
+                lacks.append(f"does not work {t.name}")
+            elif failed(t.local_access, need) is not None:
+                lacks.append(f"cannot {need} {t.name} ({failure_text(t.local_access, need)})")
+        if lacks:
+            notes.append("the local agent " + " and ".join(lacks))
+    dest = tier.agent
+    if dest is not None and connected(dest, settings, now) and can(dest, tier, WRITE) \
+            and source.name not in (dest.tiers or {}):
+        what = f"the serving tier {source.name}" if source.role == "serving" else source.name
+        notes.append(f"map {what} on {dest.name}'s agent (`read_only: true` is enough)")
+    elif dest is None and not tier.local_agent:
+        notes.append(f"choose an agent for {tier.name} on the Tiers page")
+    head = f"waiting: no agent reads {source.name} and writes {tier.name}"
+    return head + (": " + "; ".join(notes) if notes else "")
 
 
 def has_runner(job: TransferJob, settings: Settings) -> bool:
@@ -124,7 +239,11 @@ def has_runner(job: TransferJob, settings: Settings) -> bool:
 
 
 def tier_has_agent(tier: Tier, settings: Settings) -> bool:
-    return _worked(tier, settings, None)
+    """An agent would do this tier's file work now and may write there: downloads,
+    removals, scans and imports run (the download panel, jobs list and Tiers page)."""
+    agent = tier.agent
+    return local_can(tier, WRITE, settings) or (
+        agent is not None and connected(agent, settings) and can(agent, tier, WRITE))
 
 
 # ------------------------------------------------------------------ copy folders
@@ -540,5 +659,6 @@ def running_jobs(session: Session, agent: Agent) -> list[dict]:
                 TransferJob.state.in_(CLAIMED_JOB_STATES)))]
 
 
-__all__ = ["PROTOCOL", "LOCAL", "Runner", "Stale", "apply", "claim", "connected", "describe",
-           "expire", "extend", "folder_of", "peek", "progress", "runner"]
+__all__ = ["PROTOCOL", "LOCAL", "READ", "WRITE", "Runner", "Stale", "access_error", "apply",
+           "can", "claim", "connected", "describe", "expire", "extend", "failed",
+           "failure_text", "folder_of", "local_can", "peek", "progress", "runner", "writable"]

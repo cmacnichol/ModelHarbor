@@ -66,11 +66,13 @@ def _add_agent(client, name="ai-01", tiers=("ssd", "flash")) -> tuple[int, str]:
     return agent_id, token
 
 
-def _host(client, token, roots, execute=True) -> HostAgent:
-    cfg = AgentConfig(service="http://testserver", name="ai-01",
-                      tiers={n: TierPath(p) for n, p in roots.items()})
+def _host(client, token, roots, execute=True, name="ai-01", read_only=(),
+          access_s=1800.0) -> HostAgent:
+    cfg = AgentConfig(service="http://testserver", name=name,
+                      tiers={n: TierPath(p, read_only=n in read_only)
+                             for n, p in roots.items()})
     agent = HostAgent(cfg, ServiceClient("http://testserver", token, http=client),
-                      execute=execute)
+                      execute=execute, access_s=access_s)
     agent.poll_s = 0
     return agent
 
@@ -163,8 +165,8 @@ def test_without_its_marker_a_tier_is_not_reached_and_the_job_waits(world):
     assert not tiers["ssd"]["reached"] and "init-tier" in tiers["ssd"]["why"]
     _assign(client, _artifact(roots), "ssd")
     job = client.get("/api/jobs").json()["jobs"][0]
-    assert job["agent"] is None and job["waits_for"] == (
-        "waiting for an agent that reaches flash and ssd")
+    assert job["agent"] is None and job["waits_for"].startswith(
+        "waiting: no agent reads flash and writes ssd: ai-01 does not reach flash")
     assert agent.once() is False
 
 
@@ -514,3 +516,303 @@ def test_a_lost_claim_answer_makes_the_agent_say_hello_again(world):
     with new_session() as session:
         job = session.get(TransferJob, spec["job"])
         assert job.claim_id != spec["claim"]
+
+
+# ------------------------------------------------------------------ read and write checks
+def _reported(client, agent="ai-01") -> dict[str, dict]:
+    a = next(x for x in client.get("/api/agents").json()["agents"] if x["name"] == agent)
+    return {t["tier"]: t for t in a["tiers"]}
+
+
+def _tiers(client) -> dict[str, dict]:
+    return {t["name"]: t for t in client.get("/api/tiers").json()}
+
+
+def _deny(monkeypatch, check: str, folders) -> None:
+    """Make the read check (`read_root`) or the write check (`write_probe`) fail in these
+    folders, as the operating system would for an account without the permission."""
+    from modelharbor.agent import runner
+
+    real = getattr(runner, check)
+    denied = {Path(f) for f in folders}
+
+    def fake(root, *args):
+        if Path(root) in denied:
+            raise PermissionError(13, "Permission denied")
+        return real(root, *args)
+    monkeypatch.setattr(runner, check, fake)
+
+
+def _wait(client) -> str | None:
+    return client.get("/api/jobs").json()["jobs"][0]["waits_for"]
+
+
+def test_checks_are_reported_in_hello_and_on_the_schedule(world, monkeypatch):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    leftover = roots["ssd"] / ".modelharbor-probe-ai-01"
+    leftover.write_bytes(b"from a run that stopped half-way")
+    agent = _host(client, token, roots)
+    agent.hello()
+    t = _reported(client)
+    assert (t["ssd"]["read"], t["ssd"]["write"], t["ssd"]["error"]) == (True, True, None)
+    assert t["ssd"]["checked"] and t["flash"]["write"] is True
+    assert not leftover.exists()  # the leftover probe was replaced, then deleted
+    assert sorted(p.name for p in roots["ssd"].iterdir()) == [".modelharbor-tier"]
+
+    _deny(monkeypatch, "write_probe", [roots["ssd"]])
+    assert agent.report_access() is False  # nothing due within the interval
+    assert _reported(client)["ssd"]["write"] is True
+    agent.access_s = 0  # the interval has passed
+    assert agent.report_access() is True
+    t = _reported(client)
+    assert t["ssd"]["write"] is False and t["ssd"]["error"] == "Write failed: Permission denied"
+    assert t["flash"]["error"] is None
+
+
+def test_the_write_probe_names_the_step_and_reason(tmp_path):
+    from modelharbor.agent.runner import check_access
+
+    out = check_access(tmp_path / "no-such-folder", ".modelharbor-probe-x")
+    assert out["read"] is False and out["write"] is False
+    assert "(create the probe file)" in out["write_why"]
+
+
+PROBE = ".modelharbor-probe-x"
+
+
+def test_a_leftover_regular_probe_is_replaced_and_removed(tmp_path):
+    from modelharbor.agent.runner import write_probe
+
+    (tmp_path / PROBE).write_bytes(b"left by a check that stopped")
+    write_probe(tmp_path, PROBE)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_symlink_at_the_probe_name_never_changes_its_target(tmp_path):
+    from modelharbor.agent.runner import write_probe
+
+    outside = tmp_path / "elsewhere" / "model.gguf"
+    outside.parent.mkdir()
+    outside.write_bytes(b"weights")
+    root = tmp_path / "tier"
+    root.mkdir()
+    try:
+        (root / PROBE).symlink_to(outside)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this platform cannot create a symlink here: {e}")
+    write_probe(root, PROBE)
+    assert outside.read_bytes() == b"weights"
+    assert list(root.iterdir()) == []  # the link was removed, then the probe
+
+
+def test_a_hard_link_at_the_probe_name_never_changes_the_file(tmp_path):
+    import os
+
+    from modelharbor.agent.runner import write_probe
+
+    model = tmp_path / "hf" / "org" / "m" / "model.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"weights")
+    try:
+        os.link(model, tmp_path / PROBE)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this filesystem cannot create a hard link: {e}")
+    write_probe(tmp_path, PROBE)
+    assert model.read_bytes() == b"weights"
+    assert not (tmp_path / PROBE).exists()
+
+
+def test_a_folder_at_the_probe_name_fails_the_write_check(tmp_path):
+    from modelharbor.agent.runner import check_access
+
+    (tmp_path / PROBE).mkdir()
+    (tmp_path / PROBE / "keep").write_bytes(b"x")
+    out = check_access(tmp_path, PROBE)
+    assert out["read"] is True and out["write"] is False
+    assert "folder is in the way" in out["write_why"]
+    assert (tmp_path / PROBE / "keep").read_bytes() == b"x"
+
+
+def test_a_dry_run_writes_no_probe_and_reports_write_not_checked(world, monkeypatch):
+    from modelharbor.agent import runner
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+
+    def no_writes(*_a):
+        raise AssertionError("a dry run must not write a probe")
+    monkeypatch.setattr(runner, "write_probe", no_writes)
+    agent = _host(client, token, roots, execute=False, access_s=0)
+    agent.hello()
+    agent.report_access()
+    t = _reported(client)
+    assert t["ssd"]["read"] is True and t["ssd"]["write"] is None
+    assert "dry run" in t["ssd"]["write_why"] and t["ssd"]["error"] is None
+    _assign(client, _artifact(roots), "ssd")
+    assert _wait(client) is None  # not checked holds nothing back, as for protocol 1
+    assert _tiers(client)["ssd"]["has_agent"] is True
+
+
+def test_a_failed_write_check_blocks_jobs_that_write_there(world, monkeypatch):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    _deny(monkeypatch, "write_probe", [roots["ssd"]])
+    agent = _host(client, token, roots)
+    agent.hello()
+    _assign(client, _artifact(roots), "ssd")
+    assert _wait(client) == ("waiting: no agent reads flash and writes ssd: "
+                             "ai-01 cannot write ssd (Permission denied)")
+    assert agent.once() is False and _jobs(client)[0][2] == "queued"
+    tiers = _tiers(client)
+    assert tiers["ssd"]["access_error"] == "Write failed: Permission denied"
+    assert tiers["ssd"]["has_agent"] is False and tiers["flash"]["has_agent"] is True
+
+    monkeypatch.undo()  # the permission is granted: the next scheduled check sees it
+    agent.access_s = 0
+    agent.report_access()
+    assert _wait(client) is None
+    assert agent.once() is True and _copies(client)["ssd"] == "verified"
+
+
+def test_a_failed_read_check_blocks_jobs_that_read_there(world, monkeypatch):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    _deny(monkeypatch, "read_root", [roots["flash"]])
+    agent = _host(client, token, roots)
+    agent.hello()
+    t = _reported(client)
+    assert t["flash"]["read"] is False and t["flash"]["error"] == "Read failed: Permission denied"
+    assert t["flash"]["why"] == "cannot read the tier root: Permission denied"
+    _assign(client, _artifact(roots), "ssd")
+    assert "ai-01 does not reach flash (cannot read the tier root: Permission denied)" in (
+        _wait(client))
+    assert agent.once() is False
+
+
+def test_a_read_only_tier_is_never_written_but_is_read_for_a_copy(world):
+    """The inference host's model folder, mapped read-only on the download host's agent
+    (issue 33): the copy out of the serving tier runs there."""
+    client, _, roots = world
+    _, ai = _add_agent(client, tiers=("ssd",))
+    ws_id, ws = _add_agent(client, name="workstation", tiers=("flash",))
+    _markers(client, ai, roots)
+    _host(client, ai, {"ssd": roots["ssd"]}).hello()
+    workstation = _host(client, ws, roots, name="workstation", read_only=("ssd",))
+    workstation.hello()
+    t = _reported(client, "workstation")
+    assert t["ssd"]["read"] is True and t["ssd"]["write"] is None
+    assert t["ssd"]["read_only"] is True and t["ssd"]["error"] is None  # expected
+    assert not list(roots["ssd"].glob(".modelharbor-probe-*"))
+
+    _assign(client, _artifact(roots, on="ssd"), "flash")  # assigned colder
+    assert _jobs(client)[0][:2] == ("copy", "flash")
+    assert workstation.once() is True
+    assert _jobs(client)[0] == ("copy", "flash", "done", "workstation")
+    assert _copies(client)["flash"] == "verified"
+
+    # Made the agent of the serving tier too, it still gets no job that writes there.
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"agent_id": ws_id})
+    _assign(client, _artifact(roots, on="flash", alias="n"), "ssd")
+    job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["artifact"] == "n")
+    assert job["waits_for"] == ("waiting: no agent reads flash and writes ssd: "
+                                "workstation has ssd read-only")
+    assert _tiers(client)["ssd"]["has_agent"] is False
+    assert _tiers(client)["ssd"]["access_error"] == "read-only for this agent (agent.yml)"
+    assert workstation.once() is False
+
+
+def test_checks_are_suspended_on_the_tiers_of_a_running_job(world, monkeypatch):
+    from modelharbor.agent import runner
+    from modelharbor.agent.spec import JobSpec, Place
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    agent = _host(client, token, roots, access_s=0)
+    checked: list[str] = []
+    real = runner.check_access
+    monkeypatch.setattr(runner, "check_access",
+                        lambda root, *a, **k: checked.append(Path(root).name)
+                        or real(root, *a, **k))
+    agent.job = JobSpec(job=1, claim="c", op="copy", dest=Place("ssd", "hf/o/m"), files=[],
+                        source=Place("flash", "hf/o/m"))
+    assert agent.run_checks() == [] and checked == []
+    agent.job = JobSpec(job=2, claim="c", op="remove", dest=Place("ssd", "hf/o/m"), files=[])
+    assert agent.run_checks() == ["flash"]
+    agent.job = None  # the job ended: its tiers are checked again
+    assert sorted(agent.run_checks()) == ["flash", "ssd"]
+
+
+def test_the_wait_says_which_tier_to_map_when_nobody_can_copy_out_of_serving(world):
+    client, _, roots = world
+    _, ai = _add_agent(client, tiers=("ssd",))
+    _, ws = _add_agent(client, name="workstation", tiers=("flash",))
+    _markers(client, ai, roots)
+    _host(client, ai, {"ssd": roots["ssd"]}).hello()
+    _host(client, ws, {"flash": roots["flash"]}, name="workstation").hello()
+    _assign(client, _artifact(roots, on="ssd"), "flash")
+    assert _wait(client) == (
+        "waiting: no agent reads ssd and writes flash: "
+        "workstation does not have ssd in its agent.yml; "
+        "ai-01 does not have flash in its agent.yml; "
+        "map the serving tier ssd on workstation's agent (`read_only: true` is enough)")
+
+
+def test_a_protocol_1_agent_without_checks_is_not_blocked(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    info = ServiceClient("http://testserver", token, http=client).tiers(list(roots))["tiers"]
+    tiers = {n: {"path": str(p), "present": True, "marker": info[n]["marker_id"]}
+             for n, p in roots.items()}
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": 1, "tiers": tiers})
+    assert r.status_code == 200
+    t = _reported(client)
+    assert t["ssd"]["reached"] and t["ssd"]["read"] is None and t["ssd"]["checked"] is None
+    _assign(client, _artifact(roots), "ssd")
+    assert _wait(client) is None
+
+
+def test_the_local_agent_checks_its_tiers(world, tmp_path, monkeypatch):
+    from modelharbor.agent.local import LocalAgent
+    from modelharbor.catalog.models import Tier
+
+    client, settings, _ = world
+    local = {"ssd": tmp_path / "svc" / "ssd", "flash": tmp_path / "svc" / "flash"}
+    for name, root in local.items():
+        root.mkdir(parents=True)
+        r = client.patch(f"/api/tiers/{_tier_id(client, name)}",
+                         json={"root": str(root), "local_agent": True})
+        assert r.status_code == 200, r.text
+    agent = LocalAgent(settings=settings, access_s=1800)
+    with new_session() as session:
+        assert sorted(agent.check_access(session)) == ["flash", "ssd"]
+        assert agent.check_access(session) == []  # not due again within the interval
+    rows = {t["tier"]: t for t in client.get("/api/agents").json()["local"]["tiers"]}
+    assert rows["ssd"]["read"] is True and rows["ssd"]["write"] is True
+    assert not list(local["ssd"].glob(".modelharbor-probe-*"))
+
+    _deny(monkeypatch, "write_probe", [local["ssd"]])
+    with new_session() as session:
+        agent.check_access(session, force=True)
+    tiers = _tiers(client)
+    assert tiers["ssd"]["access_error"] == "local agent: Write failed: Permission denied"
+    assert tiers["ssd"]["has_agent"] is False
+    rows = {t["tier"]: t for t in client.get("/api/agents").json()["local"]["tiers"]}
+    assert rows["ssd"]["error"] == "Write failed: Permission denied"
+    _assign(client, _artifact({"flash": local["flash"]}), "ssd")
+    assert _wait(client) == ("waiting: no agent reads flash and writes ssd: the local agent "
+                             "cannot write ssd (Write failed: Permission denied)")
+    with new_session() as session:
+        assert agent.next_job(session) is None
+
+    # A new root is checked afresh.
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"root": str(tmp_path)})
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        assert tier.local_access is None

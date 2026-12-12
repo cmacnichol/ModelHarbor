@@ -42,6 +42,13 @@ class TierReport(BaseModel):
     why: str | None = None
     free: int | None = None
     total: int | None = None
+    read: bool | None = None       # the read check: None when not checked
+    read_why: str | None = None
+    write: bool | None = None      # the write check: None when not checked or read-only
+    write_why: str | None = None
+    read_only: bool = False        # set in the agent's agent.yml: expected, not an error
+    checked: str | None = None     # when the service received the checks
+    error: str | None = None       # a failed check, as shown ("Write failed: ...")
 
 
 class EngineOut(BaseModel):
@@ -74,6 +81,7 @@ class LocalOut(BaseModel):
     last_pass: str | None
     works: list[str]        # tiers it works as their agent
     fallback_for: list[str]  # tiers it works while their host agent is not connected
+    tiers: list[TierReport]  # its read and write checks of those tiers' roots
     engines: list[EngineOut]
 
 
@@ -120,6 +128,27 @@ def status_of(agent: Agent, cfg: Settings) -> str:
     return "active" if dispatch.connected(agent, cfg) else "inactive"
 
 
+def _report(name: str, info: dict | None) -> TierReport:
+    info = info or {}
+    fields = {k: v for k, v in info.items() if k in TierReport.model_fields
+              and k not in ("tier", "error")}
+    error = dispatch.failure_text(info)
+    if error and info.get("read_only") and info.get("read") is not False:
+        error = None  # read-only is what agent.yml asks for, not an error
+    return TierReport(tier=name, error=error, **fields)
+
+
+def _local_report(tier: Tier) -> TierReport:
+    info = tier.local_access or {}
+    return TierReport(tier=tier.name, path=tier.root, present=info.get("read") is not None,
+                      reached=info.get("read") is True,
+                      why=info.get("read_why") if info.get("read") is None else None,
+                      read=info.get("read"), read_why=info.get("read_why"),
+                      write=info.get("write"), write_why=info.get("write_why"),
+                      checked=info.get("checked"),
+                      error=dispatch.failure_text(info))
+
+
 def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
     job = session.scalar(select(TransferJob.id).where(
         TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES)))
@@ -132,9 +161,7 @@ def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
         version=agent.version, protocol=agent.protocol,
         needs_upgrade=agent.protocol is not None and agent.protocol < cfg.agents.min_protocol,
         os=agent.os,
-        tiers=[TierReport(tier=name, **{k: v for k, v in (info or {}).items()
-                                        if k in TierReport.model_fields and k != "tier"})
-               for name, info in sorted((agent.tiers or {}).items())],
+        tiers=[_report(name, info) for name, info in sorted((agent.tiers or {}).items())],
         chosen_by=[t.name for t in session.scalars(
             select(Tier).where(Tier.agent_id == agent.id).order_by(Tier.level))],
         job=job, engines=_engines(session, agent.id),
@@ -175,6 +202,7 @@ def agents(request: Request, session: SessionDep, cfg: SettingsDep) -> AgentsOut
         last_pass=_iso(last),
         works=[t.name for t in tiers if t.local_agent and t.agent_id is None],
         fallback_for=[t.name for t in tiers if t.local_agent and t.agent_id is not None],
+        tiers=[_local_report(t) for t in tiers if t.local_agent],
         engines=_engines(session, None),
     )
     rows = session.scalars(select(Agent).order_by(Agent.name))
