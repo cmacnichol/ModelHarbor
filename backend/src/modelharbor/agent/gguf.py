@@ -23,7 +23,7 @@ large as the doubling allows without reaching tensor data, and the bytes read pa
 of the metadata are at most 24 per declared tensor, all of them tensor infos (names and
 shapes): no tensor data is read. (Measured on real files: 2.5 to 20 KB past the metadata.)
 A file that declares no tensors has no tensor data, and its steps are not cut back. Nothing
-is read past the limit (`HEADER_LIMIT`, 16 MiB) or the file's size: a header whose declared
+is read past the limit (`HEADER_LIMIT`, 32 MiB) or the file's size: a header whose declared
 counts or lengths put the end of its metadata past the limit gives no hint at once, without
 reading further, and so does one that would need more than `MAX_READS` reads.
 
@@ -49,8 +49,10 @@ from typing import Any
 # At most this many bytes are read per GGUF variant. The metadata section holds the
 # tokenizer (a vocabulary of up to ~260k strings, scores, types and merges): 6-11 MB for
 # Llama 3, Qwen3 and Qwen3.5 files, and about 15.8 MB for Gemma 4 files (measured on real
-# files, 2026-12-12), close to the limit. Metadata that does not end within it gives no hint.
-HEADER_LIMIT = 16 * 2**20
+# files, 2026-12-12). The limit leaves about twice the largest seen; reading stops where
+# the metadata ends, so it costs nothing on a file that needs less. Metadata that does not
+# end within it gives no hint.
+HEADER_LIMIT = 32 * 2**20
 # The first step after the fixed header; each later step is twice the bytes read so far.
 # Both are cut back to `room` so that no step reaches tensor data.
 FIRST_STEP = 64 * 2**10
