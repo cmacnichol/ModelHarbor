@@ -63,7 +63,7 @@ An agent reads a tier's folders and reports the model files it finds, with what 
 One variant's files on a tier that no copy record covers, as a scan reported them. It waits until the user imports or ignores it.
 
 **Match**:
-Which source repository, variant and commit a found model is. Likely: file names and sizes agree with one commit. Repository only: the repository is known, but no commit checked has these files. The match is proven when the import hashes the files.
+Which source repository, variant and commit a found model is. Likely: file names and sizes agree with one commit. Repository only: the repository is known, but no commit checked has these files. Hashes agree: after an import's hashes disagreed with the commit matched, another commit's sha256 agree with what the import read. The match is proven when the import hashes the files.
 
 **Import**:
 To add a found model to the registry and make its files a copy on the tier they are on. An agent hashes the files where they are and, when every hash agrees with the lock, moves them into the library folder on that tier. Clicking Import approves that one import.

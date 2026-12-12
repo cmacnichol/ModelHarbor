@@ -24,6 +24,10 @@ LIKELY, REPOSITORY, NONE = "likely", "repository", "none"
 MAX_COMMITS = 20
 MAX_SEARCH = 5
 MAX_HINT_REPOS = 4
+# After an import's hash mismatch, the commits whose files are compared by sha256: the newest
+# and MAX_COMMITS older ones, the walk matching makes. One listing call (at most one page)
+# and one metadata call per commit, so 22 calls at most for one found model.
+HASH_COMMITS = MAX_COMMITS + 1
 
 
 class Findable(Protocol):
@@ -47,6 +51,7 @@ class Candidate:
     revision: str | None = None
     license: str | None = None   # as the source states it; shown, never interpreted
     by_hand: bool = False        # the user named the repository
+    by_hash: bool = False        # the sha256 a failed import read agree with this commit
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -205,3 +210,44 @@ def candidates(found: Findable, src: Source) -> list[dict]:
         reason = "; ".join(errors)[:300] if errors else "nothing at the source matches"
         out.append(Candidate(NONE, reason))
     return [c.as_dict() for c in out]
+
+
+def _hashes_agree(found: Findable, v: VariantInfo, hashes: dict[str, str]) -> bool:
+    """Every weight file of the variant has a found file of the same name (or, for a renamed
+    file, the one file of its size) whose sha256 as read is the source's. A file the source
+    gives no sha256 for proves nothing, so such a variant does not agree."""
+    want = [(f.path, f.size or 0, f.sha256) for f in (*v.files, *v.dependencies)
+            if is_weight(f.path)]
+    have = [(f["path"], f["size"]) for f in (*found.files, *found.extras)]
+    if not want:
+        return False
+    for path, size, digest in want:
+        if not digest:
+            return False
+        named = [p for p, s in have if _name(p) == _name(path) and s == size]
+        sized = [p for p, s in have if s == size]
+        pick = named or (sized if len(sized) == 1 else [])
+        if not pick or hashes.get(pick[0]) != digest.lower():
+            return False
+    return True
+
+
+def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
+            skip: str | None = None, variant: str | None = None) -> tuple[Candidate | None, int]:
+    """The commit of `repo` whose files have these sha256 values, among the newest
+    HASH_COMMITS (`skip`, the commit the failed import was checked against, is not read
+    again), and how many commits were read. Metadata calls only; raises what the source
+    raises."""
+    checked = 0
+    for commit in src.revisions(repo, limit=HASH_COMMITS)[:HASH_COMMITS]:
+        if commit == skip:
+            continue
+        detail = src.detail(repo, commit, 0)
+        checked += 1
+        own = [v for v in detail.variants if v.repo in ("", repo)]
+        named = [v for v in own if v.key == (variant or found.key)]
+        for v in [*named, *(v for v in own if v not in named)]:
+            if _hashes_agree(found, v, hashes):
+                return Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}", repo,
+                                 v.key, commit, detail.license, by_hash=True), checked
+    return None, checked

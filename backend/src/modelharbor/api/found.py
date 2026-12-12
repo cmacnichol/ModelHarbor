@@ -80,6 +80,7 @@ class CandidateOut(BaseModel):
     revision: str | None
     license: str | None = None  # as the source states it
     alias: str | None = None  # the registry entry an import would attach to
+    by_hash: bool = False     # the hashes a failed import read agree with this commit
 
 
 class MatchIn(BaseModel):
@@ -96,6 +97,18 @@ class HintOut(BaseModel):
     file_type: str | None = None      # the quantization the header names
     quantized_by: str | None = None
     repos: list[str] = []
+
+
+class HashCheckOut(BaseModel):
+    """After an import failed on a hash mismatch: the search for the commit the files came
+    from (docs/tiering.md, "Importing models already on a tier")."""
+
+    state: str               # searching | found | none | error
+    repo: str | None = None
+    failed: str | None = None    # the commit whose hashes disagreed
+    revision: str | None = None  # the commit whose hashes agree, when found
+    variant: str | None = None
+    reason: str | None = None
 
 
 class FoundOut(BaseModel):
@@ -119,6 +132,7 @@ class FoundOut(BaseModel):
     artifact_id: int | None
     match: CandidateOut | None      # the best candidate; None until matching has run
     candidates: list[CandidateOut]
+    hash_check: HashCheckOut | None = None  # None unless an import failed on a hash mismatch
 
 
 def _alias(session: Session, row: FoundModel, c: CandidateOut) -> str | None:
@@ -168,6 +182,7 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
         revision=row.revision, total_bytes=row.total_bytes,
         files=[FoundFileOut(**f) for f in row.files], state=row.state,
         artifact_id=row.artifact_id,
+        hash_check=HashCheckOut(**row.hash_check) if row.hashes and row.hash_check else None,
     )
 
 
@@ -238,6 +253,20 @@ def rematch(found_id: int, body: MatchIn, session: SessionDep, src: SourceDep) -
     return _found_out(session, row)
 
 
+@router.post("/found/{found_id}/hash-check", response_model=FoundOut)
+def hash_check(found_id: int, request: Request, session: SessionDep) -> FoundOut:
+    """Search again for the commit whose files have the hashes a failed import kept (after
+    the source could not be read, say). The worker makes the metadata calls, not this
+    request."""
+    row = _get(session, found_id)
+    if not row.hashes or not row.hash_check:
+        raise HTTPException(409, "no import of this found model failed on a hash mismatch")
+    row.hash_check = {**row.hash_check, "state": store.SEARCHING, "reason": None}
+    session.commit()
+    wake(request)
+    return _found_out(session, row)
+
+
 class ImportIn(BaseModel):
     alias: str | None = None      # for a new registry entry; suggested when omitted
     local: bool = False           # import as a local artifact: no source, hashes as found
@@ -293,8 +322,10 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
     art.format, art.quantization = body.format or row.format, quant
     art.total_bytes = sum(f["size"] for f in files)
     art.notes = "Imported from files found on a tier; it has no source to download from."
+    kept = row.hashes or {}   # read by a failed import: the import hashes again and must agree
     for f in files:
-        art.files.append(ArtifactFile(path=f["path"], size=f["size"], sha256=None))
+        art.files.append(ArtifactFile(path=f["path"], size=f["size"],
+                                      sha256=kept.get(f["path"])))
     return art
 
 
@@ -324,6 +355,10 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
         commits = src.revisions(repo)   # newest first
         older = (revision in commits and same.revision in commits
                  and commits.index(revision) > commits.index(same.revision))
+        if older and row.hashes and row.artifact_id == same.id and not same.copies:
+            # The entry was written for this found model's import, which failed on a hash
+            # mismatch, and has no copy anywhere: the alias moves to the commit the files are.
+            older = False
         if older and any(c.tier_id == row.tier_id and c.state == CopyState.verified
                          for c in same.copies):
             raise EntryError(409, f"{same.alias} already has a copy of a newer commit on "

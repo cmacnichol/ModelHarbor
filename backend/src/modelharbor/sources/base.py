@@ -93,8 +93,9 @@ class Source(Protocol):
 
     def detail(self, repo: str, revision: str | None, memory_budget_gb: float) -> ModelDetail: ...
 
-    def revisions(self, repo: str) -> list[str]:
-        """The repository's commits, newest first."""
+    def revisions(self, repo: str, limit: int | None = None) -> list[str]:
+        """The repository's commits, newest first; with `limit`, at most that many, read
+        without listing the rest."""
         ...
 
     def card(self, repo: str, revision: str | None) -> str: ...

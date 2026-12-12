@@ -338,6 +338,7 @@ class Worker:
             self.agent.run_scans(session)
             if self.source is not None:
                 found.match_new(session, self.source)
+                found.check_hashes(session, self.source)  # after an import's hash mismatch
             # Each job is chosen from the tiers as they are now, so clearing a tier's local
             # agent stops work there after the job that is running.
             while not self._stop.is_set():

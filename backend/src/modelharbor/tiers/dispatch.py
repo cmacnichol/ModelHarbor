@@ -696,6 +696,13 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
             session.delete(row)
     if found is not None:
         found.state = FoundState.new.value
+        if result.status == "failed" and not cancelling and result.found_hashes:
+            # The hashes disagreed with the lock: keep what was read, so the worker can look
+            # for the commit these files came from. A malformed report is dropped.
+            from modelharbor.catalog.found import keep_hashes
+
+            if not keep_hashes(found, result.found_hashes, artifact):
+                log.warning("job %s: dropped a malformed hash report", job.id)
     if result.status == "cancelled" or cancelling:
         job.state, job.detail = JobState.cancelled, "cancelled by the user"
     else:

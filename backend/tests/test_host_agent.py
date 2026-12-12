@@ -964,6 +964,59 @@ def test_a_hash_mismatch_on_a_host_agent_moves_nothing(world):
     assert _copies(client) == {} and _found(client)[0]["state"] == "new"
 
 
+def _kept(found_id: int) -> tuple[dict | None, dict | None]:
+    from modelharbor.catalog.models import FoundModel
+
+    with new_session() as session:
+        row = session.get(FoundModel, found_id)
+        return row.hashes, row.hash_check
+
+
+def test_a_host_agents_hashes_after_a_mismatch_reach_the_found_model(world):
+    """Issue 25: the sha256 the agent read go back with the failed result, and the found
+    model waits for the search for the commit they came from."""
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _entry()
+    wrong = b"x" * 3000
+    _put(roots["flash"], "org/m", GGUF | {"m-Q4.gguf": wrong})
+    _scan(client)
+    agent.once()
+    found_id = _found(client)[0]["id"]
+    assert client.post(f"/api/found/{found_id}/import", json={}).status_code == 201
+    assert agent.once() is True
+    hashes, check = _kept(found_id)
+    assert hashes is not None and hashes["m-Q4.gguf"] == hashlib.sha256(wrong).hexdigest()
+    assert (check["state"], check["repo"], check["failed"]) == ("searching", "org/m", "a" * 40)
+    assert _found(client)[0]["hash_check"]["state"] == "searching"
+
+
+@pytest.mark.parametrize("report", [
+    {"m-Q4.gguf": "not a hash"},
+    {"m-Q4.gguf": "a" * 63},
+    {"m-Q4.gguf": 7},
+    {f"f{i}": "a" * 64 for i in range(5)},    # more entries than the lock has files
+    {"elsewhere.gguf": "a" * 64},             # none of the found model's files
+    ["m-Q4.gguf"],
+])
+def test_a_malformed_hash_report_is_dropped_and_the_failure_still_applies(world, report):
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    agent.once()
+    found_id = _found(client)[0]["id"]
+    assert client.post(f"/api/found/{found_id}/import", json={}).status_code == 201
+    spec = agent.client.claim([])["spec"]
+    assert spec["op"] == "import"
+    out = agent.client.finish(spec["job"], spec["claim"], {
+        "status": "failed", "reason": "sha256 mismatch for m-Q4.gguf", "found_hashes": report})
+    assert out["state"] == "failed"
+    assert _kept(found_id) == (None, None)
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+
+
 def test_a_read_only_tier_is_scanned_but_never_imported_into(world):
     client, _, roots = world
     agent = _ready(client, roots, read_only=("flash",))

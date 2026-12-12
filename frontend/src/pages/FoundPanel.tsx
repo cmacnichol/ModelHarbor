@@ -62,7 +62,11 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   for (const s of scans) if (!latest.has(s.tier_id)) latest.set(s.tier_id, s);
   const busy =
     [...latest.values()].some((s) => s.state === "queued" || s.state === "running") ||
-    found.some((f) => f.state === "importing" || (f.state === "new" && f.match === null));
+    found.some(
+      (f) =>
+        f.state === "importing" ||
+        (f.state === "new" && (f.match === null || f.hash_check?.state === "searching")),
+    );
   useEffect(() => {
     if (!busy) return;
     const timer = setInterval(() => {
@@ -320,10 +324,17 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {m.repo ?? "—"}
                           {m.revision && <span className="mono muted"> @{m.revision.slice(0, 8)}</span>}{" "}
                           <span className={`badge ${m.confidence === "likely" ? "lib" : "warn"}`}>
-                            {CONFIDENCE[m.confidence] ?? m.confidence}
+                            {m.by_hash ? "hashes agree" : (CONFIDENCE[m.confidence] ?? m.confidence)}
                           </span>
                           {m.alias && <span className="muted"> · in the registry as {m.alias}</span>}
                         </span>
+                      )}
+                      {f.state === "new" && f.hash_check && (
+                        <HashCheckNote
+                          found={f}
+                          onUse={(c) => run(api.matchFound(f.id, c))}
+                          onSearch={() => run(api.hashCheckFound(f.id))}
+                        />
                       )}
                     </td>
                     <td>
@@ -491,6 +502,53 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         )}
       </p>
     </details>
+  );
+}
+
+// After an import failed because the files' hashes disagreed with the matched commit: what the
+// search for the commit they came from has found, and the next step. Import stays a click.
+function HashCheckNote({
+  found,
+  onUse,
+  onSearch,
+}: {
+  found: FoundModel;
+  onUse: (c: { repo: string; variant: string | null; revision: string }) => void;
+  onSearch: () => void;
+}) {
+  const h = found.hash_check!;
+  const failed = h.failed ? ` @${h.failed.slice(0, 8)}` : "";
+  if (h.state === "searching")
+    return (
+      <div className="muted">
+        The import's hashes disagreed with {h.repo}
+        {failed}; looking for the commit these files came from…
+      </div>
+    );
+  if (h.state === "error")
+    return (
+      <div className="warn-text">
+        Could not look for the commit these files came from: {h.reason}{" "}
+        <button onClick={onSearch}>Search again</button>
+      </div>
+    );
+  if (h.state === "none")
+    return (
+      <div className="warn-text">
+        The import's hashes agree with no commit of {h.repo} checked. Set the match by hand, or import the files as
+        a local artifact (Options).
+      </div>
+    );
+  // Found. A match the user set by hand is not replaced: the commit is offered beside it.
+  if (!h.repo || !h.revision || found.match?.revision === h.revision) return null;
+  return (
+    <div className="muted">
+      Hashes agree with {h.repo} <span className="mono">@{h.revision.slice(0, 8)}</span>, not with the match set by
+      hand.{" "}
+      <button onClick={() => onUse({ repo: h.repo!, variant: h.variant, revision: h.revision! })}>
+        Use this commit
+      </button>
+    </div>
   );
 }
 
