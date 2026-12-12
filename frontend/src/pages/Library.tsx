@@ -1,6 +1,7 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { Fragment, useEffect, useState } from "react";
-import { api, gb, since, NOTE_MAX, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
+import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
+import NoteEditor from "../components/NoteEditor";
 import FoundPanel from "./FoundPanel";
 
 // Alias, Repository, Format, Size, Tier, Last used, Requests, Depends on: what an expanded row spans.
@@ -56,11 +57,8 @@ export default function Library() {
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [note, setNote] = useState<string | null>(null);
 
-  // The note editor: which artifact's row is open, and the text as typed so far.
+  // The note editor: which artifact's row is open.
   const [openNote, setOpenNote] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
-  const [noteError, setNoteError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
 
   const [jobs, setJobs] = useState<Jobs | null>(null);
   const [moves, setMoves] = useState<Move[]>([]);
@@ -136,26 +134,7 @@ export default function Library() {
   }
 
   function toggleNote(a: Artifact) {
-    setNoteError(null);
-    if (openNote === a.id) {
-      setOpenNote(null);
-      return;
-    }
-    setOpenNote(a.id);
-    setDraft(a.note ?? "");
-  }
-
-  async function saveNote(a: Artifact, text: string | null) {
-    setSaving(true);
-    setNoteError(null);
-    try {
-      await api.setNote(a.id, text);
-      setOpenNote(null);
-      load();
-    } catch (e) {
-      setNoteError(e instanceof Error ? e.message : String(e));
-    }
-    setSaving(false);
+    setOpenNote(openNote === a.id ? null : a.id);
   }
 
   async function jobAction(run: Promise<unknown>) {
@@ -397,43 +376,14 @@ export default function Library() {
               {openNote === a.id && (
                 <tr className="note-row">
                   <td colSpan={COLS}>
-                    {a.superseded ? (
-                      <>
-                        <p className="note-text">{a.note}</p>
-                        <p className="muted small">
-                          The note of a superseded revision is read-only.{" "}
-                          <button className="link" onClick={() => setOpenNote(null)}>Close</button>
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <textarea
-                          value={draft}
-                          rows={4}
-                          autoFocus
-                          aria-label={`Note for ${a.label}`}
-                          placeholder="Your own note about this model. Plain text; only you write it."
-                          onChange={(e) => setDraft(e.target.value)}
-                        />
-                        <div className="row note-actions">
-                          <button
-                            className="primary"
-                            disabled={saving || draft.trim().length > NOTE_MAX || draft.trim() === (a.note ?? "")}
-                            onClick={() => saveNote(a, draft)}
-                          >
-                            Save
-                          </button>
-                          {a.note && (
-                            <button disabled={saving} onClick={() => saveNote(a, null)}>Clear note</button>
-                          )}
-                          <button disabled={saving} onClick={() => setOpenNote(null)}>Cancel</button>
-                          <span className={`small ${draft.trim().length > NOTE_MAX ? "error-text" : "muted"}`}>
-                            {draft.trim().length} / {NOTE_MAX}
-                          </span>
-                          {noteError && <span className="small error-text">{noteError}</span>}
-                        </div>
-                      </>
-                    )}
+                    <NoteEditor
+                      artifact={a}
+                      onClose={() => setOpenNote(null)}
+                      onSaved={() => {
+                        setOpenNote(null);
+                        load();
+                      }}
+                    />
                   </td>
                 </tr>
               )}
