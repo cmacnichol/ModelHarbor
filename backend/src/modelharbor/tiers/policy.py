@@ -36,6 +36,29 @@ class TierSpec:
     total_bytes: int | None = None
 
 
+def archive_room(spec: TierSpec, used: int, planned: int = 0) -> tuple[int, str] | None:
+    """What the archive tier can still take, and what limits it ("budget" or "reported"):
+    up to its budget (100%, not the high-water mark) and up to the free space an agent
+    reports, less the `planned` bytes not yet on its disk. None when neither is known. Copies
+    and downloads to the archive both use this (docs/tiering.md, "Archive space")."""
+    rooms = []
+    if spec.budget_bytes is not None:
+        rooms.append((spec.budget_bytes - used, "budget"))
+    if spec.free_bytes is not None:
+        rooms.append((spec.free_bytes - planned, "reported"))
+    return min(rooms) if rooms else None
+
+
+def archive_wait(tier: str, room: tuple[int, str], need: int) -> str:
+    """Why something of `need` bytes waits for room on the archive tier."""
+    left, limit = max(room[0], 0) / 1e9, need / 1e9
+    if room[1] == "budget":
+        return (f"waiting: does not fit on {tier}, {left:.1f} GB left in its budget and "
+                f"{limit:.1f} GB needed")
+    return (f"waiting: does not fit on {tier}, an agent reports {left:.1f} GB free and "
+            f"{limit:.1f} GB needed")
+
+
 def past_high_water(spec: TierSpec, used: int) -> str | None:
     """Why a tier is past its high-water mark, by its budget or by the free space an agent
     reports, or None when it is not."""
@@ -505,17 +528,10 @@ class _Planner:
             if high is not None and self._usage(tier) + a.bytes > high:
                 return f"not enough room on {tier} below the high-water mark"
             return None
-        spec = self.tier[tier]
-        if spec.budget_bytes is not None and self._usage(tier) + a.bytes > spec.budget_bytes:
-            left = max(spec.budget_bytes - self._usage(tier), 0)
-            return (f"waiting: does not fit on {tier}, {left / 1e9:.1f} GB left in its "
-                    f"budget and {a.bytes / 1e9:.1f} GB needed")
-        if spec.free_bytes is not None:
-            planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
-            free = spec.free_bytes - planned
-            if a.bytes > free:
-                return (f"waiting: does not fit on {tier}, an agent reports "
-                        f"{max(free, 0) / 1e9:.1f} GB free and {a.bytes / 1e9:.1f} GB needed")
+        planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
+        room = archive_room(self.tier[tier], self._usage(tier), planned)
+        if room is not None and a.bytes > room[0]:
+            return archive_wait(tier, room, a.bytes)
         return None
 
     def take_off(self, alias: str, rule: str, reason: str) -> bool:

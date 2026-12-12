@@ -28,6 +28,7 @@ from modelharbor.catalog.models import (
     FoundState,
     JobState,
     Tier,
+    TierRole,
     TransferJob,
     utcnow,
 )
@@ -35,7 +36,17 @@ from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves
 from modelharbor.tiers.paths import copy_folder, native_relative
-from modelharbor.tiers.policy import OCCUPYING, Action, Blocked, Proposal, Trigger, evaluate
+from modelharbor.tiers.policy import (
+    OCCUPYING,
+    Action,
+    Blocked,
+    Proposal,
+    TierSpec,
+    Trigger,
+    archive_room,
+    archive_wait,
+    evaluate,
+)
 from modelharbor.tiers.state import artifact_views, tier_specs
 
 
@@ -59,18 +70,34 @@ IMPORT = "import"
 USER_OPS = (DOWNLOAD, IMPORT)
 
 
-def free_bytes(session: Session, tier: Tier, excluding: int | None = None) -> int | None:
-    """Room left on a tier under its high-water mark, by catalog arithmetic (the same limit
-    promotion uses). None when the tier has no budget. `excluding` leaves one artifact's own
-    copy out of the count."""
-    if tier.budget_gb is None:
-        return None
+def _room(session: Session, tier: Tier,
+          excluding: int | None = None) -> tuple[int, str] | None:
+    """Room left on a tier and what limits it, by catalog arithmetic: under its high-water
+    mark (the same limit promotion uses), or for the archive tier the copies' limit, up to
+    its budget and the free space an agent reports (`policy.archive_room`). None when nothing
+    limits it. `excluding` leaves one artifact's own copy out of the count."""
     used = sum(
         c.artifact.total_bytes or 0
         for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
         if c.state.value in OCCUPYING and c.artifact_id != excluding
     )
-    return int(tier.budget_gb * GB * tier.high_water) - used
+    budget = int(tier.budget_gb * GB) if tier.budget_gb is not None else None
+    if tier.role == TierRole.archive:
+        from modelharbor.tiers.state import reported_space
+
+        free, total = reported_space(session, tier)
+        spec = TierSpec(tier.name, tier.level, budget, tier.high_water, tier.low_water,
+                        "archive", free_bytes=free, total_bytes=total)
+        return archive_room(spec, used)
+    if budget is None:
+        return None
+    return int(budget * tier.high_water) - used, "high water"
+
+
+def free_bytes(session: Session, tier: Tier, excluding: int | None = None) -> int | None:
+    """Room left on a tier (see `_room`); None when nothing limits it."""
+    room = _room(session, tier, excluding)
+    return room[0] if room is not None else None
 
 
 def replaced_copies(session: Session, artifact: Artifact, tier: Tier) -> list[Copy]:
@@ -99,11 +126,13 @@ def blocked(session: Session, job: TransferJob) -> str | None:
             TransferJob.artifact_id != job.artifact_id,
             TransferJob.state.in_(OPEN_JOB_STATES)))
         return f"waiting: making room on {job.tier.name}" if making_room else None
-    free = free_bytes(session, job.tier, excluding=job.artifact_id)
-    if free is not None and job.bytes_total > free:
-        return (f"waiting: {job.tier.name} has {max(free, 0) / GB:.1f} GB free under its "
-                f"budget and this needs {job.bytes_total / GB:.1f} GB")
-    return None
+    room = _room(session, job.tier, excluding=job.artifact_id)
+    if room is None or job.bytes_total <= room[0]:
+        return None
+    if job.tier.role == TierRole.archive:
+        return archive_wait(job.tier.name, room, job.bytes_total)
+    return (f"waiting: {job.tier.name} has {max(room[0], 0) / GB:.1f} GB free under its "
+            f"budget and this needs {job.bytes_total / GB:.1f} GB")
 
 
 def _copy_row(session: Session, job: TransferJob) -> Copy | None:

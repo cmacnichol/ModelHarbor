@@ -515,6 +515,54 @@ def test_a_download_over_the_tier_budget_waits_with_a_reason(tmp_path):
     assert _job(client, job["id"])["state"] == "done"
 
 
+Q4_BYTES = len(WEIGHTS) + len(CONFIG) + len(PROJECTOR)
+
+
+def _archive_budget(tmp_path, budget_bytes: int):
+    tiers = _tiers(tmp_path)
+    tiers[2].budget_gb = budget_bytes / 1e9
+    return _make(tmp_path, tiers)
+
+
+def test_a_download_to_the_archive_may_fill_its_budget_past_the_high_water_mark(tmp_path):
+    # 4.6 kB into an empty 5 kB archive: past its 90% mark, within its budget.
+    client, worker, _, _ = _archive_budget(tmp_path, 5000)
+    archive = next(t for t in client.get("/api/downloads/options").json()["tiers"]
+                   if t["name"] == "archive")
+    assert archive["free_bytes"] == 5000   # the panel shows the archive's own limit
+    job = _start(client, tier_id=archive["id"]).json()["job"]
+    worker.tick()
+    assert _job(client, job["id"])["state"] == "done"
+    assert _copies(client, "m-gguf-q4") == {"archive": "verified"}
+
+
+def test_a_download_over_the_archive_budget_waits_with_the_archive_reason(tmp_path):
+    client, worker, hub, _ = _archive_budget(tmp_path, 4000)
+    job = _start(client, tier_id=_tier_id(client, "archive")).json()["job"]
+    worker.tick()
+    waiting = _job(client, job["id"])
+    assert waiting["state"] == "queued" and hub.fetched == []
+    assert waiting["detail"] == (f"waiting: does not fit on archive, 0.0 GB left in its budget "
+                                 f"and {Q4_BYTES / 1e9:.1f} GB needed")
+
+
+def test_a_download_to_the_archive_leaves_an_existing_models_assignment_alone(env):
+    client, worker, _, root = env
+    _start(client)   # automatic, verified on flash, then archived by the same click
+    worker.tick()
+    with new_session() as session:   # as if its archive copy had never been made
+        from modelharbor.catalog.models import Copy
+        session.query(Copy).filter(Copy.tier_id == _tier_id(client, "archive")).delete()
+        session.commit()
+    r = _start(client, tier_id=_tier_id(client, "archive"))   # no assignment sent
+    assert r.status_code == 201 and r.json()["artifact"]["assigned_tier"] is None
+    worker.tick()
+    worker.tick()
+    assert _artifact(client, "m-gguf-q4")["assigned_tier"] is None
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+    assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").is_file()
+
+
 def test_no_agent_for_the_host_leaves_the_download_queued(tmp_path):
     client, worker, hub, _ = _make(tmp_path, _tiers(tmp_path, host="nas"))
     job = _start(client).json()["job"]
