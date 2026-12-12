@@ -40,7 +40,6 @@ class HardwareConfig(BaseModel):
 
 class PolicyConfig(BaseModel):
     idle_days: int = 14
-    schedule: str = "0 3 * * *"
 
 
 class HuggingFaceConfig(BaseModel):

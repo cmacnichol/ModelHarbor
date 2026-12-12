@@ -36,7 +36,6 @@ flowchart LR
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
-| `tiers/triggers.py` | Trigger constructors and a high-water check; nothing calls them yet (the worker pass and the evaluate endpoint build their triggers themselves) | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
 | `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage) | 4 |

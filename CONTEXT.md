@@ -138,7 +138,7 @@ Per artifact, and set only by assigning: **pinned** (assigned to the serving tie
 An artifact whose licence permits only private use. Route it only to local-only gateway routes.
 
 **Trigger**:
-An event that makes the policy engine evaluate: a schedule, a tier crossing its high-water mark, a workload request for an artifact that is not on `mac-ssd`, an idle timeout, or a manual request.
+An event that makes the policy engine evaluate: a worker pass (every `jobs.interval_s`; there is no cron schedule), a tier crossing its high-water mark, a workload request for an artifact that is not on `mac-ssd`, an idle timeout, or a manual request.
 
 **Proposal**:
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user.
