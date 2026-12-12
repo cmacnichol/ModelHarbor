@@ -134,8 +134,8 @@ def test_a_scan_skips_copies_the_catalog_knows_and_download_staging(env):
     worker.tick()
     assert _found(client) == [] and _scan(client, worker)["found"] == 0
     client.post(f"/api/jobs/{_start_job_id(client)}/retry")
-    worker.tick()
-    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    worker.tick()   # the download verifies, then its archive copy follows (issue 34)
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
     assert _scan(client, worker)["found"] == 0
 
 

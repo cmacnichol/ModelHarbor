@@ -10,11 +10,19 @@ import {
   type MoveSource,
 } from "../api";
 
-const RULES: { key: "demand" | "idle" | "pressure" | "protected"; label: string; help: string }[] = [
+const RULES: { key: "demand" | "idle" | "pressure" | "archive"; label: string; help: string }[] = [
   { key: "demand", label: "Demand", help: "Promote a recently used automatic model to the serving tier" },
-  { key: "idle", label: "Idle", help: "Remove the serving copy of an automatic model nobody has used lately" },
-  { key: "pressure", label: "Pressure", help: "Remove least recently used serving copies when the tier is over its high-water mark" },
-  { key: "protected", label: "Protected", help: "Copy protected models to the archive tier" },
+  {
+    key: "idle",
+    label: "Idle",
+    help: "Take an automatic model nobody has used lately off the serving tier (with an archive tier: copied to a ready tier first)",
+  },
+  {
+    key: "pressure",
+    label: "Pressure",
+    help: "Take least recently used automatic models off the serving tier when it would cross its high-water mark",
+  },
+  { key: "archive", label: "Archive", help: "Copy every model without an archive copy to the archive tier" },
 ];
 const SOURCES: { key: MoveSource; label: string; help: string }[] = [
   { key: "ui", label: "This app", help: "Move once in the Library" },
@@ -113,7 +121,7 @@ function AutomationBox() {
                    onChange={(e) => set({ window_end: e.target.value || null })} />
           </label>
           <p className="small muted wide">
-            Automatic idle, pressure and protected jobs start only inside the window; leave both times empty
+            Automatic idle, pressure and archive jobs start only inside the window; leave both times empty
             to run at any time.{" "}
             {form.window_start && form.window_end && (state.in_window ? "The window is open now." : "The window is closed now.")}
           </p>

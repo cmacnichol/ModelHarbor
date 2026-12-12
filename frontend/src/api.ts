@@ -115,6 +115,13 @@ export interface Artifact {
   last_used: string | null; // last time an engine or client reported it used
   requests_30d: number; // requests over 30 days, estimates included
   loaded_on: string[]; // engines that report it loaded now
+  // Its archive copy; null with no archive tier (and for a superseded artifact without one)
+  archive: ArchiveState | null;
+}
+
+export interface ArchiveState {
+  state: "archived" | "not archived yet" | "waiting";
+  detail: string | null; // what the copy is doing, or why it waits
 }
 
 export interface Usage {
@@ -224,7 +231,7 @@ export interface Automation {
   demand: Mode;
   idle: Mode;
   pressure: Mode;
-  protected: Mode;
+  archive: Mode;
   idle_days: number | null; // null: the config default
   demand_uses: number;
   demand_days: number;
@@ -280,6 +287,9 @@ export interface Tier {
   marker_written: boolean; // the tier marker is in the tier root
   access_error: string | null; // a failed read or write check of the agent doing its file work
   has_agent: boolean; // an agent may write this tier now
+  reported_free: number | null; // the archive tier's free bytes as an agent reports them
+  reported_total: number | null;
+  water_warning: string | null; // the archive tier is past its high-water mark
 }
 
 export interface Engine {

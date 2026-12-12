@@ -164,3 +164,35 @@ def test_stored_timestamps_are_utc_and_idle_evaluation_works(client):
     r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
     assert r.status_code == 200
     assert [(a["op"], a["alias"]) for a in r.json()["actions"]] == [("remove", "used")]
+
+
+def test_the_archive_tier_warns_past_its_high_water_mark(client):
+    body = {"name": "nas-archive", "level": 7, "role": "archive", "budget_gb": 10,
+            "high_water": 0.5, "low_water": 0.4}
+    archive = client.post("/api/tiers", json=body).json()
+    assert archive["water_warning"] is None
+    session = next(get_session())
+    tier = session.get(Tier, archive["id"])
+    art = Artifact(alias="a", repo="o/a", format="mlx", total_bytes=6 * 10**9)
+    session.add(Copy(artifact=art, tier=tier, path="o/a", state=CopyState.verified))
+    session.commit()
+    t = _tiers(client)
+    assert t["nas-archive"]["water_warning"] == (
+        "nas-archive is past its high-water mark: 6.0 of 10.0 GB used")
+    assert t["nas-flash"]["water_warning"] is None   # only the archive warns this way
+
+
+def test_the_archive_tier_reads_the_free_space_an_agent_reports(client):
+    from modelharbor.catalog.models import Agent
+
+    archive = client.post("/api/tiers", json={"name": "nas-archive", "level": 7,
+                                              "role": "archive"}).json()
+    session = next(get_session())
+    session.add(Agent(name="nas", token_sha256="0" * 64, tiers={
+        "nas-archive": {"reached": True, "free": 5 * 10**9, "total": 100 * 10**9}}))
+    session.commit()
+    t = _tiers(client)["nas-archive"]
+    assert t["id"] == archive["id"]
+    assert (t["reported_free"], t["reported_total"]) == (5 * 10**9, 100 * 10**9)
+    assert t["water_warning"] == ("nas-archive is past its high-water mark: its disk is 95% "
+                                  "full, as an agent reports")

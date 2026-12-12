@@ -18,6 +18,9 @@ export default function DownloadPanel({
   const [alias, setAlias] = useState("");
   const [tierId, setTierId] = useState<number | null>(null);
   const [assignment, setAssignment] = useState<string>("automatic");
+  // Whether the user changed "Then keep it on". Only then is an assignment sent: a value
+  // the panel preselected never changes an existing artifact's assignment.
+  const [chosen, setChosen] = useState(false);
   const [personal, setPersonal] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +45,7 @@ export default function DownloadPanel({
     artifactId.current = existing?.id ?? null;
     setAlias(existing?.alias ?? "");
     setAssignment(existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic");
+    setChosen(false);
     setPersonal(existing?.personal_use ?? false);
     api
       .downloadOptions(variant.repo, variant.quantization)
@@ -85,7 +89,7 @@ export default function DownloadPanel({
         revision: variant.revision,
         alias: alias || null,
         tier_id: tierId,
-        assignment: assignment === "automatic" ? "automatic" : Number(assignment),
+        assignment: !chosen ? null : assignment === "automatic" ? "automatic" : Number(assignment),
         personal_use: personal,
       });
       artifactId.current = out.artifact.id;
@@ -100,6 +104,17 @@ export default function DownloadPanel({
   const tier = options.tiers.find((t) => t.id === tierId) ?? options.tiers[0];
   const have = existing?.copies.find((c) => c.tier === tier.name && c.state === "verified");
   const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
+  const archive = options.tiers.find((t) => t.role === "archive");
+  // A download straight to the archive tier starts a model that is not in the library yet
+  // retired there (the service does the same when no assignment is sent). A model that
+  // already has a verified copy keeps its assignment unless the user changes it.
+  const isNew = !existing?.copies.some((c) => c.state === "verified");
+  const current = existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic";
+  const chooseTier = (id: number) => {
+    const next = options.tiers.find((t) => t.id === id);
+    if (!chosen) setAssignment(next?.role === "archive" && isNew ? String(id) : current);
+    setTierId(id);
+  };
   const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
@@ -126,10 +141,11 @@ export default function DownloadPanel({
           </label>
           <label>
             Download to
-            <select value={tier.id} onChange={(e) => setTierId(Number(e.target.value))}>
+            <select value={tier.id} onChange={(e) => chooseTier(Number(e.target.value))}>
               {options.tiers.map((t) => (
                 <option key={t.id} value={t.id}>
                   Tier {t.level} · {t.name}
+                  {t.role === "archive" ? " (archive)" : ""}
                   {t.id === options.default_tier_id ? " (default)" : ""}
                 </option>
               ))}
@@ -137,7 +153,13 @@ export default function DownloadPanel({
           </label>
           <label>
             Then keep it on
-            <select value={assignment} onChange={(e) => setAssignment(e.target.value)}>
+            <select
+              value={assignment}
+              onChange={(e) => {
+                setAssignment(e.target.value);
+                setChosen(true);
+              }}
+            >
               <option value="automatic">Automatic</option>
               {options.tiers.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -152,8 +174,11 @@ export default function DownloadPanel({
           </label>
           <p className="small muted wide">
             {gb(variant.total_bytes)} to <span className="mono">{tier.name}</span>
-            {tier.free_bytes !== null && ` · ${gb(Math.max(tier.free_bytes, 0))} free under its budget`}
+            {tier.free_bytes !== null && ` · ${gb(Math.max(tier.free_bytes, 0))} ${tier.role === "archive" ? "left on it (its budget, and the free space an agent reports)" : "free under its budget"}`}
             {assignment !== "automatic" && Number(assignment) !== tier.id && " · copied to the assigned tier once verified"}
+            {archive && tier.id !== archive.id && (
+              <> · then copied to <span className="mono">{archive.name}</span>, the archive tier; usable before that copy is done</>
+            )}
           </p>
           {tooBig && (
             <p className="small warn-text wide">

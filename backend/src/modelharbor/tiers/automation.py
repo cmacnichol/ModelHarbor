@@ -19,10 +19,14 @@ KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
 Source = Literal["ui", "api", "agent", "mcp"]
 
-# Rules whose actions come from the user's own explicit choice and so are queued at once.
-APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "archive", "request"})
+# Rules whose actions come from the user's own explicit choice and so are queued at once:
+# an assignment (pinned, policy, assigned, retire), an approved move request, and the archive
+# copy a Download click approved (download).
+APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "retire", "request", "download"})
+# Rules the user switches: off, propose or automatic.
+RULES = ("demand", "idle", "pressure", "archive")
 # Rules that tidy up; an "auto" one starts jobs only inside the time window, if one is set.
-HOUSEKEEPING = frozenset({"idle", "pressure", "protected"})
+HOUSEKEEPING = frozenset({"idle", "pressure", "archive"})
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -39,7 +43,7 @@ class Automation(BaseModel):
     demand: Mode = "propose"     # promote a used artifact that is not on the serving tier
     idle: Mode = "propose"       # demote an automatic artifact unused for idle_days
     pressure: Mode = "propose"   # demote least-recently-used when a tier is over high water
-    protected: Mode = "propose"  # copy a protected artifact to the archive tier
+    archive: Mode = "propose"    # copy an artifact without an archive copy to the archive tier
     idle_days: int | None = Field(default=None, ge=1, le=3650)  # None: the config default
     demand_uses: int = Field(default=1, ge=1, le=1000)  # uses within demand_days that count
     demand_days: int = Field(default=7, ge=1, le=365)
@@ -63,8 +67,7 @@ class Automation(BaseModel):
 
     def enabled(self) -> frozenset[str]:
         """Rules to evaluate: everything not off."""
-        return frozenset(r for r in ("demand", "idle", "pressure", "protected")
-                         if self.mode(r) != "off")
+        return frozenset(r for r in RULES if self.mode(r) != "off")
 
     def in_window(self, now: dt.datetime | None = None) -> bool:
         """Whether housekeeping jobs may start now. No window, or half a window: always."""

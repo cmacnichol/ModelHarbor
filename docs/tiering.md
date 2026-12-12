@@ -8,7 +8,7 @@ evaluate(state, trigger, now) -> Proposal(actions=[...], blocked=[...])
 
 ## Tiers and budgets
 
-Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set each to a level from Tier 1 (hottest) to Tier 10 (coldest). Two tiers can swap levels in one step. Levels give the order; each tier also has an explicit role: one **serving tier** (must be the hottest), any number of **ready tiers** (promotion sources), and at most one **archive tier** (must be the coldest). A change that breaks this is refused; to hand a role over, set the current holder to ready first. With no archive tier, nothing is retired and protected artifacts raise a warning; with no serving tier, evaluation is refused.
+Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set each to a level from Tier 1 (hottest) to Tier 10 (coldest). Two tiers can swap levels in one step. Levels give the order; each tier also has an explicit role: one **serving tier** (must be the hottest), any number of **ready tiers** (promotion sources), and at most one **archive tier** (must be the coldest). A change that breaks this is refused; to hand a role over, set the current holder to ready first. While an archive tier exists, every current artifact keeps a verified copy on it and the other tiers hold working copies ([ADR 0004](adr/0004-archive-keeps-every-artifact.md)). With no archive tier, nothing is retired and no archive copy is made; with no serving tier, evaluation is refused.
 
 - `tiers` in `config/harbor.yml` only seeds an empty database; after that the database is the source of truth.
 - Copies refer to tiers by id, so renaming a tier is safe.
@@ -24,7 +24,7 @@ Budgets are soft limits for weights only; the values below are the template defa
 |---|---:|---|
 | `mac-ssd` | 300 GB | 90% / 75% |
 | `nas-flash` | 800 GB | 90% / 80% |
-| `nas-archive` | unset until measured | — |
+| `nas-archive` | unset until measured | high water warns only |
 
 ## Assignment and transfer jobs
 
@@ -32,7 +32,7 @@ Each artifact is assigned to a tier or left on automatic; the storage policy fol
 
 A **dependency** has no assignment of its own while a current artifact uses it: it takes the hottest assignment among the artifacts that depend on it, ranked serving tier, automatic, ready tiers by level, archive tier (`catalog/follow.py`). A draft shared by a pinned model and a ready one stays on the serving tier; one used by an automatic model stays automatic, since a demand promotion takes it along. The rule runs after every write to an artifact or a dependency, so every way of assigning ends the same, and a dependency of a dependency follows too. Assigning a dependency directly, or asking to move it, is refused with the models it follows; the Library shows "follows …" in place of its tier choice. A dependency that no current artifact uses is assigned like any other artifact.
 
-Assigning is the approval for moving that artifact. Every worker pass evaluates the assignment rules (1, 5, 7 and 8 below) and queues their actions as transfer jobs at once (`tiers/jobs.py`); they push another artifact off the serving tier to make room only as "Automation" allows. The same pass adds approved move requests and the automation rules that are not off; see "Automation".
+Assigning is the approval for moving that artifact. Every worker pass evaluates the assignment rules (1, 5, 7 and 8 below, and 9 for downloads) and queues their actions as transfer jobs at once (`tiers/jobs.py`); they push another artifact off the serving tier to make room only as "Automation" allows. The same pass adds approved move requests and the automation rules that are not off; see "Automation".
 
 - **Assigned hotter**: the artifact is copied to the assigned tier; colder copies stay.
 - **Assigned colder**: it is copied, the copy is verified, and only then are hotter copies removed. Until the copy on the assigned tier is verified, every hotter copy stays, the serving copy included, and a copy never reads from a copy the same proposal removes.
@@ -44,35 +44,29 @@ Assigning is the approval for moving that artifact. Every worker pass evaluates 
 
 ## Rules
 
-Each action carries the name of the rule that made it (in brackets). A worker pass evaluates them in this order: 1, 8, 7, 5, approved move requests ("Move requests"), then 2, 3 and 6 when they are not off, and 4 last when it is not off. Evaluate on the Tiers page runs one trigger: `schedule` runs 1, 8, 7, 3, 5, 6 and 4; `demand` and `idle` run that rule and then 4; `watermark` runs 4; `manual` promotes or demotes the artifacts it names and then runs 4 (with none named, it runs like `schedule`).
+Each action carries the name of the rule that made it (in brackets). A worker pass evaluates them in this order: 1, 8, 7, 5, 9, approved move requests ("Move requests"), then 2, 3 and 6 when they are not off, and 4 last when it is not off. Evaluate on the Tiers page runs one trigger: `schedule` runs 1, 8, 7, 3, 5, 9, 6 and 4; `demand` and `idle` run that rule and then 4; `watermark` runs 4; `manual` promotes or demotes the artifacts it names and then runs 4 (with none named, it runs like `schedule`). Rules 6 and 9, and the archive parts of 3 and 4, apply only while an archive tier exists.
 
 1. **Pinned present** (`pinned`): a `pinned` artifact without a verified `mac-ssd` copy → promote it (and its dependencies).
 2. **Demand** (`demand`): a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
-3. **Idle** (`idle`): a `cached` or superseded artifact on `mac-ssd` unused for `idle_days` (default 14) → demote from `mac-ssd`. Idleness counts from the later of the last use and the time the `mac-ssd` copy was verified, so a fresh promotion gets the full period before it can be demoted; pressure eviction uses the same time for its least-recently-used order.
-4. **Pressure** (`pressure`): if `mac-ssd`, after planned promotions, is above high water → demote `cached` artifacts least-recently-used first until below low water. A colder tier above high water only raises a warning.
-5. **Retire** (`archive`; `nas-flash` → `nas-archive`): an artifact the user set to `archived` but with no verified archive copy → copy to archive; once that copy is verified, remove its copies on every other tier, the serving copy included. Only the user sets `archived`; no trigger does.
-6. **Protected** (`protected`): a `protected` artifact without a verified `nas-archive` copy → copy it to archive, whatever its policy.
+3. **Idle** (`idle`): a `cached` or superseded artifact on `mac-ssd` unused for `idle_days` (default 14) → take it off `mac-ssd` (below). Idleness counts from the later of the last use and the time the `mac-ssd` copy was verified, so a fresh promotion gets the full period before it can be taken off; pressure uses the same time for its least-recently-used order.
+4. **Pressure** (`pressure`): if `mac-ssd` would cross its high-water mark, counting the promotions planned in the same evaluation, take `cached` artifacts off it, least recently used first, until it would be below low water. With an archive tier, a promotion that wanted room and did not get it counts too, so pressure makes that room. A colder tier above high water only raises a warning; so does the archive tier past its high-water mark ("Archive space").
+5. **Retire** (`retire`): an artifact the user set to `archived` keeps only its archive copy. When that copy is verified, its copies on every other tier are removed, the serving copy included; when it is missing, it is copied there first (from the nearest verified copy). Only the user sets `archived`; no trigger does.
+6. **Archive** (`archive`): any current artifact (not superseded; dependencies and local artifacts included) with a verified copy and no archive copy → copy it to the archive tier from its nearest verified copy. The hardest to replace go first: protected and local artifacts, then artifacts whose only copy is on `mac-ssd`, then the rest; smallest first within each. A removed artifact (`CONTEXT.md`, **Remove model**; issue 30, not built) is never copied back.
 7. **Assigned to a ready tier** (`assigned`): an artifact assigned to a ready tier without a verified copy there → copy it from the nearest verified copy, hotter or colder; once that copy is verified → remove its copies on hotter tiers, the serving copy included.
 8. **Assigned colder** (`policy`): an artifact assigned to a ready tier or the archive tier that still has a `mac-ssd` copy → remove that copy once the copy on its assigned tier is verified. Rules 5 and 7 make that copy.
+9. **Archive after download** (`download`): once a download to a tier other than the archive verifies, copy the artifact to the archive tier. Clicking Download approved it, so it is queued at once. The artifact is usable before the copy verifies. Cancelling the download or this copy withdraws the approval, and rule 6 proposes the copy by its own mode (a cancelled copy counts as dismissed).
 
-A **superseded** artifact is replaced in place on each tier by its newer revision: the new files are verified in download staging, then renamed over the old ones one file at a time (see "Execution"). The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact.
+**Taking an artifact off the serving tier** (rules 3 and 4, and a promotion's evictions): with no archive tier, or for a superseded artifact, the serving copy is removed when a verified colder copy exists. With an archive tier, a current artifact never ends up on the archive alone (only a retired one does): when a ready tier holds a verified copy, the serving copy is removed; otherwise it is first copied to the hottest ready tier with room under its high-water mark, and the serving copy is removed by the same rule on a later pass, once that copy is verified. With no room on any ready tier, the removal waits with the reason and the serving tier stays over its mark. A promotion pushes out only artifacts that already have a verified ready-tier copy. Never a pinned or in-use artifact.
+
+A **superseded** artifact is replaced in place on each tier, the archive tier included, by its newer revision: the new files are verified in download staging, then renamed over the old ones one file at a time (see "Execution"). Rule 6 or 9 copies the newer revision to the archive, which replaces the older one's archive copy there. The in-use guard applies to the swap, so nothing is replaced while an engine profile or workload points to the old artifact. Not built: holding a revision (`CONTEXT.md`, **Held**).
 
 "Last used" is the last successful inference, not file access time.
 
-### Decided, not built: the archive keeps every artifact
+### Archive space
 
-[ADR 0004](adr/0004-archive-keeps-every-artifact.md) changes the rules above. Until it is built, the rules above are what runs. With no archive tier, nothing below applies.
+Nothing is removed from the archive tier to make room. A copy or a download that does not fit waits with the reason (one function, `policy.archive_room`, decides both, and gives the room the download panel shows): it does not fit when it would take the tier past its budget (100%, not the high-water mark), or past the free space an agent reports for the tier (`free` in the agent's tier report; the local agent reports none, and then the budget is all there is). The user sets the archive tier's high-water mark on the Tiers page like any other tier's; past it, by the budget or by the disk's reported fullness, the Tiers page warns, and so does every evaluation that runs rule 4. Copies a newer revision replaces in place are still counted until they are replaced.
 
-| Part | Changes to |
-|---|---|
-| Rule 3, idle, and rule 4, pressure | Pressure acts when the serving tier would cross its high-water mark, counting the promotions planned in the same evaluation, and moves least recently used `cached` artifacts off it until it is below low water. Idle moves an artifact unused for `idle_days` the same way. Moving off is: copy to the hottest ready tier with room, unless a ready tier already holds a verified copy, then remove the serving copy once that copy is verified. With no room on a ready tier, the move waits and the tier stays over its mark |
-| Rule 5, retire | The archive copy already exists, so retiring removes the working copies. When it does not exist yet, it is made first, as now |
-| Rule 6, protected | Replaced by an `archive` rule: any current artifact (dependencies and local artifacts included) without a verified archive copy is copied there from its nearest verified copy. It is an automation rule, `propose` by default, and runs inside the housekeeping window. It orders its copies: protected and local artifacts, then artifacts whose only copy is on the serving tier, then the rest, smallest first |
-| Downloads | Any tier is a destination, the archive included (a download there starts the artifact assigned to the archive tier). When a download to another tier verifies, its copy to the archive is queued, approved by the same Download click. The artifact is usable before that copy verifies |
-| Superseded | The archive copy is replaced in place like the others. A held artifact refuses another commit (see `CONTEXT.md`, **Held**) |
-| Guards | The archive copy is never removed except by Remove model. Protected blocks Remove model only |
-| Archive budget | Nothing is removed from the archive to make room; a copy that does not fit waits, and the user is warned past a high-water mark they set |
-| Remove model | A user action that deletes every copy and marks the artifact removed (see `CONTEXT.md`, **Remove model**) |
+The Library shows each artifact's archive state (`archive` in `GET /api/catalog/artifacts`): **archived** (its archive copy is verified), **not archived yet** (a copy is proposed, queued or running, or nothing plans one, for example while the `archive` rule is off), or **waiting**, with the reason a guard or the job's agent gives.
 
 ## Guards
 
@@ -83,10 +77,10 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 | In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |
+| Archive copy | Removing a copy on the archive tier. No rule, assignment or move request removes one; only removing the model will (`CONTEXT.md`, **Remove model**; issue 30, not built) |
 | Last verified copy | Removing a copy unless another `verified` copy exists on a colder tier |
-| Budget | Promoting when the destination would stay above high water even after allowed demotions |
+| Budget | Promoting when the destination would stay above high water even after allowed demotions; copying to the archive tier past its budget or its reported free space |
 | Dependency | Removing a dependency (draft, projector) while a dependent artifact stays on that tier |
-| Protected | Removing the `nas-archive` copy of a protected artifact |
 
 ## Automation
 
@@ -95,16 +89,18 @@ Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rul
 | Rule | Does | Reads |
 |---|---|---|
 | `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`; from MCP clients only when the user turned that on, see "Move requests") |
-| `idle` | Removes the serving copy of an automatic artifact unused for `idle_days` | `last_used`, or when the serving copy was verified |
-| `pressure` | Removes least-recently-used serving copies while the serving tier is above high water | Copy sizes against the tier budget |
-| `protected` | Copies a protected artifact to the archive tier | The `protected` flag |
+| `idle` | Takes an automatic artifact unused for `idle_days` off the serving tier (rule 3) | `last_used`, or when the serving copy was verified |
+| `pressure` | Takes least-recently-used automatic artifacts off the serving tier when it would cross high water (rule 4) | Copy sizes against the tier budget, and the promotions planned |
+| `archive` | Copies every current artifact without an archive copy to the archive tier (rule 6) | Copies per tier; the archive tier's budget and reported free space |
 
 - A rule in **propose** mode leaves a transfer job in state `proposed`. The user approves it (it becomes `queued`) or dismisses it; a dismissed proposal is not raised again for `dismiss_days`. A proposed job nobody wants any more is withdrawn.
-- A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure` and `protected` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
+- A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure` and `archive` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
 - A promotion pushes other artifacts off the serving tier only when `pressure` is automatic and the window is open. Otherwise it waits for room. Those removals follow the promotion they make room for: proposed while it is proposed, queued once it is approved, withdrawn if it is dismissed. The copy then waits until they have run.
 - Guards apply to every rule in every mode, and are checked again when the job runs.
 
-The settings are stored in the database (`setting` key `automation`), not the config file; `policy.idle_days` in the config is only the default.
+The settings are stored in the database (`setting` key `automation`), not the config file; `policy.idle_days` in the config is only the default. A database saved before the `archive` rule existed carries its `protected` mode over to `archive` at startup, and jobs written then are renamed once: the retire rule's `archive` jobs become `retire`, and `protected` jobs become `archive`, so open proposals and dismissals keep matching their rule.
+
+With an archive tier, taking an artifact off the serving tier in propose mode takes two approvals: the copy to a ready tier, then, once it verifies, the removal of the serving copy.
 
 ## Move requests
 
