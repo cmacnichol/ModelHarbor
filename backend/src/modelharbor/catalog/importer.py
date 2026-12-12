@@ -115,6 +115,11 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             session.add(art)
             existing[alias] = art
             report.created.append(alias)
+        elif art.removed:
+            # Removed from the library by the user: a registry import never brings it back.
+            report.skipped.append(f"{alias}: removed from the library; download it again "
+                                  "to restore it")
+            continue
         elif art.revision and new_rev and art.revision != new_rev and art.held:
             # Held: the alias keeps its revision and every field. Skipped and reported,
             # never added as a new alias on its own: that is the user's choice to make.
@@ -179,6 +184,14 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.warnings.append(f"{alias}: draft {draft} is not in the registry")
             continue
         art, dep = existing[alias], existing[draft]
+        if art.removed:
+            continue
+        if dep.removed:
+            # A model never depends on a removed one: it could not serve, and the removed
+            # draft's copies would be held wherever the model has one.
+            report.warnings.append(f"{alias}: draft {draft} was removed from the library; "
+                                   "download it again to link it")
+            continue
         # The draft dependency follows the draft alias to its current artifact.
         for d in list(art.dependencies):
             if d.kind == DependencyKind.draft and d.requires_id != dep.id:

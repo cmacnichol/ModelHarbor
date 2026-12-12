@@ -353,6 +353,11 @@ def shared_paths(session: Session, tier: Tier, folder: str, excluding: set[int])
     return paths
 
 
+def _same(path: str) -> str:
+    """A lock path in the form two spellings of one file share."""
+    return path.replace("\\", "/").lower()
+
+
 def stale_after(session: Session, artifact: Artifact, tier: Tier, folder: str) -> list[str]:
     """Files only the older revisions this artifact replaces in place had."""
     replaced = jobq.replaced_copies(session, artifact, tier)
@@ -534,8 +539,11 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         where = folder_of(row) if row is not None else folder
         if where is None:
             raise _Fail(f"the copy on {tier.name} is recorded outside the tier root")
-        own = [s for s in _specs(artifact)
-               if s.path not in shared_paths(session, tier, where, {artifact.id})]
+        # Only files no other copy record on this tier lists (in this folder, or anywhere
+        # when its record is outside the tier root). Compared without case, since a tier's
+        # filesystem may ignore it: two spellings of one name are kept, never deleted.
+        shared = {_same(p) for p in shared_paths(session, tier, where, {artifact.id})}
+        own = [s for s in _specs(artifact) if _same(s.path) not in shared]
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
                        markers=markers)

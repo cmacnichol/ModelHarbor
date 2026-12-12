@@ -29,7 +29,7 @@ from modelharbor.catalog.registry import EntryError, resolve_entry, suggest_alia
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
-from modelharbor.tiers import dispatch
+from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import list_tiers
 
@@ -152,6 +152,14 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     v, revision, license_ = _variant(src, body)
 
     art = _entry(session, body, v, revision, license_)
+    try:
+        # Download again: a removed model comes back under its alias, with its lock and note
+        # (another commit follows the usual revision rules in resolve_entry).
+        removal.check_restorable(session, art.alias)
+        removal.restore(session, art)
+    except removal.RemovalError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
     if not art.files:
         raise HTTPException(422, "the source lists no files for this variant")
     session.flush()

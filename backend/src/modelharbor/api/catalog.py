@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
+from modelharbor.api.auth import AdminDep
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -31,6 +32,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import automation as auto
+from modelharbor.tiers import removal
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.paths import display_path
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
@@ -96,8 +98,13 @@ class ArtifactOut(BaseModel):
     requests_30d: int = 0          # requests over 30 days (estimates included)
     loaded_on: list[str] = []      # engines that report it loaded now
     in_use: list[InUseOut] = []    # why it is in use; empty when it is not
-    # None with no archive tier, and for a superseded artifact without an archive copy
+    # None with no archive tier, for a superseded artifact without an archive copy, and for
+    # a removed one
     archive: ArchiveOut | None = None
+    # Remove model: "removing" while copy records remain (their removal jobs are queued,
+    # running, waiting or failed), "removed" once none does; None while in the library.
+    removed: Literal["removing", "removed"] | None = None
+    removed_at: str | None = None
 
 
 @dataclass
@@ -140,6 +147,8 @@ def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
         .order_by(TransferJob.id))}
     rest: list[Artifact] = []
     for a in rows:
+        if a.removed:
+            continue   # no archive copy is wanted; the copies are being removed
         copy = next((c for c in a.copies if c.tier_id == archive.id), None)
         if copy is not None and copy.state == CopyState.verified:
             out[a.id] = ArchiveOut(state="archived")
@@ -195,7 +204,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
                         path=display_path(c.tier.root, c.path),
                         path_mismatch=bool(c.path_mismatch)) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
-        follows=[] if a.superseded else sorted(u.label for u in users.get(a.id, [])),
+        follows=[] if a.superseded or a.removed
+        else sorted(u.label for u in users.get(a.id, [])),
         files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
         note=a.user_note,
         last_used=a.last_used.isoformat() if a.last_used else None,
@@ -204,6 +214,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         in_use=[InUseOut(kind=r.kind, name=r.name)
                 for r in (usage.in_use.get(a.id, []) if usage else [])],
         archive=(archive or {}).get(a.id),
+        removed=("removing" if a.copies else "removed") if a.removed else None,
+        removed_at=a.removed_at.isoformat() if a.removed_at else None,
     )
 
 
@@ -255,6 +267,9 @@ def change_artifact(
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
+    if art.removed and (body.model_fields_set & {"assigned_tier_id", "protected", "held"}):
+        raise HTTPException(409, f"{art.label} was removed from the library: download it "
+                            "again to restore it first")
     if "assigned_tier_id" in body.model_fields_set:
         if art.superseded:
             raise HTTPException(409, "a superseded artifact cannot be assigned to a tier")
@@ -297,6 +312,90 @@ def change_artifact(
                 archive_states(session, [art], cfg.policy.idle_days, cfg))
 
 
+class RemovalCopyOut(BaseModel):
+    tier: str
+    role: str
+    state: str
+    bytes: int | None
+    path: str
+
+
+class RemovalItemOut(BaseModel):
+    label: str
+    total_bytes: int | None
+    copies: list[RemovalCopyOut]
+
+
+class KeptOut(BaseModel):
+    label: str
+    used_by: list[str]  # the models in the library that still need it
+
+
+class RemovalOut(BaseModel):
+    """What Remove model would delete, and why it is refused now (docs/tiering.md,
+    "Removing a model"). The Library's confirmation shows exactly this."""
+
+    artifact: str
+    allowed: bool
+    refusals: list[str]
+    going: list[RemovalItemOut]  # the model first, then the dependencies that go with it
+    kept: list[KeptOut]          # its dependencies that stay, and why
+
+
+class RemoveIn(BaseModel):
+    # The label of the artifact being removed, as the confirmation showed it: a request that
+    # names another (or none) is refused, so nothing removes a model by a stray id.
+    confirm: str
+
+
+def _removal_out(p: removal.Plan) -> RemovalOut:
+    def item(a: Artifact) -> RemovalItemOut:
+        return RemovalItemOut(label=a.label, total_bytes=a.total_bytes, copies=[
+            RemovalCopyOut(tier=c.tier.name, role=c.tier.role, state=c.state.value,
+                           bytes=c.bytes or a.total_bytes,
+                           path=display_path(c.tier.root, c.path))
+            for c in sorted(a.copies, key=lambda c: c.tier.level)])
+
+    return RemovalOut(artifact=p.artifact.label, allowed=not p.refusals, refusals=p.refusals,
+                      going=[item(a) for a in p.going],
+                      kept=[KeptOut(label=a.label, used_by=u) for a, u in p.kept])
+
+
+@router.get("/artifacts/{artifact_id}/removal", response_model=RemovalOut)
+def removal_preview(artifact_id: int, session: SessionDep) -> RemovalOut:
+    """What Remove model would delete: every copy of the artifact on every tier, the
+    archive copy included, and the dependencies that go with it; or why it is refused."""
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    return _removal_out(removal.plan(session, art))
+
+
+@router.post("/artifacts/{artifact_id}/remove", response_model=RemovalOut,
+             dependencies=[AdminDep])
+def remove_model(artifact_id: int, body: RemoveIn, request: Request, session: SessionDep,
+                 cfg: Annotated[Settings, Depends(deps.settings)]) -> RemovalOut:
+    """Remove model: the user confirmed deleting every copy of this artifact, the archive
+    copy included. The artifact (and the dependencies that go with it) is marked removed,
+    which approves the removal jobs; agents delete the files. Nothing is deleted here.
+    Needs the admin token when one is set, like the other routes that redirect file work."""
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    if body.confirm != art.label:
+        raise HTTPException(422, f"confirm with the model's name, {art.label}")
+    try:
+        p = removal.remove(session, art)
+    except removal.RemovalError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
+    out = _removal_out(p)
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return out
+
+
 @router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])
 def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
     """Artifacts in the catalog that come from one source repository (model detail page)."""
@@ -328,7 +427,8 @@ def lookup(session: SessionDep, repos: str = "") -> dict[str, list[LookupOut]]:
         return {}
     rows = session.scalars(
         select(Artifact)
-        .where(Artifact.repo.in_(wanted), Artifact.superseded_by_id.is_(None))
+        .where(Artifact.repo.in_(wanted), Artifact.superseded_by_id.is_(None),
+               Artifact.removed_at.is_(None))   # a removed model is not in the library
         .options(selectinload(Artifact.copies).selectinload(Copy.tier))
         .order_by(Artifact.alias)
     ).all()

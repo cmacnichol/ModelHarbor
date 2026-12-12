@@ -3,6 +3,7 @@ import { Fragment, useEffect, useState } from "react";
 import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import NoteEditor from "../components/NoteEditor";
+import { modelHref } from "../components/RemoveModel";
 import FoundPanel from "./FoundPanel";
 
 // Alias, Repository, Format, Size, Tier, Last used, Requests, Depends on: what an expanded row spans.
@@ -31,10 +32,12 @@ function jobAgent(j: Job) {
   return null;
 }
 
+// A removal that Remove model started is not cancelled: the model stays removed.
 const cancellable = (j: Job) =>
-  j.state === "queued" ||
+  j.rule !== "remove-model" &&
+  (j.state === "queued" ||
   (j.state === "running" && j.op !== "remove") ||
-  (j.op === "download" && j.state === "failed");
+  (j.op === "download" && j.state === "failed"));
 
 function SortTh({
   label, k, sort, onSort, className, title,
@@ -82,7 +85,12 @@ export default function Library() {
   // The filter narrows the table only; the transfers and move requests below stay whole.
   const [filter, setFilter] = useState("");
   const wanted = filter.trim().toLowerCase();
-  const shown = wanted ? (sorted ?? []).filter((a) => matches(a, wanted)) : (sorted ?? []);
+  // Removed models are hidden until "Show removed" is ticked; one still being removed is always
+  // shown, so a model never looks gone while a copy of it is left.
+  const [showRemoved, setShowRemoved] = useState(false);
+  const removedCount = (rows ?? []).filter((a) => a.removed === "removed").length;
+  const listed = (sorted ?? []).filter((a) => showRemoved || a.removed !== "removed");
+  const shown = wanted ? listed.filter((a) => matches(a, wanted)) : listed;
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -187,6 +195,12 @@ export default function Library() {
             onChange={(e) => setFilter(e.target.value)}
           />
         )}
+        {removedCount > 0 && (
+          <label className="check small" title="Models removed from the library: alias, lock and note are kept">
+            <input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} />
+            Show removed ({removedCount})
+          </label>
+        )}
         <button onClick={importRegistry}>Import registry</button>
       </div>
       {note && <div className="note">{note}</div>}
@@ -197,9 +211,12 @@ export default function Library() {
         <p className="muted small" role="status">
           {shown.length === 0
             ? `No model's alias, repository or note contains "${filter.trim()}".`
-            : `${shown.length} of ${rows.length} models match.`}{" "}
+            : `${shown.length} of ${listed.length} models match.`}{" "}
           <button className="link" onClick={() => setFilter("")}>Show all</button>
         </p>
+      )}
+      {rows && rows.length > 0 && listed.length === 0 && (
+        <p className="muted">Every model in the catalog was removed. Tick Show removed to see them.</p>
       )}
       {rows && shown.length > 0 && (
         <table className="library">
@@ -222,7 +239,7 @@ export default function Library() {
           <tbody>
             {shown.map((a) => (
               <Fragment key={a.label}>
-              <tr className={a.superseded ? "superseded" : ""}>
+              <tr className={a.removed === "removed" ? "removed" : a.superseded ? "superseded" : ""}>
                 <td className="mono">
                   <button
                     className="link alias-toggle"
@@ -236,6 +253,23 @@ export default function Library() {
                     <span className="badge" title={`superseded by ${a.superseded_by ?? "a newer revision"}`}>
                       superseded
                     </span>
+                  )}
+                  {a.removed && (
+                    <span
+                      className={`badge${a.removed === "removing" ? " warn" : ""}`}
+                      title={
+                        a.removed === "removing"
+                          ? `Being removed: ${a.copies.length} copy record(s) left`
+                          : "Removed from the library; alias, lock and note are kept"
+                      }
+                    >
+                      {a.removed}
+                    </span>
+                  )}
+                  {a.removed === "removed" && !a.superseded && !a.repo.startsWith("local/") && (
+                    <a className="small download-again" href={modelHref(a)} title="Open the model page to download it again under this alias">
+                      Download again
+                    </a>
                   )}
                   {a.protected && (
                     <span className="badge lib" title="Cannot be downloaded again: it will not be removed from the library while this is set">
@@ -286,6 +320,9 @@ export default function Library() {
                 </td>
                 <td className="num">{gb(a.total_bytes)}</td>
                 <td>
+                  {a.removed === "removed" ? (
+                    <span className="muted small">—</span>
+                  ) : (
                   <div className="tier-cell">
                     <button
                       className="copy-strip"
@@ -305,7 +342,7 @@ export default function Library() {
                       })}
                       <span className="caret" aria-hidden="true">{openCopies === a.id ? "▴" : "▾"}</span>
                     </button>
-                    {a.superseded ? null : a.follows.length > 0 ? (
+                    {a.superseded || a.removed ? null : a.follows.length > 0 ? (
                       <span
                         className="muted small"
                         title={`A dependency takes the tier of the models that use it: ${a.follows.join(", ")}`}
@@ -342,6 +379,7 @@ export default function Library() {
                       </select>
                     )}
                   </div>
+                  )}
                 </td>
                 <td className="small" title={a.last_used ?? undefined}>{since(a.last_used)}</td>
                 <td className="num">{a.requests_30d}</td>

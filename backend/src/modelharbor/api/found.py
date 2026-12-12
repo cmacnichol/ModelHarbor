@@ -44,6 +44,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers import removal
 from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.store import list_tiers
 
@@ -314,7 +315,12 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
         raise EntryError(422, "a local artifact needs a name without '/'")
     repo = f"local/{name}"
     quant = body.quantization if body.quantization is not None else default_quant
-    if session.scalars(select(Artifact).where(Artifact.repo == repo)).first() is not None:
+    had = session.scalars(select(Artifact).where(Artifact.repo == repo)).first()
+    if had is not None and had.removed and not had.superseded:
+        # A removed local artifact of this name: its files come back under its alias and
+        # lock, so the import passes only when every hash agrees with what was removed.
+        return had
+    if had is not None:
         raise EntryError(409, f"a local artifact named {name} is already in the registry")
     check_alias(body.alias)
     art = new_entry(session, body.alias or suggest_alias(repo, quant), body.format or row.format)
@@ -381,6 +387,13 @@ def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> T
     art = _local_entry(session, row, body) if body.local else \
         _matched_entry(session, row, body, src)
     session.flush()
+    try:
+        # Importing the files of a removed model restores it under its alias, as Download
+        # again does; the import still hashes every file against its lock.
+        removal.check_restorable(session, art.alias)
+        removal.restore(session, art)
+    except removal.RemovalError as e:
+        raise EntryError(e.status, e.detail) from e
     try:
         store.file_map(row, [(f.path, f.size) for f in art.files])
     except LookupError as e:

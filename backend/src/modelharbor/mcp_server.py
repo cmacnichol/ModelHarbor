@@ -4,7 +4,9 @@ It is a thin client of the ModelHarbor HTTP API and holds no state. Every move i
 goes through `POST /api/moves` with source "mcp", so the mode the user set for MCP requests
 decides what happens: by default the request waits for the user's approval, because a
 model must not approve a transfer. It reads notes but has no tool that writes one, and it
-reports usage with source "mcp", which the service refuses unless the user turned it on.
+reports usage with source "mcp", which the service refuses unless the user turned it on. It
+has no tool that removes a model, and a move request cannot express one: only the user
+removes a model, in the Library.
 
     modelharbor-mcp                         # stdio, for a local MCP client
     modelharbor-mcp --transport streamable-http --port 8766
@@ -68,7 +70,9 @@ def build(client: httpx.Client) -> MCPServer:
         notes = _check(client.get("/api/settings"))["mcp_assistant"]["mcp_notes"]
         models = []
         for a in _check(client.get("/api/catalog/artifacts")):
-            if a["superseded"] or (q not in a["label"].lower() and q not in a["repo"].lower()):
+            # A removed model is not in the library: it is left out, and no tool removes one.
+            if a["superseded"] or a.get("removed") or (
+                    q not in a["label"].lower() and q not in a["repo"].lower()):
                 continue
             model = {"alias": a["label"], "repo": a["repo"], "quantization": a["quantization"],
                      "size_gb": round((a["total_bytes"] or 0) / 1e9, 1),

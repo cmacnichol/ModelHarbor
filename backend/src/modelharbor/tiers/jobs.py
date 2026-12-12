@@ -38,6 +38,7 @@ from modelharbor.tiers import moves
 from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.policy import (
     OCCUPYING,
+    REMOVE_MODEL,
     Action,
     Blocked,
     Proposal,
@@ -175,7 +176,7 @@ def demand_aliases(session: Session, settings: auto.Automation,
         return ()
     arts = session.scalars(select(Artifact).where(
         Artifact.id.in_(wanted_ids), Artifact.superseded_by_id.is_(None),
-        Artifact.assigned_tier_id.is_(None)))
+        Artifact.removed_at.is_(None), Artifact.assigned_tier_id.is_(None)))
     return tuple(sorted(a.label for a in arts))
 
 
@@ -331,10 +332,18 @@ def release_import(session: Session, job: TransferJob) -> None:
         found.state = FoundState.new.value
 
 
+def _not_removed(job: TransferJob) -> None:
+    """Nothing but its removal runs for an artifact removed from the library."""
+    if job.op != "remove" and job.artifact.removed:
+        raise ValueError(f"{job.artifact.label} was removed from the library: download it "
+                         "again to restore it")
+
+
 def approve(session: Session, job: TransferJob) -> None:
     """The user approves a proposed job; an agent may now run it."""
     if job.state != JobState.proposed:
         raise ValueError(f"a {job.state.value} job cannot be approved")
+    _not_removed(job)
     job.state, job.detail = JobState.queued, None
     session.commit()
 
@@ -359,6 +368,10 @@ def cancel(session: Session, job: TransferJob) -> None:
                    job.op, (JobState.queued, JobState.proposed))
     if job.state == JobState.cancelling:
         return
+    if job.rule == REMOVE_MODEL:
+        # The user's confirmed Remove model approved it, and the artifact stays removed:
+        # cancelled, it would be queued again. Download again restores the model instead.
+        raise ValueError("a removal that Remove model started cannot be cancelled")
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
     if job.op == DOWNLOAD or (job.op == "copy" and job.rule == "download"):
@@ -394,6 +407,7 @@ def retry(session: Session, job: TransferJob) -> None:
         raise ValueError(f"a {job.state.value} job cannot be retried")
     if job.op == IMPORT:
         raise ValueError("a failed import is started again from the found models list")
+    _not_removed(job)
     if job.op == DOWNLOAD:
         row = _copy_row(session, job)
         if row is not None and row.state == CopyState.verified:

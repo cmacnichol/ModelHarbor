@@ -20,9 +20,11 @@ Mode = Literal["off", "propose", "auto"]
 Source = Literal["ui", "api", "agent", "mcp"]
 
 # Rules whose actions come from the user's own explicit choice and so are queued at once:
-# an assignment (pinned, policy, assigned, retire), an approved move request, and the archive
-# copy a Download click approved (download).
-APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "retire", "request", "download"})
+# an assignment (pinned, policy, assigned, retire), an approved move request, the archive
+# copy a Download click approved (download), and the removals the user's confirmed Remove
+# model approved (remove-model).
+APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "retire", "request", "download",
+                            "remove-model"})
 # Rules the user switches: off, propose or automatic.
 RULES = ("demand", "idle", "pressure", "archive")
 # Rules that tidy up; an "auto" one starts jobs only inside the time window, if one is set.

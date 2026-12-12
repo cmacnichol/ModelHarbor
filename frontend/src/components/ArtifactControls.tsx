@@ -1,8 +1,9 @@
-// The per-artifact part of the Library's detail row: why the model is in use, and the marks the
-// user sets on it (Protected, Hold revision). Later per-artifact controls (Remove model) belong
-// here too, so the Library table itself stays one line per model.
+// The per-artifact part of the Library's detail row: why the model is in use, the marks the user
+// sets on it (Protected, Hold revision) and Remove model, so the Library table itself stays one
+// line per model.
 import { useState } from "react";
 import { api, type Artifact, type InUse } from "../api";
+import RemoveModel, { RemovedState } from "./RemoveModel";
 
 // One in-use reason in words (CONTEXT.md, "In use").
 export function inUseText(r: InUse): string {
@@ -53,6 +54,18 @@ export default function ArtifactControls({
       setError(e instanceof Error ? e.message : String(e));
     }
     setSaving(false);
+  }
+
+  // A removed model has none of the marks or tier controls: only what is happening to it.
+  if (a.removed) {
+    return (
+      <div className="artifact-controls">
+        <div className="remove-model">
+          <strong>{a.removed === "removing" ? "Removing" : "Removed"}</strong>
+          <RemovedState artifact={a} />
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -121,6 +134,7 @@ export default function ArtifactControls({
         </div>
         {error && <p className="small error-text">{error}</p>}
       </div>
+      <RemoveModel artifact={a} onRemoved={onChanged} />
     </div>
   );
 }
