@@ -52,6 +52,35 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
+def _current_of(session: Session, art: Artifact) -> Artifact:
+    """The alias's current artifact: `art`, or the end of its chain of newer revisions."""
+    seen: set[int] = set()
+    while art.superseded_by_id is not None and art.id not in seen:
+        seen.add(art.id)
+        art = session.get(Artifact, art.superseded_by_id) or art
+    return art
+
+
+def _follow_dependencies(session: Session, art: Artifact) -> None:
+    """Re-point the links of `art`, current again after being superseded, to the current
+    revision of each dependency, as a dependency's supersede re-points the links of the
+    artifacts current then (`supersede`, below). One link per dependency, the first by id
+    kept; none to `art` itself. A dependency whose current revision is removed stays linked:
+    the caller's restore brings it back."""
+    keep: dict[int, Dependency] = {}   # current dependency id -> the link that goes there
+    for d in sorted(art.dependencies, key=lambda x: x.id):
+        target = _current_of(session, d.requires)
+        if target.id == art.id or target.id in keep:
+            art.dependencies.remove(d)
+        else:
+            keep[target.id] = d
+    session.flush()   # the dropped links go first: one link per artifact and dependency
+    for target_id, d in keep.items():
+        if d.requires_id != target_id:
+            d.requires = session.get(Artifact, target_id)
+    session.flush()
+
+
 def supersede(session: Session, old: Artifact, revived: Artifact | None = None) -> Artifact:
     """Create the alias's new current artifact and mark ``old`` superseded by it. With
     ``revived``, a superseded revision of the same alias (the commit the alias moves to is
@@ -83,6 +112,9 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id
+    session.flush()
+    if revived is not None:
+        _follow_dependencies(session, new)
     have = {d.requires_id for d in new.dependencies}
     for d in old.dependencies:
         if d.requires_id not in have and d.requires_id != new.id:

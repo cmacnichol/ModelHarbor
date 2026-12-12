@@ -873,6 +873,56 @@ def test_download_again_of_an_older_revision_already_in_the_library_restores_it(
     assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
 
 
+def _dependency_links(alias: str) -> list[tuple[str, bool]]:
+    """The current artifact's dependency links: (label of what each requires, superseded)."""
+    def read(s):
+        art = s.get(Artifact, _art_id(s, alias))
+        return [(d.requires.label, d.requires.superseded) for d in art.dependencies]
+    return _db(read)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_revived_revision_follows_its_dependency_to_the_current_revision(env, removed):
+    """A1 needs draft D1; A2 supersedes A1, D2 supersedes D1 (only A2's link follows). When
+    the alias goes back to A1's commit, A1 needs D2, once, and not the superseded D1, which
+    a promotion would refuse. After Remove model, D2 (removed with A2) comes back with it."""
+    client, worker, hub, _ = env
+    _downloaded(env, "Q4", "Q8")   # A1 and D1 at REV
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    _newer(hub)
+    assert _start(client).status_code == 201                # A2
+    worker.tick()
+    assert _start(client, variant="Q8").status_code == 201  # D2
+    worker.tick()
+    assert _dependency_links("m-gguf-q4") == [("m-gguf-q8", False)]
+    if removed:
+        assert _remove(client, "m-gguf-q4").status_code == 200
+        worker.tick()
+        assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+    hub.content = hub.at[REV]   # the fake serves its current content, whatever the commit
+    r = _start(client, revision=REV)
+    assert r.status_code == 201, r.text
+    assert (r.json()["artifact"]["revision"], r.json()["artifact"]["dependencies"]) == (
+        REV, ["m-gguf-q8"])
+    assert _dependency_links("m-gguf-q4") == [("m-gguf-q8", False)]
+    assert _artifact(client, "m-gguf-q8")["removed"] is None
+
+
+def test_a_revived_revision_never_links_to_its_own_alias(env):
+    client, worker, hub, _ = env
+    _downloaded(env, "Q4")   # A1 at REV
+    rev_id = _id(client, "m-gguf-q4")
+    _newer(hub)
+    assert _start(client).status_code == 201   # A2
+    worker.tick()
+    _db(lambda s: s.add(Dependency(artifact_id=rev_id, requires_id=_art_id(s, "m-gguf-q4"),
+                                   kind=DependencyKind.draft)))   # A1 -> A2: its own alias
+    hub.content = hub.at[REV]
+    r = _start(client, revision=REV)
+    assert r.status_code == 201, r.text
+    assert (r.json()["artifact"]["id"], r.json()["artifact"]["dependencies"]) == (rev_id, [])
+
+
 def test_an_older_commit_is_not_imported_while_the_removal_is_unfinished(env):
     client, worker, hub, root = env
     _newer(hub)
