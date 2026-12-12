@@ -26,6 +26,9 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Copy,
     CopyState,
+    EngineProfile,
+    EngineState,
+    Scan,
     TransferJob,
     utcnow,
 )
@@ -928,6 +931,51 @@ def test_a_host_agent_scans_a_tier_and_imports_what_it_found(world):
     # A scan now finds nothing new: the copy record covers the files.
     again = _scan(client)
     assert agent.once() is True and _scan_now(client, again["id"])["found"] == 0
+
+
+def test_an_agent_that_scanned_ran_jobs_and_reported_engines_can_be_removed(world):
+    """Every row that names the agent (finished scans and jobs, engine states and the
+    profiles its reports made) is cleared or deleted with it; a scan it is running refuses
+    the removal, as a running job does."""
+    client, _, roots = world
+    agent = _ready(client, roots)
+    _put(roots["flash"], "org/m", GGUF)
+    _entry()
+    scan = _scan(client)
+    assert agent.once() is True and _scan_now(client, scan["id"])["state"] == "done"
+    [f] = _found(client)
+    assert client.post(f"/api/found/{f['id']}/import", json={}).status_code == 201
+    assert agent.once() is True and _jobs(client)[-1][2] == "done"
+    with new_session() as session:   # what its engine reports left
+        agent_id = session.scalars(select(Agent.id)).one()
+        art_id = session.scalars(select(Artifact.id)).one()
+        session.add_all([
+            EngineState(agent_id=agent_id, engine="llama", model="m", artifact_id=art_id),
+            EngineProfile(host="ai-01", agent_id=agent_id, engine="llama", name="p",
+                          artifact_id=art_id, active=True)])
+        session.commit()
+    for t in ("ssd", "flash"):
+        client.patch(f"/api/tiers/{_tier_id(client, t)}", json={"clear_agent": True})
+
+    with new_session() as session:   # a scan it holds right now
+        running = Scan(tier_id=_tier_id(client, "flash"), state="running", agent_id=agent_id,
+                       claim_id="c1")
+        session.add(running)
+        session.commit()
+        running_id = running.id
+    r = client.delete(f"/api/agents/{agent_id}")
+    assert r.status_code == 409 and "scan" in r.json()["detail"]
+    with new_session() as session:
+        session.get(Scan, running_id).state = "done"
+        session.commit()
+
+    assert client.delete(f"/api/agents/{agent_id}").status_code == 204
+    with new_session() as session:
+        assert session.get(Agent, agent_id) is None
+        assert {s.agent_id for s in session.scalars(select(Scan))} == {None}
+        assert {j.agent_id for j in session.scalars(select(TransferJob))} == {None}
+        assert session.scalars(select(EngineState)).all() == []
+        assert session.scalars(select(EngineProfile)).all() == []
 
 
 def test_with_no_agent_connected_scans_and_imports_wait_and_say_why(world):

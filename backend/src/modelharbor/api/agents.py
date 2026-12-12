@@ -19,6 +19,8 @@ from modelharbor.catalog.models import (
     Agent,
     EngineProfile,
     EngineState,
+    Scan,
+    ScanState,
     Tier,
     TransferJob,
 )
@@ -245,8 +247,10 @@ def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
 
 @router.delete("/{agent_id}", status_code=204, dependencies=[AdminDep])
 def remove(agent_id: int, session: SessionDep) -> None:
-    """Only when no tier chooses it. Checked here: a foreign key added to an existing
-    database is not enforced (db.add_missing_columns)."""
+    """Only when no tier chooses it and it runs no job or scan. Every other row that names
+    it is cleared (finished jobs and scans) or deleted (its engine states and the profiles
+    its reports made). Checked here as well: a foreign key added to an existing database
+    is not enforced (db.add_missing_columns)."""
     agent = _get(session, agent_id)
     chosen = [t.name for t in session.scalars(select(Tier).where(Tier.agent_id == agent.id))]
     if chosen:
@@ -256,12 +260,21 @@ def remove(agent_id: int, session: SessionDep) -> None:
             TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES))):
         raise HTTPException(409, f"{agent.name} is running a job; revoke it and wait for "
                                  "the job to end")
+    if session.scalar(select(Scan.id).where(
+            Scan.agent_id == agent.id, Scan.state == ScanState.running.value)):
+        raise HTTPException(409, f"{agent.name} is running a scan; revoke it and wait for "
+                                 "the scan to end")
     for job in session.scalars(select(TransferJob).where(TransferJob.agent_id == agent.id)):
         job.agent_id = None
+    for scan in session.scalars(select(Scan).where(Scan.agent_id == agent.id)):
+        scan.agent_id = None
     for row in session.scalars(select(EngineState).where(EngineState.agent_id == agent.id)):
         session.delete(row)
     for profile in session.scalars(select(EngineProfile).where(
             EngineProfile.agent_id == agent.id)):
         session.delete(profile)  # made from its reports; hand-written ones have no agent
+    # Engine states and profiles have no relationship to the agent, so the session would
+    # not know to write them first: flush, then delete the agent.
+    session.flush()
     session.delete(agent)
     session.commit()
