@@ -257,6 +257,8 @@ export interface HashCheck {
   revision: string | null; // the commit whose hashes agree, when found
   variant: string | null;
   reason: string | null;
+  checked: number | null; // commits read, once the search has ended
+  unchecked: number; // of those, commits the source lists no sha256 for these files at
 }
 
 // What a GGUF header says: untrusted text from the file, shown as plain text only.
