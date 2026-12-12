@@ -23,6 +23,7 @@ from test_downloads import (
     _tiers,
     sha,
 )
+from test_gguf import STR, U32, header, model
 
 from modelharbor.agent import scan as scanner
 from modelharbor.agent.local import Worker
@@ -45,6 +46,7 @@ class Source(Hub):
         self.history = [REV]                      # newest first
         self.at: dict[str, dict[str, bytes]] = {}  # content at older commits
         self.results: list[str] = []              # what search returns
+        self.queries: list[str] = []              # what was searched for
         self.down = False
 
     def detail(self, repo, revision, memory_budget_gb):
@@ -65,6 +67,7 @@ class Source(Hub):
         return list(self.history)
 
     def search(self, query, fmt, sort, limit):
+        self.queries.append(query)
         return [ModelSummary(repo=r) for r in self.results]
 
 
@@ -352,6 +355,186 @@ def test_a_match_can_be_set_by_hand(env):
     assert client.post(f"/api/found/{f['id']}/match",
                        json={"repo": "org/nope"}).status_code == 404
     assert client.post("/api/found/999/match", json={}).status_code == 404
+
+
+# ------------------------------------------------------------------ GGUF header hints
+def _padded(data: bytes, size: int) -> bytes:
+    assert len(data) <= size
+    return data + b"\0" * (size - len(data))
+
+
+def _headed(hub, **fields: str) -> bytes:
+    """The hub's Q8 file, now with a GGUF header saying `fields` (dots for underscores in
+    the key: general_name is general.name) and file type Q8_0. The hub serves these bytes,
+    so sizes and hashes agree with its commit."""
+    kvs = [(k.replace("_", ".", 1), STR, v) for k, v in fields.items()]
+    data = _padded(header([*kvs, ("general.file_type", U32, 7)]), len(WEIGHTS) * 2)
+    hub.content["m-Q8.gguf"] = data
+    return data
+
+
+HF_URL = f"https://huggingface.co/{REPO}"
+
+
+def test_a_renamed_gguf_whose_header_names_its_repository_is_matched_by_size(env):
+    """Acceptance: names-by-size and sizes agree with a commit of the repository the header
+    names: a likely match, no search, and the import hashes and renames the file."""
+    client, worker, hub, root = env
+    data = _headed(hub, general_name="M chat", general_repo_url=HF_URL)
+    _put(root, "flash", "", {"my-model.gguf": data})
+    f = _one(client, worker)
+    assert f["hint"] == {"name": "M chat", "basename": None, "file_type": "Q8_0",
+                         "quantized_by": None, "repos": [REPO]}
+    m = f["match"]
+    assert (m["confidence"], m["repo"], m["variant"], m["revision"]) == ("likely", REPO, "Q8", REV)
+    assert m["reason"].startswith(f"the GGUF header names {REPO}; file sizes agree")
+    assert hub.queries == []
+
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    worker.tick()
+    assert _copies(client, r.json()["artifact"]["alias"]) == {"flash": "verified"}
+    assert _tree(root / "flash") == {f"hf/{REPO}/m-Q8.gguf": data}
+
+
+def test_a_header_repository_with_no_commit_that_fits_is_a_repository_only_match(env):
+    """Acceptance: the repository the header names, but no commit's sizes agree."""
+    client, worker, hub, root = env
+    data = _padded(header([("general.source.repo_url", STR, HF_URL)]), 777)
+    _put(root, "flash", "", {"my-model.gguf": data})
+    m = _one(client, worker)["match"]
+    assert (m["confidence"], m["repo"], m["revision"]) == ("repository", REPO, None)
+    assert "header names" in m["reason"]
+
+
+def test_a_header_with_a_name_and_no_repository_is_searched_by_that_name(env):
+    """Acceptance: the header's name and quantized-by seed the search, not the file name."""
+    client, worker, hub, root = env
+    hub.results = [REPO]
+    data = _headed(hub, general_name="M Chat 8B", general_quantized_by="org")
+    _put(root, "flash", "", {"m-Q8.gguf": data})
+    f = _one(client, worker)
+    assert hub.queries == ["org/M-Chat-8B"]   # a likely hit: the name alone is not needed
+    assert (f["match"]["confidence"], f["match"]["repo"]) == ("likely", REPO)
+
+    hub.queries, hub.results = [], []
+    assert client.post(f"/api/found/{f['id']}/match", json={}).status_code == 200
+    assert hub.queries == ["org/M-Chat-8B", "M-Chat-8B"]
+
+
+def test_the_folder_comes_before_the_header_and_the_header_before_the_search(env):
+    client, worker, hub, root = env
+    hub.known.add("org/other")
+    hub.results = ["org/searched"]
+    data = _headed(hub, general_repo_url="https://huggingface.co/org/other")
+    _put(root, "flash", REPO, {"m-Q8.gguf": data})
+    f = _one(client, worker)
+    assert [c["repo"] for c in f["candidates"]] == [REPO]   # the folder's commit fits
+    assert hub.queries == []
+
+
+def test_a_registry_entry_whose_lock_agrees_still_comes_first(env):
+    """The header's repository leads to the registry entry, whose own lock decides, as a
+    folder's repository does."""
+    client, worker, hub, root = env
+    weights = _padded(header([("general.repo_url", STR, HF_URL)]), len(WEIGHTS))
+    hub.content["m-Q4.gguf"] = weights
+    _start(client, alias="chat-small")
+    client.post(f"/api/jobs/{_start_job_id(client)}/cancel")
+    _as_provisioned("chat-small", revision=REV2)   # not the source's newest commit
+    _put(root, "flash", "stuff", Q4 | {"m-Q4.gguf": weights})
+    m = _one(client, worker)["match"]
+    assert (m["confidence"], m["alias"], m["revision"]) == ("likely", "chat-small", REV2)
+    assert "registry entry chat-small" in m["reason"]
+
+
+def test_a_truncated_or_non_gguf_file_does_not_fail_the_scan(env):
+    """Acceptance: a broken `.gguf` is reported with no hint."""
+    client, worker, _, root = env
+    _put(root, "flash", "a/broken", {"broken-Q4.gguf": model()[:40]})
+    _put(root, "flash", "a/other", {"other-Q8.gguf": b"not a gguf file at all"})
+    _put(root, "flash", "a/empty", {"empty-Q2.gguf": b""})
+    scan = _scan(client, worker)
+    assert (scan["state"], scan["found"]) == ("done", 3)
+    assert [f["hint"] for f in _found(client)] == [None, None, None]
+    assert {f["local_name"] for f in _found(client)} == {"broken", "other", "empty"}
+
+
+def test_metadata_over_the_byte_limit_finishes_with_no_hint(env, monkeypatch):
+    """Acceptance: the read stops at the limit; the scan finishes."""
+    from modelharbor.agent import gguf
+
+    client, worker, _, root = env
+    monkeypatch.setattr(gguf, "HEADER_LIMIT", 4096)
+    _put(root, "flash", "a/big", {"big-Q4.gguf": model(vocab=5000)})
+    _put(root, "flash", "a/small", {"small-Q4.gguf": model(name="Small", vocab=10)})
+    scan = _scan(client, worker)
+    assert (scan["state"], scan["found"]) == ("done", 2)
+    hints = {f["path"]: f["hint"] for f in _found(client)}
+    assert hints["a/big"] is None and hints["a/small"]["name"] == "Small"
+
+
+def test_only_the_first_shard_is_read(env, monkeypatch):
+    from modelharbor.agent import gguf
+
+    client, worker, _, root = env
+    read: list[str] = []
+    real = gguf.read_hint
+
+    def spy(path, tier_root, limit=gguf.HEADER_LIMIT):
+        read.append(path.name)
+        return real(path, tier_root, limit)
+    monkeypatch.setattr(gguf, "read_hint", spy)
+    _put(root, "flash", "a/m", {"m-Q4-00002-of-00002.gguf": b"2" * 10,
+                                "m-Q4-00001-of-00002.gguf": model(name="Sharded"),
+                                "mmproj-F16.gguf": model(name="Projector")})
+    _scan(client, worker)
+    assert read == ["m-Q4-00001-of-00002.gguf"]
+    assert _found(client)[0]["hint"]["name"] == "Sharded"
+
+
+def test_the_import_as_local_form_starts_from_the_header(env):
+    client, worker, hub, root = env
+    data = _padded(header([("general.name", STR, "My Tune 8B"),
+                           ("general.file_type", U32, 15)]), 900)
+    _put(root, "flash", "me", {"tuned-Q4.gguf": data})
+    f = _one(client, worker)
+    assert (f["quantization"], f["hint"]["file_type"]) == ("Q4", "Q4_K_M")
+    assert (f["local_name"], f["local_quantization"]) == ("My-Tune-8B", "Q4_K_M")
+    r = _import(client, f["id"], local=True)
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["repo"], art["quantization"]) == ("local/My-Tune-8B", "Q4_K_M")
+
+
+def test_header_text_never_becomes_a_path(env):
+    client, worker, hub, root = env
+    data = header([("general.name", STR, "../../etc/passwd"),
+                   ("general.repo_url", STR, "../../outside")])
+    _put(root, "flash", "me", {"x-Q4.gguf": data})
+    f = _one(client, worker)
+    assert f["hint"] == {"name": "../../etc/passwd", "basename": None, "file_type": None,
+                         "quantized_by": None, "repos": []}
+    assert f["local_name"] == "etc-passwd"
+
+
+def test_a_rescan_fills_in_the_hint_of_a_model_found_before_and_matches_it_again(env):
+    """Found models recorded before headers were read have no hint; a rescan adds it."""
+    client, worker, hub, root = env
+    data = _headed(hub, general_repo_url=HF_URL)
+    _put(root, "flash", "", {"my-model.gguf": data})
+    f = _one(client, worker)
+    with new_session() as session:   # as an older version recorded it
+        from modelharbor.catalog.models import FoundModel
+        row = session.get(FoundModel, f["id"])
+        row.hint, row.candidates = None, [{"confidence": "none", "reason": "old",
+                                           "repo": None, "variant": None, "revision": None}]
+        session.commit()
+    old = _found(client)[0]
+    assert old["hint"] is None and old["match"]["confidence"] == "none"
+    again = _one(client, worker)
+    assert again["id"] == f["id"] and again["hint"]["repos"] == [REPO]
+    assert again["match"]["confidence"] == "likely"
 
 
 # ------------------------------------------------------------------ import

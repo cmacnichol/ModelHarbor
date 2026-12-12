@@ -1103,6 +1103,51 @@ def test_a_large_scan_report_is_sent_in_pages(world, monkeypatch):
     assert sent == [1, 1, 1] and _scan_now(client, scan["id"])["found"] == 3
 
 
+def test_a_gguf_header_hint_survives_the_paged_report(world, monkeypatch):
+    from test_gguf import model
+
+    client, _, roots = world
+    monkeypatch.setattr(dispatch, "SCAN_PAGE_FILES", 1)
+    agent = _ready(client, roots)
+    for name in ("a", "b"):
+        _put(roots["flash"], f"stuff/{name}", {f"{name}-Q4.gguf": model(name=f"Model {name}")})
+    _put(roots["flash"], "stuff/c", {"c-Q4.gguf": b"not gguf"})
+    pages: list[list[dict]] = []
+    real = agent.client.scan_report
+
+    def counting(scan, claim, page, found, final=False, error=None):
+        pages.append(found)
+        return real(scan, claim, page, found, final, error)
+    agent.client.scan_report = counting
+    _scan(client)
+    assert agent.once() is True
+    assert [len(p) for p in pages] == [1, 1, 1]
+    assert pages[0][0]["hint"]["name"] == "Model a"
+    hints = {f["path"]: f["hint"] for f in _found(client)}
+    assert hints["stuff/a"]["name"] == "Model a" and hints["stuff/b"]["name"] == "Model b"
+    assert hints["stuff/a"]["repos"] == ["org/m-GGUF"] and hints["stuff/c"] is None
+
+
+def test_a_report_without_hints_or_with_a_bad_one_is_accepted(world):
+    """A protocol 3 agent from before hints sends none; a malformed hint is dropped and the
+    found model kept."""
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    plain = {"path": "org/a", "key": "Q4", "layout": "owner-repo", "format": "gguf",
+             "files": [["a-Q4.gguf", 1]]}
+    bad = plain | {"path": "org/b", "files": [["b-Q4.gguf", 1]],
+                   "hint": {"name": 5, "repos": ["../x", "org/ok"], "file_type": "Q4_K_M\n"}}
+    worse = plain | {"path": "org/c", "files": [["c-Q4.gguf", 1]], "hint": "nonsense"}
+    r = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [plain, bad, worse],
+                          "final": True})
+    assert r.status_code == 200, r.text
+    hints = {f["path"]: f["hint"] for f in _found(client)}
+    assert hints == {"org/a": None, "org/c": None,
+                     "org/b": {"name": None, "basename": None, "file_type": "Q4_K_M",
+                               "quantized_by": None, "repos": ["org/ok"]}}
+
+
 def test_a_scan_report_page_over_the_bound_or_unsafe_is_refused(world):
     from modelharbor.agent.spec import SCAN_PAGE_MAX
 
