@@ -423,3 +423,14 @@ def test_a_configured_agent_that_has_not_said_hello_is_given_the_benefit_of_the_
     _add("old")
     worker.tick()
     assert _jobs(client) == [("copy", "old", "flash", "idle", "proposed")]
+
+
+def test_evaluate_shows_the_download_in_place_of_the_copy_and_changes_nothing(env):
+    client, worker, fetched = env
+    _add("old")
+    r = client.post("/api/tiers/evaluate", json={"kind": "idle"})
+    assert r.status_code == 200, r.text
+    actions = [(a["op"], a["alias"], a["rule"]) for a in r.json()["actions"]]
+    assert ("download", "old", REDOWNLOAD) in actions
+    assert ("copy", "old", "idle") not in actions
+    assert _jobs(client) == [] and fetched == []
