@@ -433,6 +433,30 @@ def test_the_folder_comes_before_the_header_and_the_header_before_the_search(env
     assert hub.queries == []
 
 
+@pytest.mark.parametrize("folder", [REPO, f"hf/{REPO}"])
+def test_a_renamed_file_in_the_folder_of_the_repository_its_header_names_is_likely(env, folder):
+    """The folder's check by name finds only the repository; the header's check by size of
+    the same repository upgrades it, keeping one candidate for it."""
+    client, worker, hub, root = env
+    data = _headed(hub, general_repo_url=HF_URL)
+    _put(root, "flash", folder, {"my-model.gguf": data})
+    f = _one(client, worker)
+    m = f["match"]
+    assert (m["confidence"], m["repo"], m["variant"], m["revision"]) == ("likely", REPO, "Q8", REV)
+    assert m["reason"].startswith(f"the GGUF header names {REPO}; file sizes agree")
+    assert [c["repo"] for c in f["candidates"]] == [REPO]
+
+
+def test_a_folder_naming_one_repository_and_a_header_naming_another(env):
+    client, worker, hub, root = env
+    hub.known.add("org/other")
+    data = _headed(hub, general_repo_url=HF_URL)
+    _put(root, "flash", "org/other", {"my-model.gguf": data})
+    f = _one(client, worker)
+    assert [(c["repo"], c["confidence"]) for c in f["candidates"]] == [
+        (REPO, "likely"), ("org/other", "repository")]
+
+
 def test_a_registry_entry_whose_lock_agrees_still_comes_first(env):
     """The header's repository leads to the registry entry, whose own lock decides, as a
     folder's repository does."""

@@ -161,7 +161,11 @@ def candidates(found: Findable, src: Source) -> list[dict]:
     errors: list[str] = []
 
     def consider(repo: str, searched: bool = False, header: bool = False) -> None:
-        if any(c.repo == repo for c in out):
+        # One candidate per repository. The header's check by size may still upgrade a
+        # repository-only candidate the folder's check by name gave the same repository
+        # (a renamed file in its repository's folder); a likely one is never re-checked.
+        had = next((i for i, c in enumerate(out) if c.repo == repo), None)
+        if had is not None and (not header or out[had].confidence == LIKELY):
             return
         try:
             c = check(found, src, repo, by_size=header)
@@ -170,6 +174,10 @@ def candidates(found: Findable, src: Source) -> list[dict]:
             return
         if header:
             c.reason = f"the GGUF header names {repo}; {c.reason}"
+        if had is not None:
+            if c.confidence == LIKELY:
+                out[had] = c
+            return
         # A search hit is only a similar name: it counts when its files agree.
         if c.confidence == LIKELY or not searched:
             out.append(c)
