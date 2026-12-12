@@ -301,6 +301,12 @@ def tier_has_agent(tier: Tier, settings: Settings) -> bool:
         agent is not None and connected(agent, settings) and can(agent, tier, WRITE))
 
 
+def tier_can_scan(tier: Tier, settings: Settings) -> bool:
+    """A scan of this tier would run now: the routing a scan takes (tier_runner with READ),
+    so a tier its own agent has read-only can still be scanned."""
+    return tier_runner(tier, READ, SCAN, settings)[0] is not None
+
+
 # ------------------------------------------------------------------ copy folders
 def folder_of(row: Copy) -> str | None:
     """A copy's folder relative to its tier root, or None when its recorded path does not

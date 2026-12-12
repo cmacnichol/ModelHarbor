@@ -163,6 +163,91 @@ def test_workload_and_active_profile_make_artifacts_in_use(client):
     assert {b["alias"]: b["reason"] for b in prop.json()["blocked"]} == {"big-draft": "in use"}
 
 
+def _in_use(client) -> dict[str, list[tuple[str, str]]]:
+    return {a["label"]: [(r["kind"], r["name"]) for r in a["in_use"]]
+            for a in client.get("/api/catalog/artifacts").json()}
+
+
+def _guard_reasons(client) -> dict[str, str]:
+    """What the in-use guard says about removing big and big-draft from the serving tier."""
+    prop = client.post("/api/tiers/evaluate", json={
+        "kind": "manual", "op": "demote", "aliases": ["big", "big-draft"]}).json()
+    return {b["alias"]: b["reason"] for b in prop["blocked"]
+            if b["reason"].startswith("in use")}
+
+
+def _in_use_world(client):
+    from sqlalchemy import select
+
+    from modelharbor.catalog.models import Artifact, Copy, CopyState, Tier
+    from modelharbor.db import get_session
+
+    client.post("/api/catalog/import/registry")
+    session = next(get_session())
+    big, draft = (session.scalars(select(Artifact).where(Artifact.alias == n)).one()
+                  for n in ("big", "big-draft"))
+    for a in (big, draft):
+        for tier in session.scalars(select(Tier)).all():
+            session.add(Copy(artifact=a, tier=tier, path="/x", state=CopyState.verified))
+        a.assigned_tier = None
+    session.commit()
+    return session, big, draft
+
+
+@pytest.mark.parametrize("kind", ["loaded", "profile", "workload"])
+def test_the_library_says_why_an_artifact_is_in_use(client, kind):
+    """Each direct reason, and the dependency it makes of big-draft, as the guard sees it."""
+    from modelharbor.catalog.models import EngineProfile, EngineState, Workload
+
+    session, big, _ = _in_use_world(client)
+    assert _in_use(client) == {"big": [], "big-draft": []}
+    assert _guard_reasons(client) == {}
+    if kind == "loaded":
+        session.add(EngineState(engine="splash", model="Big-4bit", artifact=big, loaded=True))
+        name = "splash"
+    elif kind == "profile":
+        session.add(EngineProfile(host="ai-01", engine="splash", name="default",
+                                  artifact=big, active=True))
+        name = "splash/default"
+    else:
+        session.add(Workload(name="coding-default", artifact=big, engine="omlx"))
+        name = "coding-default"
+    session.commit()
+    assert _in_use(client) == {"big": [(kind, name)], "big-draft": [("dependency", "big")]}
+    # The screen and the guard agree.
+    assert _guard_reasons(client) == {"big": "in use", "big-draft": "in use as a dependency"}
+    one = client.get("/api/catalog/by-repo/mlx-community/Big-4bit").json()[0]
+    assert one["in_use"] == [{"kind": kind, "name": name}]
+
+
+def test_an_in_use_dependency_lists_its_own_reason_and_its_users(client):
+    from modelharbor.catalog.models import EngineProfile, Workload
+
+    session, big, draft = _in_use_world(client)
+    session.add(Workload(name="tiny", artifact=draft, engine="omlx"))
+    session.add(EngineProfile(host="ai-01", engine="splash", name="default",
+                              artifact=big, active=False))  # inactive: not a reason
+    session.commit()
+    assert _in_use(client) == {"big": [], "big-draft": [("workload", "tiny")]}
+    session.add(Workload(name="chat", artifact=big, engine="omlx"))
+    session.commit()
+    assert _in_use(client) == {"big": [("workload", "chat")],
+                               "big-draft": [("workload", "tiny"), ("dependency", "big")]}
+
+
+def test_protected_is_set_and_cleared_but_not_on_a_superseded_artifact(client, provisioning_repo):
+    client.post("/api/catalog/import/registry")
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post("/api/catalog/import/registry")
+    arts = {a["label"]: a for a in client.get("/api/catalog/artifacts").json()}
+    url = f"/api/catalog/artifacts/{arts['big']['id']}"
+    assert client.patch(url, json={"protected": True}).json()["protected"] is True
+    assert client.patch(url, json={"protected": False}).json()["protected"] is False
+    old = f"/api/catalog/artifacts/{arts['big@bbbbbbbb']['id']}"
+    r = client.patch(old, json={"protected": True})
+    assert r.status_code == 409 and "read-only" in r.json()["detail"]
+
+
 def test_catalog_by_repo_lists_current_and_superseded(client, provisioning_repo):
     client.post("/api/catalog/import/registry")
     _relock(provisioning_repo, "big", "d" * 40)

@@ -213,6 +213,16 @@ table.variants tr.selected { background: var(--panel-2); }
 .library table.copies td.path { white-space: normal; overflow-wrap: anywhere; max-width: 520px; }
 .library .note-toggle { margin-left: 8px; padding: 0; font-size: 12px; font-family: inherit; color: var(--muted); }
 .library .note-toggle.has-note, .library .note-toggle:hover { color: var(--accent); }
+.library .alias-toggle { padding: 0; color: var(--text); font: inherit; }
+.library tr.superseded .alias-toggle { color: var(--muted); }
+.library .alias-toggle:hover, .library .alias-toggle[aria-expanded="true"] { color: var(--accent); }
+.badge.use { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.library-filter { margin-left: auto; width: 280px; }
+.artifact-controls { display: flex; gap: 32px; flex-wrap: wrap; margin: 2px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.artifact-controls > div { flex: 1 1 280px; max-width: 520px; }
+.artifact-controls ul { margin: 4px 0 0; padding-left: 18px; }
+.artifact-controls p { margin: 4px 0 0; }
+.artifact-controls label.check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
 .note-editor textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }
 .note-editor textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }

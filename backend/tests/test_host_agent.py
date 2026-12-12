@@ -967,6 +967,10 @@ def test_a_hash_mismatch_on_a_host_agent_moves_nothing(world):
 def test_a_read_only_tier_is_scanned_but_never_imported_into(world):
     client, _, roots = world
     agent = _ready(client, roots, read_only=("flash",))
+    # The Library offers Scan from can_scan (the read routing a scan takes), and Import and
+    # downloads from has_agent (an agent may write).
+    flash = _tiers(client)["flash"]
+    assert (flash["can_scan"], flash["has_agent"]) == (True, False)
     _entry()
     _put(roots["flash"], "org/m", GGUF)
     scan = _scan(client)

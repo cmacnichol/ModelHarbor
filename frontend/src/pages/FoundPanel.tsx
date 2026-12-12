@@ -133,10 +133,12 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
       ? "all"
       : (tiers.find((t) => t.id === scanTier)?.id ?? tiers[0]?.id ?? null);
 
-  // Only the tier's agent (a host agent, or the local agent) reads or changes its files.
+  // Only the tier's agent (a host agent, or the local agent) reads or changes its files. A scan
+  // only reads, so a tier its agent has read-only can be scanned (can_scan); an import writes.
   const agentOn = (tierId: number) => tiers.find((t) => t.id === tierId)?.has_agent ?? false;
-  const canScan = target === "all" ? tiers.some((t) => t.has_agent) : target !== null && agentOn(target);
-  const noAgent = tiers.filter((t) => !t.has_agent && (target === "all" || t.id === target));
+  const scanOn = (tierId: number) => tiers.find((t) => t.id === tierId)?.can_scan ?? false;
+  const canScan = target === "all" ? tiers.some((t) => t.can_scan) : target !== null && scanOn(target);
+  const noAgent = tiers.filter((t) => !t.can_scan && (target === "all" || t.id === target));
 
   const shown = found.filter((f) => f.state === "new" || f.state === "importing" || (showIgnored && f.state === "ignored"));
   const ignored = found.filter((f) => f.state === "ignored").length;

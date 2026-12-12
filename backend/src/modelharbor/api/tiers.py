@@ -60,7 +60,8 @@ class TierOut(BaseModel):
     # A failed read or write check of the agent that does this tier's file work now
     # ("Write failed: Permission denied"); jobs that need that access wait.
     access_error: str | None
-    has_agent: bool    # an agent may write this tier now: scans, imports and downloads run
+    has_agent: bool    # an agent may write this tier now: imports and downloads run
+    can_scan: bool     # an agent may read this tier now: a scan runs (read-only is enough)
     # The free and total bytes an agent last reported for the archive tier; None otherwise.
     reported_free: int | None = None
     reported_total: int | None = None
@@ -146,6 +147,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             marker_written=t.marker_written is not None,
             access_error=dispatch.access_error(t, cfg),
             has_agent=dispatch.tier_has_agent(t, cfg),
+            can_scan=dispatch.tier_can_scan(t, cfg),
             reported_free=spec.free_bytes, reported_total=spec.total_bytes,
             water_warning=water,
         ))

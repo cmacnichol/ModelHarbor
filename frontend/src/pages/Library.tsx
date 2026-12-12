@@ -1,6 +1,7 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { Fragment, useEffect, useState } from "react";
 import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
+import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import NoteEditor from "../components/NoteEditor";
 import FoundPanel from "./FoundPanel";
 
@@ -14,6 +15,10 @@ const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
   last_used: (a, b) => (a.last_used ? Date.parse(a.last_used) : 0) - (b.last_used ? Date.parse(b.last_used) : 0),
   requests: (a, b) => a.requests_30d - b.requests_30d,
 };
+
+// The filter box: alias, repository or note contains the text, ignoring case.
+const matches = (a: Artifact, text: string) =>
+  [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
 
 const PATH_MISMATCH =
   "Recorded outside the tier root; no job runs on it until the tier root is fixed or the record removed.";
@@ -73,6 +78,11 @@ export default function Library() {
   const sorted = rows && sort
     ? [...rows].sort((a, b) => (sort.desc ? -1 : 1) * SORTERS[sort.key](a, b))
     : rows;
+
+  // The filter narrows the table only; the transfers and move requests below stay whole.
+  const [filter, setFilter] = useState("");
+  const wanted = filter.trim().toLowerCase();
+  const shown = wanted ? (sorted ?? []).filter((a) => matches(a, wanted)) : (sorted ?? []);
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -165,13 +175,31 @@ export default function Library() {
     <div className="page">
       <div className="row toolbar">
         <h2>Library</h2>
+        {rows && rows.length > 0 && (
+          <input
+            type="search"
+            className="library-filter"
+            value={filter}
+            placeholder="Filter by alias, repository or note"
+            aria-label="Filter models by alias, repository or note"
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        )}
         <button onClick={importRegistry}>Import registry</button>
       </div>
       {note && <div className="note">{note}</div>}
       {rows && rows.length === 0 && (
         <p className="muted">The catalog is empty. Import the provisioning repo's registry and lock, or scan a tier below for models that are already there.</p>
       )}
-      {rows && rows.length > 0 && (
+      {rows && rows.length > 0 && wanted && (
+        <p className="muted small" role="status">
+          {shown.length === 0
+            ? `No model's alias, repository or note contains "${filter.trim()}".`
+            : `${shown.length} of ${rows.length} models match.`}{" "}
+          <button className="link" onClick={() => setFilter("")}>Show all</button>
+        </p>
+      )}
+      {rows && shown.length > 0 && (
         <table className="library">
           <thead>
             <tr>
@@ -190,11 +218,18 @@ export default function Library() {
             </tr>
           </thead>
           <tbody>
-            {(sorted ?? []).map((a) => (
+            {shown.map((a) => (
               <Fragment key={a.label}>
               <tr className={a.superseded ? "superseded" : ""}>
                 <td className="mono">
-                  {a.label}
+                  <button
+                    className="link alias-toggle"
+                    aria-expanded={openCopies === a.id}
+                    title="Show in-use reasons, the protected mark and each tier's copy"
+                    onClick={() => setOpenCopies(openCopies === a.id ? null : a.id)}
+                  >
+                    {a.label}
+                  </button>
                   {a.superseded && (
                     <span className="badge" title={`superseded by ${a.superseded_by ?? "a newer revision"}`}>
                       superseded
@@ -214,9 +249,9 @@ export default function Library() {
                     </span>
                   )}
                   {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
-                  {a.loaded_on.length > 0 && (
-                    <span className="badge lib" title={`Loaded on ${a.loaded_on.join(", ")}`}>
-                      loaded · {a.loaded_on.join(", ")}
+                  {a.in_use.length > 0 && (
+                    <span className="badge use" title={`In use: ${a.in_use.map(inUseText).join("; ")}`}>
+                      in use · {inUseShort(a.in_use)}
                     </span>
                   )}
                   {a.copies.some((c) => c.path_mismatch) && (
@@ -308,6 +343,7 @@ export default function Library() {
               {openCopies === a.id && (
                 <tr className="copies-row">
                   <td colSpan={COLS}>
+                    <ArtifactControls artifact={a} onChanged={load} />
                     <table className="copies">
                       <thead>
                         <tr>
@@ -398,7 +434,8 @@ export default function Library() {
         Automatic models follow the automation rules in Settings. Move once copies an automatic model to a
         tier; moved colder, its hotter copies are removed after the new one verifies. The squares show one
         tier each, hottest first: green verified, amber outline transferring, amber partial, red missing, hollow no copy;
-        the outlined one is the assigned tier. Click them for each tier's state, path and transfers.
+        the outlined one is the assigned tier. Click an alias or its squares for why it is in use, its
+        protected mark, and each tier's state, path and transfers.
       </p>
 
       <FoundPanel tiers={tiers} onChange={load} />

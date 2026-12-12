@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -53,20 +55,70 @@ def tier_specs(session: Session) -> list[TierSpec]:
     return out
 
 
+@dataclass(frozen=True)
+class InUse:
+    """One reason an artifact is in use (CONTEXT.md, "In use")."""
+
+    kind: Literal["loaded", "profile", "workload", "dependency"]
+    name: str  # the engine, "engine/profile", the workload, or the artifact that needs it
+
+
+def in_use_reasons(session: Session,
+                   loaded_ids: set[int] | None = None) -> dict[int, list[InUse]]:
+    """Why each artifact is in use, directly: reported loaded, or pointed to by a workload
+    or an active engine profile. The in-use guard reads the same rows (in_use_ids);
+    dependencies are added by dependency_reasons and, for the guard, the policy engine."""
+    from modelharbor.catalog.models import EngineState
+
+    out: dict[int, list[InUse]] = {}
+
+    def add(artifact_id: int | None, reason: InUse) -> None:
+        if artifact_id is not None and reason not in out.setdefault(artifact_id, []):
+            out[artifact_id].append(reason)
+
+    for i in loaded_ids or ():
+        add(i, InUse("loaded", "an engine"))
+    # Engines' reports (docs/host-agent.md, step 10), by any agent, quiet ones included.
+    for row in session.scalars(select(EngineState).where(EngineState.loaded.is_(True))):
+        add(row.artifact_id, InUse("loaded", row.engine))
+    for w in session.scalars(select(Workload)):
+        add(w.artifact_id, InUse("workload", w.name))
+    for p in session.scalars(select(EngineProfile).where(EngineProfile.active.is_(True))):
+        add(p.artifact_id, InUse("profile", f"{p.engine}/{p.name}"))
+    return out
+
+
 def in_use_ids(session: Session, loaded_ids: set[int] | None = None) -> set[int]:
     """Artifacts in use: reported loaded, or pointed to by a workload or an active engine
     profile. Dependencies are added by the policy engine."""
-    from modelharbor.tiers.engines import loaded_ids as reported_loaded
+    return set(in_use_reasons(session, loaded_ids))
 
-    ids = set(loaded_ids or ())
-    ids.update(reported_loaded(session))  # engines' reports (docs/host-agent.md, step 10)
-    ids.update(session.scalars(select(Workload.artifact_id)))
-    ids.update(
-        i for i in session.scalars(
-            select(EngineProfile.artifact_id).where(EngineProfile.active.is_(True))
-        ) if i is not None
-    )
-    return ids
+
+def with_dependencies(session: Session,
+                      direct: dict[int, list[InUse]]) -> dict[int, list[InUse]]:
+    """`direct` plus, for everything an in-use artifact needs (transitively), a dependency
+    reason naming the artifact that needs it: the closure the policy engine's in-use guard
+    takes (Planner._in_use_closure)."""
+    from modelharbor.catalog.models import Dependency
+
+    needs: dict[int, list[int]] = {}
+    for d in session.scalars(select(Dependency)):
+        needs.setdefault(d.artifact_id, []).append(d.requires_id)
+    labels = {a.id: a.label for a in session.scalars(select(Artifact))}
+    out = {k: list(v) for k, v in direct.items()}
+    seen: set[int] = set()
+    stack = list(direct)
+    while stack:
+        user = stack.pop()
+        if user in seen:
+            continue
+        seen.add(user)
+        for dep in needs.get(user, []):
+            reason = InUse("dependency", labels.get(user, "?"))
+            if reason not in out.setdefault(dep, []):
+                out[dep].append(reason)
+            stack.append(dep)
+    return out
 
 
 def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list[ArtifactView]:
