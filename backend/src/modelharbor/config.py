@@ -1,4 +1,5 @@
-"""Settings: config/harbor.yml (or MODELHARBOR_CONFIG) plus secrets from the environment."""
+"""Settings: harbor.yml (MODELHARBOR_CONFIG, or the home folder's config/harbor.yml) plus
+secrets from the environment."""
 
 from __future__ import annotations
 
@@ -13,6 +14,22 @@ from sqlalchemy.engine import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GB = 1_000_000_000
+HOME_ENV = "MODELHARBOR_HOME"
+CONFIG_ENV = "MODELHARBOR_CONFIG"
+
+
+def in_checkout() -> bool:
+    """Running from a source checkout (`uv run` in backend/), not an installed package."""
+    return (REPO_ROOT / "backend" / "pyproject.toml").exists()
+
+
+def home_dir() -> Path:
+    """The folder holding config/harbor.yml and the default SQLite database (data/).
+    MODELHARBOR_HOME; else the checkout's root; else ~/.modelharbor for an installed package."""
+    env = os.environ.get(HOME_ENV)
+    if env:
+        return Path(env)
+    return REPO_ROOT if in_checkout() else Path.home() / ".modelharbor"
 
 
 class TierConfig(BaseModel):
@@ -123,13 +140,24 @@ class Settings(BaseModel):
         """When set, the routes that manage agents and choose a tier's agent require it."""
         return os.environ.get("MODELHARBOR_ADMIN_TOKEN") or None
 
+    @property
+    def behind_sso_proxy(self) -> bool:
+        """MODELHARBOR_BEHIND_SSO_PROXY: the service sits behind a reverse proxy with single
+        sign-on, which lets it listen beyond loopback without an admin token."""
+        value = os.environ.get("MODELHARBOR_BEHIND_SSO_PROXY", "").strip().lower()
+        return value in ("1", "true", "yes", "on")
+
 
 def config_path() -> Path:
-    env = os.environ.get("MODELHARBOR_CONFIG")
+    """MODELHARBOR_CONFIG; else <home>/config/harbor.yml. A checkout (with no MODELHARBOR_HOME)
+    without one falls back to the example; otherwise a missing file means the defaults."""
+    env = os.environ.get(CONFIG_ENV)
     if env:
         return Path(env)
-    local = REPO_ROOT / "config" / "harbor.yml"
-    return local if local.exists() else REPO_ROOT / "config" / "harbor.example.yml"
+    local = home_dir() / "config" / "harbor.yml"
+    if local.exists() or os.environ.get(HOME_ENV) or not in_checkout():
+        return local
+    return REPO_ROOT / "config" / "harbor.example.yml"
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -142,12 +170,12 @@ def load_settings(path: Path | None = None) -> Settings:
         raise ValueError(f"{path}: database_url holds a password; set it in the environment "
                          "(PGPASSWORD, or the whole URL in MODELHARBOR_DATABASE_URL)")
     settings.database_url = os.environ.get("MODELHARBOR_DATABASE_URL") or settings.database_url
-    # Resolve a relative SQLite path against the repo root so the DB lands in data/.
+    # Resolve a relative SQLite path against the home folder so the DB lands in its data/.
     prefix = "sqlite:///"
     if settings.database_url.startswith(prefix):
         db = Path(settings.database_url.removeprefix(prefix))
         if not db.is_absolute():
-            db = REPO_ROOT / db
+            db = home_dir() / db
             db.parent.mkdir(parents=True, exist_ok=True)
             settings.database_url = prefix + db.as_posix()
     return settings

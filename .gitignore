@@ -39,3 +39,7 @@ Thumbs.db
 CONTEXT.local.md
 *.local.md
 local/
+
+# Built output: wheels, and a UI inside the package (a wheel build adds it; never committed)
+backend/src/modelharbor/ui/
+backend/dist/

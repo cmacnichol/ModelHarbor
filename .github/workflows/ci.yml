@@ -89,3 +89,46 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+
+  # Builds the Docker image and runs it standalone (SQLite, one volume, no external service).
+  # Nothing is published: no registry login, no secrets. The admin token is generated here
+  # and lives only for this job.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -t modelharbor:ci .
+      - name: Refuses to start on all interfaces without the token or the proxy setting
+        run: |
+          set +e
+          out=$(docker run --rm modelharbor:ci 2>&1); code=$?
+          set -e
+          echo "$out"
+          test "$code" -ne 0
+          echo "$out" | grep -q MODELHARBOR_ADMIN_TOKEN
+          echo "$out" | grep -q MODELHARBOR_BEHIND_SSO_PROXY
+      - name: Starts standalone and passes its health check
+        run: |
+          MODELHARBOR_ADMIN_TOKEN=$(openssl rand -hex 24)
+          export MODELHARBOR_ADMIN_TOKEN
+          docker volume create mh-ci-data
+          docker run -d --name mh-ci -p 127.0.0.1:18765:8765 -e MODELHARBOR_ADMIN_TOKEN \
+            -v mh-ci-data:/var/lib/modelharbor modelharbor:ci
+          for i in $(seq 1 45); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' mh-ci)
+            [ "$status" = healthy ] && break
+            [ "$(docker inspect -f '{{.State.Running}}' mh-ci)" = true ] || break
+            sleep 2
+          done
+          docker logs mh-ci
+          test "$status" = healthy
+          curl -fsS http://127.0.0.1:18765/api/health
+          curl -fsS http://127.0.0.1:18765/ | grep -qi '<div id="root"'
+          docker exec mh-ci test -f /var/lib/modelharbor/data/modelharbor.db
+          docker run --rm modelharbor:ci modelharbor-agent --help > /dev/null
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f mh-ci || true
+          docker volume rm mh-ci-data || true
