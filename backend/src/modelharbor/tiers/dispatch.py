@@ -49,7 +49,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.tiers import jobs as jobq
-from modelharbor.tiers.paths import copy_folder, relative_under
+from modelharbor.tiers.paths import relative_under
 
 log = logging.getLogger("modelharbor.dispatch")
 
@@ -314,7 +314,7 @@ def folder_of(row: Copy) -> str | None:
     if row.path_mismatch:
         return None
     if not row.path:
-        return copy_folder(row.artifact.repo)
+        return row.artifact.library_folder
     return relative_under(row.tier.root, row.path)
 
 
@@ -352,9 +352,9 @@ def stale_after(session: Session, artifact: Artifact, tier: Tier, folder: str) -
 
 
 def job_folders(job: TransferJob) -> list[tuple[int, str]]:
-    folders = [(job.tier_id, copy_folder(job.artifact.repo).lower())]
+    folders = [(job.tier_id, job.artifact.library_folder.lower())]
     if job.source_tier_id is not None:
-        folders.append((job.source_tier_id, copy_folder(job.artifact.repo).lower()))
+        folders.append((job.source_tier_id, job.artifact.library_folder.lower()))
     return folders
 
 
@@ -471,7 +471,7 @@ def describe(session: Session, job: TransferJob, settings: Settings,
              previous_staging: str | None = None) -> JobSpec:
     """The job description for a claimed job. Marks the destination copy transferring."""
     artifact, tier = job.artifact, job.tier
-    folder = copy_folder(artifact.repo)
+    folder = artifact.library_folder
     markers = {t.name: t.marker_id if (t.marker_written or job.agent_id) else None
                for t in [tier] + ([job.source_tier] if job.source_tier else [])}
     if job.op == "remove":
@@ -604,7 +604,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
                 row = Copy(artifact_id=artifact.id, tier_id=tier.id, state=CopyState.verified)
                 session.add(row)
             row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
-            row.path, row.path_mismatch = copy_folder(artifact.repo), None
+            row.path, row.path_mismatch = artifact.library_folder, None
             for old in jobq.replaced_copies(session, artifact, tier):
                 session.delete(old)
             if job.op == jobq.DOWNLOAD and job.staging:
@@ -679,7 +679,7 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
             row = Copy(artifact_id=artifact.id, tier_id=tier.id)
             session.add(row)
         row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
-        row.path, row.path_mismatch = copy_folder(artifact.repo), None
+        row.path, row.path_mismatch = artifact.library_folder, None
         if found is not None:
             found.state, found.artifact_id = FoundState.imported.value, artifact.id
         if not artifact.superseded:

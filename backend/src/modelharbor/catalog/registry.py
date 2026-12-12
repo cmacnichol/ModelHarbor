@@ -1,21 +1,29 @@
 """Registry entries: find or create the artifact for one exact variant and commit.
 
 Download and Import both add to the registry through `resolve_entry`, so the rules (one
-entry per variant, one current artifact per alias, superseding) live in one place.
+entry per variant, one current artifact per alias, superseding, holding) live in one place.
+
+A variant normally has one current entry. A held entry (CONTEXT.md, "Held") refuses another
+commit; the user can then add that commit as a new alias: a second current entry of the
+same variant, whose files live in a folder of their own, hf/<owner>/<repo>@<short commit>.
 """
 
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.sources.base import VariantInfo
+from modelharbor.tiers.paths import commit_folder
 
 ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
+SHORT = 8  # characters of a commit in a new alias's folder and name, as the UI shows one
+LONGER = (12, 16, 24, 40)  # tried in turn while a shorter folder is another commit's
 
 
 class EntryError(Exception):
@@ -24,6 +32,26 @@ class EntryError(Exception):
     def __init__(self, status: int, detail: str):
         super().__init__(detail)
         self.status, self.detail = status, detail
+
+    def payload(self) -> Any:
+        """The HTTP error detail: the message."""
+        return self.detail
+
+
+class HeldError(EntryError):
+    """The entry this would move to another commit is held. The payload names it and the
+    alias the other commit can be added under instead."""
+
+    def __init__(self, held: Artifact, revision: str, suggested: str):
+        short = (held.revision or "")[:SHORT]
+        super().__init__(409, f"{held.alias} is held at {short}: untick Hold revision to "
+                         f"update it, or add {revision[:SHORT]} as a new alias")
+        self.held, self.revision, self.suggested = held, revision, suggested
+
+    def payload(self) -> dict[str, Any]:
+        return {"message": self.detail, "held": {
+            "alias": self.held.alias, "revision": self.held.revision,
+            "requested": self.revision, "suggested_alias": self.suggested}}
 
 
 def suggest_alias(repo: str, quantization: str | None) -> str:
@@ -37,14 +65,53 @@ def check_alias(alias: str | None) -> None:
         raise EntryError(422, "an alias is lowercase letters, digits, '.', '-' and '_'")
 
 
-def current_entry(session: Session, repo: str, format_: str,
-                  quantization: str | None) -> Artifact | None:
-    """The current artifact for this repository, format and quantization, if any."""
-    return session.scalars(select(Artifact).where(
+def variant_entries(session: Session, repo: str, format_: str,
+                    quantization: str | None) -> list[Artifact]:
+    """The current artifacts for this repository, format and quantization: one, or more
+    when commits were added as new aliases beside a held one. The entry in the default
+    folder first, then by age."""
+    rows = session.scalars(select(Artifact).where(
         Artifact.superseded_by_id.is_(None), Artifact.repo == repo, Artifact.format == format_,
         Artifact.quantization.is_(None) if quantization is None
         else Artifact.quantization == quantization,
-    )).first()
+    ).order_by(Artifact.id)).all()
+    return sorted(rows, key=lambda a: a.folder is not None)
+
+
+def current_entry(session: Session, repo: str, format_: str,
+                  quantization: str | None) -> Artifact | None:
+    """The current artifact a new commit of this variant updates, if any: the one in the
+    default folder (one added as a new alias only when no other is left)."""
+    return (variant_entries(session, repo, format_, quantization) or [None])[0]
+
+
+def new_alias_for(session: Session, alias: str, revision: str) -> str:
+    """The alias proposed for adding `revision` beside the held `alias`: <alias>-<first 8
+    characters of the commit>, then -2, -3 ... while that is taken. Every artifact keeps
+    its alias taken, superseded ones too."""
+    short = revision[:SHORT].lower()
+    base = f"{alias[:100 - len(short) - 1]}-{short}"
+    taken = set(session.scalars(select(Artifact.alias).where(Artifact.alias.like(f"{base}%"))))
+    name, n = base, 1
+    while name in taken:
+        n += 1
+        name = f"{base[:100 - len(str(n)) - 1]}-{n}"
+    return name
+
+
+def folder_for(session: Session, repo: str, revision: str) -> str:
+    """The folder of an entry added as a new alias: hf/<owner>/<repo>@<first 8 characters
+    of the commit>, or more of the commit (12, 16, 24, then all 40) while the shorter
+    folder is already an artifact's at another commit. Two commits never share a folder;
+    variants of one commit do, as variants of one repository share hf/<owner>/<repo>."""
+    for n in (SHORT, *LONGER):
+        folder = commit_folder(repo, revision[:n])
+        clash = session.scalars(select(Artifact).where(
+            func.lower(Artifact.folder) == folder.lower(),
+            Artifact.revision != revision)).first()
+        if clash is None:
+            return folder
+    raise EntryError(409, f"no free folder for {repo} at {revision}")
 
 
 def new_entry(session: Session, alias: str, format_: str) -> Artifact:
@@ -57,32 +124,84 @@ def new_entry(session: Session, alias: str, format_: str) -> Artifact:
     return art
 
 
+def pick_entry(session: Session, repo: str, v: VariantInfo, revision: str,
+               alias: str | None = None) -> Artifact | None:
+    """The current entry a download or import of this variant and commit goes to: the one
+    already at this commit, else the one `alias` names, else `current_entry`. Raises
+    EntryError when `alias` names no entry of this variant but the variant has one."""
+    entries = variant_entries(session, repo, v.format, v.quantization)
+    at = next((e for e in entries if e.revision == revision), None)
+    if alias:
+        same = next((e for e in entries if e.alias == alias), None)
+        if same is None and entries:
+            raise EntryError(409, "this variant is already in the registry as "
+                             f"{(at or entries[0]).alias}")
+        if same is not None and at is not None and at is not same:
+            raise EntryError(409, f"this commit is already in the registry as {at.alias}")
+        return same
+    return at or (entries or [None])[0]
+
+
+def check_held(session: Session, same: Artifact | None, revision: str) -> None:
+    """Raise HeldError when `same` is held at another commit than `revision`."""
+    if same is not None and same.held and same.revision and same.revision != revision:
+        raise HeldError(same, revision, new_alias_for(session, same.alias, revision))
+
+
 def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
                   license_: str | None, alias: str | None = None, older: bool = False,
-                  note: str = "Added from the model browser.") -> Artifact:
+                  note: str = "Added from the model browser.",
+                  new_alias: bool = False) -> Artifact:
     """The registry entry for this exact variant and commit: the one that exists, a new
     revision of it, or a new entry. `older` says the commit is older than the entry's own:
-    it is then recorded as a superseded artifact and the alias stays where it is."""
+    it is then recorded as a superseded artifact and the alias stays where it is. An entry
+    held at another commit raises HeldError. `new_alias` adds the commit as a new entry
+    beside the variant's others (Add as a new alias), in a folder of its own."""
     check_alias(alias)
-    same = current_entry(session, repo, v.format, v.quantization)
+    if new_alias:
+        art = _new_alias_entry(session, repo, v, revision, alias)
+        return _fill(session, art, repo, v, revision, license_, note)
+    same = pick_entry(session, repo, v, revision, alias)
     if same is not None:
-        if alias and alias != same.alias:
-            raise EntryError(409, f"this variant is already in the registry as {same.alias}")
         if same.revision == revision:
             return same
+        check_held(session, same, revision)
         if older and same.revision:
             had = session.scalars(select(Artifact).where(
                 Artifact.alias == same.alias, Artifact.revision == revision)).first()
             if had is not None:
                 return had
             art = Artifact(alias=same.alias, role=same.role, engines=list(same.engines or []),
-                           superseded_by_id=same.id, personal_use=same.personal_use)
+                           superseded_by_id=same.id, personal_use=same.personal_use,
+                           folder=same.folder)
             session.add(art)
         else:
             art = supersede(session, same) if same.revision else same
     else:
         art = new_entry(session, alias or suggest_alias(repo, v.quantization), v.format)
+    return _fill(session, art, repo, v, revision, license_, note)
 
+
+def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
+                     alias: str | None) -> Artifact:
+    entries = variant_entries(session, repo, v.format, v.quantization)
+    at = next((e for e in entries if e.revision == revision), None)
+    if at is not None:
+        raise EntryError(409, f"this commit is already in the registry as {at.alias}")
+    if alias is None:
+        alias = (new_alias_for(session, entries[0].alias, revision) if entries
+                 else suggest_alias(repo, v.quantization))
+    folder = folder_for(session, repo, revision)
+    art = new_entry(session, alias, v.format)
+    art.folder = folder
+    if entries:   # the same model: its licence terms and engines, not the user's choices
+        art.personal_use = entries[0].personal_use
+        art.engines = list(entries[0].engines or art.engines)
+    return art
+
+
+def _fill(session: Session, art: Artifact, repo: str, v: VariantInfo, revision: str,
+          license_: str | None, note: str) -> Artifact:
     art.repo, art.revision, art.format = repo, revision, v.format
     art.quantization, art.license, art.total_bytes = v.quantization, license_, v.total_bytes
     art.include = v.include or None

@@ -29,6 +29,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
 from modelharbor.db import Base
+from modelharbor.tiers.paths import copy_folder
 
 
 def utcnow() -> dt.datetime:
@@ -217,6 +218,15 @@ class Artifact(Base):
     # The user's Download click approved a copy to the archive tier once the download
     # verifies (docs/tiering.md, rule 9). Cleared when the user cancels that copy.
     archive_approved: Mapped[bool | None] = mapped_column(Boolean)
+    # Held (the Hold revision checkbox): a download, import or registry import of another
+    # commit of this variant is refused, and offered as a new alias. Only the user sets or
+    # clears it; a new revision never inherits it.
+    held: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The artifact's folder on every tier, relative to the tier root, when it is not the
+    # default hf/<owner>/<repo>: an artifact added as a new alias beside a held one lives in
+    # hf/<owner>/<repo>@<short commit>. Stored when the artifact is made, never recomputed,
+    # so no copy moves when the layout rule or the hold changes. Unset: the default.
+    folder: Mapped[str | None] = mapped_column(String(300))
 
     # Compatibility / validation notes (free-form until benchmarks exist)
     validation: Mapped[dict | None] = mapped_column(JSON)
@@ -242,6 +252,11 @@ class Artifact(Base):
             TierRole.serving: StoragePolicy.pinned,
             TierRole.archive: StoragePolicy.archived,
         }.get(self.assigned_tier.role, StoragePolicy.nas_only)
+
+    @property
+    def library_folder(self) -> str:
+        """Where this artifact lives on any tier, relative to the tier root."""
+        return self.folder or copy_folder(self.repo)
 
     @property
     def superseded(self) -> bool:

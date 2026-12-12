@@ -73,7 +73,9 @@ def build(client: httpx.Client) -> MCPServer:
             model = {"alias": a["label"], "repo": a["repo"], "quantization": a["quantization"],
                      "size_gb": round((a["total_bytes"] or 0) / 1e9, 1),
                      "assigned_tier": a["assigned_tier"] or "automatic",
-                     "copies": {c["tier"]: c["state"] for c in a["copies"]}}
+                     "copies": {c["tier"]: c["state"] for c in a["copies"]},
+                     # read-only: only the user sets or clears Hold revision
+                     "held": bool(a.get("held"))}
             if notes and a["note"]:
                 model["note"] = a["note"]
             models.append(model)

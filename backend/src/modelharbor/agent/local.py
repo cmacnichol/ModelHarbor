@@ -43,7 +43,6 @@ from modelharbor.db import new_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import dispatch, moves
 from modelharbor.tiers import jobs as jobq
-from modelharbor.tiers.paths import copy_folder
 
 log = logging.getLogger("modelharbor.agent")
 
@@ -80,7 +79,7 @@ class LocalReport:
 
 def copy_dir(tier: Tier, artifact: Artifact) -> Path:
     """Where an artifact lives on a tier, as a path on the service's own machine."""
-    return Path(tier.root).joinpath(*copy_folder(artifact.repo).split("/"))
+    return Path(tier.root).joinpath(*artifact.library_folder.split("/"))
 
 
 class LocalAgent:
