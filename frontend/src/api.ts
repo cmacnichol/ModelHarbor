@@ -470,8 +470,8 @@ export interface Proposal {
   usage_after: Record<string, number>;
 }
 
-// With MODELHARBOR_ADMIN_TOKEN set on the server, routes that hand out agent tokens or
-// choose a tier's agent answer 401 until this browser sends the admin token.
+// With MODELHARBOR_ADMIN_TOKEN set on the server, routes that hand out agent tokens, change
+// a tier or remove a model answer 401 until this browser sends the admin token.
 const ADMIN_KEY = "modelharbor.adminToken";
 const ADMIN_NEEDED = "this needs the admin token";
 
