@@ -236,6 +236,10 @@ table.variants tr.selected { background: var(--panel-2); }
 .found-panel > summary h3 { margin: 0; font-size: 15px; }
 .found-panel[open] > summary { border-bottom: 1px solid var(--line); }
 .found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.match-editor { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); max-width: 760px; }
+.match-editor input[aria-label="Repository"] { min-width: 320px; }
+.match-editor input[aria-label="Revision"] { min-width: 280px; }
+.match-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 .nav-warn { margin-left: auto; color: var(--warn); font-size: 10px; align-self: center; }
 th button.sort { color: inherit; font: inherit; padding: 0; }
 
