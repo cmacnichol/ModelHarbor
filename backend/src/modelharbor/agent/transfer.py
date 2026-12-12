@@ -78,21 +78,41 @@ def open_new(path: Path, mode: int = 0o644) -> int:
     return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | NOFOLLOW, mode)
 
 
-def copy_new(src: Path, part: Path, size: int) -> None:
-    """Copy `src` to the temporary name `part` as a new regular file, whatever stood there
-    (see clear_leftover, open_new), and check its size. The temporary file is removed on
-    any failure."""
-    clear_leftover(part)
-    fd = open_new(part)
-    try:
-        with os.fdopen(fd, "wb") as out, src.open("rb") as fin:
-            shutil.copyfileobj(fin, out, CHUNK)
-        if os.lstat(part).st_size != size:
-            raise TransferError(f"the copy of {src.name} came out the wrong size")
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(part)
-        raise
+def _write_hashed(src: Path, dst: Path,
+                  progress: Callable[[int], None]) -> tuple[str, int]:
+    """Copy `src` to `dst` as a new regular file, whatever stood there (see clear_leftover,
+    open_new), hashing the bytes as they are written: one read of the source, none of the
+    copy. Returns the sha256 and size of what was written. A file it created is removed
+    when the copy fails; nothing else is."""
+    digest, size = hashlib.sha256(), 0
+    clear_leftover(dst)
+    with src.open("rb") as fin:
+        fd = open_new(dst)
+        try:
+            with os.fdopen(fd, "wb") as fout:
+                while chunk := fin.read(CHUNK):
+                    fout.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                    progress(len(chunk))
+                fout.flush()
+                os.fsync(fout.fileno())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(dst)
+            raise
+    return digest.hexdigest(), size
+
+
+def copy_new(src: Path, part: Path, size: int, sha256: str) -> None:
+    """Copy `src` to the temporary name `part` (see _write_hashed) and check the bytes
+    written against `sha256` and `size` before anything renames it. The temporary file is
+    removed on any failure."""
+    digest, written = _write_hashed(src, part, lambda n: None)
+    if written != size or digest != sha256.lower():
+        os.unlink(part)
+        what = "came out the wrong size" if written != size else "does not match its sha256"
+        raise TransferError(f"the copy of {src.name} {what}; nothing was moved")
 
 
 def drop_links(folder: Path) -> None:
@@ -113,17 +133,8 @@ def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], No
     if not src.is_file():
         raise TransferError(f"source file is missing: {spec.path}")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    digest, size = hashlib.sha256(), 0
-    clear_leftover(dst)
-    with src.open("rb") as fin, os.fdopen(open_new(dst), "wb") as fout:
-        while chunk := fin.read(CHUNK):
-            fout.write(chunk)
-            digest.update(chunk)
-            size += len(chunk)
-            progress(len(chunk))
-        fout.flush()
-        os.fsync(fout.fileno())
-    if spec.sha256 and digest.hexdigest() != spec.sha256.lower():
+    digest, size = _write_hashed(src, dst, progress)
+    if spec.sha256 and digest != spec.sha256.lower():
         raise TransferError(f"sha256 mismatch for {spec.path}")
     if size != spec.size:
         raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
@@ -272,7 +283,8 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
     filesystem. `on_disk` maps each lock path to where the file is under src_dir. A file not
     there is looked for at its place in dst_dir (another variant's import may have moved a
     shared file already). A lock path in `keep` is a file another copy needs where it is: it
-    is copied into dst_dir (through a temporary name, then one rename) and left in place.
+    is copied into dst_dir (through a temporary name, hashed as it is written and checked
+    before one rename) and left in place.
     Every file is hashed before any is moved, so a failure leaves the tier as it was.
     Returns the sha256 of every file. `status` may raise to stop; `before_move` runs just
     before the first file moves and may raise to stop.
@@ -294,7 +306,7 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
 
     total = len(files)
     moves: list[tuple[Path, Path]] = []
-    copies: list[tuple[Path, Path, int]] = []   # files another copy needs where they are
+    copies: list[tuple[Path, Path, FileSpec, str]] = []   # files another copy needs there
     hashes: dict[str, str] = {}
     found: dict[str, str] = {}   # path under src_dir -> sha256, for a mismatch report
     wrong: list[str] = []
@@ -321,7 +333,7 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
         hashes[spec.path] = digest
         if src != final:
             if spec.path in keep:
-                copies.append((src, final, spec.size))
+                copies.append((src, final, spec, digest))
             else:
                 moves.append((src, final))
     if wrong:
@@ -330,14 +342,15 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
     status("moving the files into the library folder")
     if moves or copies:
         before_move()
-    # Kept files are copied to temporary names first, all of them, so a copy that fails
-    # leaves nothing placed and nothing moved.
+    # Kept files are copied to temporary names first, all of them, each hashed as it is
+    # written and checked against the hash just read, so a copy that fails or comes out
+    # different leaves nothing placed and nothing moved. Progress counted them once, above.
     parts: list[tuple[Path, Path]] = []
     try:
-        for src, final, size in copies:
+        for src, final, spec, digest in copies:
             final.parent.mkdir(parents=True, exist_ok=True)
             part = final.with_name(f".{final.name}.modelharbor-copy")
-            copy_new(src, part, size)
+            copy_new(src, part, spec.size, digest)
             parts.append((part, final))
     except BaseException:
         for part, _ in parts:

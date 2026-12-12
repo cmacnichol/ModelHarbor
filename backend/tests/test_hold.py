@@ -396,6 +396,48 @@ def test_a_kept_copy_that_cannot_be_made_moves_nothing(tmp_path):
     assert [p.name for p in dst.iterdir()] == [".mmproj.gguf.modelharbor-copy"]
 
 
+def test_a_kept_import_reports_each_files_size_once(tmp_path):
+    from modelharbor.agent.transfer import FileSpec, import_verified
+
+    src, dst, _ = _kept_import(tmp_path, lambda part: None)
+    files = [FileSpec("m-Q4.gguf", len(NEW), sha(NEW)),
+             FileSpec("mmproj.gguf", len(PROJECTOR), sha(PROJECTOR))]
+    counted: list[int] = []
+    hashes = import_verified(src, dst, files, {}, tmp_path / "tier", progress=counted.append,
+                             keep={"mmproj.gguf"})
+    assert sum(counted) == len(NEW) + len(PROJECTOR)
+    assert hashes == {"m-Q4.gguf": sha(NEW), "mmproj.gguf": sha(PROJECTOR)}
+    assert {p.name: p.read_bytes() for p in dst.iterdir()} == {
+        "m-Q4.gguf": NEW, "mmproj.gguf": PROJECTOR}
+    assert [p.name for p in src.iterdir()] == ["mmproj.gguf"]
+
+
+@pytest.mark.parametrize("changed", [
+    pytest.param(lambda data: bytes([data[0] ^ 1]) + data[1:], id="altered"),
+    pytest.param(lambda data: data[:-1], id="short"),
+])
+def test_a_kept_copy_that_comes_out_different_fails_the_import_and_moves_nothing(
+        tmp_path, changed):
+    """The kept file changes between its hash and its copy: the copy is hashed as it is
+    written, so the import fails before any file is placed or moved."""
+    from modelharbor.agent.transfer import FileSpec, TransferError, import_verified
+
+    src, dst, _ = _kept_import(tmp_path, lambda part: None)
+    altered = changed(PROJECTOR)
+    files = [FileSpec("m-Q4.gguf", len(NEW), sha(NEW)),
+             FileSpec("mmproj.gguf", len(PROJECTOR), sha(PROJECTOR))]
+
+    def change_it():
+        (src / "mmproj.gguf").write_bytes(altered)
+
+    with pytest.raises(TransferError, match="mmproj.gguf"):
+        import_verified(src, dst, files, {}, tmp_path / "tier", before_move=change_it,
+                        keep={"mmproj.gguf"})
+    assert {p.name: p.read_bytes() for p in src.iterdir()} == {
+        "m-Q4.gguf": NEW, "mmproj.gguf": altered}     # the other copy's file as it stands
+    assert list(dst.iterdir()) == []                   # nothing placed, no temporary file
+
+
 def test_an_import_that_keeps_files_is_never_given_to_an_agent_below_protocol_4():
     from modelharbor.agent.spec import IMPORT, JobSpec, Place
     from modelharbor.catalog.models import Agent
