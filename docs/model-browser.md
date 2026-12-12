@@ -22,7 +22,7 @@ Many publishers put each quantization in its own repository (`<name>-4bit`, `<na
 
 - Search results show one entry per family, named without the suffix, with a chip per quantization. Downloads are summed.
 - The model page lists the variants of every repository in the family as download options, smallest first, and marks the best fit across all of them. Each variant keeps its own repository and commit, so the registry entry it prepares names the right one.
-- The header, model card and details come from the repository that was opened. A page opened at a pinned revision shows that repository alone.
+- The header, model card and details come from the repository that was opened, except the commit: on a family page the header shows the commit of the selected variant's repository. A page opened at a pinned revision shows that repository alone.
 - Grouping is by name only. Sibling repositories that fail to load are left out; at most 11 siblings are loaded.
 
 ## Model detail page
@@ -94,5 +94,5 @@ This is a hint, not a promise: context length and engine change the real number.
 `sources/variants.py`:
 
 - GGUF: group files by quantization token (`Q4_K_M`, `IQ3_XXS`, `Q8_0`, `BF16`, `MXFP4`, `Q2_0`, …). Split files `-00001-of-00003.gguf` and quant subfolders (`Q2_0/*`) join one variant. `mmproj*.gguf` is a dependency, not a variant.
-- MLX / safetensors: the whole repo minus docs is one variant; quantization comes from the repo name (`4bit`, `8bit`, `bf16`, `mxfp4`, `dwq`).
+- MLX / safetensors: the whole repo minus docs is one variant; quantization comes from the repo name (`4bit`, `8bit`, `bf16`, `mxfp4`, `dwq`). The label is the last run of adjacent markers, joined with `-`, so a bit width and a method stay together: `Model-4bit-DWQ` is `4bit-dwq`, never `dwq`. Two repositories of one family therefore share a label only when they are the same quantization.
 - The registry `include` filter for a GGUF variant is generated from its files, matching the registry's `include` convention.

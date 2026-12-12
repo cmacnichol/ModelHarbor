@@ -23,6 +23,36 @@ def test_mlx_quant_from_repo_name():
     assert mlx_quant("example/Large-35B-DFlash2") is None
 
 
+def test_mlx_quant_keeps_the_bit_width_beside_a_method():
+    assert mlx_quant("mlx-community/Model-it-qat-4bit-DWQ") == "4bit-dwq"
+    assert mlx_quant("org/Model-8B-4bit-DWQ-053125") == "4bit-dwq"
+    assert mlx_quant("org/Model-4-bit-dwq") == "4bit-dwq"
+    assert mlx_quant("org/Model-DWQ") == "dwq"           # a method alone is still a label
+    assert mlx_quant("org/Model-mxfp4") == "mxfp4"
+    # Only the trailing run of markers is the label; an earlier, separate marker is not.
+    assert mlx_quant("org/Model-bf16-distill-8bit") == "8bit"
+
+
+def test_family_members_share_a_label_only_when_the_quantization_is_the_same():
+    from modelharbor.sources.variants import family
+    repos = ["org/M-MLX-4bit", "org/M-MLX-4bit-DWQ", "org/M-MLX-6bit", "org/M-MLX-8bit",
+             "org/M-MLX-bf16", "org/M-MLX-mxfp4"]
+    assert {family(r) for r in repos} == {"org/M-MLX"}
+    labels = [mlx_quant(r) for r in repos]
+    assert labels == ["4bit", "4bit-dwq", "6bit", "8bit", "bf16", "mxfp4"]
+    assert len(set(labels)) == len(labels)
+    assert mlx_quant("org/M-MLX-4-bit") == mlx_quant("org/M-MLX-4bit")  # same quantization
+
+
+def test_suggested_alias_keeps_the_bit_width():
+    from modelharbor.catalog.registry import suggest_alias
+    repo = "mlx-community/Model-it-qat-4bit-DWQ"
+    [v] = group_variants(repo, [RepoFile("model.safetensors", 1)], ["mlx"])
+    assert v.quantization == "4bit-dwq"
+    assert suggest_alias(repo, v.quantization) == "model-it-qat-4bit-dwq"
+    assert suggest_alias("org/Model-MLX", "4bit-dwq") == "model-mlx-4bit-dwq"
+
+
 def test_gguf_variants_group_shards_and_attach_projector():
     files = [
         RepoFile("README.md", 10),
