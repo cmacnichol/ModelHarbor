@@ -252,8 +252,9 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
 .row-facts dd { margin: 0; overflow-wrap: anywhere; }
 .row-facts .phone-fact { display: none; }
 .jobs li { overflow-wrap: anywhere; }
-.found-panel td.small { overflow-wrap: anywhere; }
-.found-panel td .badge { white-space: nowrap; }
+.found-panel td { white-space: normal; }
+.found-panel td.small { overflow-wrap: anywhere; min-width: 18ch; }
+.found-panel td .badge, .found-panel td.num { white-space: nowrap; }
 .library-filter { max-width: 100%; }
 @media (max-width: 1100px) {
   .library-models > * > tr > :is(th, td):is(:nth-child(2), :nth-child(6), :nth-child(7), :nth-child(8)):not([colspan]) { display: none; }
@@ -264,7 +265,6 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
   .artifact-controls > div { flex-basis: 240px; min-width: 0; }
   .remove-confirm input { width: 100%; max-width: 220px; margin-left: 0; }
   .remove-confirm table.copies td:not(.path) { white-space: nowrap; }
-  .found-panel td { white-space: normal; }
   .match-editor input[aria-label="Repository"], .match-editor input[aria-label="Revision"] { min-width: 0; flex: 1 1 220px; }
 }
 @media (max-width: 640px) {
@@ -274,9 +274,17 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
   .sidebar button { flex: none; padding: 6px 8px; gap: 6px; }
   .page { padding: 14px 12px; }
   .library-models > * > tr > :is(th, td):is(:nth-child(3), :nth-child(4)):not([colspan]) { display: none; }
+  .library-models { table-layout: fixed; }
+  .library-models > thead > tr > th:first-child { width: 52%; }
+  .library-models > thead > tr > th:nth-child(5) { width: 48%; }
   .row-facts .phone-fact { display: block; }
   .library-models .tier-cell { flex-wrap: wrap; }
-  .library table.copies { display: block; overflow-x: auto; max-width: 100%; }
+  .library-models select.assign { max-width: 100%; }
+  .library table.copies, .library table.copies tbody { display: block; }
+  .library table.copies thead { display: none; }
+  .library table.copies tr { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .library table.copies td, .remove-confirm table.copies td:not(.path) { padding: 0; white-space: normal; overflow-wrap: anywhere; }
+  .library table.copies td.path { flex-basis: 100%; max-width: none; min-width: 0; }
   .library-filter { margin-left: 0; width: 100%; }
 }
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
@@ -305,6 +313,7 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
 .found-panel > summary h3 { margin: 0; font-size: 15px; }
 .found-panel[open] > summary { border-bottom: 1px solid var(--line); }
 .found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.found-panel > table { width: calc(100% - 28px); }
 .match-editor { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); max-width: 760px; }
 .match-editor input[aria-label="Repository"] { min-width: 320px; }
 .match-editor input[aria-label="Revision"] { min-width: 280px; }
