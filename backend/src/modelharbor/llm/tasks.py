@@ -67,7 +67,8 @@ def summarize_card(llm: LLMClient, repo: str, card: str) -> dict[str, Any]:
 def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
                       memory_budget_gb: float,
                       notes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """`notes`: the user's notes on this repository's Library models, passed as data."""
+    """`notes`: the user's notes on the Library models of the repositories this page
+    combines (a family's siblings included), passed as data."""
     rows = [
         {"key": v.id, "quantization": v.quantization, "format": v.format,
          "gb": round(v.total_bytes / 1e9, 1), "fit": v.fit}

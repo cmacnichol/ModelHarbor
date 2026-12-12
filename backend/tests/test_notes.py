@@ -171,6 +171,42 @@ def test_recommend_includes_the_notes_of_that_repositorys_library_models(client)
     assert "Draft for big only." not in prompt   # another repository's model
 
 
+SIBLING = "mlx-community/Big-8bit"
+
+
+def _family_page(client) -> None:
+    """A model page combining two quantization siblings, with a noted artifact of each."""
+    from modelharbor.sources.base import ModelDetail, ModelSummary, VariantInfo
+    variants = [VariantInfo(key=q, format="mlx", quantization=q, total_bytes=10, fit="fits",
+                            files=[], dependencies=[], include=[], repo=r)
+                for q, r in (("4bit", BIG_REPO), ("8bit", SIBLING))]
+    client.app.state.hf.detail = lambda repo, rev, budget: ModelDetail(
+        summary=ModelSummary(repo=BIG_REPO), revision="a" * 40, license=None,
+        variants=variants, repos=[BIG_REPO, SIBLING])
+    with new_session() as session:
+        session.add(Artifact(alias="big-8bit", repo=SIBLING, format="mlx", quantization="8bit",
+                             revision="e" * 40, user_note="8bit is worth the memory."))
+        session.commit()
+
+
+def test_recommend_includes_the_notes_of_a_familys_sibling_repositories(client):
+    _with_notes(client)
+    _family_page(client)
+    seen = _assistant(client, '{"variant":"x","reason":"r"}')
+    assert client.post("/api/assistant/recommend", json={"repo": BIG_REPO}).status_code == 200
+    prompt = _user_prompt(seen[0])
+    data = json.loads(prompt.split("<user_notes>")[1].split("</user_notes>")[0])
+    assert {"alias": "big-8bit", "repo": SIBLING, "quantization": "8bit",
+            "note": "8bit is worth the memory."} in data
+    assert {(d["alias"], d["repo"]) for d in data} == {("big", BIG_REPO),
+                                                        ("big-8bit", SIBLING)}
+
+    _set_assistant_notes(client, False)
+    client.post("/api/assistant/recommend", json={"repo": BIG_REPO})
+    assert "user_notes" not in _user_prompt(seen[-1])
+    assert "worth the memory" not in _user_prompt(seen[-1])
+
+
 def test_explain_includes_the_notes_of_the_models_in_the_proposal(client):
     _with_notes(client)
     seen = _assistant(client, '{"explanation":"e"}')

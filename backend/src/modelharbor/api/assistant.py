@@ -37,8 +37,9 @@ def _notes(session: Session, *where: Any) -> list[dict[str, Any]]:
     arts = session.scalars(select(Artifact).where(
         Artifact.superseded_by_id.is_(None), Artifact.user_note.is_not(None), *where,
     ).order_by(Artifact.alias))
-    return [{"alias": a.alias, "quantization": a.quantization, "note": a.user_note}
-            for a in arts]
+    # Alias, repository and quantization tie each note to the variant it is about.
+    return [{"alias": a.alias, "repo": a.repo, "quantization": a.quantization,
+             "note": a.user_note} for a in arts]
 
 
 class RepoIn(BaseModel):
@@ -75,7 +76,8 @@ def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
 def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep,
               session: SessionDep) -> dict:
     detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
-    notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo}))
+    # A model page may combine a family's sibling repositories: every one is a candidate.
+    notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo, *detail.repos}))
     return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb,
                  notes)
 
