@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Setting
+from modelharbor.tiers.policy import REDOWNLOAD
 
 KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
@@ -82,7 +83,10 @@ class Automation(BaseModel):
 
     def decide(self, rule: str, now: dt.datetime | None = None) -> Literal["queue", "propose",
                                                                            "hold"]:
-        """What becomes of an action a rule produced."""
+        """What becomes of an action a rule produced. A download in place of a copy
+        (`redownload`) is always proposed: no mode, assignment or request approves it."""
+        if rule == REDOWNLOAD:
+            return "propose"
         if rule in APPROVED_RULES:
             return "queue"
         if self.mode(rule) != "auto":

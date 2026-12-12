@@ -765,19 +765,99 @@ def test_checks_are_suspended_on_the_tiers_of_a_running_job(world, monkeypatch):
     assert sorted(agent.run_checks()) == ["flash", "ssd"]
 
 
-def test_the_wait_says_which_tier_to_map_when_nobody_can_copy_out_of_serving(world):
+def _split_hosts(client, roots, fetched=None):
+    """ai-01 works ssd only, workstation flash only: nobody reads ssd and writes flash."""
+    _, ai = _add_agent(client, tiers=("ssd",))
+    _, ws = _add_agent(client, name="workstation", tiers=("flash",))
+    _markers(client, ai, roots)
+    inference = _host(client, ai, {"ssd": roots["ssd"]})
+    inference.hello()
+
+    def fetch(repo, revision, path, directory, progress):
+        fetched.append((repo, revision, path))
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(FILES[path])
+        progress(len(FILES[path]))
+
+    workstation = _host(client, ws, {"flash": roots["flash"]}, name="workstation")
+    workstation.fetch = fetch
+    workstation.hello()
+    return inference, workstation
+
+
+NO_COPIER = ("no agent reads ssd and writes flash: "
+             "workstation does not have ssd in its agent.yml; "
+             "ai-01 does not have flash in its agent.yml; "
+             "map the serving tier ssd on workstation's agent (`read_only: true` is enough)")
+
+
+def test_when_nobody_can_copy_out_of_serving_a_download_is_proposed_in_its_place(world):
+    """Issue 33: assigned colder with its only copy on the serving tier and no agent that
+    reads it and writes the ready tier, the artifact's locked commit is proposed for download
+    to the ready tier; the assignment does not approve it. Approved, the ready tier's agent
+    downloads it, and the serving copy is removed after it verifies."""
     client, _, roots = world
+    fetched: list[tuple[str, str, str]] = []
+    inference, workstation = _split_hosts(client, roots, fetched)
+    art = _artifact(roots, on="ssd")
+    _assign(client, art, "flash")  # assigned colder
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert (job["op"], job["tier"], job["state"], job["rule"]) == (
+        "download", "flash", "proposed", "redownload")
+    assert job["source_tier"] is None
+    assert job["reason"] == ("download from the source in place of a copy (assigned to "
+                             f"flash): {NO_COPIER}")
+    assert workstation.once() is False and inference.once() is False  # waits for the user
+    assert _copies(client) == {"ssd": "verified"}
+
+    assert client.post(f"/api/jobs/{job['id']}/approve").status_code == 200
+    assert inference.once() is False
+    assert workstation.once() is True
+    assert sorted(fetched) == sorted(("org/m", "a" * 40, p) for p in FILES)
+    assert _copies(client)["flash"] == "verified"
+    # The assignment's own removal of the hotter copy proceeds, as after a copy.
+    from modelharbor.tiers import jobs as jobq
+
+    with new_session() as session:  # the worker's next pass
+        jobq.reconcile(session)
+    assert _jobs(client)[-1] == ("remove", "ssd", "queued", None)
+    assert inference.once() is True
+    assert _copies(client) == {"flash": "verified"}
+    assert not (roots["ssd"] / "hf/org/m").exists()
+
+
+def test_a_local_artifact_nobody_can_copy_waits_and_says_why(world):
+    client, _, roots = world
+    inference, workstation = _split_hosts(client, roots, [])
+    art = _artifact(roots, on="ssd")
+    with new_session() as session:
+        session.get(Artifact, art).source = "local"
+        session.commit()
+    _assign(client, art, "flash")
+    out = client.get("/api/jobs").json()
+    assert out["jobs"] == []
+    assert out["waiting"] == [{"op": "copy", "artifact": "m", "tier": "flash", "reason": (
+        f"waiting: {NO_COPIER}; a local artifact has no source to download it from again")}]
+    assert workstation.once() is False and inference.once() is False
+
+
+def test_a_configured_copier_that_is_offline_leaves_the_copy_waiting(world):
+    """The routing counts agents as configured, not as connected: a copier that is away
+    leaves a copy job that waits, and nothing is proposed for download."""
+    client, s, roots = world
     _, ai = _add_agent(client, tiers=("ssd",))
     _, ws = _add_agent(client, name="workstation", tiers=("flash",))
     _markers(client, ai, roots)
     _host(client, ai, {"ssd": roots["ssd"]}).hello()
-    _host(client, ws, {"flash": roots["flash"]}, name="workstation").hello()
+    _host(client, ws, roots, name="workstation", read_only=("ssd",)).hello()
+    with new_session() as session:  # workstation stops pinging
+        for a in session.scalars(select(Agent)):
+            a.last_ping, a.active = utcnow() - dt.timedelta(hours=1), False
+        session.commit()
     _assign(client, _artifact(roots, on="ssd"), "flash")
-    assert _wait(client) == (
-        "waiting: no agent reads ssd and writes flash: "
-        "workstation does not have ssd in its agent.yml; "
-        "ai-01 does not have flash in its agent.yml; "
-        "map the serving tier ssd on workstation's agent (`read_only: true` is enough)")
+    assert _jobs(client) == [("copy", "flash", "queued", None)]
+    assert _wait(client) == ("waiting: no agent reads ssd and writes flash: "
+                             "workstation is not connected; ai-01 is not connected")
 
 
 def test_a_protocol_1_agent_without_checks_is_not_blocked(world):
