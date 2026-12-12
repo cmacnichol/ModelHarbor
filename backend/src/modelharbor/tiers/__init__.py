@@ -1,1 +1,1 @@
-"""Storage tiers: policy engine and triggers."""
+"""Storage tiers: the policy engine and the transfer jobs it proposes."""
