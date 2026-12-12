@@ -80,7 +80,31 @@ class ModelDetail(BaseModel):
         return self
 
 
+class SourceError(Exception):
+    """A source could not answer a read. Sources raise these subclasses, never their
+    client library's own error types, so the API maps them without knowing the source."""
+
+    def __init__(self, message: str, repo: str | None = None, revision: str | None = None):
+        super().__init__(message)
+        self.repo = repo
+        self.revision = revision
+
+
+class SourceNotFound(SourceError):
+    """The repository does not exist, or (with `revision` set) it has no such revision."""
+
+
+class SourceGated(SourceError):
+    """The repository exists but needs access the configured token does not have."""
+
+
+class SourceUnavailable(SourceError):
+    """The source could not be reached, or failed for a reason other than the above."""
+
+
 class Source(Protocol):
+    """Every method raises a `SourceError` subclass when the source cannot answer."""
+
     name: str
 
     def search(
