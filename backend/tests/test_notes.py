@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+
+import httpx
 from sqlalchemy import select
 from test_api import _relock
 from test_downloads import REV, REV2, _start, _tiers
 from test_downloads import _make as _make_download
 from test_import import Q4, REPO, _import, _one, _put, _start_job_id
 from test_import import _make as _make_import
+from test_llm import client_replying
 
 from modelharbor.catalog.models import NOTE_MAX, Artifact
 from modelharbor.db import new_session
@@ -127,6 +131,85 @@ def test_an_import_of_a_newer_commit_found_on_a_tier_carries_the_note(tmp_path):
     f = _one(client, worker)
     assert _import(client, f["id"]).json()["artifact"]["revision"] == REV2
     _note_follows_the_alias(client, "m-gguf-q4", f"m-gguf-q4@{REV[:8]}")
+
+
+# ------------------------------------------------------------------ the assistant reads notes
+BIG_REPO = "mlx-community/Big-4bit"
+PROPOSAL = {"trigger": {"kind": "schedule"},
+            "actions": [{"op": "copy", "alias": "big", "tier": "mac-ssd", "reason": "pinned"}],
+            "blocked": [], "warnings": []}
+
+
+def _assistant(client, reply: str) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+    client.app.state.llm = client_replying(reply, seen)
+    return seen
+
+
+def _user_prompt(request: httpx.Request) -> str:
+    return json.loads(request.content)["messages"][1]["content"]
+
+
+def _set_assistant_notes(client, on: bool) -> None:
+    body = client.get("/api/settings").json()["mcp_assistant"] | {"assistant_notes": on}
+    assert client.put("/api/settings/mcp-assistant", json=body).status_code == 200
+
+
+def _with_notes(client) -> None:
+    client.post("/api/catalog/import/registry")
+    arts = _arts(client)
+    _patch(client, arts["big"], note="Loads slowly; Q4 is enough.")
+    _patch(client, arts["big-draft"], note="Draft for big only.")
+
+
+def test_recommend_includes_the_notes_of_that_repositorys_library_models(client):
+    _with_notes(client)
+    seen = _assistant(client, '{"variant":"Q4_K_M","reason":"r"}')
+    assert client.post("/api/assistant/recommend", json={"repo": BIG_REPO}).status_code == 200
+    prompt = _user_prompt(seen[0])
+    assert "<user_notes>" in prompt and "Loads slowly; Q4 is enough." in prompt
+    assert "Draft for big only." not in prompt   # another repository's model
+
+
+def test_explain_includes_the_notes_of_the_models_in_the_proposal(client):
+    _with_notes(client)
+    seen = _assistant(client, '{"explanation":"e"}')
+    assert client.post("/api/assistant/explain", json={"proposal": PROPOSAL}).status_code == 200
+    prompt = _user_prompt(seen[0])
+    assert "Loads slowly; Q4 is enough." in prompt and "Draft for big only." not in prompt
+
+
+def test_the_assistant_gets_no_notes_when_the_switch_is_off(client):
+    _with_notes(client)
+    _set_assistant_notes(client, False)
+    seen = _assistant(client, '{"variant":"Q4_K_M","reason":"r","explanation":"e"}')
+    client.post("/api/assistant/recommend", json={"repo": BIG_REPO})
+    client.post("/api/assistant/explain", json={"proposal": PROPOSAL})
+    assert len(seen) == 2
+    for request in seen:
+        prompt = _user_prompt(request)
+        assert "user_notes" not in prompt and "Loads slowly" not in prompt
+
+    _set_assistant_notes(client, True)
+    client.post("/api/assistant/explain", json={"proposal": PROPOSAL})
+    assert "Loads slowly" in _user_prompt(seen[-1])
+
+
+def test_no_assistant_output_changes_a_note(client):
+    """A reply that tries to write or clear a note is display data: the note stays."""
+    _with_notes(client)
+    for reply in ('{"variant":"Q4_K_M","reason":"r","note":"hacked","user_note":null}',
+                  '{"explanation":"e","note":"","alias":"big","notes":"hacked"}'):
+        _assistant(client, reply)
+        rec = client.post("/api/assistant/recommend", json={"repo": BIG_REPO}).json()
+        exp = client.post("/api/assistant/explain", json={"proposal": PROPOSAL}).json()
+        assert set(rec) == {"variant", "reason", "valid"} and set(exp) == {"explanation"}
+    arts = _arts(client)
+    assert arts["big"]["note"] == "Loads slowly; Q4 is enough."
+    assert arts["big-draft"]["note"] == "Draft for big only."
+    # The assistant has no route that writes: every one is a POST that returns a suggestion.
+    from modelharbor.api.assistant import router
+    assert router.routes and all(r.methods == {"POST"} for r in router.routes)
 
 
 def test_a_new_artifact_that_supersedes_nothing_starts_without_a_note(tmp_path):

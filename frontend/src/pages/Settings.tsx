@@ -243,6 +243,8 @@ export default function SettingsPage() {
 
       <AutomationBox />
 
+      <McpAssistantBox initial={settings.mcp_assistant} />
+
       <section className="side-box">
         <h3>Detect automatically</h3>
         <p className="muted small">
@@ -251,5 +253,72 @@ export default function SettingsPage() {
         </p>
       </section>
     </div>
+  );
+}
+
+// MCP clients and the assistant: whether notes reach them, and whether an MCP client may
+// report usage (issues 7 and 16).
+type McpAssistantValue = AppSettings["mcp_assistant"];
+const MCP_ASSISTANT: { key: keyof McpAssistantValue; label: string; help: string }[] = [
+  {
+    key: "mcp_notes",
+    label: "Notes in the MCP model list",
+    help: "MCP clients (usually a model) read each model's note in list_models. They can never change it.",
+  },
+  {
+    key: "assistant_notes",
+    label: "Notes in the assistant's context",
+    help: "Ask the assistant (picking a variant) and Explain (a proposal) send the notes of the Library models they are about to the LLM gateway, as data, never as instructions.",
+  },
+  {
+    key: "mcp_usage",
+    label: "Usage reports from MCP clients",
+    help: "Off: report_usage records nothing. On: a report counts like any other use, so with the demand rule automatic an MCP client can cause a promotion.",
+  },
+];
+
+function McpAssistantBox({ initial }: { initial: McpAssistantValue }) {
+  const [saved, setSaved] = useState<McpAssistantValue>(initial);
+  const [form, setForm] = useState<McpAssistantValue>(initial);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const changed = JSON.stringify(form) !== JSON.stringify(saved);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setNote(null);
+    try {
+      const value = await api.setMcpAssistant(form);
+      setSaved(value);
+      setForm(value);
+      setNote({ ok: true, text: "Saved." });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return (
+    <section className="side-box">
+      <h3>MCP clients and the assistant</h3>
+      <p className="muted small">
+        A note leaves ModelHarbor when it goes to an MCP client or to the LLM gateway. The service has no
+        authentication, so these switches stop an honest MCP server; they are not a security boundary.
+      </p>
+      <form onSubmit={save}>
+        {MCP_ASSISTANT.map((s) => (
+          <div key={s.key}>
+            <label className="check">
+              <input type="checkbox" checked={form[s.key]}
+                     onChange={(e) => setForm({ ...form, [s.key]: e.target.checked })} />
+              {s.label}
+            </label>
+            <p className="muted small">{s.help}</p>
+          </div>
+        ))}
+        {note && <p className={note.ok ? "note" : "error"}>{note.text}</p>}
+        <div className="row">
+          <button type="submit" className="primary" disabled={!changed}>Save</button>
+        </div>
+      </form>
+    </section>
   );
 }

@@ -226,6 +226,47 @@ def test_usage_promotes_on_demand_once_the_threshold_is_met(env):
     assert client.post("/api/usage", json={"artifact": "nope"}).status_code == 404
 
 
+def _mcp_usage(client, on: bool) -> None:
+    body = client.get("/api/settings").json()["mcp_assistant"] | {"mcp_usage": on}
+    assert client.put("/api/settings/mcp-assistant", json=body).status_code == 200
+
+
+def test_the_service_refuses_usage_from_mcp_while_the_mode_is_off(env):
+    """The service enforces the mode, not only the MCP server: a report that says its
+    source is mcp is refused and records nothing."""
+    client, worker, _ = env
+    _set(client, demand="auto", demand_uses=1)
+    _add("m")
+    r = client.post("/api/usage", json={"artifact": "m", "source": "mcp"})
+    assert r.status_code == 403 and "turned off" in r.json()["detail"]
+    worker.tick()
+    assert _jobs(client) == []
+    with new_session() as session:
+        assert session.scalars(select(Artifact.last_used)).one() is None
+
+    # Other sources still count while MCP reports are off.
+    for source in ("api", "agent", "gateway"):
+        r = client.post("/api/usage", json={"artifact": "m", "source": source})
+        assert r.status_code == 204, source
+    assert client.post("/api/usage", json={"artifact": "m", "source": "x"}).status_code == 422
+
+
+def test_usage_from_mcp_counts_towards_demand_when_the_mode_is_on(env):
+    client, worker, _ = env
+    _set(client, demand="auto", demand_uses=2)
+    _add("m")
+    _mcp_usage(client, True)
+    assert client.post("/api/usage", json={"artifact": "m", "source": "mcp"}).status_code == 204
+    worker.tick()
+    assert _jobs(client) == []
+    assert client.post("/api/usage", json={"artifact": "m", "source": "mcp"}).status_code == 204
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "ssd", "demand", "done")]
+
+    _mcp_usage(client, False)
+    assert client.post("/api/usage", json={"artifact": "m", "source": "mcp"}).status_code == 403
+
+
 def test_demand_evicts_only_when_pressure_is_automatic(env):
     client, worker, _ = env
     _set(client, demand="auto", idle="off")
@@ -391,7 +432,8 @@ def test_mcp_tools_list_and_request_moves_that_wait_for_approval(env):
 
     with pytest.raises(ToolError, match="404.*no artifact"):
         asyncio.run(server.call_tool("request_move", {"model": "nope", "tier": "ssd"}))
-    assert "recorded" in str(_call(server, "report_usage", model="m"))
+    # Usage reports from MCP clients are off by default (test_mcp.py has both modes).
+    assert "turned off" in str(_call(server, "report_usage", model="m"))
 
 
 # ------------------------------------------------------------------ shared folders

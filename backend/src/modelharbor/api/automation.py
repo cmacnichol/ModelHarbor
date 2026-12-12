@@ -5,7 +5,7 @@ Nothing here copies or removes a file: a request or a rule ends as transfer jobs
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.jobs import wake
+from modelharbor.api.settings import mcp_assistant
 from modelharbor.catalog.models import MoveRequest, UsageEvent, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -127,12 +128,19 @@ def cancel_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
 class UsageIn(BaseModel):
     artifact: str | int
     engine: str = Field(default="unknown", max_length=40)
+    # Who reports it, as the caller says: the API has no authentication, so this stops an
+    # honest MCP server while the user has MCP usage reports off; it is no security boundary.
+    source: Literal["api", "agent", "gateway", "mcp"] = "api"
 
 
 @router.post("/usage", status_code=204)
 def report_usage(body: UsageIn, request: Request, session: SessionDep) -> None:
-    """Report one successful inference use of an artifact (from an agent or the LLM
-    gateway). It sets "last used", which the idle and demand rules read."""
+    """Report one successful inference use of an artifact (from an agent, the LLM gateway,
+    a script or an MCP client). It sets "last used", which the idle and demand rules read.
+    A report from an MCP client is refused unless the user turned those on in Settings."""
+    if body.source == "mcp" and not mcp_assistant(session).mcp_usage:
+        raise HTTPException(403, "usage reports from MCP clients are turned off in "
+                                 "ModelHarbor's Settings")
     try:
         art = moves.find_artifact(session, body.artifact)
     except moves.MoveError as e:
