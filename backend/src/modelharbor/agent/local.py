@@ -182,7 +182,9 @@ class LocalAgent:
             except OSError:
                 present = False
             if present:
-                result = check_access(root, probe_name(dispatch.LOCAL))
+                # No write probe on a tier set read-only for the local agent (issue 32).
+                result = check_access(root, probe_name(dispatch.LOCAL),
+                                      access.read_only(tier, None) is not None)
             else:
                 result = {"read": None, "read_why": "not checked: the folder is not there",
                           "write": None, "write_why": None}
@@ -232,8 +234,8 @@ class LocalAgent:
         jobq.fail_interrupted(session, self.staging_dir, only_cancelling=True)
         for row in session.scalars(select(StagingCleanup)).all():
             tier = row.tier
-            if not dispatch.local_may(tier, self.settings):
-                continue
+            if not dispatch.local_can(tier, dispatch.WRITE, self.settings):
+                continue  # kept until this agent may write the tier (read-only, a failed check)
             root = Path(tier.root)
             try:
                 if root.is_dir():

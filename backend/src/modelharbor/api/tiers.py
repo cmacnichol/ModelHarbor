@@ -245,12 +245,13 @@ def change_tier(tier_id: int, body: TierPatch, session: SessionDep, cfg: Setting
     for agent_id in [body.agent_id, *(body.read_only_agents or [])]:
         if agent_id is not None and session.get(Agent, agent_id) is None:
             raise HTTPException(422, f"no agent {agent_id}")
-    before = (tier.root, tier.local_agent)
+    before = (tier.root, tier.local_agent, tier.local_read_only)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
-    if (tier.root, tier.local_agent) != before and tier.local_access is not None:
+    if (tier.root, tier.local_agent, tier.local_read_only) != before \
+            and tier.local_access is not None:
         tier.local_access = None  # the local agent checks the new folder on its next pass
         session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)

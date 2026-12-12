@@ -441,3 +441,99 @@ def test_the_routing_and_the_copy_routes_agree(world, read_only):
         assert routed == ((source, dest) not in routes) or (
             # a destination nobody writes is left out of the routes: the copy waits
             not routed and not _tiers(client)[dest]["has_agent"]), (source, dest)
+
+
+# ------------------------------------------------------------------ nothing written on disk
+def _cleanup_row(tier: str, folder: str) -> None:
+    with new_session() as session:
+        row = session.scalars(select(Tier).where(Tier.name == tier)).one()
+        session.add(StagingCleanup(tier_id=row.id, folder=folder))
+        session.commit()
+
+
+def _cleanups() -> list[str]:
+    with new_session() as session:
+        return [r.folder for r in session.scalars(select(StagingCleanup)
+                                                  .order_by(StagingCleanup.id))]
+
+
+def test_the_local_agent_keeps_staging_on_a_tier_it_has_read_only(world, tmp_path):
+    """Review of PR 82: the worker's sweep deleted staging on a read-only tier."""
+    from modelharbor.agent.local import Worker
+
+    client, settings, _ = world
+    local = _local_tiers(client, tmp_path)
+    leftover = local["flash"] / ".modelharbor-staging" / "job7-ab"
+    leftover.mkdir(parents=True)
+    (leftover / "part").write_bytes(b"x")
+    _cleanup_row("flash", ".modelharbor-staging/job7-ab")
+    _set(client, "flash", local=True)
+    worker = Worker(settings)
+    worker.tick()
+    worker.tick()
+    assert (leftover / "part").read_bytes() == b"x"
+    assert _cleanups() == [".modelharbor-staging/job7-ab"]
+
+    _set(client, "flash", local=False)   # writing is allowed again
+    worker.tick()
+    assert not leftover.exists() and _cleanups() == []
+
+
+def test_the_local_agent_writes_no_probe_on_a_tier_it_has_read_only(world, tmp_path,
+                                                                      monkeypatch):
+    from modelharbor.agent import runner
+    from modelharbor.agent.local import LocalAgent
+
+    client, settings, _ = world
+    _local_tiers(client, tmp_path)
+    agent = LocalAgent(settings=settings)
+    with new_session() as session:
+        agent.check_access(session)
+    _set(client, "flash", local=True)   # a change of the setting is checked afresh
+    probed: list[str] = []
+    real = runner.write_probe
+    monkeypatch.setattr(runner, "write_probe",
+                        lambda root, probe: probed.append(Path(root).name) or real(root, probe))
+    with new_session() as session:
+        assert agent.check_access(session) == ["flash"]
+    assert probed == []
+    rows = {t["tier"]: t for t in client.get("/api/agents").json()["local"]["tiers"]}
+    assert rows["flash"]["write"] is None and rows["flash"]["error"] is None
+    assert rows["flash"]["read_only_set"] is True
+
+
+def test_a_host_agent_learns_the_setting_and_writes_nothing_there(world, monkeypatch):
+    """The service tells the agent which tiers it set read-only for it (the tier info at
+    hello, and every ping answer): the agent writes no probe there, deletes no staging there
+    and releases a job that would write there, should one ever reach it."""
+    from modelharbor.agent import runner
+    from modelharbor.agent.spec import JobSpec, Place
+
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    _markers(client, token, roots)
+    _set(client, "flash", agents=[agent_id])
+    probed: list[str] = []
+    real = runner.write_probe
+    monkeypatch.setattr(runner, "write_probe",
+                        lambda root, probe: probed.append(Path(root).name) or real(root, probe))
+    agent = _host(client, token, roots)
+    agent.hello()
+    assert probed == ["ssd"]
+    assert agent.service_read_only == {"flash"}
+    t = _reported(client)["flash"]
+    assert (t["write"], t["read_only"], t["error"]) == (None, False, None)
+
+    leftover = roots["flash"] / ".modelharbor-staging" / "job1-a"
+    leftover.mkdir(parents=True)
+    agent.do_cleanup([{"id": 1, "tier": "flash", "folder": ".modelharbor-staging/job1-a"}])
+    assert leftover.exists() and agent.cleaned == []
+
+    spec = JobSpec(job=1, claim="c", op="remove", dest=Place("flash", "hf/o/m"), files=[])
+    monkeypatch.setattr(agent, "finish", lambda *a: None)
+    result = agent.run_job(spec)
+    assert result.status == "released" and "read-only" in result.reason
+
+    _set(client, "flash", agents=[])     # cleared: the next ping answer says so
+    agent.ping_once()
+    assert agent.service_read_only == set()

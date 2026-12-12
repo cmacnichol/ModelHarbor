@@ -20,6 +20,7 @@ from modelharbor.catalog.models import (
     Scan,
     ScanState,
     Tier,
+    TierReadOnly,
     TransferJob,
     utcnow,
 )
@@ -250,8 +251,11 @@ def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -
         if scan is not None and scan.agent_id == agent.id and scan.claim_id == body.scan_claim:
             dispatch.extend_scan(scan, cfg, now)
             cancel = cancel or scan.state == ScanState.cancelled.value
+    # The tiers the user set read-only for this agent: it writes nothing there (issue 32).
+    read_only = sorted(session.scalars(select(Tier.name).join(
+        TierReadOnly, TierReadOnly.tier_id == Tier.id).where(TierReadOnly.agent_id == agent.id)))
     out = {"ping_interval_s": cfg.agents.ping_interval_s, "cancel": cancel,
-           "hello": _wants_hello(session, agent, body)}
+           "hello": _wants_hello(session, agent, body), "read_only": read_only}
     session.commit()
     return out
 
