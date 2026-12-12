@@ -22,7 +22,7 @@ Rules:
 
 [docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md), [host agent](docs/host-agent.md) (planned). Background research: [docs/research/](docs/research/).
 
-ModelHarbor reads the provisioning repo's registry and lock; it does not write them until open question 2 in the plan is decided.
+ModelHarbor owns the registry and lock. It reads the provisioning repo's registry and lock once, as a registry import, and never writes them ([ADR 0003](docs/adr/0003-no-registry-export.md)).
 
 ## Layout
 

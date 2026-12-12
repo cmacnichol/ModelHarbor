@@ -12,11 +12,6 @@ def test_search_and_detail(client):
     assert d["summary"]["repo"] == "org/qwen-GGUF" and d["variants"][0]["fit"] == "fits"
 
 
-def test_registry_entry_yaml(client):
-    r = client.get("/api/sources/hf/registry-entry/org/qwen-GGUF", params={"variant": "Q4_K_M"})
-    assert "include:" in r.text and "storage_policy: nas-only" in r.text
-
-
 def test_import_then_catalog_and_tiers(client):
     rep = client.post("/api/catalog/import/registry").json()
     assert sorted(rep["created"]) == ["big", "big-draft"] and rep["unlocked"] == ["big-draft"]

@@ -394,12 +394,6 @@ export const api = {
     ),
   detail: (repo: string) => req<ModelDetail>(`/api/sources/hf/models/${enc(repo)}`),
   card: (repo: string) => req<string>(`/api/sources/hf/card/${enc(repo)}`, undefined, true),
-  registryEntry: (repo: string, variant: string) =>
-    req<string>(
-      `/api/sources/hf/registry-entry/${enc(repo)}?${new URLSearchParams({ variant })}`,
-      undefined,
-      true,
-    ),
   lookup: (repos: string[]) =>
     req<Record<string, string[]>>(
       `/api/catalog/lookup?${new URLSearchParams({ repos: repos.join(",") })}`,

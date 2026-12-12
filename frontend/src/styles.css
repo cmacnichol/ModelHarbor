@@ -143,9 +143,6 @@ table.variants tr.selected { background: var(--panel-2); }
 .policy-pinned { color: var(--accent); }
 
 .add-panel { margin-top: 14px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-.yaml { position: relative; }
-.yaml pre { background: var(--bg); padding: 12px; border-radius: 6px; overflow: auto; margin: 8px 0 0; }
-.yaml .copy { position: absolute; right: 8px; top: 8px; font-size: 12px; }
 
 .summary { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 16px 10px; margin-bottom: 14px; }
 .summary ul { margin: 0; padding-left: 18px; }

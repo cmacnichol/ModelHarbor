@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
@@ -48,33 +47,3 @@ def detail(repo: str, src: SourceDep, hw: HardwareDep, revision: str | None = No
 @router.get("/card/{repo:path}", response_class=PlainTextResponse)
 def card(repo: str, src: SourceDep, revision: str | None = None) -> str:
     return src.card(repo, revision)
-
-
-@router.get("/registry-entry/{repo:path}", response_class=PlainTextResponse)
-def registry_entry(
-    repo: str, src: SourceDep, hw: HardwareDep, variant: str = "default",
-    alias: str | None = None, revision: str | None = None,
-) -> str:
-    """YAML to paste into the registry (storage/models.yml) (phase-0 stand-in for "add")."""
-    d = src.detail(repo, revision, hw.memory_budget_gb)
-    v = next((x for x in d.variants if x.key == variant and x.repo in ("", repo)), None)
-    if v is None:
-        raise HTTPException(404, f"variant {variant} not in {repo}")
-    name = alias or repo.split("/")[-1].lower().replace("_", "-")
-    entry: dict = {
-        "repo": repo,
-        "group": 5,
-        "format": v.format,
-        "role": "target",
-    }
-    if v.format == "gguf":
-        entry["include"] = v.include
-    entry |= {
-        "expected_gb": round(v.total_bytes / 1e9, 1),
-        "license": d.license or "unknown",
-        "engines": ["llama-cpp"] if v.format == "gguf" else ["omlx"],
-        "purpose": [],
-        "storage_policy": "nas-only",
-        "notes": f"Added from ModelHarbor; Hub commit {d.revision} at browse time.",
-    }
-    return yaml.safe_dump({name: entry}, sort_keys=False, allow_unicode=True)

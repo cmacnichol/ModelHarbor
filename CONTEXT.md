@@ -50,7 +50,7 @@ Each alias in the registry resolved to an exact commit and file list with sizes 
 _Avoid_: pin file
 
 **Provisioning repo**:
-A separate Git repo that provisions the inference host. It receives the registry and lock as an export (`storage/models.yml`, `storage/models.lock.json`) so its scripts can use them; it does not own them.
+A separate Git repo that provisions the inference host. Its registry and lock (`storage/models.yml`, `storage/models.lock.json`) came before ModelHarbor's: ModelHarbor reads them once, as a registry import, and never writes them back.
 
 **Scan**:
 An agent reads a tier's folders and reports the model files it finds. A scan changes no file.
