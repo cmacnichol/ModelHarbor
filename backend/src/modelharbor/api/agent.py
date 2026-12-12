@@ -82,6 +82,7 @@ class ScanProgressIn(BaseModel):
 
 class ScanReportIn(BaseModel):
     claim: str
+    page: int                    # from 0 within the claim; a repeat is acknowledged
     found: list[dict[str, Any]] = Field(default_factory=list)  # one page (spec.py bounds)
     final: bool = False          # the last page: record the scan
     error: str | None = None     # the scan failed on the agent: why
@@ -317,13 +318,14 @@ def scan_progress(scan_id: int, body: ScanProgressIn, agent: AgentDep, session: 
 @router.post("/scans/{scan_id}/report")
 def scan_report(scan_id: int, body: ScanReportIn, agent: AgentDep, session: SessionDep,
                 cfg: SettingsDep, request: Request) -> dict:
-    """One page of found models. The last page (`final`) records the scan; `error` fails
-    it. `413` for a page over the bound, `422` for a malformed one."""
+    """Page number `page` of found models. The final page (`final`) records the scan;
+    `error` fails it. A page sent again is acknowledged without being kept twice. `409` for
+    a stale claim or a page that skips ahead, `413` over the bound, `422` malformed."""
     scan = _own_scan(session, agent, scan_id)
     try:
-        cancel = dispatch.scan_report(session, scan, body.claim, cfg, body.found,
+        cancel = dispatch.scan_report(session, scan, body.claim, cfg, body.page, body.found,
                                       body.final, body.error)
-    except dispatch.Stale as e:
+    except (dispatch.Stale, dispatch.SkippedPage) as e:
         raise HTTPException(409, str(e)) from e
     except dispatch.TooLarge as e:
         raise HTTPException(413, str(e)) from e

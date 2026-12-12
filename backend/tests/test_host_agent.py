@@ -1042,7 +1042,7 @@ def test_a_lease_that_expires_during_a_scan_fails_it_and_records_nothing(world):
     page = {"path": "org/m", "key": "Q4", "layout": "owner-repo", "format": "gguf",
             "files": [["m-Q4.gguf", 3000]]}
     r = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
-                    json={"claim": desc["claim"], "found": [page], "final": True})
+                    json={"claim": desc["claim"], "page": 0, "found": [page], "final": True})
     assert r.status_code == 409 and _found(client) == []
 
 
@@ -1081,7 +1081,7 @@ def test_a_cancelled_scan_answers_cancel_to_progress_and_report(world):
                     json={"claim": desc["claim"]})
     assert r.json() == {"cancel": True}
     r = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
-                    json={"claim": desc["claim"], "found": [], "final": True})
+                    json={"claim": desc["claim"], "page": 0, "found": [], "final": True})
     assert r.json()["cancel"] is True and _scan_now(client, desc["scan"])["state"] == "cancelled"
 
 
@@ -1094,9 +1094,9 @@ def test_a_large_scan_report_is_sent_in_pages(world, monkeypatch):
     sent: list[int] = []
     real = agent.client.scan_report
 
-    def counting(scan, claim, found, final=False, error=None):
+    def counting(scan, claim, page, found, final=False, error=None):
         sent.append(len(found))
-        return real(scan, claim, found, final, error)
+        return real(scan, claim, page, found, final, error)
     agent.client.scan_report = counting
     scan = _scan(client)
     assert agent.once() is True
@@ -1111,11 +1111,13 @@ def test_a_scan_report_page_over_the_bound_or_unsafe_is_refused(world):
     big = {"path": "org/m", "key": "Q4", "layout": "owner-repo", "format": "gguf",
            "files": [[f"f{i}.gguf", 1] for i in range(SCAN_PAGE_MAX + 1)]}
     url = f"/api/agent/scans/{desc['scan']}/report"
-    r = client.post(url, headers=_auth(token), json={"claim": desc["claim"], "found": [big]})
+    r = client.post(url, headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [big]})
     assert r.status_code == 413
     bad = {"path": "../outside", "key": "Q4", "layout": "folder", "format": "gguf",
            "files": [["m.gguf", 1]]}
-    r = client.post(url, headers=_auth(token), json={"claim": desc["claim"], "found": [bad]})
+    r = client.post(url, headers=_auth(token),
+                    json={"claim": desc["claim"], "page": 0, "found": [bad]})
     assert r.status_code == 422
 
 
@@ -1194,3 +1196,107 @@ def test_an_import_refuses_a_link_that_leads_out_of_the_tier(tmp_path):
         import_verified(found, root / "hf" / "org" / "m", spec, {}, root)
     assert outside.read_bytes() == b"q" * 10 and (found / "m-Q4.gguf").is_symlink()
     assert not (root / "hf").exists()
+
+
+# ------------------------------------------------------------------ review fixes (PR 46)
+def test_more_found_models_than_a_page_holds_are_split_by_count_too(world):
+    from modelharbor.agent.spec import SCAN_PAGE_MODELS
+
+    client, _, roots = world
+    agent = _ready(client, roots)
+    for i in range(SCAN_PAGE_MODELS + 1):  # single-file models: far under the file bound
+        _put(roots["flash"], f"m{i:03d}", {f"m{i:03d}-Q4.gguf": b"q"})
+    sent: list[int] = []
+    real = agent.client.scan_report
+
+    def counting(scan, claim, page, found, final=False, error=None):
+        sent.append(len(found))
+        return real(scan, claim, page, found, final, error)
+    agent.client.scan_report = counting
+    scan = _scan(client)
+    assert agent.once() is True
+    assert sent == [SCAN_PAGE_MODELS, 1]
+    done = _scan_now(client, scan["id"])
+    assert (done["state"], done["found"]) == ("done", SCAN_PAGE_MODELS + 1)
+
+
+def _page(name: str) -> dict:
+    return {"path": f"org/{name}", "key": "Q4", "layout": "owner-repo", "format": "gguf",
+            "files": [[f"{name}-Q4.gguf", 10]]}
+
+
+def test_a_repeated_scan_page_is_kept_once_and_a_skipped_one_is_refused(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    url = f"/api/agent/scans/{desc['scan']}/report"
+
+    def send(page, found, final=False):
+        return client.post(url, headers=_auth(token), json={
+            "claim": desc["claim"], "page": page, "found": found, "final": final})
+    assert send(0, [_page("a")]).status_code == 200
+    assert send(0, [_page("a")]).status_code == 200  # its answer was lost: sent again
+    assert send(2, [_page("c")]).status_code == 409  # page 1 never came
+    r = send(1, [_page("b")], final=True)
+    assert r.status_code == 200 and r.json()["state"] == "done"
+    assert _scan_now(client, desc["scan"])["found"] == 2
+    assert sorted(f["path"] for f in _found(client)) == ["org/a", "org/b"]
+    # The final page sent again after it was recorded is acknowledged, not recorded twice.
+    r = send(1, [_page("b")], final=True)
+    assert r.status_code == 200 and r.json() == {"cancel": False, "state": "done"}
+    assert len(_found(client)) == 2
+
+
+def _claimed_import(client, roots) -> tuple[str, dict]:
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _entry()
+    _put(roots["flash"], "org/m", GGUF)
+    _scan(client)
+    agent.once()
+    client.post(f"/api/found/{_found(client)[0]['id']}/import", json={})
+    r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
+    assert r.status_code == 200 and r.json()["spec"]["op"] == "import", r.text
+    return token, r.json()["spec"]
+
+
+def test_an_import_cancelled_while_its_agent_stops_returns_the_found_model(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    assert client.post(f"/api/jobs/{spec['job']}/cancel").status_code == 200
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token), json={
+        "claim": spec["claim"], "result": {"status": "released", "reason": "the agent stopped"}})
+    assert r.json()["state"] == "cancelled"
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+
+
+def test_an_ordinary_release_of_an_import_queues_it_again(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token), json={
+        "claim": spec["claim"], "result": {"status": "released", "reason": "the agent stopped"}})
+    assert r.json()["state"] == "queued"
+    assert _found(client)[0]["state"] == "importing"  # its job will run again
+    assert _copies(client) == {"flash": "transferring"}
+
+
+def test_every_other_end_of_an_import_leaves_the_found_model_actionable(world):
+    client, _, roots = world
+    token, spec = _claimed_import(client, roots)
+    # Failed on the agent.
+    client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
+                json={"claim": spec["claim"], "result": {"status": "failed", "reason": "x"}})
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+    # Cancelled while queued.
+    found_id = _found(client)[0]["id"]
+    job = client.post(f"/api/found/{found_id}/import", json={}).json()["job"]
+    assert client.post(f"/api/jobs/{job['id']}/cancel").json()["state"] == "cancelled"
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}
+    # Cancelling, then the agent restarts: its hello ends the job as cancelled.
+    job = client.post(f"/api/found/{found_id}/import", json={}).json()["job"]
+    claimed = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token)).json()["spec"]
+    assert claimed["job"] == job["id"]
+    client.post(f"/api/jobs/{job['id']}/cancel")
+    _host(client, token, roots).hello()
+    assert _found(client)[0]["state"] == "new" and _copies(client) == {}

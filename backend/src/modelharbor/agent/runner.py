@@ -31,6 +31,7 @@ from modelharbor.agent.spec import (
     PROBE_PREFIX,
     PROTOCOL,
     SCAN_PAGE_FILES,
+    SCAN_PAGE_MODELS,
     JobResult,
     JobSpec,
 )
@@ -492,10 +493,14 @@ class Agent:
             executor.check_marker(mapped.path, tier, desc.get("marker"))
             found = scan_tier(mapped.path, set(desc.get("covered") or []), check)
             check()
-            limit = max(1, int(desc.get("page_files") or SCAN_PAGE_FILES))
-            chunks = pages(found, limit)
+            # The bounds are spec.py's, shared with the service; it may ask for smaller.
+            files = max(1, min(int(desc.get("page_files") or SCAN_PAGE_FILES),
+                               SCAN_PAGE_FILES))
+            models = max(1, min(int(desc.get("page_models") or SCAN_PAGE_MODELS),
+                                SCAN_PAGE_MODELS))
+            chunks = pages(found, files, models)
             for i, chunk in enumerate(chunks):
-                out = self._scan_page(scan_id, claim, [f.to_dict() for f in chunk],
+                out = self._scan_page(scan_id, claim, i, [f.to_dict() for f in chunk],
                                       final=i == len(chunks) - 1)
                 if out.get("cancel"):
                     raise Cancelled
@@ -512,20 +517,22 @@ class Agent:
         except (executor.Released, TransferError, OSError) as e:
             log.warning("scan %s failed: %s", scan_id, e)
             with contextlib.suppress(executor.Lost, Refused, Unreachable):
-                self._scan_page(scan_id, claim, [], error=str(e)[:500])
+                self._scan_page(scan_id, claim, 0, [], error=str(e)[:500])
             return "failed"
         finally:
             self.scan = None
             self.access_wake.set()
 
-    def _scan_page(self, scan_id: int, claim: str, found: list[dict], final: bool = False,
-                   error: str | None = None) -> dict:
-        """Send one report page, retrying while the service does not answer and the claim
-        is still young enough. A refusal of the claim stops the scan (Lost)."""
+    def _scan_page(self, scan_id: int, claim: str, page: int, found: list[dict],
+                   final: bool = False, error: str | None = None) -> dict:
+        """Send report page number `page` (from 0 within the claim), retrying while the
+        service does not answer and the claim is still young enough. A retry of a page the
+        service already has is acknowledged, not counted twice. A refusal of the claim
+        stops the scan (Lost)."""
         delay = 1.0
         while True:
             try:
-                out = self.client.scan_report(scan_id, claim, found, final, error)
+                out = self.client.scan_report(scan_id, claim, page, found, final, error)
                 self.answered()
                 return out
             except Refused as e:

@@ -169,14 +169,14 @@ def scan_tier(root: Path, covered: frozenset[str] | set[str],
     return recognise(list_tier(root, check), covered)
 
 
-def pages(found: list[Found], limit: int) -> list[list[Found]]:
-    """Split a scan's result into report pages of at most `limit` file entries each; a
-    found model is never split, so one with more entries goes alone. Always at least one
-    page (an empty one for a scan that found nothing)."""
+def pages(found: list[Found], limit: int, models: int) -> list[list[Found]]:
+    """Split a scan's result into report pages of at most `limit` file entries and
+    `models` found models each; a found model is never split, so one with more entries
+    goes alone. Always at least one page (an empty one for a scan that found nothing)."""
     out: list[list[Found]] = [[]]
     size = 0
     for f in found:
-        if out[-1] and size + f.entries > limit:
+        if out[-1] and (size + f.entries > limit or len(out[-1]) >= models):
             out.append([])
             size = 0
         out[-1].append(f)

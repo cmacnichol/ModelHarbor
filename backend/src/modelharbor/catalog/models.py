@@ -525,12 +525,13 @@ class Scan(Base):
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
     finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     # A scan a host agent runs: who claimed it, under which claim and lease, and the pages
-    # of found models it has reported so far (recorded only when the last page arrives).
+    # of found models it has reported so far, in page order (recorded only when the final
+    # page arrives).
     # A scan the local agent runs has no agent_id.
     agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
     claim_id: Mapped[str | None] = mapped_column(String(16))
     lease_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
-    report: Mapped[list[dict] | None] = mapped_column(JSON)
+    report: Mapped[list[list[dict]] | None] = mapped_column(JSON)  # pages, by number
 
     tier: Mapped[Tier] = relationship()
     agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])

@@ -81,10 +81,11 @@ class ServiceClient:
         return self._call("POST", f"/api/agent/scans/{scan}/progress",
                           {"claim": claim, "step": step})[1]
 
-    def scan_report(self, scan: int, claim: str, found: list[dict], final: bool = False,
-                    error: str | None = None) -> dict:
+    def scan_report(self, scan: int, claim: str, page: int, found: list[dict],
+                    final: bool = False, error: str | None = None) -> dict:
         return self._call("POST", f"/api/agent/scans/{scan}/report",
-                          {"claim": claim, "found": found, "final": final, "error": error})[1]
+                          {"claim": claim, "page": page, "found": found, "final": final,
+                           "error": error})[1]
 
     def engines(self, reports: list[dict], interval_s: float) -> None:
         self._call("POST", "/api/agent/engines",

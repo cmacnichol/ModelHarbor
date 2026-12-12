@@ -580,7 +580,9 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     cancelling = job.state == JobState.cancelling or late_cancel
     status = result.status
 
-    if job.op == IMPORT and status != "released":
+    # An import ends through its own cleanup, also when an agent stopping during a cancel
+    # reports `released`; only an ordinary release queues it again below.
+    if job.op == IMPORT and (status != "released" or cancelling):
         _apply_import(session, job, row, result, cancelling, late, now)
         session.commit()
         return
@@ -828,7 +830,7 @@ def describe_scan(session: Session, scan: Scan) -> dict:
 
     return {"v": PROTOCOL, "scan": scan.id, "claim": scan.claim_id, "tier": scan.tier.name,
             "marker": scan.tier.marker_id, "covered": sorted(covered_paths(session, scan.tier)),
-            "page_files": SCAN_PAGE_FILES}
+            "page_files": SCAN_PAGE_FILES, "page_models": SCAN_PAGE_MODELS}
 
 
 def _scan_current(scan: Scan, claim_id: str) -> None:
@@ -876,17 +878,27 @@ def _checked_page(found: list[dict]) -> list[Found]:
     return items
 
 
+class SkippedPage(ValueError):
+    """A scan report page numbered past the next one expected."""
+
+
 def scan_report(session: Session, scan: Scan, claim_id: str, settings: Settings,
-                found: list[dict], final: bool = False, error: str | None = None) -> bool:
-    """One page of a host agent's scan report. The pages are kept on the scan and recorded
-    together when the last arrives, so a scan cut off half-way records nothing, as on the
-    local agent. `error` ends the scan as failed. True when the user cancelled it. Raises
-    Stale, TooLarge or ValueError (a malformed page)."""
+                page: int, found: list[dict], final: bool = False,
+                error: str | None = None) -> bool:
+    """Page number `page` (from 0 within the claim) of a host agent's scan report. The
+    pages are kept on the scan by number and recorded together when the final one arrives,
+    so a scan cut off half-way records nothing, as on the local agent. A page sent again
+    (its answer was lost) is acknowledged and not kept twice, and so is any page once the
+    scan is recorded; a page past the next expected is refused (SkippedPage). `error` ends
+    the scan as failed. True when the user cancelled it. Raises Stale, SkippedPage,
+    TooLarge or ValueError (a malformed page)."""
     from modelharbor.catalog import found as store
 
     _scan_current(scan, claim_id)
     if scan.state == ScanState.cancelled.value:
         return True
+    if scan.state == ScanState.done.value:
+        return False  # a repeat of the final page: already recorded
     if scan.state != ScanState.running.value:
         raise Stale(f"scan {scan.id} is {scan.state}")
     now = utcnow()
@@ -895,12 +907,20 @@ def scan_report(session: Session, scan: Scan, claim_id: str, settings: Settings,
         scan.report, scan.finished = None, now
         session.commit()
         return False
+    kept: list[list[dict]] = list(scan.report or [])
+    if page < 0 or page > len(kept):
+        raise SkippedPage(f"page {page} of scan {scan.id} comes before page {len(kept)}")
+    if page < len(kept):
+        extend_scan(scan, settings, now)
+        session.commit()
+        return False  # already kept
     items = _checked_page(found)
-    scan.report = [*(scan.report or []), *(f.to_dict() for f in items)]
+    kept.append([f.to_dict() for f in items])
+    scan.report = kept
     extend_scan(scan, settings, now)
     if final:
         scan.found = store.record(session, scan.tier,
-                                  [Found.from_dict(d) for d in scan.report])
+                                  [Found.from_dict(d) for p in kept for d in p])
         scan.state, scan.detail = ScanState.done.value, None
         scan.report, scan.finished = None, now
     session.commit()
