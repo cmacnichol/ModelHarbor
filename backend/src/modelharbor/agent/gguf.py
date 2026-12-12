@@ -5,7 +5,27 @@ and the source repositories it names. It never proves anything: a match still ne
 and sizes to agree with a commit, and an import still hashes. Hint text is untrusted data
 from a file: it is cleaned, bounded, shown as plain text and used only as search input.
 
-`parse` is pure: bytes in, a hint or None out. `read_hint` makes the one bounded read.
+`parse` is pure: bytes in, a hint or None out. `read_header` reads a hint from an open file
+in steps, and `read_hint` opens a file under a tier root for it. All three share one parser,
+which says when it ran out of bytes apart from when the bytes are not a readable header.
+
+How much is read (issue 61). A GGUF file is the fixed header (24 bytes), the metadata
+key-value pairs, the tensor infos (one per tensor: name, dimensions, type, offset; at least
+24 bytes each), padding, then the tensor data. Only the metadata is wanted. The parser is a
+generator that resumes where it stopped: when it runs out of bytes it yields `need`, the
+fewest bytes from the start of the file that the metadata can take given what it has read
+and the counts and lengths declared so far, and `room`, `need` plus 24 bytes per declared
+tensor; in a well-formed file the tensor data starts at or after `room`. It is then sent the
+next bytes, appended to its buffer; nothing is read twice. The first read is the fixed
+header. Each later read ends at `need` at least and at `room` at most, and within that at
+`FIRST_STEP` (64 KiB) or twice the bytes read so far, whichever is larger. So a read is as
+large as the doubling allows without reaching tensor data, and the bytes read past the end
+of the metadata are at most 24 per declared tensor, all of them tensor infos (names and
+shapes): no tensor data is read. (Measured on real files: 2.5 to 20 KB past the metadata.)
+A file that declares no tensors has no tensor data, and its steps are not cut back. Nothing
+is read past the limit (`HEADER_LIMIT`, 32 MiB) or the file's size: a header whose declared
+counts or lengths put the end of its metadata past the limit gives no hint at once, without
+reading further, and so does one that would need more than `MAX_READS` reads.
 
 The file layout, value types and key names come from the GGUF specification
 (ggml-org/ggml, `docs/gguf.md`) and gguf-py's `gguf/constants.py` (ggml-org/llama.cpp:
@@ -22,14 +42,24 @@ import re
 import stat
 import struct
 import unicodedata
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
-# One read of at most this many bytes per GGUF variant. The metadata section holds the
-# tokenizer (a vocabulary of up to ~260k strings, scores, types and merges: about 6-7 MB for
-# the largest common vocabularies), so the limit leaves room for about twice that. Metadata
-# that does not end within it gives no hint.
-HEADER_LIMIT = 16 * 2**20
+# At most this many bytes are read per GGUF variant. The metadata section holds the
+# tokenizer (a vocabulary of up to ~260k strings, scores, types and merges): 6-11 MB for
+# Llama 3, Qwen3 and Qwen3.5 files, and about 15.8 MB for Gemma 4 files (measured on real
+# files, 2026-12-12). The limit leaves about twice the largest seen; reading stops where
+# the metadata ends, so it costs nothing on a file that needs less. Metadata that does not
+# end within it gives no hint.
+HEADER_LIMIT = 32 * 2**20
+# The first step after the fixed header; each later step is twice the bytes read so far.
+# Both are cut back to `room` so that no step reaches tensor data.
+FIRST_STEP = 64 * 2**10
+# Reads of one header at most. A real header takes a few dozen at most (each read ends at
+# the parser's lower bound or past it, and that bound closes on the end of the metadata
+# geometrically); a header that needs more gives no hint rather than many tiny reads.
+MAX_READS = 256
 
 # Bounds on each hint field, in characters: a hint adds at most 1,340 to a scan report page.
 NAME_MAX = 200
@@ -44,10 +74,20 @@ _KEY_MAX = 65535            # the specification's bound on a key's length
 _ARRAY_DEPTH = 2            # arrays of arrays are allowed; deeper nesting is refused
 _KEEP_BYTES = 4 * NAME_MAX  # at most this much of a kept string is decoded
 
+# The fewest bytes each part takes: the fixed header (magic, version, tensor count, key-value
+# count); a key-value pair (key length 8, type 4, smallest value 1); an array value (element
+# type 4, count 8); a string (length 8); a tensor info (name length 8, dimension count 4,
+# type 4, offset 8).
+_HEADER = struct.Struct("<4sIQQ")
+_KV_MIN, _ARRAY_MIN, _STRING_MIN, _TENSOR_INFO_MIN = 13, 12, 8, 24
+_NO_TENSORS = 2**64         # `room` past the metadata when a file declares no tensors
+
 # GGUFValueType: fixed-size types and their sizes; 8 is a string, 9 an array.
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-_INT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+_INT = {t: struct.Struct(f) for t, f in
+        {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}.items()}
 _STRING, _ARRAY = 8, 9
+_U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
 
 # LlamaFileType (gguf-py constants.py), without the MOSTLY_/ALL_ prefix. 4-6 and 33-35 are
@@ -78,86 +118,102 @@ _NOT_OWNERS = {"datasets", "spaces", "models", "docs", "api", "collections"}
 
 
 class _Bad(Exception):
-    """The header cannot be read within the bytes given."""
+    """The bytes are not a header this reads, whatever follows them."""
+
+
+# What a header that is not one this reads raises while it is parsed.
+_ERRORS = (_Bad, struct.error, ValueError, OverflowError, RecursionError)
+
+# What the parser yields when it runs out of bytes: (need, room), see the module docstring.
+# It is then sent the next bytes of the file, never an empty chunk.
+_Steps = Generator[tuple[int, int], bytes, Any]
 
 
 class _Reader:
-    def __init__(self, data: bytes) -> None:
-        self.data = memoryview(data)
+    """A cursor over a buffer that grows. Every method that reads is a generator: when the
+    bytes it needs are not in the buffer it yields (need, room) until they are, so nothing
+    is sliced, unpacked or looped over before the bytes for it have been read."""
+
+    def __init__(self) -> None:
+        self.data = bytearray()     # the file from its first byte; only ever appended to
         self.pos = 0
+        self.rest = 0               # fewest bytes the metadata takes after the current item
+        self.gap = 0                # fewest bytes from the metadata's end to tensor data
 
-    @property
-    def left(self) -> int:
-        return len(self.data) - self.pos
-
-    def take(self, n: int) -> memoryview:
-        if n < 0 or n > self.left:
+    def wait(self, n: int) -> _Steps:
+        """Until `n` bytes from the cursor are in the buffer, ask for more."""
+        if n < 0:
             raise _Bad
-        out = self.data[self.pos:self.pos + n]
+        while len(self.data) - self.pos < n:
+            need = self.pos + n + self.rest
+            chunk = yield need, need + self.gap
+            if not chunk:
+                raise _Bad
+            self.data += chunk
+
+    def skip(self, n: int) -> _Steps:
+        yield from self.wait(n)
         self.pos += n
-        return out
 
-    def skip(self, n: int) -> None:
-        if n < 0 or n > self.left:
-            raise _Bad
-        self.pos += n
-
-    def num(self, fmt: str) -> int:
-        size = struct.calcsize(fmt)
-        if size > self.left:
-            raise _Bad
-        (v,) = struct.unpack_from(fmt, self.data, self.pos)
-        self.pos += size
+    def num(self, fmt: struct.Struct) -> _Steps:
+        yield from self.wait(fmt.size)
+        (v,) = fmt.unpack_from(self.data, self.pos)
+        self.pos += fmt.size
         return int(v)
 
-    def string(self, keep: int = 0) -> str | None:
+    def string(self, keep: int = 0) -> _Steps:
         """A GGUF string; its first `keep` bytes decoded, or None when `keep` is 0. The
-        declared length is checked against the bytes left before anything is sliced."""
-        n = self.num("<Q")
-        if n > self.left:
-            raise _Bad
-        raw = self.take(n)
-        return bytes(raw[:keep]).decode("utf-8", errors="replace") if keep else None
+        declared length is waited for before anything is sliced."""
+        n = yield from self.num(_U64)
+        yield from self.wait(n)
+        raw = bytes(self.data[self.pos:self.pos + min(n, keep)])
+        self.pos += n
+        return raw.decode("utf-8", errors="replace") if keep else None
 
-    def value(self, vtype: int, depth: int = 0) -> None:
+    def value(self, vtype: int, depth: int = 0) -> _Steps:
         """Skip one value of `vtype` without keeping it."""
         if vtype in _FIXED:
-            self.skip(_FIXED[vtype])
+            yield from self.skip(_FIXED[vtype])
         elif vtype == _STRING:
-            self.string()
+            yield from self.string()
         elif vtype == _ARRAY:
             if depth >= _ARRAY_DEPTH:
                 raise _Bad
-            etype, count = self.num("<I"), self.num("<Q")
+            etype = yield from self.num(_U32)
+            count = yield from self.num(_U64)
             if etype in _FIXED:
-                # Skipped in one step: the count is checked against the bytes left.
-                if count > self.left // _FIXED[etype]:
-                    raise _Bad
-                self.skip(count * _FIXED[etype])
+                yield from self.skip(count * _FIXED[etype])
             elif etype == _STRING:
-                # Each string takes at least 8 bytes, so a count that cannot fit is refused
-                # before the loop. A vocabulary is walked by its lengths, never decoded.
-                if count > self.left // 8:
-                    raise _Bad
-                data, pos, end = self.data, self.pos, len(self.data)
-                for _ in range(count):
-                    if end - pos < 8:
-                        raise _Bad
-                    (n,) = _U64.unpack_from(data, pos)
-                    pos += 8
-                    if n > end - pos:
-                        raise _Bad
-                    pos += n
-                self.pos = pos
+                yield from self.strings(count)
             elif etype == _ARRAY:
-                if count > self.left // 12:   # an array takes at least 12 bytes
-                    raise _Bad
-                for _ in range(count):
-                    self.value(etype, depth + 1)
+                # Every element takes at least 12 bytes: those are read before the loop.
+                yield from self.wait(count * _ARRAY_MIN)
+                outer = self.rest
+                for i in range(count):
+                    self.rest = outer + _ARRAY_MIN * (count - 1 - i)
+                    yield from self.value(etype, depth + 1)
+                self.rest = outer
             else:
                 raise _Bad
         else:
             raise _Bad
+
+    def strings(self, count: int) -> _Steps:
+        """Skip an array of `count` strings (a vocabulary) by their lengths, never decoded.
+        Every string takes at least 8 bytes: those are read before the loop."""
+        yield from self.wait(count * _STRING_MIN)
+        outer, data, pos = self.rest, self.data, self.pos
+        for i in range(count):
+            if len(data) - pos < _STRING_MIN:
+                self.pos, self.rest = pos, outer + _STRING_MIN * (count - 1 - i)
+                yield from self.wait(_STRING_MIN)
+            (n,) = _U64.unpack_from(data, pos)
+            pos += _STRING_MIN
+            if len(data) - pos < n:
+                self.pos, self.rest = pos, outer + _STRING_MIN * (count - 1 - i)
+                yield from self.wait(n)
+            pos += n
+        self.pos, self.rest = pos, outer
 
 
 def clean(text: Any, limit: int) -> str | None:
@@ -191,33 +247,92 @@ def parse(data: bytes) -> dict[str, Any] | None:
     """The hint in a GGUF header, or None: not GGUF, a version this does not read, metadata
     that does not end within `data`, an unknown value type, absurd counts or lengths, or no
     field worth keeping. Never raises for any input."""
+    steps = _header()
     try:
-        return _parse(data)
-    except (_Bad, struct.error, ValueError, OverflowError, RecursionError):
+        next(steps)
+        if data:
+            steps.send(bytes(data))     # all of it at once; asking again means it ran out
         return None
+    except StopIteration as done:
+        hint: dict[str, Any] | None = done.value
+        return hint
+    except _ERRORS:
+        return None
+    finally:
+        steps.close()
 
 
-def _parse(data: bytes) -> dict[str, Any] | None:
-    r = _Reader(data)
-    if bytes(r.take(4)) != _MAGIC or r.num("<I") not in _VERSIONS:
+def read_header(read: Callable[[int], bytes], cap: int) -> dict[str, Any] | None:
+    """The hint in the header that `read` returns from its first byte on, read in the steps
+    the module docstring describes and never more than `cap` bytes in all (pass the smaller
+    of the limit and the file's size). `read(n)` returns at most `n` bytes, fewer only at
+    the end of the file. An error `read` raises is passed on; nothing else raises."""
+    steps = _header()
+    have = 0
+    reads = 0
+    try:
+        need, room = next(steps)
+        while True:
+            if need > cap or reads >= MAX_READS:
+                return None
+            step = max(FIRST_STEP, 2 * have)
+            want = min(cap, max(need, min(step, room))) - have
+            chunk = _read_up_to(read, want)
+            reads += 1
+            if len(chunk) < want:       # the file ended before `cap`
+                cap = have + len(chunk)
+                if not chunk:
+                    return None
+            have += len(chunk)
+            need, room = steps.send(chunk)
+    except StopIteration as done:
+        hint: dict[str, Any] | None = done.value
+        return hint
+    except _ERRORS:
         return None
-    r.num("<Q")                     # tensor count: not needed
-    count = r.num("<Q")
-    if count > r.left // 13:        # a key-value pair takes at least 13 bytes
+    finally:
+        steps.close()
+
+
+def _read_up_to(read: Callable[[int], bytes], n: int) -> bytes:
+    """Up to `n` bytes from `read`, fewer only at the end of the file."""
+    parts: list[bytes] = []
+    got = 0
+    while got < n:
+        part = read(n - got)[:n - got]
+        if not part:
+            break
+        parts.append(part)
+        got += len(part)
+    return b"".join(parts)
+
+
+def _header() -> _Steps:
+    r = _Reader()
+    yield from r.wait(_HEADER.size)
+    magic, version, tensors, count = _HEADER.unpack_from(r.data, 0)
+    r.pos = _HEADER.size
+    if magic != _MAGIC or version not in _VERSIONS:
         return None
+    r.gap = _TENSOR_INFO_MIN * tensors if tensors else _NO_TENSORS
+    # Every key-value pair takes at least 13 bytes: those are read before the loop.
+    yield from r.wait(count * _KV_MIN)
     texts: dict[str, str] = {}
     repos: dict[str, str] = {}      # key -> repository, kept in the order of _REPO_KEYS
     bases: list[tuple[int, str]] = []
     file_type: str | None = None
-    for _ in range(count):
-        n = r.num("<Q")
-        if n > _KEY_MAX or n > r.left:
+    for i in range(count):
+        r.rest = _KV_MIN * (count - 1 - i)
+        n = yield from r.num(_U64)
+        if n > _KEY_MAX:
             return None
-        key = bytes(r.take(n)).decode("ascii", errors="replace")
-        vtype = r.num("<I")
+        yield from r.wait(n)
+        key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
+        r.pos += n
+        vtype = yield from r.num(_U32)
         want_text = key in _TEXT_KEYS or key in _REPO_KEYS or _BASE_REPO.match(key)
         if vtype == _STRING and want_text:
-            text = r.string(keep=_KEEP_BYTES)
+            text = yield from r.string(keep=_KEEP_BYTES)
             if key in _TEXT_KEYS:
                 limit = BY_MAX if key == "general.quantized_by" else NAME_MAX
                 if (v := clean(text, limit)) is not None:
@@ -228,9 +343,9 @@ def _parse(data: bytes) -> dict[str, Any] | None:
                 elif (m := _BASE_REPO.match(key)) is not None:
                     bases.append((int(m.group(1)), repo))
         elif key == _FILE_TYPE and vtype in _INT:
-            file_type = FILE_TYPES.get(r.num(_INT[vtype]))
+            file_type = FILE_TYPES.get((yield from r.num(_INT[vtype])))
         else:
-            r.value(vtype)
+            yield from r.value(vtype)
     found = [repos[k] for k in _REPO_KEYS if k in repos] + [repo for _, repo in sorted(bases)]
     hint: dict[str, Any] = dict(texts)
     if file_type is not None:
@@ -260,9 +375,10 @@ def checked(hint: Any) -> dict[str, Any] | None:
 
 
 def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, Any] | None:
-    """Read one GGUF file's header, read-only, in one read of at most `limit` bytes. A link
-    that leads out of the tier root, anything but a regular file, and a file that cannot be
-    read give no hint; nothing here fails a scan."""
+    """Read one GGUF file's header hint: the file is opened once, read-only, and read forward
+    in steps (`read_header`), at most `limit` bytes. A link that leads out of the tier root,
+    anything but a regular file, and a file that cannot be read give no hint; nothing here
+    fails a scan."""
     try:
         real = Path(os.path.realpath(path))
         if not real.is_relative_to(Path(os.path.realpath(root))):
@@ -270,7 +386,9 @@ def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, An
         if not stat.S_ISREG(real.stat().st_mode):
             return None
         with open(real, "rb") as fh:
-            data = fh.read(limit)
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            return read_header(fh.read, min(limit, st.st_size))
     except (OSError, ValueError):
         return None
-    return parse(data)
