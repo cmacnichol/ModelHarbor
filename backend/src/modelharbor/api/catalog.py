@@ -13,7 +13,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
-from modelharbor.api.auth import AdminDep
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -377,14 +376,13 @@ def removal_preview(artifact_id: int, session: SessionDep) -> RemovalOut:
     return _removal_out(removal.plan(session, art))
 
 
-@router.post("/artifacts/{artifact_id}/remove", response_model=RemovalOut,
-             dependencies=[AdminDep])
+@router.post("/artifacts/{artifact_id}/remove", response_model=RemovalOut)
 def remove_model(artifact_id: int, body: RemoveIn, request: Request, session: SessionDep,
                  cfg: Annotated[Settings, Depends(deps.settings)]) -> RemovalOut:
     """Remove model: the user confirmed deleting every copy of this artifact, the archive
     copy included. The artifact (and the dependencies that go with it) is marked removed,
     which approves the removal jobs; agents delete the files. Nothing is deleted here.
-    Needs the admin token when one is set, like the other routes that redirect file work."""
+    Needs the admin token when one is set, like every route that is not a read."""
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")

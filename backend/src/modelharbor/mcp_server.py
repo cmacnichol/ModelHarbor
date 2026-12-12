@@ -8,9 +8,16 @@ reports usage with source "mcp", which the service refuses unless the user turne
 has no tool that removes a model, and a move request cannot express one: only the user
 removes a model, in the Library.
 
+With an admin token set on the service, its reads stay open but `request_move` and
+`report_usage` need the token like every other route that changes something: the server
+sends MODELHARBOR_ADMIN_TOKEN from its own environment when that is set, and without it
+those two tools are refused. The token does not change what a request from an MCP client
+does: it still has source "mcp" and waits for the user unless the user allowed MCP requests.
+
     modelharbor-mcp                         # stdio, for a local MCP client
     modelharbor-mcp --transport streamable-http --port 8766
     MODELHARBOR_URL=http://127.0.0.1:8765   # where the service is
+    MODELHARBOR_ADMIN_TOKEN=...             # when the service has one; never an argument
 """
 
 from __future__ import annotations
@@ -39,6 +46,9 @@ def _check(response: httpx.Response) -> Any:
             detail = response.json().get("detail")
         except ValueError:
             detail = response.text
+        if response.status_code == 401:
+            detail = (f"{detail}: this MCP server was started without "
+                      "MODELHARBOR_ADMIN_TOKEN, or with a token the service does not accept")
         # A deliberate refusal: ToolError's text reaches the client, unlike a crash's.
         raise ToolError(f"ModelHarbor refused ({response.status_code}): {detail}")
     return response.json() if response.content else None
@@ -139,7 +149,10 @@ def main() -> None:
     p.add_argument("--host", default="127.0.0.1", help="for streamable-http")
     p.add_argument("--port", type=int, default=8766, help="for streamable-http")
     a = p.parse_args()
-    with httpx.Client(base_url=a.url, timeout=30) as client:
+    # The service's admin token, when it has one: from the environment only.
+    token = os.environ.get("MODELHARBOR_ADMIN_TOKEN")
+    headers = {"X-Admin-Token": token} if token else {}
+    with httpx.Client(base_url=a.url, timeout=30, headers=headers) as client:
         server = build(client)
         if a.transport == "stdio":
             server.run("stdio")

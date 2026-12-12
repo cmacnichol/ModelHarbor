@@ -1,6 +1,7 @@
 """The Agents page: the local agent and every configured host agent (docs/host-agent.md,
-"Agents page"). Adding an agent, replacing its token, revoking and removing it are admin
-routes: each hands out or withdraws access to file work."""
+"Agents page"). Adding an agent, replacing its token, revoking and removing it hand out or
+withdraw access to file work: with an admin token set they need it, like every route that is
+not a read (api/auth.py)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
-from modelharbor.api.auth import AdminDep, token_sha256
+from modelharbor.api.auth import token_sha256
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
@@ -217,7 +218,7 @@ def agents(request: Request, session: SessionDep, cfg: SettingsDep) -> AgentsOut
                      ping_interval_s=cfg.agents.ping_interval_s)
 
 
-@router.post("", response_model=Created, status_code=201, dependencies=[AdminDep])
+@router.post("", response_model=Created, status_code=201)
 def add_agent(body: AgentIn, request: Request, session: SessionDep,
               cfg: SettingsDep) -> Created:
     name = body.name.strip()
@@ -230,7 +231,7 @@ def add_agent(body: AgentIn, request: Request, session: SessionDep,
     return _created(session, agent, token, cfg, request)
 
 
-@router.post("/{agent_id}/token", response_model=Created, dependencies=[AdminDep])
+@router.post("/{agent_id}/token", response_model=Created)
 def replace_token(agent_id: int, body: TokenIn, request: Request, session: SessionDep,
                   cfg: SettingsDep) -> Created:
     """The old token stops working at once. A job the agent is running can no longer be
@@ -242,7 +243,7 @@ def replace_token(agent_id: int, body: TokenIn, request: Request, session: Sessi
     return _created(session, agent, token, cfg, request)
 
 
-@router.post("/{agent_id}/revoke", response_model=AgentOut, dependencies=[AdminDep])
+@router.post("/{agent_id}/revoke", response_model=AgentOut)
 def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
     agent = _get(session, agent_id)
     agent.revoked = True
@@ -250,7 +251,7 @@ def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
     return agent_out(session, agent, cfg)
 
 
-@router.delete("/{agent_id}", status_code=204, dependencies=[AdminDep])
+@router.delete("/{agent_id}", status_code=204)
 def remove(agent_id: int, session: SessionDep) -> None:
     """Only when no tier chooses it and it runs no job or scan. Every other row that names
     it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its

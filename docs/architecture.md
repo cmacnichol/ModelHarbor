@@ -68,7 +68,7 @@ The service refuses to listen on a non-loopback address unless the admin token (
 ## Security
 
 - The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.
-- Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). See [plan.md](plan.md), "Access control" and "Known gaps", for what else is protected.
+- Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). An optional admin token (`MODELHARBOR_ADMIN_TOKEN`) guards every route that is not a read, by one rule in `api/auth.py`; [plan.md](plan.md), "Known gaps", "Access control", owns what it covers and its exceptions.
 - In production the UI sits behind a reverse proxy with SSO.
 - The assistant receives public model cards and catalog names, and the user's notes on Library models unless Settings turns that off; it never receives secrets.
 - The repository is public: environment details stay in gitignored local files (AGENTS.md, "Local context").
