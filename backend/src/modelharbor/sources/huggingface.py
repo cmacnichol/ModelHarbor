@@ -149,21 +149,26 @@ class HuggingFaceSource:
             if _SORT[sort]:
                 kwargs["sort"] = _SORT[sort]
             lists.append([_summary(m) for m in self.api.list_models(**kwargs)])
-        rows = merge_results(lists, sort)[:limit]
-        if max_gb is not None:
-            rows = self._under(rows, max_gb)
+        rows = merge_results(lists, sort)
+        # The size filter goes before the cut, so a result from another format's search
+        # that meets the limit is not lost to one ranked above it that does not.
+        rows = self._under(rows, max_gb, limit) if max_gb is not None else rows[:limit]
         return group_families(rows)
 
     def smallest_variant(self, repo: str) -> int | None:
-        """Bytes of the repository's smallest variant, or None when the Hub gives no sizes."""
+        """Bytes of the repository's smallest variant whose every file has a known size, or
+        None when no variant has one."""
         info = self.api.model_info(repo, files_metadata=True)
         files = [RepoFile(path=s.rfilename, size=s.size) for s in (info.siblings or [])]
-        sizes = [v.total_bytes for v in group_variants(repo, files, list(info.tags or []))]
-        return min((s for s in sizes if s > 0), default=None)
+        sizes = [v.total_bytes for v in group_variants(repo, files, list(info.tags or []))
+                 if v.files and all(f.size is not None for f in v.files + v.dependencies)]
+        return min(sizes, default=None)
 
-    def _under(self, rows: list[ModelSummary], max_gb: float) -> list[ModelSummary]:
-        """The rows with a variant of at most `max_gb`; a row whose size cannot be read is
-        left out, since it cannot be shown to meet the limit."""
+    def _under(self, rows: list[ModelSummary], max_gb: float, limit: int) -> list[ModelSummary]:
+        """The first `limit` rows, in order, with a variant of at most `max_gb`. A row whose
+        size cannot be read is left out, since it cannot be shown to meet the limit. Rows are
+        looked up a batch at a time, never more than are still needed, and looking stops once
+        `limit` rows qualify."""
 
         def size(m: ModelSummary) -> int | None:
             try:
@@ -171,13 +176,16 @@ class HuggingFaceSource:
             except Exception:  # gated, removed or unreachable: size unknown
                 return None
 
+        kept: list[ModelSummary] = []
+        start = 0
         with ThreadPoolExecutor(max_workers=8) as pool:
-            sizes = list(pool.map(size, rows))
-        kept = []
-        for m, s in zip(rows, sizes, strict=True):
-            if s is not None and s <= max_gb * 1e9:
-                m.smallest_bytes = s
-                kept.append(m)
+            while start < len(rows) and len(kept) < limit:
+                batch = rows[start:start + min(8, limit - len(kept))]
+                start += len(batch)
+                for m, s in zip(batch, pool.map(size, batch), strict=True):
+                    if s is not None and s <= max_gb * 1e9:
+                        m.smallest_bytes = s
+                        kept.append(m)
         return kept
 
     def siblings(self, repo: str) -> list[str]:

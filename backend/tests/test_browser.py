@@ -149,6 +149,38 @@ def test_size_limit_keeps_repos_with_a_variant_under_it():
     assert (out[0].smallest_bytes, out[1].smallest_bytes) == (20 * GB, 19 * GB)
 
 
+def test_size_limit_applies_before_the_cut_to_limit():
+    # A-MLX-4bit (20 GB, most downloads) is over the limit; B-GGUF (19 GB) from the other
+    # format's search must still be found when only one result is asked for.
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 1, max_gb=19.5)
+    assert [m.repo for m in out] == ["org/B-GGUF"]
+
+
+def test_size_limit_stops_looking_once_enough_rows_qualify():
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 1, max_gb=100)
+    assert [m.repo for m in out] == ["org/A-MLX-4bit"]
+    assert len(src.api.infos) < 4  # not every merged candidate is looked up
+
+
+def test_a_variant_with_a_file_of_unknown_size_does_not_count():
+    src = _search_source()
+    real = src.api.model_info
+
+    def info(repo, revision=None, files_metadata=False):
+        out = real(repo, revision, files_metadata)
+        if repo == "org/A-MLX-4bit":  # weights of unknown size beside a small known file
+            out.siblings = [SimpleNamespace(rfilename="config.json", size=100, lfs=None),
+                            SimpleNamespace(rfilename="model.safetensors", size=None, lfs=None)]
+        return out
+
+    src.api.model_info = info
+    out = src.search("a", ["mlx"], "downloads", 30, max_gb=100)
+    assert "org/A-MLX-4bit" not in [r for m in out for r in m.members]
+    assert [m.repo for m in out] == ["org/A-MLX-8bit", "org/C-MLX"]
+
+
 def test_size_limit_leaves_out_a_repo_whose_size_cannot_be_read():
     src = _search_source()
 
