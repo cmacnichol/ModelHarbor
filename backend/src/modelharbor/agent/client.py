@@ -50,6 +50,10 @@ class ServiceClient:
     def hello(self, body: dict) -> dict:
         return self._call("POST", "/api/agent/hello", body)[1]
 
+    def access(self, tiers: dict[str, dict]) -> dict:
+        """The scheduled tier report: presence, reach and the read and write checks."""
+        return self._call("POST", "/api/agent/access", {"tiers": tiers})[1]
+
     def tiers(self, names: list[str]) -> dict:
         return self._call("GET", "/api/agent/tiers", params={"names": ",".join(names)})[1]
 

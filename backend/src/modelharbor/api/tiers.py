@@ -57,7 +57,10 @@ class TierOut(BaseModel):
     agent: str | None       # its name
     agent_warning: str | None  # it does not reach the tier, or is not connected
     marker_written: bool    # the tier marker is in the tier root
-    has_agent: bool    # an agent works on this tier now: scans, imports and downloads run
+    # A failed read or write check of the agent that does this tier's file work now
+    # ("Write failed: Permission denied"); jobs that need that access wait.
+    access_error: str | None
+    has_agent: bool    # an agent may write this tier now: scans, imports and downloads run
 
 
 class TierIn(BaseModel):
@@ -132,6 +135,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             local_agent=t.local_agent, agent_id=t.agent_id,
             agent=t.agent.name if t.agent else None, agent_warning=warning,
             marker_written=t.marker_written is not None,
+            access_error=dispatch.access_error(t, cfg),
             has_agent=dispatch.tier_has_agent(t, cfg),
         ))
     return out
@@ -154,10 +158,14 @@ def change_tier(tier_id: int, body: TierPatch, request: Request, session: Sessio
         require_admin(request)  # choosing who does a tier's file work redirects it
         if body.agent_id is not None and session.get(Agent, body.agent_id) is None:
             raise HTTPException(422, f"no agent {body.agent_id}")
+    before = (tier.root, tier.local_agent)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
+    if (tier.root, tier.local_agent) != before and tier.local_access is not None:
+        tier.local_access = None  # the local agent checks the new folder on its next pass
+        session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
 
 

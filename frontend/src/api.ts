@@ -257,7 +257,8 @@ export interface Tier {
   agent: string | null; // its name
   agent_warning: string | null; // it does not reach the tier, or is not connected
   marker_written: boolean; // the tier marker is in the tier root
-  has_agent: boolean; // an agent works on this tier now
+  access_error: string | null; // a failed read or write check of the agent doing its file work
+  has_agent: boolean; // an agent may write this tier now
 }
 
 export interface Engine {
@@ -278,6 +279,13 @@ export interface AgentTierReport {
   why: string | null;
   free: number | null;
   total: number | null;
+  read: boolean | null; // the read check; null when not checked
+  read_why: string | null;
+  write: boolean | null; // the write check; null when not checked or read-only
+  write_why: string | null;
+  read_only: boolean; // set in the agent's agent.yml: expected, not an error
+  checked: string | null; // when the checks were received
+  error: string | null; // a failed check, as shown ("Write failed: …")
 }
 
 export interface HostAgent {
@@ -298,7 +306,14 @@ export interface HostAgent {
 }
 
 export interface Agents {
-  local: { active: boolean; last_pass: string | null; works: string[]; fallback_for: string[]; engines: Engine[] };
+  local: {
+    active: boolean;
+    last_pass: string | null;
+    works: string[];
+    fallback_for: string[];
+    tiers: AgentTierReport[]; // its read and write checks of those tiers' roots
+    engines: Engine[];
+  };
   agents: HostAgent[];
   ping_interval_s: number;
 }

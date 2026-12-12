@@ -344,6 +344,11 @@ export default function Tiers() {
               </div>
               <div className="small muted">File work by {workLabel(t)}</div>
               {t.agent_warning && <div className="small warn-text">{t.agent_warning}</div>}
+              {t.access_error && (
+                <div className="small warn-text" title="Jobs that need this access wait until the next check passes">
+                  {t.access_error}
+                </div>
+              )}
               {t.local_agent && !t.marker_written && (
                 <div className="small row">
                   <span className="warn-text">No tier marker in the tier root.</span>

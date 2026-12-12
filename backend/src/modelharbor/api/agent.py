@@ -32,6 +32,17 @@ class TierIn(BaseModel):
     why: str | None = None      # why it is not present
     free: int | None = None
     total: int | None = None
+    # Protocol 2: the read and write checks. None: not checked (a protocol 1 agent, a
+    # folder that is not there, or the write check of a read-only tier).
+    read: bool | None = None
+    read_why: str | None = None
+    write: bool | None = None
+    write_why: str | None = None
+    read_only: bool = False
+
+
+class AccessIn(BaseModel):
+    tiers: dict[str, TierIn] = Field(default_factory=dict)
 
 
 class HelloIn(BaseModel):
@@ -88,8 +99,37 @@ def _too_old(agent: Agent, cfg: Settings) -> JSONResponse | None:
     return None
 
 
-def _reached(agent: Agent) -> set[str]:
-    return {name for name, info in (agent.tiers or {}).items() if info.get("reached")}
+def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
+                  now) -> dict[str, Tier]:
+    """Store what the agent reports per tier: presence, reach, free space and the read and
+    write checks (docs/host-agent.md, "Read and write checks")."""
+    tiers = {t.name: t for t in session.scalars(select(Tier))}
+    report: dict[str, dict] = {}
+    for name, info in given.items():
+        tier = tiers.get(name)
+        reached, why = False, info.why
+        if tier is None:
+            why = "no tier of that name"
+        elif not info.present:
+            why = why or "the folder is not there"
+        elif info.read is False:
+            why = f"cannot read the tier root: {info.read_why}"
+        elif info.marker is None:
+            why = "no tier marker: run `modelharbor-agent init-tier " + name + "`"
+        elif info.marker != tier.marker_id:
+            why = "the folder holds another tier's marker"
+        else:
+            reached, why = True, None
+            tier.marker_written = tier.marker_written or now
+        checked = info.read is not None or info.write is not None
+        report[name] = {"path": info.path, "present": info.present, "reached": reached,
+                        "why": why, "free": info.free, "total": info.total,
+                        "read": info.read, "read_why": info.read_why,
+                        "write": info.write, "write_why": info.write_why,
+                        "read_only": info.read_only,
+                        "checked": now.isoformat() if checked else None}
+    agent.tiers = report
+    return tiers
 
 
 @router.post("/hello")
@@ -98,25 +138,7 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     agent.version, agent.protocol, agent.os = body.version, body.protocol, body.os
     agent.ops = [op for op in body.ops if op in OPS]
     agent.engines = body.engines or None
-    tiers = {t.name: t for t in session.scalars(select(Tier))}
-    report: dict[str, dict] = {}
-    for name, info in body.tiers.items():
-        tier = tiers.get(name)
-        reached, why = False, info.why
-        if tier is None:
-            why = "no tier of that name"
-        elif not info.present:
-            why = why or "the folder is not there"
-        elif info.marker is None:
-            why = "no tier marker: run `modelharbor-agent init-tier " + name + "`"
-        elif info.marker != tier.marker_id:
-            why = "the folder holds another tier's marker"
-        else:
-            reached, why = True, None
-            tier.marker_written = tier.marker_written or now
-        report[name] = {"path": info.path, "present": info.present, "reached": reached,
-                        "why": why, "free": info.free, "total": info.total}
-    agent.tiers = report
+    tiers = _record_tiers(session, agent, body.tiers, now)
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"
     dispatch.cleaned(session, body.cleaned)
@@ -131,8 +153,17 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
         "markers": {n: tiers[n].marker_id for n in body.tiers if n in tiers},
         "jobs": dispatch.running_jobs(session, agent),
         "released": released,
-        "cleanup": dispatch.cleanup_list(session, _reached(agent)),
+        "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent)),
     }
+
+
+@router.post("/access")
+def access(body: AccessIn, agent: AgentDep, session: SessionDep) -> dict:
+    """The scheduled tier report (every 30 minutes by default): the same per-tier fields as
+    in `hello`, so a permission that changes is seen without a restart."""
+    _record_tiers(session, agent, body.tiers, utcnow())
+    session.commit()
+    return {"tiers": len(body.tiers)}
 
 
 def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
@@ -211,7 +242,8 @@ def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     job, spec = claimed
     if spec is None:  # imports are not handed to host agents; never reached
         raise HTTPException(500, "an import was claimed by a host agent")
-    return {"spec": spec.to_dict(), "cleanup": dispatch.cleanup_list(session, _reached(agent))}
+    return {"spec": spec.to_dict(),
+            "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent))}
 
 
 def _own(session: Session, agent: Agent, job_id: int) -> TransferJob:

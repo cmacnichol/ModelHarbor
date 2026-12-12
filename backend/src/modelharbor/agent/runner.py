@@ -5,9 +5,12 @@ One job at a time. Imports only the agent package, httpx and the standard librar
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import logging
 import os
 import platform
+import secrets
 import shutil
 import threading
 import time
@@ -17,9 +20,17 @@ from modelharbor import __version__
 from modelharbor.agent import engines as engine_io
 from modelharbor.agent import executor
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
-from modelharbor.agent.config import AgentConfig
+from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
-from modelharbor.agent.spec import OPS, PROTOCOL, JobResult, JobSpec
+from modelharbor.agent.spec import (
+    ACCESS_INTERVAL_S,
+    MARKER_FILE,
+    OPS,
+    PROBE_PREFIX,
+    PROTOCOL,
+    JobResult,
+    JobSpec,
+)
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
 
 log = logging.getLogger("modelharbor.agent")
@@ -28,19 +39,25 @@ CONFIRM_SHARE = 0.8   # an irreversible step needs an answer younger than 80% of
 REPORT_EVERY_S = 2.0
 
 
-def tier_report(cfg: AgentConfig) -> dict[str, dict]:
-    """Each tier in the map: path, present, the marker found, free and total bytes."""
+def presence(tier: TierPath) -> tuple[bool, str | None]:
+    """Whether a mapped tier's folder is there (and mounted, where the map says so)."""
+    try:
+        present = tier.path.is_dir()
+    except OSError as e:
+        return False, str(e)[:200]
+    if present and tier.mount and os.name != "nt" and not os.path.ismount(tier.path):
+        return False, "not a mount point: the share is not mounted"
+    return present, None if present else "the folder is not there"
+
+
+def tier_report(cfg: AgentConfig, access: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Each tier in the map: path, present, the marker found, free and total bytes, and,
+    when `access` is given, the last read and write checks."""
     out: dict[str, dict] = {}
     for name, tier in cfg.tiers.items():
-        info: dict = {"path": str(tier.path), "present": False, "marker": None, "why": None,
-                      "free": None, "total": None}
-        try:
-            present = tier.path.is_dir()
-        except OSError as e:
-            present, info["why"] = False, str(e)[:200]
-        if present and tier.mount and os.name != "nt" and not os.path.ismount(tier.path):
-            present, info["why"] = False, "not a mount point: the share is not mounted"
-        info["present"] = present
+        present, why = presence(tier)
+        info: dict = {"path": str(tier.path), "present": present, "marker": None, "why": why,
+                      "free": None, "total": None, "read_only": tier.read_only}
         if present:
             info["marker"] = executor.read_marker(tier.path)
             try:
@@ -48,9 +65,73 @@ def tier_report(cfg: AgentConfig) -> dict[str, dict]:
                 info["free"], info["total"] = usage.free, usage.total
             except OSError:
                 pass
-        elif info["why"] is None:
-            info["why"] = "the folder is not there"
+        if access is not None:
+            info.update(access.get(name) or {})
         out[name] = info
+    return out
+
+
+# ------------------------------------------------------------------ read and write checks
+def _reason(e: OSError) -> str:
+    return (e.strerror or str(e) or type(e).__name__)[:200]
+
+
+def probe_name(agent: str) -> str:
+    """The write check's file name: fixed per agent, so a leftover one is recognised."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in agent)[:60]
+    return PROBE_PREFIX + (safe or "agent")
+
+
+def read_root(root: Path) -> None:
+    """The read check: list the tier root and read the tier marker. Raises OSError. A
+    missing marker is not a read failure: the reach check reports it."""
+    with os.scandir(root) as entries:
+        next(entries, None)
+    with contextlib.suppress(FileNotFoundError):
+        (root / MARKER_FILE).read_bytes()
+
+
+def write_probe(root: Path, name: str) -> None:
+    """The write check: create, write, read back and delete one small file in the tier
+    root. Opening it for writing replaces a leftover probe. Raises OSError naming the step
+    that failed. Never touches anything but that one file."""
+    probe = root / name
+    data = secrets.token_hex(16).encode()
+    step = "create the probe file"
+    try:
+        with open(probe, "wb") as f:
+            step = "write the probe file"
+            f.write(data)
+        step = "read the probe file back"
+        if probe.read_bytes() != data:
+            raise OSError(errno.EIO, "the probe file read back different bytes")
+        step = "delete the probe file"
+        probe.unlink()
+    except OSError as e:
+        if step != "delete the probe file":
+            with contextlib.suppress(OSError):
+                probe.unlink()
+        raise OSError(e.errno, f"{_reason(e)} ({step})") from e
+
+
+def check_access(root: Path, probe: str, read_only: bool = False) -> dict:
+    """Run the read check and, unless the tier is read-only for this agent, the write
+    check on a tier root that is there. True, False with the operating system's reason,
+    or None when not checked."""
+    out: dict = {"read": None, "read_why": None, "write": None, "write_why": None}
+    try:
+        read_root(root)
+        out["read"] = True
+    except OSError as e:
+        out["read"], out["read_why"] = False, _reason(e)
+    if read_only:
+        out["write_why"] = "read-only for this agent"
+    else:
+        try:
+            write_probe(root, probe)
+            out["write"] = True
+        except OSError as e:
+            out["write"], out["write_why"] = False, _reason(e)
     return out
 
 
@@ -120,7 +201,7 @@ class AgentReport:
 
 class Agent:
     def __init__(self, cfg: AgentConfig, client: ServiceClient, fetch: Fetch | None = None,
-                 execute: bool = False):
+                 execute: bool = False, access_s: float = ACCESS_INTERVAL_S):
         self.cfg, self.client, self.fetch, self.execute = cfg, client, fetch, execute
         self.stop = threading.Event()
         self.cancel = threading.Event()
@@ -133,6 +214,12 @@ class Agent:
         self.cleaned: list[int] = []
         self._threads: list[threading.Thread] = []
         self._ping_failed = False
+        # The read and write checks: the last result per tier and when it was taken.
+        self.access_s = access_s
+        self.access: dict[str, dict] = {}
+        self._checked: dict[str, float] = {}
+        self._access_lock = threading.Lock()
+        self.access_wake = threading.Event()   # a job ended: suspended checks may be due
 
     # ------------------------------------------------------------ timing
     def answered(self) -> None:
@@ -141,11 +228,58 @@ class Agent:
     def silent_for(self) -> float:
         return time.monotonic() - self._answered
 
+    # ------------------------------------------------------------ access checks
+    def run_checks(self, force: bool = False) -> list[str]:
+        """Check the tiers whose last check is older than the interval (all of them with
+        `force`), skipping tiers that are not there and the tiers of the running job: a job
+        suspends its tiers' checks until it ends. Returns the tiers checked."""
+        busy = set(self.job.tiers) if self.job else set()
+        ran = []
+        with self._access_lock:
+            for name, tier in self.cfg.tiers.items():
+                if name in busy:
+                    continue
+                now = time.monotonic()
+                last = self._checked.get(name)
+                if not force and last is not None and now - last < self.access_s:
+                    continue
+                present, why = presence(tier)
+                if present:
+                    self.access[name] = check_access(tier.path, probe_name(self.cfg.name),
+                                                     tier.read_only)
+                else:
+                    self.access[name] = {"read": None, "read_why": f"not checked: {why}",
+                                         "write": None, "write_why": None}
+                self._checked[name] = now
+                ran.append(name)
+        return ran
+
+    def report_access(self) -> bool:
+        """The scheduled report: run the checks that are due and, when any ran, send the
+        tier report. True when it was sent."""
+        if not self.run_checks():
+            return False
+        self.client.access(tier_report(self.cfg, self.access))
+        self.answered()
+        return True
+
+    def _access_loop(self) -> None:
+        while not self.stop.is_set():
+            if self.access_wake.wait(min(self.access_s, 60.0)):
+                self.access_wake.clear()
+            if self.stop.is_set():
+                break
+            try:
+                self.report_access()
+            except (Unreachable, Refused) as e:
+                log.debug("access report not sent: %s", e)
+
     # ------------------------------------------------------------ calls
     def hello(self) -> dict:
+        self.run_checks(force=True)
         body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
                 "os": f"{platform.system()} {platform.release()}",
-                "tiers": tier_report(self.cfg),
+                "tiers": tier_report(self.cfg, self.access),
                 "running": [self.job.job] if self.job else [],
                 "cleaned": self.cleaned, "engines": self.cfg.engines}
         out = self.client.hello(body)
@@ -233,11 +367,18 @@ class Agent:
         self.cancel.clear()
         report = AgentReport(self, spec, total)
         log.info("job %s: %s %s on %s", spec.job, spec.op, spec.dest.dir, spec.dest.tier)
+        dest = self.cfg.tiers.get(spec.dest.tier)
         try:
-            result = executor.run(spec, self.cfg.roots, report, self.fetch,
-                                  in_use=self._in_use, stop=self.stop)
+            if dest is not None and dest.read_only:
+                # Every op writes its destination; the service should never route it here.
+                result = JobResult("released", f"{spec.dest.tier} is read-only for agent "
+                                               f"{self.cfg.name} (agent.yml)")
+            else:
+                result = executor.run(spec, self.cfg.roots, report, self.fetch,
+                                      in_use=self._in_use, stop=self.stop)
         finally:
             self.job = None
+            self.access_wake.set()  # the job's tiers' checks may run again
         self.finish(spec, result)
         return result
 
@@ -292,7 +433,8 @@ class Agent:
         return True
 
     def start_threads(self) -> None:
-        for target, name in ((self._ping_loop, "ping"), (self._engine_loop, "engines")):
+        for target, name in ((self._ping_loop, "ping"), (self._engine_loop, "engines"),
+                             (self._access_loop, "access")):
             t = threading.Thread(target=target, name=f"modelharbor-agent-{name}", daemon=True)
             t.start()
             self._threads.append(t)

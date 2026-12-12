@@ -120,6 +120,10 @@ class Tier(Base):
     # The id written in <root>/.modelharbor-tier: a random UUID, never the database id.
     marker_id: Mapped[str | None] = mapped_column(String(36), default=lambda: str(uuid.uuid4()))
     marker_written: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # The local agent's last read and write checks of `root`: {read, read_why, write,
+    # write_why, checked}. None until it first checks (docs/host-agent.md, "Read and write
+    # checks"); cleared when the root or the Local agent checkbox changes.
+    local_access: Mapped[dict | None] = mapped_column(JSON)
     budget_gb: Mapped[float | None] = mapped_column(Float)
     high_water: Mapped[float] = mapped_column(Float, default=0.90)
     low_water: Mapped[float] = mapped_column(Float, default=0.80)
