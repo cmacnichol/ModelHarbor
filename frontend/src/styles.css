@@ -227,6 +227,7 @@ table.variants tr.selected { background: var(--panel-2); }
 button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 button.danger:hover:not(:disabled) { border-color: var(--bad); }
 .remove-model > button { margin-top: 6px; }
+.artifact-controls > .remove-model:has(.remove-confirm) { flex-basis: 100%; max-width: none; }
 .remove-confirm { border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent); border-radius: 6px; padding: 8px 12px; margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .remove-confirm p { margin: 0; }
 .remove-confirm input { margin-left: 4px; width: 220px; }

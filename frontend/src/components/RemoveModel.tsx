@@ -106,7 +106,7 @@ export default function RemoveModel({ artifact: a, onRemoved }: { artifact: Arti
       {open && preview && preview.allowed && (
         <div className="remove-confirm" role="group" aria-label={`Remove ${preview.artifact}`}>
           <p>
-            Remove <span className="mono">{preview.artifact}</span> from the library? These files are deleted:
+            Remove <span className="mono">{preview.artifact}</span> from the library? These copies are deleted:
           </p>
           {copies.length === 0 ? (
             <p className="muted small">No copy is recorded: nothing is deleted, the model only leaves the library.</p>
