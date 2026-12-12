@@ -216,7 +216,8 @@ export default function Tiers() {
 
   async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null) {
     if (t) {
-      // Choosing the agent may need the admin token, so it is sent only when it changes.
+      // The agent is sent only when it changes. Every tier change may need the admin
+      // token: api.ts asks for it once and sends it from then on.
       const agent =
         agentId === t.agent_id ? {} : agentId === null ? { clear_agent: true } : { agent_id: agentId };
       await api.updateTier(t.id, { ...v, ...agent, clear_budget: v.budget_gb === null, swap });

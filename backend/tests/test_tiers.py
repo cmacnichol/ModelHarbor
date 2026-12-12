@@ -196,3 +196,73 @@ def test_the_archive_tier_reads_the_free_space_an_agent_reports(client):
     assert (t["reported_free"], t["reported_total"]) == (5 * 10**9, 100 * 10**9)
     assert t["water_warning"] == ("nas-archive is past its high-water mark: its disk is 95% "
                                   "full, as an agent reports")
+
+
+# ------------------------------------------------------------------ the admin token
+TOKEN = "s3cret"
+
+
+def _admin_calls(tier_id: int) -> list:
+    """Every route that changes a tier, as (method, path, json)."""
+    return [
+        ("post", "/api/tiers", {"name": "nas-cold", "level": 5}),
+        ("patch", f"/api/tiers/{tier_id}", {"name": "renamed"}),   # a harmless field too
+        ("post", f"/api/tiers/{tier_id}/marker", None),
+        ("delete", f"/api/tiers/{tier_id}", None),
+    ]
+
+
+def _send(client, method, path, body, headers=None):
+    kw = {"headers": headers or {}}
+    if body is not None:
+        kw["json"] = body
+    return getattr(client, method)(path, **kw)
+
+
+def _local_tier(client, tmp_path) -> int:
+    """A tier the local agent works, in an empty folder: Write marker can succeed."""
+    root = tmp_path / "scratch-tier"
+    root.mkdir()
+    r = client.post("/api/tiers", json={"name": "scratch", "level": 6, "root": str(root),
+                                        "local_agent": True})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_with_an_admin_token_every_tier_change_needs_it(client, tmp_path, monkeypatch):
+    tid = _local_tier(client, tmp_path)
+    monkeypatch.setenv("MODELHARBOR_ADMIN_TOKEN", TOKEN)
+    for method, path, body in _admin_calls(tid):
+        for headers in (None, {"X-Admin-Token": "wrong"}, {"Authorization": "Bearer wrong"}):
+            r = _send(client, method, path, body, headers)
+            assert r.status_code == 401, (method, path, headers, r.text)
+            assert r.json()["detail"] == "this needs the admin token"
+    # Nothing changed.
+    assert set(_tiers(client)) == {"mac-ssd", "nas-flash", "scratch"}
+    assert _tiers(client)["scratch"]["marker_written"] is False
+
+    for method, path, body in _admin_calls(tid):
+        r = _send(client, method, path, body, {"X-Admin-Token": TOKEN})
+        assert r.status_code in (200, 201, 204), (method, path, r.text)
+    assert set(_tiers(client)) == {"mac-ssd", "nas-flash", "nas-cold"}
+    # A bearer token works as well.
+    cold = _tiers(client)["nas-cold"]["id"]
+    r = client.patch(f"/api/tiers/{cold}", json={"budget_gb": 10},
+                     headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200 and r.json()["budget_gb"] == 10
+
+
+def test_with_an_admin_token_reading_and_evaluate_stay_open(client, monkeypatch):
+    monkeypatch.setenv("MODELHARBOR_ADMIN_TOKEN", TOKEN)
+    assert client.get("/api/tiers").status_code == 200
+    r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
+    assert r.status_code == 200 and "actions" in r.json()
+
+
+def test_without_an_admin_token_tier_changes_need_none(client, tmp_path, monkeypatch):
+    monkeypatch.delenv("MODELHARBOR_ADMIN_TOKEN", raising=False)
+    tid = _local_tier(client, tmp_path)
+    for method, path, body in _admin_calls(tid):
+        r = _send(client, method, path, body)
+        assert r.status_code in (200, 201, 204), (method, path, r.text)
+    assert set(_tiers(client)) == {"mac-ssd", "nas-flash", "nas-cold"}
