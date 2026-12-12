@@ -16,6 +16,7 @@ from modelharbor.agent.transfer import TransferError
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
     Artifact,
+    ArtifactFile,
     Dependency,
     DependencyKind,
     JobState,
@@ -515,3 +516,46 @@ def test_the_local_agent_serves_another_hosts_tier_once_enabled_for_it(tmp_path)
     assert r.status_code == 200 and r.json()["local_agent"] and r.json()["host"] == "nas"
     worker.tick()
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+# ------------------------------------------------------------------ stored quantization labels
+class DwqHub(Hub):
+    """One MLX repository named with a bit width and a method."""
+
+    def detail(self, repo, revision, memory_budget_gb):
+        v = VariantInfo(key="default", format="mlx", quantization="4bit-dwq", fit="fits",
+                        files=[self._file("config.json")], dependencies=[],
+                        include=["config.json"], total_bytes=len(CONFIG))
+        return ModelDetail(summary=ModelSummary(repo=repo), revision=revision or self.revision,
+                           license="mit", variants=[v])
+
+
+def test_an_artifact_stored_with_an_old_label_is_found_after_the_upgrade(tmp_path):
+    from modelharbor.db import init_db
+
+    client, _, _, _ = _make(tmp_path, _tiers(tmp_path))
+    client.app.state.hf = DwqHub()
+    repo, url = "org/M-MLX-4bit-DWQ", f"sqlite:///{(tmp_path / 't.db').as_posix()}"
+    with new_session() as session:  # written by a version that labelled it "dwq"
+        session.add_all([
+            Artifact(alias="m-mlx-4bit-dwq", repo=repo, format="mlx", quantization="dwq",
+                     revision=REV, files=[ArtifactFile(path="config.json", size=len(CONFIG),
+                                                       sha256=sha(CONFIG))]),
+            Artifact(alias="local-dwq", source="local", repo="Folder-4bit-DWQ", format="mlx",
+                     quantization="dwq"),
+            Artifact(alias="m-gguf", repo="org/M-4bit-DWQ-GGUF", format="gguf",
+                     quantization="DWQ"),
+        ])
+        session.commit()
+
+    init_db(url)   # the next start brings the label up to date
+    init_db(url)   # and a start after it changes nothing more
+    with new_session() as session:
+        rows = {a.alias: a.quantization for a in session.scalars(select(Artifact))}
+    assert rows == {"m-mlx-4bit-dwq": "4bit-dwq", "local-dwq": "dwq", "m-gguf": "DWQ"}
+
+    r = client.post("/api/downloads", json={"repo": repo})
+    assert r.status_code == 201, r.text
+    assert r.json()["artifact"]["alias"] == "m-mlx-4bit-dwq"
+    with new_session() as session:
+        assert len(session.scalars(select(Artifact).where(Artifact.repo == repo)).all()) == 1

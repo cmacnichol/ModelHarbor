@@ -93,7 +93,7 @@ def test_assign_hotter_copies_and_keeps_the_colder_copy(local):
     assert (root / "ssd/hf/org/m/sub/config.json").read_bytes() == b"{}"
     assert (root / "flash/hf/org/m/model.safetensors").exists()
     assert not (root / "ssd/.modelharbor-staging").exists()
-    assert [p.name for p in (root / "ssd").iterdir()] == [".modelharbor-tier", "hf"]
+    assert sorted(p.name for p in (root / "ssd").iterdir()) == [".modelharbor-tier", "hf"]
 
 
 def test_assign_colder_copies_verifies_then_removes_the_hotter_copy(local):

@@ -23,6 +23,67 @@ def test_mlx_quant_from_repo_name():
     assert mlx_quant("example/Large-35B-DFlash2") is None
 
 
+def test_mlx_quant_keeps_the_bit_width_beside_a_method():
+    assert mlx_quant("mlx-community/Model-it-qat-4bit-DWQ") == "4bit-dwq"
+    assert mlx_quant("org/Model-8B-4bit-DWQ-053125") == "4bit-dwq"
+    assert mlx_quant("org/Model-4-bit-dwq") == "4bit-dwq"
+    assert mlx_quant("org/Model-DWQ") == "dwq"           # a method alone is still a label
+    assert mlx_quant("org/Model-mxfp4") == "mxfp4"
+    # Only the trailing run of markers is the label; an earlier, separate marker is not.
+    assert mlx_quant("org/Model-bf16-distill-8bit") == "8bit"
+
+
+def test_family_members_share_a_label_only_when_the_quantization_is_the_same():
+    from modelharbor.sources.variants import family
+    repos = ["org/M-MLX-4bit", "org/M-MLX-4bit-DWQ", "org/M-MLX-6bit", "org/M-MLX-8bit",
+             "org/M-MLX-bf16", "org/M-MLX-mxfp4"]
+    assert {family(r) for r in repos} == {"org/M-MLX"}
+    labels = [mlx_quant(r) for r in repos]
+    assert labels == ["4bit", "4bit-dwq", "6bit", "8bit", "bf16", "mxfp4"]
+    assert len(set(labels)) == len(labels)
+    assert mlx_quant("org/M-MLX-4-bit") == mlx_quant("org/M-MLX-4bit")  # same quantization
+
+
+def test_suggested_alias_keeps_the_bit_width():
+    from modelharbor.catalog.registry import suggest_alias
+    repo = "mlx-community/Model-it-qat-4bit-DWQ"
+    [v] = group_variants(repo, [RepoFile("model.safetensors", 1)], ["mlx"])
+    assert v.quantization == "4bit-dwq"
+    assert suggest_alias(repo, v.quantization) == "model-it-qat-4bit-dwq"
+    assert suggest_alias("org/Model-MLX", "4bit-dwq") == "model-mlx-4bit-dwq"
+
+
+def test_upgrade_brings_stored_mlx_labels_up_to_date():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from modelharbor.catalog.models import Artifact
+    from modelharbor.db import Base
+    from modelharbor.tiers.upgrade import quantization_labels
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        current = Artifact(alias="a", repo="org/M-4bit-DWQ", format="mlx", quantization="dwq")
+        s.add(current)
+        s.flush()
+        s.add_all([
+            Artifact(alias="a", repo="org/M-4bit-DWQ", format="mlx", quantization="dwq",
+                     superseded_by_id=current.id),
+            Artifact(alias="b", repo="org/M-8bit", format="mlx", quantization="8bit"),
+            Artifact(alias="c", repo="org/M-bf16-4bit", format="mlx", quantization="bf16"),
+            Artifact(alias="g", repo="org/M-4bit-DWQ-GGUF", format="gguf", quantization="dwq"),
+            Artifact(alias="l", source="local", repo="Folder-4bit-DWQ", format="mlx",
+                     quantization="dwq"),
+        ])
+        s.flush()
+        assert quantization_labels(s) == 2      # the current and the superseded artifact
+        got = [(a.alias, a.quantization) for a in s.scalars(select(Artifact).order_by(Artifact.id))]
+        assert got == [("a", "4bit-dwq"), ("a", "4bit-dwq"), ("b", "8bit"), ("c", "bf16"),
+                       ("g", "dwq"), ("l", "dwq")]
+        assert quantization_labels(s) == 0      # a second run changes nothing
+
+
 def test_gguf_variants_group_shards_and_attach_projector():
     files = [
         RepoFile("README.md", 10),
