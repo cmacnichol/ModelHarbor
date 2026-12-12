@@ -1,4 +1,8 @@
-"""Assistant endpoints: LLM suggestions only."""
+"""Assistant endpoints: LLM suggestions only.
+
+They read the catalog (a Library model's note among it) and write nothing: no reply can
+create, change or clear a note, approve or start anything.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +10,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
-from modelharbor.api.settings import HardwareDep
+from modelharbor.api.settings import HardwareDep, mcp_assistant
+from modelharbor.catalog.models import Artifact
 from modelharbor.config import Settings
+from modelharbor.db import get_session
 from modelharbor.llm import tasks
 from modelharbor.llm.client import LLMClient, LLMUnavailable
 from modelharbor.sources.base import Source
@@ -18,6 +26,20 @@ router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 LLMDep = Annotated[LLMClient, Depends(deps.llm)]
 SourceDep = Annotated[Source, Depends(deps.hf_source)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def _notes(session: Session, *where: Any) -> list[dict[str, Any]]:
+    """The notes of the current Library models matching `where`, or none when the user
+    turned notes off for the assistant. Read only."""
+    if not mcp_assistant(session).assistant_notes:
+        return []
+    arts = session.scalars(select(Artifact).where(
+        Artifact.superseded_by_id.is_(None), Artifact.user_note.is_not(None), *where,
+    ).order_by(Artifact.alias))
+    # Alias, repository and quantization tie each note to the variant it is about.
+    return [{"alias": a.alias, "repo": a.repo, "quantization": a.quantization,
+             "note": a.user_note} for a in arts]
 
 
 class RepoIn(BaseModel):
@@ -51,9 +73,13 @@ def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
 
 
 @router.post("/recommend")
-def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep) -> dict:
+def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep,
+              session: SessionDep) -> dict:
     detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
-    return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb)
+    # A model page may combine a family's sibling repositories: every one is a candidate.
+    notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo, *detail.repos}))
+    return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb,
+                 notes)
 
 
 @router.post("/search")
@@ -62,5 +88,10 @@ def search(body: SearchIn, llm: LLMDep) -> dict:
 
 
 @router.post("/explain")
-def explain(body: ExplainIn, llm: LLMDep) -> dict:
-    return _call(tasks.explain_proposal, llm, body.proposal)
+def explain(body: ExplainIn, llm: LLMDep, session: SessionDep) -> dict:
+    named = {str(item["alias"])
+             for key in ("actions", "blocked")
+             for item in body.proposal.get(key) or []
+             if isinstance(item, dict) and item.get("alias")}
+    notes = _notes(session, Artifact.alias.in_(named)) if named else []
+    return _call(tasks.explain_proposal, llm, body.proposal, notes)

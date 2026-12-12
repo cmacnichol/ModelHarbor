@@ -133,7 +133,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
       ? "all"
       : (tiers.find((t) => t.id === scanTier)?.id ?? tiers[0]?.id ?? null);
 
-  // Only an agent on a tier's host reads or changes its files.
+  // Only the tier's agent (a host agent, or the local agent) reads or changes its files.
   const agentOn = (tierId: number) => tiers.find((t) => t.id === tierId)?.has_agent ?? false;
   const canScan = target === "all" ? tiers.some((t) => t.has_agent) : target !== null && agentOn(target);
   const noAgent = tiers.filter((t) => !t.has_agent && (target === "all" || t.id === target));
@@ -190,7 +190,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
           title={
             canScan
               ? "List the model files on the selected storage that the Library does not know. A scan changes no file."
-              : "No agent works on this storage's host, so nothing can scan it."
+              : "No agent can work on this storage now, so nothing can scan it."
           }
           onClick={() => run(api.scan(target === "all" ? null : target))}
         >
@@ -227,10 +227,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
       {note && <div className="note">{note}</div>}
       {noAgent.length > 0 && (
         <p className="muted small">
-          No agent works on {[...new Set(noAgent.map((t) => t.host))].join(", ")} (
-          {noAgent.map((t) => t.name).join(", ")}): scans and imports there wait. To have this service do
-          the file work for a tier whose path it can reach, tick <em>Local agent</em> for that tier on the
-          Tiers page.
+          No agent can work on {noAgent.map((t) => t.name).join(", ")} now: scans and imports there wait,
+          and each says which agent it waits for. Choose the tier's agent on the Tiers page, or tick{" "}
+          <em>Local agent</em> for a tier whose path this service reaches.
         </p>
       )}
       {[...latest.values()]
@@ -241,7 +240,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
             {s.state === "failed"
               ? `the scan failed: ${s.detail}`
               : s.state === "waiting"
-                ? (s.detail ?? "the scan waits for an agent on that host")
+                ? (s.detail ?? "the scan waits for the tier's agent")
                 : s.state === "running"
                   ? "scanning…"
                   : "queued…"}{" "}

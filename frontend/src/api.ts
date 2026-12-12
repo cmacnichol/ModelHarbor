@@ -74,11 +74,19 @@ export interface Hardware {
   source: "manual" | "config" | "detected";
 }
 
+// What notes leave ModelHarbor through, and whether an MCP client may report usage.
+export interface McpAssistant {
+  mcp_notes: boolean;
+  assistant_notes: boolean;
+  mcp_usage: boolean;
+}
+
 export interface AppSettings {
   hardware: Hardware;
   host: string;
   fit_overhead: number;
   fits_below: number;
+  mcp_assistant: McpAssistant;
 }
 
 export interface Artifact {
@@ -454,6 +462,8 @@ export const api = {
       body: JSON.stringify({ memory_gb, memory_budget_gb }),
     }),
   resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
+  setMcpAssistant: (value: McpAssistant) =>
+    req<McpAssistant>("/api/settings/mcp-assistant", { method: "PUT", body: JSON.stringify(value) }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {

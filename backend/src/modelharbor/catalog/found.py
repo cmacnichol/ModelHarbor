@@ -25,13 +25,14 @@ from modelharbor.catalog.models import (
     Tier,
     utcnow,
 )
+from modelharbor.config import Settings
 from modelharbor.sources.base import Source
 from modelharbor.sources.variants import _DOC_SUFFIXES
 
 
 def queue_scan(session: Session, tier: Tier) -> Scan:
     """A scan of `tier`, or the one already under way (one waiting for an agent stays as
-    it is: an agent on the tier's host takes it up)."""
+    it is: the tier's agent takes it up once it can)."""
     current = session.scalars(select(Scan).where(
         Scan.tier_id == tier.id, Scan.state.in_(OPEN_SCAN_STATES))).first()
     if current is not None:
@@ -42,16 +43,23 @@ def queue_scan(session: Session, tier: Tier) -> Scan:
     return scan
 
 
-def park_scans(session: Session) -> None:
-    """Mark the queued scans no agent can run as waiting, with the reason. Only an agent
-    reads a tier's folder: the local agent where the tier has it enabled, otherwise an
-    agent on the tier's host."""
-    for scan in session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)):
-        if not scan.tier.local_agent:
-            scan.state = ScanState.waiting.value
-            scan.detail = (f"no agent works on {scan.tier.host}: the scan waits for an agent "
-                           f"on {scan.tier.host}, or for the local agent to be enabled "
-                           f"for {scan.tier.name}")[:500]
+def scan_wait(scan: Scan, settings: Settings) -> str | None:
+    """Why an open scan has no agent to run it now, naming the agent it waits for, or None
+    (docs/host-agent.md, "Scans and imports")."""
+    from modelharbor.tiers.dispatch import scan_runner
+
+    return scan_runner(scan, settings)[1]
+
+
+def park_scans(session: Session, settings: Settings) -> None:
+    """Mark the open scans no agent can run now as waiting, with the reason, and keep that
+    reason current. Only an agent reads a tier's folder: the tier's host agent, or the local
+    agent where the tier has it ticked. A waiting scan is taken up as soon as one can."""
+    for scan in session.scalars(select(Scan).where(Scan.state.in_(
+            (ScanState.queued.value, ScanState.waiting.value)))):
+        why = scan_wait(scan, settings)
+        if why is not None:
+            scan.state, scan.detail = ScanState.waiting.value, why[:500]
     session.commit()
 
 
