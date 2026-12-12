@@ -214,10 +214,13 @@ table.variants tr.selected { background: var(--panel-2); }
 .library .note-toggle { margin-left: 8px; padding: 0; font-size: 12px; font-family: inherit; color: var(--muted); }
 .library .note-toggle.has-note, .library .note-toggle:hover { color: var(--accent); }
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
-.library tr.note-row textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }
-.library tr.note-row textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.library .note-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 720px; margin: 0 0 6px; color: var(--text); }
+.note-editor textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }
+.note-editor textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 720px; margin: 0 0 6px; color: var(--text); }
 .note-actions { gap: 8px; align-items: center; margin-top: 8px; }
+.variant-note { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.variant-note .row { gap: 8px; align-items: baseline; }
+.variant-note .note-text { margin: 4px 0 0; }
 .error-text { color: var(--bad); }
 .jobs { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
 .jobs button { padding: 1px 8px; font-size: 12px; margin-left: 6px; }

@@ -6,6 +6,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
+import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { api, ago, compact, gb, since, type Artifact, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -189,7 +190,14 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
               keep={(v) => inLibrary(v) !== undefined}
               tags={(v) => {
                 const have = inLibrary(v);
-                return have && <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>;
+                return (
+                  have && (
+                    <>
+                      <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>
+                      {have.note && <span className="badge" title={have.note}>note</span>}
+                    </>
+                  )
+                );
               }}
             />
             <p className="muted small">
@@ -212,6 +220,11 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                   existing={inLibrary(chosenVariant)}
                   onChanged={() => loadLibrary(detail.repos)}
                 />
+                {(() => {
+                  const have = inLibrary(chosenVariant);
+                  // Keyed by artifact: switching variants closes an open editor.
+                  return have && <VariantNote key={have.id} artifact={have} onSaved={() => loadLibrary(detail.repos)} />;
+                })()}
                 <details>
                   <summary>Files</summary>
                   <table className="files">
@@ -314,6 +327,42 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
           </section>
         </aside>
       </div>
+    </div>
+  );
+}
+
+// The note of the chosen variant's current artifact, shown as plain text and edited with the
+// same editor as the Library's.
+function VariantNote({ artifact: a, onSaved }: { artifact: Artifact; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className="variant-note">
+      <div className="row">
+        <strong className="small">Note</strong>
+        {!editing && (
+          <button
+            className="link small"
+            aria-label={`${a.note ? "Edit the note" : "Add a note"} for ${a.label}`}
+            onClick={() => setEditing(true)}
+          >
+            {a.note ? "Edit" : "+ note"}
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <NoteEditor
+          artifact={a}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onSaved();
+          }}
+        />
+      ) : a.note ? (
+        <p className="note-text">{a.note}</p>
+      ) : (
+        <p className="small muted">No note on {a.alias}.</p>
+      )}
     </div>
   );
 }
