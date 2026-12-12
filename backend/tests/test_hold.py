@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import textwrap
 
+import pytest
 from sqlalchemy import text
 from test_downloads import (
     CONFIG,
@@ -345,6 +346,54 @@ def test_a_new_alias_import_copies_the_files_another_copy_in_that_folder_needs(t
     assert not (held / "m-Q4.gguf").exists()          # its own weights moved
     assert _copies(client, "m-gguf-q8")["flash"] == "verified"
     assert _scan(client, worker, "flash")["found"] == 0
+
+
+def _kept_import(tmp_path, plant):
+    """A found model in hf/org/m-GGUF whose projector another copy needs: imported into the
+    new alias's folder with the projector kept. `plant(part)` puts something at the
+    temporary name the kept copy is written through, before the import runs."""
+    from modelharbor.agent.transfer import FileSpec, import_verified
+
+    root = tmp_path / "tier"
+    src, dst = root / "hf" / "org" / "m-GGUF", root / NEW_FOLDER
+    src.mkdir(parents=True)
+    dst.mkdir(parents=True)
+    (src / "m-Q4.gguf").write_bytes(NEW)
+    (src / "mmproj.gguf").write_bytes(PROJECTOR)
+    plant(dst / ".mmproj.gguf.modelharbor-copy")
+    files = [FileSpec("m-Q4.gguf", len(NEW), sha(NEW)),
+             FileSpec("mmproj.gguf", len(PROJECTOR), sha(PROJECTOR))]
+    return src, dst, lambda: import_verified(src, dst, files, {}, root, keep={"mmproj.gguf"})
+
+
+def test_a_link_at_the_kept_copys_temporary_name_never_changes_its_target(tmp_path):
+    outside = tmp_path / "elsewhere" / "model.gguf"
+    outside.parent.mkdir()
+    outside.write_bytes(b"weights")
+
+    def link(part):
+        try:
+            part.symlink_to(outside)
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"this platform cannot create a symlink here: {e}")
+
+    src, dst, run = _kept_import(tmp_path, link)
+    run()
+    assert outside.read_bytes() == b"weights"
+    final = dst / "mmproj.gguf"
+    assert not final.is_symlink() and final.read_bytes() == PROJECTOR
+    assert (src / "mmproj.gguf").read_bytes() == PROJECTOR      # kept where it was
+    assert sorted(p.name for p in dst.iterdir()) == ["m-Q4.gguf", "mmproj.gguf"]
+
+
+def test_a_kept_copy_that_cannot_be_made_moves_nothing(tmp_path):
+    from modelharbor.agent.transfer import TransferError
+
+    src, dst, run = _kept_import(tmp_path, lambda part: part.mkdir())  # a folder in the way
+    with pytest.raises((TransferError, OSError)):
+        run()
+    assert sorted(p.name for p in src.iterdir()) == ["m-Q4.gguf", "mmproj.gguf"]
+    assert [p.name for p in dst.iterdir()] == [".mmproj.gguf.modelharbor-copy"]
 
 
 def test_an_import_that_keeps_files_is_never_given_to_an_agent_below_protocol_4():
