@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from itertools import zip_longest
 from typing import Any
 
 import httpx
@@ -97,7 +99,27 @@ def group_families(results: list[ModelSummary]) -> list[ModelSummary]:
         if m.last_modified and (not head.last_modified or m.last_modified > head.last_modified):
             head.last_modified = m.last_modified
         head.formats = sorted(set(head.formats) | set(m.formats))
+        if m.smallest_bytes is not None:
+            head.smallest_bytes = min(head.smallest_bytes or m.smallest_bytes, m.smallest_bytes)
     return list(groups.values())
+
+
+_SORT_FIELD = {"downloads": "downloads", "likes": "likes", "updated": "last_modified"}
+
+
+def merge_results(lists: list[list[ModelSummary]], sort: SortKey) -> list[ModelSummary]:
+    """Merge one result list per format, each repository once. Sorts with a field to compare
+    are re-sorted by it; best match and trending, which the Hub ranks, are interleaved."""
+    if len(lists) == 1:
+        return lists[0]
+    if field := _SORT_FIELD.get(sort):
+        merged = sorted((m for rows in lists for m in rows),
+                        key=lambda m: (getattr(m, field) is not None, getattr(m, field) or 0),
+                        reverse=True)
+    else:
+        merged = [m for rank in zip_longest(*lists) for m in rank if m is not None]
+    seen: set[str] = set()
+    return [m for m in merged if not (m.repo in seen or seen.add(m.repo))]
 
 
 class HuggingFaceSource:
@@ -109,18 +131,62 @@ class HuggingFaceSource:
         self.api = HfApi(endpoint=self.endpoint, token=token)
 
     def search(
-        self, query: str, fmt: FormatFilter = "any", sort: SortKey = "best", limit: int = 30
+        self, query: str, fmts: Sequence[FormatFilter] = ("any",), sort: SortKey = "best",
+        limit: int = 30, max_gb: float | None = None,
     ) -> list[ModelSummary]:
-        kwargs: dict[str, Any] = {
-            "search": query or None,
-            "limit": max(1, min(limit, 100)),
-            "expand": _EXPAND,
-        }
-        if fmt != "any":
-            kwargs["filter"] = fmt
-        if _SORT[sort]:
-            kwargs["sort"] = _SORT[sort]
-        return group_families([_summary(m) for m in self.api.list_models(**kwargs)])
+        """One Hub search per format (the Hub's tag filter means "all of"), merged."""
+        limit = max(1, min(limit, 100))
+        if isinstance(fmts, str):  # one format given on its own
+            fmts = [fmts]
+        wanted: list[str | None] = (
+            [None] if not fmts or "any" in fmts else list(dict.fromkeys(fmts))
+        )
+        lists = []
+        for fmt in wanted:
+            kwargs: dict[str, Any] = {"search": query or None, "limit": limit, "expand": _EXPAND}
+            if fmt:
+                kwargs["filter"] = fmt
+            if _SORT[sort]:
+                kwargs["sort"] = _SORT[sort]
+            lists.append([_summary(m) for m in self.api.list_models(**kwargs)])
+        rows = merge_results(lists, sort)
+        # The size filter goes before the cut, so a result from another format's search
+        # that meets the limit is not lost to one ranked above it that does not.
+        rows = self._under(rows, max_gb, limit) if max_gb is not None else rows[:limit]
+        return group_families(rows)
+
+    def smallest_variant(self, repo: str) -> int | None:
+        """Bytes of the repository's smallest variant whose every file has a known size, or
+        None when no variant has one."""
+        info = self.api.model_info(repo, files_metadata=True)
+        files = [RepoFile(path=s.rfilename, size=s.size) for s in (info.siblings or [])]
+        sizes = [v.total_bytes for v in group_variants(repo, files, list(info.tags or []))
+                 if v.files and all(f.size is not None for f in v.files + v.dependencies)]
+        return min(sizes, default=None)
+
+    def _under(self, rows: list[ModelSummary], max_gb: float, limit: int) -> list[ModelSummary]:
+        """The first `limit` rows, in order, with a variant of at most `max_gb`. A row whose
+        size cannot be read is left out, since it cannot be shown to meet the limit. Rows are
+        looked up a batch at a time, never more than are still needed, and looking stops once
+        `limit` rows qualify."""
+
+        def size(m: ModelSummary) -> int | None:
+            try:
+                return self.smallest_variant(m.repo)
+            except Exception:  # gated, removed or unreachable: size unknown
+                return None
+
+        kept: list[ModelSummary] = []
+        start = 0
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            while start < len(rows) and len(kept) < limit:
+                batch = rows[start:start + min(8, limit - len(kept))]
+                start += len(batch)
+                for m, s in zip(batch, pool.map(size, batch), strict=True):
+                    if s is not None and s <= max_gb * 1e9:
+                        m.smallest_bytes = s
+                        kept.append(m)
+        return kept
 
     def siblings(self, repo: str) -> list[str]:
         """Other repos by the same author that differ from `repo` only in quantization."""

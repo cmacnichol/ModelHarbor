@@ -16,7 +16,7 @@ from modelharbor.api import deps
 from modelharbor.api.jobs import wake
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
-from modelharbor.catalog.models import NOTE_MAX, Artifact, Tier, utcnow
+from modelharbor.catalog.models import NOTE_MAX, Artifact, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers.jobs import reconcile
@@ -201,19 +201,29 @@ def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
     return [_out(a, labels, users, usage) for a in rows]
 
 
-@router.get("/lookup")
-def lookup(session: SessionDep, repos: str = "") -> dict[str, list[str]]:
-    """repo -> aliases already in the catalog (browser badges)."""
+class LookupOut(BaseModel):
+    alias: str
+    tiers: list[str]  # tiers holding a verified copy, hottest first
+
+
+@router.get("/lookup", response_model=dict[str, list[LookupOut]])
+def lookup(session: SessionDep, repos: str = "") -> dict[str, list[LookupOut]]:
+    """repo -> current artifacts in the catalog and where they are verified (browser badges)."""
     wanted = [r for r in repos.split(",") if r]
     if not wanted:
         return {}
-    rows = session.execute(
-        select(Artifact.repo, Artifact.alias)
+    rows = session.scalars(
+        select(Artifact)
         .where(Artifact.repo.in_(wanted), Artifact.superseded_by_id.is_(None))
+        .options(selectinload(Artifact.copies).selectinload(Copy.tier))
+        .order_by(Artifact.alias)
     ).all()
-    out: dict[str, list[str]] = {}
-    for repo, alias in rows:
-        out.setdefault(repo, []).append(alias)
+    out: dict[str, list[LookupOut]] = {}
+    for a in rows:
+        verified = sorted((c.tier for c in a.copies if c.state == CopyState.verified),
+                          key=lambda t: t.level)
+        tiers = [t.name for t in verified]
+        out.setdefault(a.repo, []).append(LookupOut(alias=a.alias, tiers=tiers))
     return out
 
 

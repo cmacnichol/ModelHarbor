@@ -96,6 +96,127 @@ def test_a_broken_sibling_does_not_hide_the_page():
     assert d.repos == ["org/M-MLX-4bit", "org/M-MLX-8bit"]
 
 
+class SearchHub:
+    """Stands in for HfApi in a search: one result list per format tag, and file sizes."""
+
+    rows = {  # repo, downloads, size of its one MLX variant in GB
+        "mlx": [("org/A-MLX-4bit", 50, 20), ("org/A-MLX-8bit", 40, 60), ("org/C-MLX", 5, 30)],
+        "gguf": [("org/B-GGUF", 45, None), ("org/A-MLX-4bit", 50, 20)],
+    }
+    gguf_files = {"org/B-GGUF": [("b-Q4_K_M.gguf", 18), ("b-Q8_0.gguf", 35),
+                                 ("mmproj-b.gguf", 1)]}
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.infos: list[str] = []
+
+    def list_models(self, **kw):
+        self.calls.append(kw)
+        tag = kw.get("filter") or "mlx"
+        out = [SimpleNamespace(id=r, downloads=d, likes=0, tags=[tag])
+               for r, d, _ in self.rows[tag]]
+        if kw.get("sort") == "downloads":
+            out.sort(key=lambda m: -m.downloads)
+        return out
+
+    def model_info(self, repo, revision=None, files_metadata=False):
+        self.infos.append(repo)
+        if repo in self.gguf_files:
+            files, tags = self.gguf_files[repo], ["gguf"]
+        else:
+            size = next(s for rows in self.rows.values() for r, _, s in rows if r == repo)
+            files, tags = [("model.safetensors", size)], ["mlx"]
+        return SimpleNamespace(
+            id=repo, sha="a" * 40, tags=tags,
+            siblings=[SimpleNamespace(rfilename=f, size=s * GB, lfs=None) for f, s in files])
+
+
+def _search_source() -> HuggingFaceSource:
+    src = HuggingFaceSource()
+    src.api = SearchHub()
+    return src
+
+
+def test_search_with_several_formats_runs_one_search_per_format():
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 30)
+    assert sorted(c["filter"] for c in src.api.calls) == ["gguf", "mlx"]
+    # Merged by the sort key, each repository once, then folded into families.
+    assert [m.repo for m in out] == ["org/A-MLX-4bit", "org/B-GGUF", "org/C-MLX"]
+    assert out[0].members == ["org/A-MLX-4bit", "org/A-MLX-8bit"]
+    assert src.api.infos == []  # no size limit: no per-repository lookups
+
+
+def test_search_with_no_format_or_any_sends_no_filter():
+    src = _search_source()
+    src.search("", [], "best", 30)
+    src.search("", ["any", "mlx"], "best", 30)
+    src.search("", "any", "best", 30)
+    src.search("", "gguf", "best", 30)  # one format on its own, as found-model matching asks
+    assert [c.get("filter") for c in src.api.calls] == [None, None, None, "gguf"]
+
+
+def test_size_limit_keeps_repos_with_a_variant_under_it():
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 30, max_gb=25)
+    # A-MLX-8bit (60 GB) and C-MLX (30 GB) are over; B-GGUF's Q4_K_M plus projector is 19 GB.
+    assert [m.repo for m in out] == ["org/A-MLX-4bit", "org/B-GGUF"]
+    assert out[0].members == ["org/A-MLX-4bit"]
+    assert (out[0].smallest_bytes, out[1].smallest_bytes) == (20 * GB, 19 * GB)
+
+
+def test_size_limit_applies_before_the_cut_to_limit():
+    # A-MLX-4bit (20 GB, most downloads) is over the limit; B-GGUF (19 GB) from the other
+    # format's search must still be found when only one result is asked for.
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 1, max_gb=19.5)
+    assert [m.repo for m in out] == ["org/B-GGUF"]
+
+
+def test_size_limit_stops_looking_once_enough_rows_qualify():
+    src = _search_source()
+    out = src.search("a", ["mlx", "gguf"], "downloads", 1, max_gb=100)
+    assert [m.repo for m in out] == ["org/A-MLX-4bit"]
+    assert len(src.api.infos) < 4  # not every merged candidate is looked up
+
+
+def test_a_variant_with_a_file_of_unknown_size_does_not_count():
+    src = _search_source()
+    real = src.api.model_info
+
+    def info(repo, revision=None, files_metadata=False):
+        out = real(repo, revision, files_metadata)
+        if repo == "org/A-MLX-4bit":  # weights of unknown size beside a small known file
+            out.siblings = [SimpleNamespace(rfilename="config.json", size=100, lfs=None),
+                            SimpleNamespace(rfilename="model.safetensors", size=None, lfs=None)]
+        return out
+
+    src.api.model_info = info
+    out = src.search("a", ["mlx"], "downloads", 30, max_gb=100)
+    assert "org/A-MLX-4bit" not in [r for m in out for r in m.members]
+    assert [m.repo for m in out] == ["org/A-MLX-8bit", "org/C-MLX"]
+
+
+def test_size_limit_leaves_out_a_repo_whose_size_cannot_be_read():
+    src = _search_source()
+
+    def broken(repo, revision=None, files_metadata=False):
+        raise RuntimeError("gated")
+
+    src.api.model_info = broken
+    assert src.search("a", ["mlx"], "downloads", 30, max_gb=100) == []
+
+
+def test_search_endpoint_takes_several_formats_and_a_size_limit(client):
+    r = client.get("/api/sources/hf/models",
+                   params=[("q", "qwen"), ("format", "mlx"), ("format", "gguf"), ("max_gb", "40")])
+    assert r.status_code == 200
+    assert r.json()[0]["formats"] == ["mlx", "gguf"] and r.json()[0]["tags"] == ["max_gb=40.0"]
+    assert client.get("/api/sources/hf/models").json()[0]["formats"] == ["any"]
+    assert client.get("/api/sources/hf/models", params={"max_gb": "0"}).status_code == 422
+    assert client.get("/api/sources/hf/models", params={"format": "exe"}).status_code == 422
+
+
 def test_pinned_revision_and_unquantized_repos_stay_single():
     src = _source()
     assert src.detail("org/M-MLX-4bit", "a" * 40, 96).repos == ["org/M-MLX-4bit"]

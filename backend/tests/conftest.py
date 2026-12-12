@@ -14,8 +14,9 @@ from modelharbor.sources.base import ModelDetail, ModelSummary, VariantInfo
 class FakeSource:
     name = "fake"
 
-    def search(self, query, fmt, sort, limit):
-        return [ModelSummary(repo=f"org/{query or 'any'}", formats=[fmt])]
+    def search(self, query, fmts, sort, limit, max_gb=None):
+        tags = [f"max_gb={max_gb}"] if max_gb else []
+        return [ModelSummary(repo=f"org/{query or 'any'}", formats=list(fmts), tags=tags)]
 
     def detail(self, repo, revision, memory_budget_gb):
         from modelharbor.sources.variants import fit

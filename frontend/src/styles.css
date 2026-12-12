@@ -66,6 +66,16 @@ main { overflow: hidden; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .segmented button { border: none; border-radius: 0; background: none; padding: 5px 10px; }
 .segmented button.on { background: var(--panel-2); color: var(--accent); }
+.size-limit { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+.size-limit input { width: 72px; padding: 5px 8px; }
+.draft { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel-2); font-size: 13px; }
+.chip input, .chip select { padding: 2px 6px; font-size: 13px; }
+.chip input[type="number"] { width: 64px; }
+.chip > button { border: none; background: none; padding: 0 6px; color: var(--muted); }
+.chip > button:hover:not(:disabled) { color: var(--text); }
+button.chip.add { padding: 3px 10px; color: var(--muted); border-style: dashed; }
 .results { overflow: auto; flex: 1; }
 .result { display: block; width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 14px; }
 .result:hover { background: var(--panel); }
@@ -226,6 +236,10 @@ table.variants tr.selected { background: var(--panel-2); }
 .found-panel > summary h3 { margin: 0; font-size: 15px; }
 .found-panel[open] > summary { border-bottom: 1px solid var(--line); }
 .found-panel > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.match-editor { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); max-width: 760px; }
+.match-editor input[aria-label="Repository"] { min-width: 320px; }
+.match-editor input[aria-label="Revision"] { min-width: 280px; }
+.match-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 .nav-warn { margin-left: auto; color: var(--warn); font-size: 10px; align-self: center; }
 th button.sort { color: inherit; font: inherit; padding: 0; }
 

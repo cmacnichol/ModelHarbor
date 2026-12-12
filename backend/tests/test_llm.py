@@ -33,9 +33,30 @@ def test_key_goes_in_header_not_url():
 
 
 def test_parse_search_validates_enums():
-    llm = client_replying('{"query":"qwen coder","format":"exe","sort":"downloads","max_gb":40}')
+    llm = client_replying('{"query":"qwen coder","formats":["exe","mlx","MLX","gguf"],'
+                          '"sort":"downloads","max_gb":40}')
     assert tasks.parse_search(llm, "x") == {
-        "query": "qwen coder", "format": "any", "sort": "downloads", "max_gb": 40.0}
+        "query": "qwen coder", "formats": ["mlx", "gguf"], "sort": "downloads", "max_gb": 40.0}
+
+
+def test_parse_search_accepts_one_format_and_drops_bad_values():
+    llm = client_replying('{"query":"x","format":"gguf","sort":"newest","max_gb":-3}')
+    assert tasks.parse_search(llm, "x") == {
+        "query": "x", "formats": ["gguf"], "sort": "best", "max_gb": None}
+    llm = client_replying('{"query":"x","formats":["any"],"max_gb":"40"}')
+    assert tasks.parse_search(llm, "x")["formats"] == []
+
+
+def test_assistant_search_returns_filters_and_runs_no_search(client):
+    seen: list[httpx.Request] = []
+    client.app.state.llm = client_replying(
+        '{"query":"coder","formats":["mlx"],"sort":"best","max_gb":40}', seen)
+    searched: list = []
+    client.app.state.hf.search = lambda *a, **k: searched.append(a)
+    r = client.post("/api/assistant/search", json={"text": "a coding model under 40 GB"})
+    assert r.status_code == 200
+    assert r.json() == {"query": "coder", "formats": ["mlx"], "sort": "best", "max_gb": 40.0}
+    assert len(seen) == 1 and searched == []
 
 
 def test_recommend_rejects_unknown_variant():

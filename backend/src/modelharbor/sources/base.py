@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, model_validator
@@ -27,6 +28,9 @@ class ModelSummary(BaseModel):
     family: str = ""
     members: list[str] = []
     quantizations: list[str] = []
+    # The smallest variant across the members, in bytes; read only for a search with a
+    # size limit, None otherwise.
+    smallest_bytes: int | None = None
 
 
 class FileInfo(BaseModel):
@@ -80,8 +84,12 @@ class Source(Protocol):
     name: str
 
     def search(
-        self, query: str, fmt: FormatFilter, sort: SortKey, limit: int
-    ) -> list[ModelSummary]: ...
+        self, query: str, fmts: Sequence[FormatFilter], sort: SortKey, limit: int,
+        max_gb: float | None = None,
+    ) -> list[ModelSummary]:
+        """Models with any of `fmts` (none, or "any": every format). With `max_gb`, only
+        repositories with a variant of at most that many GB."""
+        ...
 
     def detail(self, repo: str, revision: str | None, memory_budget_gb: float) -> ModelDetail: ...
 
