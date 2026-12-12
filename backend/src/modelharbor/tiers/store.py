@@ -19,6 +19,7 @@ from modelharbor.catalog.models import (
     Scan,
     StagingCleanup,
     Tier,
+    TierReadOnly,
     TierRole,
     TransferJob,
 )
@@ -49,6 +50,10 @@ class TierChange:
     high_water: float | None = None
     low_water: float | None = None
     swap: bool = False  # moving to a taken level swaps with the tier there
+    # Read-only for the local agent, and the full set of host agents the tier is read-only
+    # for (issue 32); None leaves each as it is.
+    local_read_only: bool | None = None
+    read_only_agents: list[int] | None = None
 
 
 def list_tiers(session: Session) -> list[Tier]:
@@ -132,7 +137,7 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
             if other is not None and other.id != tier.id:
                 other.level = old_level
         for field in ("name", "level", "role", "host", "root", "local_agent", "agent_id",
-                      "budget_gb", "high_water", "low_water"):
+                      "budget_gb", "high_water", "low_water", "local_read_only"):
             value = getattr(change, field)
             if value is not None:
                 setattr(tier, field, value.strip() if isinstance(value, str) else value)
@@ -146,8 +151,22 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
         except TierError:
             session.rollback()
             raise
+        if change.read_only_agents is not None:
+            _set_read_only_agents(session, tier, set(change.read_only_agents))
     session.commit()
+    session.refresh(tier)  # read_only_rows is view-only: read it again
     return tier
+
+
+def _set_read_only_agents(session: Session, tier: Tier, agent_ids: set[int]) -> None:
+    """Make `agent_ids` the host agents this tier is read-only for (issue 32)."""
+    have = set(session.scalars(select(TierReadOnly.agent_id).where(
+        TierReadOnly.tier_id == tier.id)))
+    if have - agent_ids:
+        session.execute(delete(TierReadOnly).where(
+            TierReadOnly.tier_id == tier.id, TierReadOnly.agent_id.in_(have - agent_ids)))
+    for agent_id in sorted(agent_ids - have):
+        session.add(TierReadOnly(tier_id=tier.id, agent_id=agent_id))
 
 
 def delete_tier(session: Session, tier: Tier) -> None:
@@ -178,11 +197,13 @@ def delete_tier(session: Session, tier: Tier) -> None:
         raise TierError(f"a move request to {tier.name} is open; approve, decline or let it "
                         "finish first", conflict=True)
     # What remains refers to the tier only as history: finished jobs, scans and move requests,
-    # found models it reported, and staging folders no agent will reach once it is gone.
+    # found models it reported, and staging folders no agent will reach once it is gone; and
+    # the read-only settings of its agents.
     session.execute(delete(TransferJob).where(on_tier))
     session.execute(delete(FoundModel).where(FoundModel.tier_id == tier.id))
     session.execute(delete(Scan).where(Scan.tier_id == tier.id))
     session.execute(delete(MoveRequest).where(MoveRequest.tier_id == tier.id))
     session.execute(delete(StagingCleanup).where(StagingCleanup.tier_id == tier.id))
+    session.execute(delete(TierReadOnly).where(TierReadOnly.tier_id == tier.id))
     session.delete(tier)
     session.commit()

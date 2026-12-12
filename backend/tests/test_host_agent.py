@@ -740,7 +740,9 @@ def test_a_read_only_tier_is_never_written_but_is_read_for_a_copy(world):
     assert job["waits_for"] == ("waiting: no agent reads flash and writes ssd: "
                                 "workstation has ssd read-only")
     assert _tiers(client)["ssd"]["has_agent"] is False
-    assert _tiers(client)["ssd"]["access_error"] == "read-only for this agent (agent.yml)"
+    assert _tiers(client)["ssd"]["access_error"] is None  # expected, not an error
+    assert _tiers(client)["ssd"]["read_only_note"].startswith(
+        "workstation has ssd read-only (agent.yml): no agent writes ssd")
     assert workstation.once() is False
 
 

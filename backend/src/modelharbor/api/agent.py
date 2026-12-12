@@ -25,6 +25,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers import access as tier_access
 from modelharbor.tiers import dispatch, engines
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -183,7 +184,7 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
         "jobs": dispatch.running_jobs(session, agent),
         "released": released,
         "released_scans": scans,
-        "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent)),
+        "cleanup": dispatch.cleanup_list(session, dispatch.writable(session, agent)),
     }
 
 
@@ -212,7 +213,9 @@ def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
 @router.get("/tiers")
 def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
     """Read-only: each named tier's marker id and the folders of its verified copies, for
-    `modelharbor-agent check` and `init-tier`. Changes nothing."""
+    `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier
+    read-only for this agent on the Tiers page (init-tier then writes no marker). Changes
+    nothing."""
     from modelharbor.catalog.models import Copy, CopyState
 
     wanted = {n for n in names.split(",") if n}
@@ -224,7 +227,8 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
             select(Copy).where(Copy.tier_id == tier.id, Copy.state == CopyState.verified)))
             if f})
         out[tier.name] = {"marker_id": tier.marker_id, "folders": folders,
-                          "marker_written": tier.marker_written is not None}
+                          "marker_written": tier.marker_written is not None,
+                          "read_only": tier_access.set_read_only(tier, agent)}
     return {"agent": agent.name, "tiers": out}
 
 
@@ -276,7 +280,7 @@ def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
         return Response(status_code=204)
     _, spec = claimed
     return {"spec": spec.to_dict(),
-            "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent))}
+            "cleanup": dispatch.cleanup_list(session, dispatch.writable(session, agent))}
 
 
 # ------------------------------------------------------------------ scans (protocol 3)

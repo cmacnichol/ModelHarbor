@@ -1,7 +1,8 @@
 // Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
 import { useEffect, useState } from "react";
 import {
-  api, gb, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierInput, type TierRole,
+  api, gb, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierAgent, type TierInput,
+  type TierRole,
 } from "../api";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
@@ -23,6 +24,9 @@ function blankTier(tiers: Tier[]): TierInput {
 // as an optional fallback while that agent is not connected).
 type WorkBy = { agentId: number | null; local: boolean };
 
+// Which agents the user set this tier read-only for (issue 32): it only narrows access.
+type ReadOnly = { local: boolean; agents: number[] };
+
 function TierForm({
   initial,
   tiers,
@@ -37,11 +41,15 @@ function TierForm({
   agents: HostAgent[];
   self?: Tier;
   submitLabel: string;
-  onSubmit: (v: TierInput, swap: boolean, agentId: number | null) => Promise<void>;
+  onSubmit: (v: TierInput, swap: boolean, agentId: number | null, readOnly: ReadOnly) => Promise<void>;
   onCancel: () => void;
 }) {
   const [v, setV] = useState(initial);
   const [agentId, setAgentId] = useState<number | null>(self?.agent_id ?? null);
+  const [readOnly, setReadOnly] = useState<ReadOnly>({
+    local: self?.local_read_only ?? false,
+    agents: self?.read_only_agents ?? [],
+  });
   const [budget, setBudget] = useState(initial.budget_gb?.toString() ?? "");
   const [error, setError] = useState<string | null>(null);
   const occupant = tiers.find((t) => t.level === v.level && t.id !== self?.id);
@@ -51,7 +59,7 @@ function TierForm({
     e.preventDefault();
     setError(null);
     try {
-      await onSubmit({ ...v, budget_gb: budget.trim() ? Number(budget) : null }, !!occupant, agentId);
+      await onSubmit({ ...v, budget_gb: budget.trim() ? Number(budget) : null }, !!occupant, agentId, readOnly);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -109,6 +117,10 @@ function TierForm({
           set("local_agent", w.local);
         }}
       />
+      {self && (
+        <ReadOnlyList self={self} agents={agents} work={{ agentId, local: v.local_agent }}
+                      value={readOnly} onChange={setReadOnly} />
+      )}
       <label>
         Budget (GB)
         <input inputMode="decimal" value={budget} placeholder="unset" onChange={(e) => setBudget(e.target.value)} />
@@ -190,6 +202,83 @@ function WorkBySelect({
   );
 }
 
+// The tier's agent list in its settings, with a Read-only box per agent: one row per agent
+// that has the tier in its agent.yml (as the server lists them), the agent chosen above, and
+// the local agent while Local agent is ticked above.
+function ReadOnlyList({
+  self,
+  agents,
+  work,
+  value,
+  onChange,
+}: {
+  self: Tier;
+  agents: HostAgent[];
+  work: WorkBy;
+  value: ReadOnly;
+  onChange: (r: ReadOnly) => void;
+}) {
+  const rows: TierAgent[] = self.agents.filter((r) => r.agent_id !== null);
+  const chosen = agents.find((a) => a.id === work.agentId);
+  if (chosen && !rows.some((r) => r.agent_id === chosen.id)) {
+    rows.unshift({ agent_id: chosen.id, name: chosen.name, part: "file work", read_only: false,
+                   access: "not reported yet", error: false });
+  }
+  const local = self.agents.find((r) => r.agent_id === null);
+  if (work.local) {
+    rows.splice(chosen ? 1 : 0, 0, local ?? { agent_id: null, name: "local agent", part: "file work",
+                                              read_only: false, access: "not checked yet", error: false });
+  }
+  const checked = (r: TierAgent) => (r.agent_id === null ? value.local : value.agents.includes(r.agent_id));
+  const toggle = (r: TierAgent, on: boolean) => {
+    if (r.agent_id === null) onChange({ ...value, local: on });
+    else {
+      const id = r.agent_id;
+      onChange({ ...value, agents: on ? [...value.agents, id] : value.agents.filter((a) => a !== id) });
+    }
+  };
+  return (
+    <fieldset className="wide tier-agents">
+      <legend>Agents with this tier</legend>
+      {rows.length === 0 && <p className="small muted">No agent has this tier yet.</p>}
+      {rows.map((r) => (
+        <label key={r.agent_id ?? "local"} className="check">
+          <input type="checkbox" checked={checked(r)} onChange={(e) => toggle(r, e.target.checked)} />
+          Read-only for {r.name}
+          <span className="muted small">{r.access}</span>
+        </label>
+      ))}
+      <span className="small muted">
+        Read-only only narrows: the agent scans this tier and copies out of it, and never downloads,
+        imports, removes or copies into it, or writes its marker. It never makes an agent a writer.
+      </span>
+    </fieldset>
+  );
+}
+
+// The tier's agent list on its card: who has the tier and what each may do there.
+function AgentList({ t }: { t: Tier }) {
+  if (t.agents.length === 0) return null;
+  return (
+    <ul className="tier-agent-list small">
+      {t.agents.map((r) => (
+        <li key={r.agent_id ?? "local"}>
+          <span>{r.name}</span>
+          {r.part !== "mapped" && <span className="muted"> · {r.part}</span>}
+          {" · "}
+          {r.access.startsWith("read-only") ? (
+            <span className="badge" title="Expected: no job writes this tier through this agent">
+              {r.access}
+            </span>
+          ) : (
+            <span className={r.error ? "warn-text" : "muted"}>{r.access}</span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function workLabel(t: Tier): string {
   if (t.agent) return t.local_agent ? `${t.agent}, local agent as fallback` : t.agent;
   return t.local_agent ? "Local agent" : "Nobody (file work waits)";
@@ -214,13 +303,15 @@ export default function Tiers() {
     api.agents().then((a) => setAgents(a.agents)).catch(() => setAgents([]));
   }, []);
 
-  async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null) {
+  async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null,
+                      readOnly?: ReadOnly) {
     if (t) {
       // The agent is sent only when it changes. Every tier change may need the admin
       // token: api.ts asks for it once and sends it from then on.
       const agent =
         agentId === t.agent_id ? {} : agentId === null ? { clear_agent: true } : { agent_id: agentId };
-      await api.updateTier(t.id, { ...v, ...agent, clear_budget: v.budget_gb === null, swap });
+      const ro = readOnly ? { local_read_only: readOnly.local, read_only_agents: readOnly.agents } : {};
+      await api.updateTier(t.id, { ...v, ...agent, ...ro, clear_budget: v.budget_gb === null, swap });
     } else {
       // A new tier takes its agent in a second call: adding a tier does not accept one.
       const added = await api.addTier(v);
@@ -328,7 +419,8 @@ export default function Tiers() {
                              local_agent: t.local_agent, budget_gb: t.budget_gb,
                              high_water: t.high_water, low_water: t.low_water }}
                   tiers={tiers} agents={agents} self={t} submitLabel="Save"
-                  onSubmit={(v, swap, agentId) => save(t, v, swap, agentId)} onCancel={() => setEditing(null)} />
+                  onSubmit={(v, swap, agentId, readOnly) => save(t, v, swap, agentId, readOnly)}
+                  onCancel={() => setEditing(null)} />
               </div>
             );
           }
@@ -345,6 +437,8 @@ export default function Tiers() {
               </div>
               <div className="small muted">File work by {workLabel(t)}</div>
               {t.agent_warning && <div className="small warn-text">{t.agent_warning}</div>}
+              <AgentList t={t} />
+              {t.read_only_note && <div className="small muted">{t.read_only_note}</div>}
               {t.access_error && (
                 <div className="small warn-text" title="Jobs that need this access wait until the next check passes">
                   {t.access_error}

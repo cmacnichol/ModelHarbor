@@ -78,6 +78,11 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
     if not known:
         print(f"the service has no tier named {name}")
         return 1
+    if tier.read_only or known.get("read_only"):
+        where = "its agent.yml" if tier.read_only else "the Tiers page"
+        print(f"{name} is read-only for this agent ({where}); nothing written. Write the "
+              "marker with the agent that writes the tier")
+        return 1
     marker_id, folders = known["marker_id"], known["folders"]
     if info["marker"] == marker_id:
         print(f"{tier.path} already holds the marker of {name}")

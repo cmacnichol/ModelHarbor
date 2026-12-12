@@ -41,7 +41,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 from modelharbor.sources.base import Source
-from modelharbor.tiers import dispatch, moves
+from modelharbor.tiers import access, dispatch, moves
 from modelharbor.tiers import jobs as jobq
 
 log = logging.getLogger("modelharbor.agent")
@@ -114,6 +114,14 @@ class LocalAgent:
             tier = session.scalar(select(Tier).where(Tier.name == name))
             if tier is None:
                 continue
+            if access.read_only(tier, None) is not None:
+                if executor.read_marker(Path(tier.root)) == tier.marker_id:
+                    tier.marker_written = tier.marker_written or utcnow()
+                    spec.markers[name] = tier.marker_id  # there already: only read it
+                    continue
+                return (f"the tier marker of {tier.name} is not written, and the local agent "
+                        f"has {tier.name} read-only ({access.TIERS_PAGE}): write it with the "
+                        "agent that writes the tier")
             root = Path(tier.root)
             verified = session.scalars(select(Copy).where(
                 Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
