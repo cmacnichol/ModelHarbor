@@ -39,6 +39,10 @@ _Avoid_: "model" when the exact revision and variant matter
 **Superseded**:
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
+**Held**:
+An artifact whose revision the user has fixed with the Hold revision checkbox. A download, import or registry import of another commit of it is refused, and offered as a new alias instead.
+_Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
+
 **Alias**:
 The short name of one artifact entry in the registry (examples: `chat-small`, `coder-large`).
 
@@ -95,7 +99,7 @@ The one tier whose role is serving. Inference reads from it and only from it. It
 A tier whose role is ready: it holds ready copies and is a source for promotion. Any number may exist.
 
 **Archive tier**:
-The tier whose role is archive, if there is one. Retirement copies to it, protected artifacts keep a copy on it, and nothing is served from it. It must be the coldest tier.
+The tier whose role is archive, if there is one. Every current artifact keeps a verified copy on it, and the other tiers hold working copies; nothing is served from it, and nothing is removed from it except by removing a model. It must be the coldest tier ([ADR 0004](docs/adr/0004-archive-keeps-every-artifact.md); decided, not built).
 
 The default tiers:
 
@@ -103,18 +107,22 @@ The default tiers:
 |---|---|---|---|
 | `mac-ssd` | 1 | `/Users/<service-user>/AI/models` on the inference host | Inference reads here and only here |
 | `nas-flash` | 2 | `\\nas.example.lan\models-flash\models` | Ready collection; source for promotion |
-| `nas-archive` | 3 | `\\nas.example.lan\models-archive\models\retired` | Retention; reached only by retirement; never served from |
+| `nas-archive` | 3 | `\\nas.example.lan\models-archive\models` | A copy of every artifact; never served from |
 
 **Copy**:
 One physical placement of an artifact on a tier, with a state: `verified`, `transferring`, `partial` or `missing`. Only a `verified` copy counts for anything.
 
 **Promote** / **Demote**:
-Promote is copying an artifact to a hotter tier; the colder copy stays. Demote is removing a hotter copy (after confirming a verified colder copy exists), or copying to a colder tier and then removing the warmer copy (archive). Promoting from `nas-flash` to `mac-ssd` is also called **stage**.
+Promote is copying an artifact to a hotter tier; the colder copy stays. Demote is removing a hotter copy after confirming a verified colder copy exists; an automatic artifact leaving the serving tier is first copied to a ready tier, so only a retired artifact lives on the archive alone. Promoting from `nas-flash` to `mac-ssd` is also called **stage**.
 _Avoid_: "move" (hides whether the source copy survives), "staging" for promotion (that word is the NAS download folder)
 
 **Retire**:
-To assign an artifact to the archive tier: it is copied there and verified, then its warmer copies are removed. Only the user retires an artifact; no trigger does.
+To assign an artifact to the archive tier: its working copies are removed once its archive copy is verified (made first if it is missing). Only the user retires an artifact; no trigger does.
 _Avoid_: "archive" as a verb
+
+**Remove model**:
+To delete every copy of an artifact, its archive copy included. The artifact is kept, marked removed, with its lock and note, and its alias stays reserved, so a later download restores it. Only the user removes a model; it is refused while the artifact is protected, in use or pointed to by a workload, and a dependency goes with the last artifact that uses it.
+_Avoid_: "delete" for removing one copy (say which copy)
 
 **Download staging**:
 A folder on the destination tier's filesystem where a download sits until every file is checked (example: `staging/hf/...` on the flash share). Never a tier, never read by the inference host.
@@ -124,7 +132,7 @@ To give an artifact a tier to live on, or set it to automatic. The assignment is
 _Avoid_: "move" for this (say which copies stay)
 
 **Storage policy**:
-Per artifact, and set only by assigning: **pinned** (assigned to the serving tier; always there), **nas-only** (assigned to a ready tier; kept there, not promoted), **archived** (assigned to the archive tier; promoted only explicitly), **cached** (automatic: promoted on demand, demoted under pressure or idleness). Separately, **protected** marks an artifact that cannot be downloaded again (our own conversions and fine-tunes): it always keeps a verified `nas-archive` copy, which nothing removes.
+Per artifact, and set only by assigning: **pinned** (assigned to the serving tier; always there), **nas-only** (assigned to a ready tier; kept there, not promoted), **archived** (assigned to the archive tier; promoted only explicitly), **cached** (automatic: promoted on demand, demoted under pressure or idleness). Separately, **protected** marks an artifact that cannot be downloaded again (our own conversions and fine-tunes): it cannot be removed from the library until the user clears the mark.
 
 **Personal-use model**:
 An artifact whose licence permits only private use. Route it only to local-only gateway routes.
@@ -136,7 +144,7 @@ An event that makes the policy engine evaluate: a schedule, a tier crossing its 
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user.
 
 **Automation rule**:
-A rule the policy engine may act on without a tier assignment: demand, idle, pressure or protected. The user sets each to off, propose or automatic. Automatic is the user's approval for that rule's actions.
+A rule the policy engine may act on without a tier assignment: demand, idle, pressure or archive (which copies any artifact without an archive copy to the archive tier). The user sets each to off, propose or automatic. Automatic is the user's approval for that rule's actions.
 
 **Move request**:
 A request, from the user, an API client, an agent or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.
@@ -151,7 +159,7 @@ An artifact an engine reports as loaded, or one an active engine profile or a wo
 _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 
 **Guard**:
-A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy; never promote without budget headroom.
+A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy; never remove an archive copy except by removing the model; never promote without budget headroom.
 
 **Agent**:
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.

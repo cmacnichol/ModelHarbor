@@ -56,6 +56,21 @@ A **superseded** artifact is replaced in place on each tier by its newer revisio
 
 "Last used" is the last successful inference, not file access time.
 
+### Decided, not built: the archive keeps every artifact
+
+[ADR 0004](adr/0004-archive-keeps-every-artifact.md) changes the rules above. Until it is built, the rules above are what runs. With no archive tier, nothing below applies.
+
+| Part | Changes to |
+|---|---|
+| Rule 3, idle, and rule 4, pressure | Pressure acts when the serving tier would cross its high-water mark, counting the promotions planned in the same evaluation, and moves least recently used `cached` artifacts off it until it is below low water. Idle moves an artifact unused for `idle_days` the same way. Moving off is: copy to the hottest ready tier with room, unless a ready tier already holds a verified copy, then remove the serving copy once that copy is verified. With no room on a ready tier, the move waits and the tier stays over its mark |
+| Rule 5, retire | The archive copy already exists, so retiring removes the working copies. When it does not exist yet, it is made first, as now |
+| Rule 6, protected | Replaced by an `archive` rule: any current artifact (dependencies and local artifacts included) without a verified archive copy is copied there from its nearest verified copy. It is an automation rule, `propose` by default, and runs inside the housekeeping window. It orders its copies: protected and local artifacts, then artifacts whose only copy is on the serving tier, then the rest, smallest first |
+| Downloads | Any tier is a destination, the archive included (a download there starts the artifact assigned to the archive tier). When a download to another tier verifies, its copy to the archive is queued, approved by the same Download click. The artifact is usable before that copy verifies |
+| Superseded | The archive copy is replaced in place like the others. A held artifact refuses another commit (see `CONTEXT.md`, **Held**) |
+| Guards | The archive copy is never removed except by Remove model. Protected blocks Remove model only |
+| Archive budget | Nothing is removed from the archive to make room; a copy that does not fit waits, and the user is warned past a high-water mark they set |
+| Remove model | A user action that deletes every copy and marks the artifact removed (see `CONTEXT.md`, **Remove model**) |
+
 ## Guards
 
 A guarded action is moved to `blocked` with a reason; it is never silently dropped.
