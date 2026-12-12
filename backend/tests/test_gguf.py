@@ -313,12 +313,13 @@ def test_metadata_over_the_limit_reads_no_more_than_the_limit():
     lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("general.name")
     + struct.pack("<IQ", STR, gguf.HEADER_LIMIT),
     lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("tokenizer.ggml.tokens")
-    + struct.pack("<IIQ", ARR, STR, 2**21),
+    + struct.pack("<IIQ", ARR, STR, gguf.HEADER_LIMIT // 8),
     lambda: b"GGUF" + struct.pack("<IQQ", 3, 10, 1) + _s("tokenizer.ggml.scores")
-    + struct.pack("<IIQ", ARR, F32, 2**22),
+    + struct.pack("<IIQ", ARR, F32, gguf.HEADER_LIMIT // 4),
 ])
 def test_a_declared_size_beyond_the_limit_stops_at_once(make):
-    data = make() + WEIGHTS * 6                 # 18 MiB: more than the limit
+    # a body larger than the limit, so the file's size is not what stops the read
+    data = make() + WEIGHTS * (gguf.HEADER_LIMIT // len(WEIGHTS) + 2)
     f = Counting(data)
     assert f.hint() is None
     assert f.pos <= gguf.FIRST_STEP
