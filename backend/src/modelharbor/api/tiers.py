@@ -1,4 +1,5 @@
-"""Tier endpoints: manage tiers, and evaluate triggers into proposals (nothing executes here)."""
+"""Tier endpoints: manage tiers, and evaluate triggers into proposals (nothing executes here).
+With an admin token set, every route that changes a tier needs it; reading and Evaluate do not."""
 
 from __future__ import annotations
 
@@ -6,14 +7,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent import executor
 from modelharbor.api import deps
-from modelharbor.api.auth import require_admin
+from modelharbor.api.auth import AdminDep
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -154,7 +155,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     return out
 
 
-@router.post("", response_model=TierOut, status_code=201)
+@router.post("", response_model=TierOut, status_code=201, dependencies=[AdminDep])
 def add_tier(body: TierIn, session: SessionDep, cfg: SettingsDep) -> TierOut:
     try:
         tier = create_tier(session, TierChange(**body.model_dump()))
@@ -163,14 +164,11 @@ def add_tier(body: TierIn, session: SessionDep, cfg: SettingsDep) -> TierOut:
     return next(t for t in tiers(session, cfg) if t.id == tier.id)
 
 
-@router.patch("/{tier_id}", response_model=TierOut)
-def change_tier(tier_id: int, body: TierPatch, request: Request, session: SessionDep,
-                cfg: SettingsDep) -> TierOut:
+@router.patch("/{tier_id}", response_model=TierOut, dependencies=[AdminDep])
+def change_tier(tier_id: int, body: TierPatch, session: SessionDep, cfg: SettingsDep) -> TierOut:
     tier = _get(session, tier_id)
-    if body.agent_id is not None or body.clear_agent:
-        require_admin(request)  # choosing who does a tier's file work redirects it
-        if body.agent_id is not None and session.get(Agent, body.agent_id) is None:
-            raise HTTPException(422, f"no agent {body.agent_id}")
+    if body.agent_id is not None and session.get(Agent, body.agent_id) is None:
+        raise HTTPException(422, f"no agent {body.agent_id}")
     before = (tier.root, tier.local_agent)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
@@ -182,7 +180,7 @@ def change_tier(tier_id: int, body: TierPatch, request: Request, session: Sessio
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
 
 
-@router.post("/{tier_id}/marker", response_model=TierOut)
+@router.post("/{tier_id}/marker", response_model=TierOut, dependencies=[AdminDep])
 def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut:
     """Write the tier marker in a tier the local agent works (the Write marker button). The
     same checks as `modelharbor-agent init-tier`: the folder must hold one of the tier's
@@ -212,7 +210,7 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
 
 
-@router.delete("/{tier_id}", status_code=204)
+@router.delete("/{tier_id}", status_code=204, dependencies=[AdminDep])
 def remove_tier(tier_id: int, session: SessionDep) -> None:
     try:
         delete_tier(session, _get(session, tier_id))

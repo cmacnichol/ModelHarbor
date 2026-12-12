@@ -289,8 +289,9 @@ def check_hashes(session: Session, src: Source) -> int:
 
     Found: the match becomes that commit, shown as found by hash; the user still clicks
     Import. A match the user set by hand is not replaced: the commit is offered beside it.
-    None: the match says no commit checked agrees, so Import is not offered; the user sets
-    the match by hand or imports a local artifact. A source error leaves the match as it was
+    None: the match says no commit checked agrees, or that commits could not be checked
+    because the source lists no sha256 for these files, so Import is not offered; the user
+    sets the match by hand or imports a local artifact. A source error leaves the match as it was
     and says why; the user searches again."""
     rows = session.scalars(select(FoundModel).where(
         FoundModel.state == FoundState.new.value, FoundModel.hash_check.is_not(None))).all()
@@ -301,8 +302,8 @@ def check_hashes(session: Session, src: Source) -> int:
             continue
         repo = check["repo"]
         try:
-            found, n = match.by_hash(row, src, repo, row.hashes, check.get("failed"),
-                                     check.get("variant"))
+            search = match.by_hash(row, src, repo, row.hashes, check.get("failed"),
+                                   check.get("variant"))
         except Exception as e:  # unreachable, gated, gone: the match stays as it was
             row.hash_check = {**check, "state": ERROR,
                               "reason": f"{repo} could not be read at the source: {e}"[:300]}
@@ -310,15 +311,16 @@ def check_hashes(session: Session, src: Source) -> int:
             continue
         cands = list(row.candidates or [])
         by_hand = _by_hand(row)
+        found, counts = search.found, {"checked": search.checked,
+                                       "unchecked": search.unchecked}
         if found is not None:
-            row.hash_check = {**check, "state": FOUND, "revision": found.revision,
+            row.hash_check = {**check, **counts, "state": FOUND, "revision": found.revision,
                               "variant": found.variant, "reason": found.reason}
             if not by_hand:
                 row.candidates = [found.as_dict(), *[c for c in cands if c["repo"] != repo]]
         else:
-            why = (f"the hashes read agree with no other commit of {repo} among the {n} "
-                   "checked")
-            row.hash_check = {**check, "state": NOT_FOUND, "reason": why}
+            why = search.reason(repo)
+            row.hash_check = {**check, **counts, "state": NOT_FOUND, "reason": why}
             if not by_hand:
                 failed = next((c for c in cands if c["repo"] == repo), {})
                 row.candidates = [match.Candidate(

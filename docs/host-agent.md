@@ -308,7 +308,7 @@ The destination is not read back after a copy: the sha256 is taken from the byte
 ### 4. Agent records, tokens, routes and the tier's agent
 
 - The records listed under "Connection"; `api/agents.py` for managing agents (list, add, replace token, revoke, remove) and `api/agent.py` for the calls an agent makes (the table under "Connection").
-- **Admin routes first.** Managing agents and choosing a tier's agent can hand out a token or redirect file work, so this step needs the admin token of the plan's "Access control": built here if it is not built yet. Standalone without an admin token, the service listens on localhost only, as today; behind the reverse proxy, single sign-on covers these routes.
+- **Admin routes first.** Managing agents and choosing a tier's agent can hand out a token or redirect file work, so this step needs the admin token of the plan's "Access control": built here if it is not built yet. (Since issue 56 every route that changes a tier needs it; plan, "Known gaps".) Standalone without an admin token, the service listens on localhost only, as today; behind the reverse proxy, single sign-on covers these routes.
 - Claims, claim ids, leases, back-off, the folder lock, the cleanup list, the `cancelling` state and the start-up grace, as in the design above. The claim is tested on SQLite and on PostgreSQL.
 - `dispatch.claim` applies the "which agent runs a job" rules for host agents and for the local agent; `LocalAgent.handles` is replaced by them. Leases and their expiry run in the worker pass, and so does marking agents inactive when their ping is three intervals old.
 - `POST /api/agent/ping` and the ping interval setting; `GET /api/health` adds the agent counts.

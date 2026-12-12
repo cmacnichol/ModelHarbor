@@ -1,5 +1,5 @@
-"""Access checks: the admin token for routes that hand out tokens or redirect file work,
-and agent tokens for the routes agents call (docs/host-agent.md, "Connection")."""
+"""Access checks: the admin token for routes that hand out tokens, change a tier or remove
+a model, and agent tokens for the routes agents call (docs/host-agent.md, "Connection")."""
 
 from __future__ import annotations
 
