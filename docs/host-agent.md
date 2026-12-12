@@ -14,7 +14,7 @@ Not in the steps below:
 |---|---|
 | Scan, import on a host agent | Built after these steps; until then they run on the local agent where a tier has it as its agent or fallback (see "Which agent runs a job") |
 | Answering a request for a model: moving it to the serving tier and starting its engine | A long-term goal, sketched at the end; not scheduled |
-| Registry export, move requests from an agent | Not built; unchanged in the plan |
+| Move requests from an agent | Not built; unchanged in the plan |
 
 ## Where the code stands
 

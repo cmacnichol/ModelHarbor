@@ -32,7 +32,7 @@ One page per model family (usually one source repository), with a link that can 
 | Part | Shows |
 |---|---|
 | Header | Name, author, format badges, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
-| Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows the download form, its files and the registry entry text; **Ask the assistant** picks one |
+| Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows the download form and its files; **Ask the assistant** picks one |
 | Model card | The README, with **Summarize** |
 | Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
 | In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the source has a newer revision than the lock |

@@ -34,7 +34,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
   const [library, setLibrary] = useState<Artifact[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [yaml, setYaml] = useState<string | null>(null);
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -46,7 +45,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
     setLibrary([]);
     setError(null);
     setChosen(null);
-    setYaml(null);
     setAdvice(null);
     setSummary(null);
     setShowAll(false);
@@ -181,10 +179,7 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 disabled={busy !== null}
                 onClick={() =>
                   run("recommend", () => api.recommend(repo), (r) => {
-                    if (r.variant) {
-                      setChosen(r.variant);
-                      setYaml(null);
-                    }
+                    if (r.variant) setChosen(r.variant);
                     const pick = detail.variants.find((v) => v.id === r.variant);
                     const label = pick ? (pick.quantization ?? pick.key) : r.variant;
                     setAdvice(r.valid ? `Assistant suggests ${label}: ${r.reason}` : `No valid pick: ${r.reason}`);
@@ -205,10 +200,7 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     role="radio"
                     aria-checked={chosen === v.id}
                     className={`option ${chosen === v.id ? "selected" : ""}`}
-                    onClick={() => {
-                      setChosen(v.id);
-                      setYaml(null);
-                    }}
+                    onClick={() => setChosen(v.id)}
                   >
                     <span className="mono option-name">{v.quantization ?? v.key}</span>
                     <span className="option-tags">
@@ -264,23 +256,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                     </tbody>
                   </table>
                 </details>
-                <button
-                  className="link"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    run("yaml", () => api.registryEntry(chosenVariant.repo, chosenVariant.key), setYaml)
-                  }
-                >
-                  Show the registry entry for the provisioning repo
-                </button>
-                {yaml && (
-                  <div className="yaml">
-                    <button className="copy" onClick={() => navigator.clipboard.writeText(yaml)}>
-                      Copy
-                    </button>
-                    <pre>{yaml}</pre>
-                  </div>
-                )}
               </div>
             )}
           </section>

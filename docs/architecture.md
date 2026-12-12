@@ -13,7 +13,7 @@ flowchart LR
   end
   SRC --> HF[(huggingface.co)]
   AST --> GW[LLM gateway<br/>OpenAI-compatible]
-  CAT <-- import --> PR[Provisioning repo<br/>models.yml · lock]
+  PR[Provisioning repo<br/>models.yml · lock] -- registry import --> CAT
   AgInf[harbor-agent on inference host] -- pull approved jobs, report copies --> API
   AgDl[harbor-agent on download host] -- pull approved jobs, report copies --> API
   AgInf --> SSD[(mac-ssd)]
