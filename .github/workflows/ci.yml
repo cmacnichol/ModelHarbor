@@ -37,6 +37,42 @@ jobs:
       - name: Test
         run: uv run pytest -q
 
+  # The same suite against PostgreSQL (docs/adr/0002), at the major version the homelab
+  # deployment uses. The container lives only for this job; its password is a throwaway.
+  backend-postgres:
+    name: backend (ubuntu-latest, PostgreSQL 18)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: modelharbor
+          POSTGRES_PASSWORD: ci-throwaway
+          POSTGRES_DB: modelharbor_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U modelharbor -d modelharbor_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MODELHARBOR_TEST_DATABASE_URL: postgresql+psycopg://modelharbor:ci-throwaway@localhost:5432/modelharbor_test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        run: uv sync --locked
+      - name: Test
+        run: uv run pytest -q
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

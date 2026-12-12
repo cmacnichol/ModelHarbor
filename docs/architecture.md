@@ -5,7 +5,7 @@ flowchart LR
   UI[Web UI<br/>Discover · Library · Tiers] --> API
   subgraph Harbor[ModelHarbor service]
     API[FastAPI /api] --> SRC[Sources<br/>Hugging Face]
-    API --> CAT[(Catalog<br/>SQLite)]
+    API --> CAT[(Catalog<br/>SQLite or PostgreSQL)]
     API --> POL[Policy engine<br/>pure, proposes only]
     API --> AST[Assistant<br/>LLM tasks]
     WRK[Worker pass<br/>assignments · move requests · automation rules] --> POL
@@ -29,7 +29,7 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
-| `db.py`, `catalog/models.py` | Catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
+| `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |

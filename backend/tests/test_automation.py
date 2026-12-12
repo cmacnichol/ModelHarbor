@@ -9,6 +9,7 @@ import hashlib
 import json
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
@@ -39,7 +40,7 @@ LONG_AGO = utcnow() - dt.timedelta(days=60)
 def env(tmp_path):
     """Three tiers in temp folders on this machine, local agent on. ssd holds 10 kB."""
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
                           budget_gb=0.00001)
                for i, (n, r) in enumerate(
@@ -173,7 +174,7 @@ def test_the_last_copy_is_never_removed_and_waits_for_room_on_a_ready_tier(env):
 
 def test_with_no_archive_tier_the_last_copy_waits_as_before(tmp_path):
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
                           budget_gb=0.00001, local_agent=True)
                for i, (n, r) in enumerate((("ssd", "serving"), ("flash", "ready")), start=1)],
@@ -360,7 +361,7 @@ def test_after_the_upgrade_the_first_pass_only_proposes_archive_copies(env):
 
 
 def test_old_rule_names_carry_over_at_startup(tmp_path):
-    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+    s = Settings(database_url=database_url(tmp_path),
                  tiers=[TierConfig(name="ssd", level=1, role="serving", host="h", root="/x"),
                         TierConfig(name="arch", level=3, role="archive", host="h", root="/y")])
     s.llm.enabled = False
@@ -452,7 +453,7 @@ def test_a_request_can_be_cancelled_and_a_newer_one_replaces_it(env):
 
 
 def test_cancelling_an_approved_request_withdraws_its_queued_job(tmp_path):
-    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+    s = Settings(database_url=database_url(tmp_path),
                  tiers=[TierConfig(name="ssd", level=1, role="serving", host="other",
                                    root=str(tmp_path / "ssd")),
                         TierConfig(name="flash", level=2, host="local",
