@@ -8,12 +8,13 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import Artifact, Copy, Tier
+from modelharbor.catalog.models import Artifact, Copy, Setting, Tier, TransferJob
 from modelharbor.sources.variants import mlx_quant
+from modelharbor.tiers import automation as auto_settings
 from modelharbor.tiers.paths import copy_folder, is_absolute, relative_under
 
 log = logging.getLogger("modelharbor.upgrade")
@@ -96,8 +97,40 @@ def quantization_labels(session: Session) -> int:
     return n
 
 
+RULE_NAMES = "upgrade.rule_names"  # setting key: the job rules below have been renamed
+
+
+def rule_names(session: Session) -> int:
+    """ADR 0004 renamed two rules (issue 34): the retire rule's jobs, once named `archive`,
+    are `retire`, and the `protected` automation rule became the `archive` rule. Carry the
+    user's mode for `protected` over to `archive`, and rename the rule on every job written
+    before, so open proposals keep matching their rule and a dismissed one stays quiet.
+    Jobs are renamed once (a marker setting records it): after that, `archive` is the new
+    rule's name. Returns the jobs renamed."""
+    row = session.get(Setting, auto_settings.KEY)
+    if row is not None and "protected" in row.value:
+        value = dict(row.value)
+        mode = value.pop("protected")
+        if "archive" not in value:
+            value["archive"] = mode
+            log.info("automation: the protected rule's mode (%s) now applies to the archive "
+                     "rule", mode)
+        row.value = value
+    if session.get(Setting, RULE_NAMES) is not None:
+        return 0
+    retire = session.execute(update(TransferJob).where(TransferJob.rule == "archive")
+                             .values(rule="retire")).rowcount
+    archive = session.execute(update(TransferJob).where(TransferJob.rule == "protected")
+                              .values(rule="archive")).rowcount
+    session.add(Setting(key=RULE_NAMES, value={"done": True}))
+    if retire or archive:
+        log.info("jobs renamed: %d archive -> retire, %d protected -> archive", retire, archive)
+    return (retire or 0) + (archive or 0)
+
+
 def run(session: Session) -> None:
     marker_ids(session)
     copy_paths(session)
     quantization_labels(session)
+    rule_names(session)
     session.commit()

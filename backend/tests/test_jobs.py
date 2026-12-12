@@ -41,6 +41,9 @@ def local(tmp_path):
     for t in s.tiers:   # the local agent does every tier's file work
         t.local_agent = True
     client = TestClient(create_app(s))  # no lifespan: the worker is ticked by hand
+    # The archive rule would propose an archive copy of every artifact: off here.
+    body = client.get("/api/automation").json()["settings"] | {"archive": "off"}
+    assert client.put("/api/automation", json=body).status_code == 200
     return client, Worker(s), tmp_path
 
 
@@ -267,14 +270,15 @@ def test_ready_tier_assignment_rule():
     assert evaluate(tiers, [b], Trigger("assignment")).actions == []
 
 
-def test_assignment_trigger_ignores_idle_pressure_and_protected():
+def test_assignment_trigger_ignores_idle_pressure_and_archive():
     tiers = [TierSpec("ssd", 1, 10 * GB, role="serving"), TierSpec("nas", 2, None),
              TierSpec("cold", 3, None, role="archive")]
     both = {"ssd": "verified", "nas": "verified"}
     arts = [ArtifactView("idle", 9 * GB, "cached", dict(both)),
             ArtifactView("own", 1 * GB, "cached", {"nas": "verified"}, protected=True)]
     assert evaluate(tiers, arts, Trigger("assignment")).actions == []
-    assert len(evaluate(tiers, arts, Trigger("schedule")).actions) == 2
+    assert sorted((a.rule, a.alias) for a in evaluate(tiers, arts, Trigger("schedule")).actions) \
+        == [("archive", "idle"), ("archive", "own"), ("idle", "idle")]
 
 
 def test_unsafe_lock_paths_are_refused(tmp_path):

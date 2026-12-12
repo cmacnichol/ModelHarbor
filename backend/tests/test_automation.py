@@ -49,6 +49,9 @@ def env(tmp_path):
     for t in s.tiers:   # the local agent does every tier's file work
         t.local_agent = True
     client = TestClient(create_app(s))
+    # The archive rule would propose an archive copy of every artifact; the tests of it
+    # switch it back on.
+    _set(client, archive="off")
     return client, Worker(s), tmp_path
 
 
@@ -146,8 +149,37 @@ def test_idle_days_is_the_users_setting(env):
     assert _copies(client, "old") == {"flash": "verified"}
 
 
-def test_the_last_copy_is_never_removed_by_a_rule(env):
+def test_an_idle_model_whose_only_copy_is_served_goes_to_a_ready_tier_first(env):
     client, worker, _ = env
+    _set(client, idle="auto")
+    _add("only", on=("ssd",), hot_since=LONG_AGO)
+    worker.tick()
+    assert _jobs(client) == [("copy", "only", "flash", "idle", "done"),
+                             ("remove", "only", "ssd", "idle", "done")]
+    assert _copies(client, "only") == {"flash": "verified"}
+
+
+def test_the_last_copy_is_never_removed_and_waits_for_room_on_a_ready_tier(env):
+    client, worker, _ = env
+    _set(client, idle="auto")
+    _add("filler", on=("flash",), size=8000)   # flash holds 9 kB under high water
+    _add("only", on=("ssd",), hot_since=LONG_AGO)
+    worker.tick()
+    assert _jobs(client) == [] and _copies(client, "only") == {"ssd": "verified"}
+    waiting = client.get("/api/jobs").json()["waiting"]
+    assert [(w["artifact"], w["reason"]) for w in waiting] == [
+        ("only", "waiting: no room on a ready tier to take it off ssd")]
+
+
+def test_with_no_archive_tier_the_last_copy_waits_as_before(tmp_path):
+    s = Settings(
+        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
+                          budget_gb=0.00001, local_agent=True)
+               for i, (n, r) in enumerate((("ssd", "serving"), ("flash", "ready")), start=1)],
+    )
+    s.llm.enabled = False
+    client, worker = TestClient(create_app(s)), Worker(s)
     _set(client, idle="auto")
     _add("only", on=("ssd",), hot_since=LONG_AGO)
     worker.tick()
@@ -242,12 +274,89 @@ def test_demand_evicts_only_when_pressure_is_automatic(env):
     assert _copies(client, "old") == {"flash": "verified"}
 
 
-def test_protected_rule_copies_to_the_archive_tier(env):
+def test_the_archive_rule_copies_every_model_hardest_to_replace_first(env):
     client, worker, _ = env
-    _set(client, protected="auto")
-    _add("mine", protected=True)
+    _add("plain", size=1000)
+    _add("served", on=("ssd",), size=1500, hot_since=utcnow())
+    _add("mine", size=2000, protected=True)
+    _set(client, archive="propose")
     worker.tick()
-    assert _copies(client, "mine") == {"flash": "verified", "archive": "verified"}
+    assert _jobs(client) == [("copy", "mine", "archive", "archive", "proposed"),
+                             ("copy", "served", "archive", "archive", "proposed"),
+                             ("copy", "plain", "archive", "archive", "proposed")]
+    _set(client, archive="auto")
+    worker.tick()
+    for alias, home in (("plain", "flash"), ("served", "ssd"), ("mine", "flash")):
+        assert _copies(client, alias) == {home: "verified", "archive": "verified"}
+    arts = {a["label"]: a["archive"] for a in client.get("/api/catalog/artifacts").json()}
+    assert arts["mine"] == {"state": "archived", "detail": None}
+
+
+def test_a_full_archive_makes_the_copy_wait_and_warns(env):
+    client, worker, _ = env
+    _add("big", size=11000)   # the archive's budget is 10 kB
+    _set(client, archive="auto")
+    worker.tick()
+    assert _jobs(client) == []
+    [art] = client.get("/api/catalog/artifacts").json()
+    assert art["archive"]["state"] == "waiting"
+    assert "does not fit on archive" in art["archive"]["detail"]
+
+
+def test_after_the_upgrade_the_first_pass_only_proposes_archive_copies(env):
+    client, worker, _ = env
+    with new_session() as session:   # settings saved by the version before issue 34
+        from modelharbor.catalog.models import Setting
+        session.get(Setting, "automation").value = {"idle": "propose", "protected": "propose"}
+        session.commit()
+    for alias in ("a", "b", "c"):
+        _add(alias, size=1000)
+    worker.tick()
+    assert sorted(_jobs(client)) == [("copy", alias, "archive", "archive", "proposed")
+                                     for alias in ("a", "b", "c")]
+    for alias in ("a", "b", "c"):
+        assert _copies(client, alias) == {"flash": "verified"}
+
+
+def test_old_rule_names_carry_over_at_startup(tmp_path):
+    s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="h", root="/x"),
+                        TierConfig(name="arch", level=3, role="archive", host="h", root="/y")])
+    s.llm.enabled = False
+    TestClient(create_app(s))
+    with new_session() as session:   # written by the version before issue 34
+        from modelharbor.catalog.models import Setting
+        session.query(Setting).delete()
+        session.add(Setting(key="automation", value={"idle": "propose", "protected": "auto"}))
+        arch = session.scalars(select(Tier).where(Tier.name == "arch")).one()
+        art = Artifact(alias="m", repo="org/m", format="mlx")
+        session.add(art)
+        session.flush()
+        for rule, state in (("archive", JobState.queued), ("protected", JobState.proposed),
+                            ("protected", JobState.cancelled)):
+            session.add(TransferJob(op="copy", artifact_id=art.id, tier_id=arch.id, rule=rule,
+                                    reason="old", state=state))
+        session.commit()
+
+    client = TestClient(create_app(s))   # a restart
+    assert client.get("/api/automation").json()["settings"]["archive"] == "auto"
+    with new_session() as session:
+        from modelharbor.catalog.models import Setting
+        assert "protected" not in session.get(Setting, "automation").value
+        assert [j.rule for j in session.scalars(select(TransferJob).order_by(TransferJob.id))] \
+            == ["retire", "archive", "archive"]
+        art_id = session.scalars(select(Artifact)).one().id
+        tier_id = session.scalars(select(Tier).where(Tier.name == "arch")).one().id
+        session.add(TransferJob(op="copy", artifact_id=art_id, tier_id=tier_id,
+                                rule="archive", reason="new", state=JobState.proposed))
+        session.commit()
+
+    _set(TestClient(create_app(s)), archive="off")   # restarts change nothing more
+    client = TestClient(create_app(s))
+    assert client.get("/api/automation").json()["settings"]["archive"] == "off"
+    with new_session() as session:
+        assert [j.rule for j in session.scalars(select(TransferJob).order_by(TransferJob.id))] \
+            == ["retire", "archive", "archive", "archive"]
 
 
 # ------------------------------------------------------------------ move requests

@@ -5,7 +5,8 @@ rules that are not off (docs/tiering.md, "Automation"). An assignment or an appr
 request is the user's approval, so its actions are queued at once. An automation rule's
 actions are queued when the user set the rule to automatic, and otherwise left as proposed
 jobs for the user to approve or dismiss. Downloads and imports are queued by the user's
-click. Jobs nobody wants any more are withdrawn.
+click, and so is the copy to the archive tier that follows a download (rule `download`).
+Jobs nobody wants any more are withdrawn.
 
 Nothing here touches a file. Agents run the jobs (see modelharbor.agent).
 """
@@ -331,6 +332,11 @@ def cancel(session: Session, job: TransferJob) -> None:
         return
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
+    if job.op == DOWNLOAD or (job.op == "copy" and job.rule == "download"):
+        # The user gave up the download, or the archive copy its click approved: from now on
+        # the archive rule proposes that copy, by its own mode. A cancelled archive copy
+        # also counts as a dismissal of it.
+        job.artifact.archive_approved = None
     if job.state == JobState.running:
         job.state = JobState.cancelling
         job.detail = "cancelling: waiting for the agent to stop"

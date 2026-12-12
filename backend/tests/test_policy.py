@@ -30,7 +30,7 @@ def blocked(p):
 def test_pinned_missing_is_promoted_with_its_draft():
     arts = [art("chat-large", 32, "pinned", deps=["chat-large-draft"]),
             art("chat-large-draft", 1, "pinned")]
-    p = evaluate(TIERS, arts, Trigger("schedule"), NOW)
+    p = evaluate(TIERS, arts, Trigger("assignment"), NOW)
     assert ops(p) == [("copy", "chat-large-draft", "mac-ssd"), ("copy", "chat-large", "mac-ssd")]
     assert p.actions[1].source_tier == "nas-flash"
 
@@ -110,6 +110,7 @@ def test_no_source_copy_blocks_promotion():
 def test_archive_copies_first_then_removes_after_verification():
     first = evaluate(TIERS, [art("old", 50, "archived")], Trigger("schedule"), NOW)
     assert ops(first) == [("copy", "old", "nas-archive")]
+    assert first.actions[0].rule == "retire"
 
     copies = {"nas-flash": "verified", "nas-archive": "verified"}
     second = evaluate(TIERS, [art("old", 50, "archived", copies=copies)], Trigger("schedule"), NOW)
@@ -125,7 +126,7 @@ def test_pressure_trims_to_low_water():
 
 
 def test_already_present_promotion_is_a_noop():
-    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    hot = {"mac-ssd": "verified", "nas-flash": "verified", "nas-archive": "verified"}
     p = evaluate(TIERS, [art("x", 10, "pinned", copies=hot)], Trigger("schedule"), NOW)
     assert ops(p) == [] and p.blocked == []
 
@@ -147,18 +148,15 @@ def test_in_use_does_not_block_removing_a_colder_copy():
     assert ops(p) == [("remove", "x", "nas-flash")]
 
 
-def test_protected_artifact_gets_an_archive_copy():
-    p = evaluate(TIERS, [art("finetune", 8, "nas-only", protected=True)], Trigger("schedule"), NOW)
-    assert ops(p) == [("copy", "finetune", "nas-archive")]
-    assert p.actions[0].rule == "protected"
-
-
-def test_protected_archive_copy_is_never_removed():
+def test_an_archive_copy_is_never_removed_on_request():
     copies = {"nas-flash": "verified", "nas-archive": "verified"}
-    arts = [art("finetune", 8, "nas-only", copies=copies, protected=True)]
-    p = evaluate(TIERS, arts, Trigger("manual", ("finetune",), "demote", "nas-archive"), NOW)
+    arts = [art("finetune", 8, "nas-only", copies=copies, protected=True),
+            art("plain", 8, copies=dict(copies))]
+    p = evaluate(TIERS, arts, Trigger("manual", ("finetune", "plain"), "demote", "nas-archive"),
+                 NOW)
     assert ops(p) == []
-    assert blocked(p)[("remove", "finetune", "nas-archive")].startswith("protected")
+    assert blocked(p)[("remove", "plain", "nas-archive")] == \
+        "an archive copy is removed only with its model"
 
 
 def test_archived_and_protected_copy_once():
@@ -192,7 +190,7 @@ def test_superseded_in_use_is_kept():
 
 
 def test_fresh_promotion_is_not_idle_until_the_grace_period_passes():
-    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    hot = {"mac-ssd": "verified", "nas-flash": "verified", "nas-archive": "verified"}
     fresh = art("fresh", 10, copies=hot, hot_since=NOW - dt.timedelta(days=2))
     assert ops(evaluate(TIERS, [fresh], Trigger("schedule"), NOW, idle_days=14)) == []
     stale = art("stale", 10, copies=hot, hot_since=NOW - dt.timedelta(days=20))
@@ -218,8 +216,7 @@ def test_roles_are_explicit_not_positional():
             art("own", 5, "nas-only", copies={"nas": "verified"}, protected=True)]
     p = evaluate(two, arts, Trigger("schedule"), NOW)
     assert not any(a.tier == "nas" for a in p.actions)
-    assert p.warnings == ["no archive tier: archived artifacts stay where they are",
-                          "no archive tier: protected artifacts have no archive copy"]
+    assert p.warnings == ["no archive tier: archived artifacts stay where they are"]
 
 
 def test_a_serving_tier_is_required():
@@ -274,3 +271,241 @@ def test_a_copy_never_reads_from_a_copy_the_same_proposal_removes():
     assert removed == {("own", "mac-ssd")}
     for x in p.actions:
         assert x.op != "copy" or (x.alias, x.source_tier) not in removed
+
+
+# ------------------------------------------------------------------ ADR 0004: the archive
+# keeps a copy of every artifact (issue 34)
+ARCHIVE_RULE = Trigger("automation", rules=frozenset({"archive"}))
+HOT = {"mac-ssd": "verified"}
+ARCHIVED = {"nas-flash": "verified", "nas-archive": "verified"}
+NO_ARCHIVE = [TierSpec("mac-ssd", 1, 100 * GB, 0.90, 0.75, "serving"),
+              TierSpec("nas-flash", 2, 800 * GB, 0.90, 0.80)]
+
+
+def test_the_archive_rule_copies_the_hardest_to_replace_first():
+    arts = [art("big", 30), art("small", 5),
+            art("served-big", 20, copies=dict(HOT), hot_since=NOW),
+            art("served-small", 10, copies=dict(HOT), hot_since=NOW),
+            art("local/conv", 40, local=True),
+            art("tuned", 50, protected=True),
+            art("draft", 1)]
+    p = evaluate(TIERS, arts, ARCHIVE_RULE, NOW)
+    assert [(a.alias, a.rule) for a in p.actions] == [
+        ("local/conv", "archive"), ("tuned", "archive"),
+        ("served-small", "archive"), ("served-big", "archive"),
+        ("draft", "archive"), ("small", "archive"), ("big", "archive")]
+    assert all(a.tier == "nas-archive" for a in p.actions)
+    served = next(a for a in p.actions if a.alias == "served-small")
+    assert served.source_tier == "mac-ssd" and served.reason == "its only copy is on mac-ssd"
+
+
+def test_the_archive_rule_skips_what_it_must_not_or_cannot_copy():
+    arts = [art("done", 5, copies=dict(ARCHIVED)),
+            art("old@abc12345", 5, superseded=True),
+            art("gone", 5, removed=True),
+            art("nothing-yet", 5, copies={"nas-flash": "transferring"}),
+            art("no-copy", 5, copies={}),
+            art("partial", 5, copies={"nas-flash": "verified", "nas-archive": "partial"}),
+            art("wanted", 5)]
+    p = evaluate(TIERS, arts, ARCHIVE_RULE, NOW)
+    assert ops(p) == [("copy", "wanted", "nas-archive")]
+    assert p.blocked == []
+
+
+def test_the_archive_rule_is_off_unless_switched_on():
+    p = evaluate(TIERS, [art("m", 5)], Trigger("automation"), NOW)
+    assert ops(p) == []
+    assert ops(evaluate(TIERS, [art("m", 5)], Trigger("assignment"), NOW)) == []
+
+
+def test_a_downloaded_artifact_gets_its_archive_copy_without_the_archive_rule():
+    a = art("m", 5, archive_approved=True)
+    for kind in ("assignment", "automation", "schedule"):
+        p = evaluate(TIERS, [a], Trigger(kind), NOW)
+        assert [(x.op, x.tier, x.rule) for x in p.actions] == \
+            [("copy", "nas-archive", "download")], kind
+    # Not before the download verifies, and not again once the copy is there.
+    downloading = art("m", 5, copies={"nas-flash": "transferring"}, archive_approved=True)
+    assert evaluate(TIERS, [downloading], Trigger("assignment"), NOW).actions == []
+    assert evaluate(TIERS, [downloading], Trigger("assignment"), NOW).blocked == []
+    done = art("m", 5, copies=dict(ARCHIVED), archive_approved=True)
+    assert evaluate(TIERS, [done], Trigger("assignment"), NOW).actions == []
+
+
+def test_retire_removes_working_copies_once_the_archive_copy_exists():
+    copies = {"mac-ssd": "verified", "nas-flash": "verified", "nas-archive": "verified"}
+    p = evaluate(TIERS, [art("old", 10, "archived", copies=copies)], Trigger("assignment"), NOW)
+    assert sorted(ops(p)) == [("remove", "old", "mac-ssd"), ("remove", "old", "nas-flash")]
+    assert {a.rule for a in p.actions} == {"retire", "policy"}
+
+
+def test_retire_makes_the_archive_copy_first_when_it_is_missing():
+    p = evaluate(TIERS, [art("old", 10, "archived")], Trigger("assignment"), NOW)
+    assert [(a.op, a.tier, a.rule) for a in p.actions] == [("copy", "nas-archive", "retire")]
+
+
+def test_idle_removes_the_serving_copy_when_a_ready_tier_has_one():
+    a = art("m", 10, copies={"mac-ssd": "verified", "nas-flash": "verified"},
+            last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(TIERS, [a], Trigger("idle"), NOW)
+    assert ops(p) == [("remove", "m", "mac-ssd")]
+
+
+def test_idle_copies_to_a_ready_tier_before_removing_the_serving_copy():
+    # On the serving and archive tiers only: never left on the archive alone.
+    a = art("m", 10, copies={"mac-ssd": "verified", "nas-archive": "verified"},
+            last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(TIERS, [a], Trigger("idle"), NOW)
+    assert [(x.op, x.tier, x.rule) for x in p.actions] == [("copy", "nas-flash", "idle")]
+    assert p.actions[0].reason == "to take it off mac-ssd: unused for 30 days"
+    a.copies["nas-flash"] = "verified"   # a later pass, once that copy is verified
+    assert ops(evaluate(TIERS, [a], Trigger("idle"), NOW)) == [("remove", "m", "mac-ssd")]
+
+
+def test_idle_takes_off_to_the_hottest_ready_tier_with_room():
+    tiers = [TIERS[0], TierSpec("fast", 2, 10 * GB, 0.90, 0.80),
+             TierSpec("slow", 3, 800 * GB, 0.90, 0.80), TierSpec("cold", 4, None, role="archive")]
+    a = art("m", 10, copies={"mac-ssd": "verified"}, last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(tiers, [a], Trigger("idle"), NOW)
+    assert ops(p) == [("copy", "m", "slow")]   # fast holds 9 GB under high water
+
+
+def test_idle_waits_when_no_ready_tier_has_room():
+    tiers = [TIERS[0], TierSpec("nas-flash", 2, 10 * GB, 0.90, 0.80), TIERS[2]]
+    a = art("m", 20, copies={"mac-ssd": "verified", "nas-archive": "verified"},
+            last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(tiers, [a], Trigger("idle"), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("remove", "m", "mac-ssd")] == \
+        "waiting: no room on a ready tier to take it off mac-ssd"
+
+
+def test_idle_never_takes_off_pinned_or_in_use():
+    copies = {"mac-ssd": "verified"}
+    arts = [art("used", 10, copies=dict(copies), in_use=True),
+            art("pin", 10, "pinned", copies=dict(copies))]
+    p = evaluate(TIERS, arts, Trigger("idle"), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("remove", "used", "mac-ssd")] == "in use"
+
+
+def test_pressure_takes_lru_off_to_a_ready_tier_first():
+    # 100 GB on the serving tier (high 90, low 75): two LRU models leave.
+    arts = [art(f"m{i}", 20, copies={"mac-ssd": "verified"},
+                last_used=NOW - dt.timedelta(days=i)) for i in range(5)]
+    arts[3].copies["nas-flash"] = "verified"
+    p = evaluate(TIERS, arts, Trigger("watermark"), NOW)
+    assert [(a.op, a.alias, a.tier) for a in p.actions] == [
+        ("copy", "m4", "nas-flash"), ("remove", "m3", "mac-ssd")]
+    assert all(a.rule == "pressure" for a in p.actions)
+    assert "mac-ssd stays above its low-water mark" not in p.warnings
+
+
+def test_pressure_waits_when_the_ready_tier_is_full():
+    tiers = [TIERS[0], TierSpec("nas-flash", 2, 10 * GB, 0.90, 0.80), TIERS[2]]
+    arts = [art(f"m{i}", 20, copies={"mac-ssd": "verified"},
+                last_used=NOW - dt.timedelta(days=i)) for i in range(5)]
+    p = evaluate(tiers, arts, Trigger("watermark"), NOW)
+    assert ops(p) == []
+    assert blocked(p)[("remove", "m4", "mac-ssd")].startswith("waiting: no room on a ready tier")
+    assert "mac-ssd stays above its low-water mark" in p.warnings
+
+
+def test_pressure_counts_the_promotions_planned_in_the_same_evaluation():
+    # 70 GB served (high 90): a pinned 30 GB model cannot fit without taking 10 GB off.
+    hot = [art(f"m{i}", 10, copies={"mac-ssd": "verified"},
+               last_used=NOW - dt.timedelta(days=i)) for i in range(7)]
+    pin = art("pin", 30, "pinned")
+    trig = Trigger("automation", rules=frozenset({"pressure"}), evict=False)
+    p = evaluate(TIERS, [*hot, pin], trig, NOW)
+    assert "not enough room" in blocked(p)[("copy", "pin", "mac-ssd")]
+    # 100 GB wanted: down to 75 means three models leave, least recently used first.
+    assert ops(p) == [("copy", "m6", "nas-flash"), ("copy", "m5", "nas-flash"),
+                      ("copy", "m4", "nas-flash")]
+    # With no archive tier the serving tier is not over its mark, so pressure does nothing.
+    p = evaluate(NO_ARCHIVE, [*hot, pin], trig, NOW)
+    assert ops(p) == []
+
+
+def test_a_promotion_evicts_only_models_with_a_ready_copy():
+    arts = [art("only-hot", 40, copies={"mac-ssd": "verified", "nas-archive": "verified"},
+                last_used=NOW - dt.timedelta(days=9)),
+            art("ready", 40, copies={"mac-ssd": "verified", "nas-flash": "verified"},
+                last_used=NOW - dt.timedelta(days=1)),
+            art("big", 30)]
+    p = evaluate(TIERS, arts, Trigger("demand", ("big",)), NOW)
+    assert ("remove", "ready", "mac-ssd") in ops(p)
+    assert ("remove", "only-hot", "mac-ssd") not in ops(p)
+
+
+def test_a_superseded_artifact_is_not_archived_and_leaves_as_before():
+    old = art("m@abc12345", 10, copies={"mac-ssd": "verified", "nas-archive": "verified"},
+              superseded=True, last_used=NOW - dt.timedelta(days=30))
+    p = evaluate(TIERS, [old], Trigger("schedule"), NOW)
+    assert ops(p) == [("remove", "m@abc12345", "mac-ssd")]
+
+
+def test_the_archive_copy_survives_every_assignment_and_rule():
+    full = {"mac-ssd": "verified", "nas-flash": "verified", "nas-archive": "verified"}
+    long_ago = NOW - dt.timedelta(days=90)
+    arts = [art("pin", 10, "pinned", copies=dict(full), last_used=long_ago),
+            art("auto", 10, copies=dict(full), last_used=long_ago),
+            art("ready", 10, "nas-only", copies=dict(full), home="nas-flash"),
+            art("retired", 10, "archived", copies=dict(full)),
+            art("tuned", 10, copies=dict(full), protected=True, last_used=long_ago),
+            art("old@abc12345", 10, copies=dict(full), superseded=True, last_used=long_ago),
+            art("filler", 80, copies={"mac-ssd": "verified", "nas-flash": "verified"})]
+    names = tuple(a.alias for a in arts)
+    triggers = [Trigger("assignment"), Trigger("schedule"), Trigger("watermark"),
+                Trigger("idle"), Trigger("demand", names),
+                Trigger("manual", names, "demote", "nas-archive"),
+                Trigger("manual", names, "demote"),
+                Trigger("automation", aliases=names,
+                        rules=frozenset({"demand", "idle", "pressure", "archive"}))]
+    for trig in triggers:
+        p = evaluate(TIERS, arts, trig, NOW, idle_days=1)
+        assert not [a for a in p.actions if a.op == "remove" and a.tier == "nas-archive"], trig
+
+
+def test_with_no_archive_tier_nothing_changes():
+    long_ago = NOW - dt.timedelta(days=30)
+    arts = [art("only", 10, copies={"mac-ssd": "verified"}, last_used=long_ago),
+            art("both", 10, copies={"mac-ssd": "verified", "nas-flash": "verified"},
+                last_used=long_ago),
+            art("tuned", 5, protected=True, archive_approved=True),
+            art("conv", 5, local=True)]
+    for kind in ("schedule", "automation"):
+        trig = Trigger(kind, rules=frozenset({"idle", "pressure", "archive"}))
+        p = evaluate(NO_ARCHIVE, arts, trig, NOW)
+        assert ops(p) == [("remove", "both", "mac-ssd")], kind
+        assert blocked(p) == {("remove", "only", "mac-ssd"):
+                              "no other verified copy on a colder tier"}, kind
+        assert p.warnings == [], kind
+
+
+def test_an_archive_copy_that_does_not_fit_waits():
+    tiers = [*TIERS[:2], TierSpec("nas-archive", 3, 100 * GB, 0.80, role="archive")]
+    arts = [art("a", 70, copies=dict(ARCHIVED)), art("b", 40), art("c", 20)]
+    p = evaluate(tiers, arts, ARCHIVE_RULE, NOW)
+    assert ops(p) == [("copy", "c", "nas-archive")]
+    assert blocked(p)[("copy", "b", "nas-archive")] == ("waiting: does not fit on nas-archive, "
+                                                         "10.0 GB left in its budget and "
+                                                         "40.0 GB needed")
+    # Past its 80 GB high-water mark: warned, and nothing is removed from it.
+    trig = Trigger("automation", rules=frozenset({"archive", "pressure"}))
+    p = evaluate(tiers, arts, trig, NOW)
+    assert any(w.startswith("nas-archive is past its high-water mark") for w in p.warnings)
+    assert not [a for a in p.actions if a.op == "remove"]
+
+
+def test_the_archive_takes_the_free_space_an_agent_reports_into_account():
+    tiers = [*TIERS[:2], TierSpec("nas-archive", 3, None, 0.90, role="archive",
+                                  free_bytes=30 * GB, total_bytes=1000 * GB)]
+    p = evaluate(tiers, [art("b", 20), art("c", 15)], ARCHIVE_RULE, NOW)
+    assert ops(p) == [("copy", "c", "nas-archive")]
+    assert "an agent reports 15.0 GB free" in blocked(p)[("copy", "b", "nas-archive")]
+    full = [*TIERS[:2], TierSpec("nas-archive", 3, None, 0.90, role="archive",
+                                 free_bytes=50 * GB, total_bytes=1000 * GB)]
+    p = evaluate(full, [], Trigger("watermark"), NOW)
+    assert p.warnings == ["nas-archive is past its high-water mark: its disk is 95% full, as "
+                          "an agent reports; nothing is removed from the archive to make room"]
