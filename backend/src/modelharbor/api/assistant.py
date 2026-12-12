@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep, mcp_assistant
+from modelharbor.api.sources import reading_source
 from modelharbor.catalog.models import Artifact
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -67,7 +68,8 @@ def _call(fn, *args):
 
 @router.post("/summarize")
 def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
-    card = src.card(body.repo, body.revision)
+    with reading_source():
+        card = src.card(body.repo, body.revision)
     if not card:
         raise HTTPException(404, "no model card")
     return _call(tasks.summarize_card, llm, body.repo, card)
@@ -76,7 +78,8 @@ def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
 @router.post("/recommend")
 def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep,
               session: SessionDep) -> dict:
-    detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
+    with reading_source():
+        detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
     # A model page may combine a family's sibling repositories: every one is a candidate.
     notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo, *detail.repos}))
     return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb,

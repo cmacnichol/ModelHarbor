@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
-from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep
 from modelharbor.config import Settings
-from modelharbor.sources.base import FormatFilter, ModelDetail, ModelSummary, SortKey, Source
+from modelharbor.sources.base import (
+    FormatFilter,
+    ModelDetail,
+    ModelSummary,
+    SortKey,
+    Source,
+    SourceError,
+    SourceGated,
+    SourceNotFound,
+)
 
 router = APIRouter(prefix="/api/sources/hf", tags=["sources"])
 
@@ -19,10 +29,23 @@ SourceDep = Annotated[Source, Depends(deps.hf_source)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
 
 
-def _not_found(e: Exception, repo: str) -> HTTPException:
-    if isinstance(e, GatedRepoError):
-        return HTTPException(403, f"{repo} is gated; set HF_TOKEN with access")
-    return HTTPException(404, f"{repo} not found")
+def source_http_error(e: SourceError) -> HTTPException:
+    """The answer for a source that could not answer a read: not found 404 (the message
+    names the revision when that is what is missing), gated 403, anything else 502."""
+    if isinstance(e, SourceGated):
+        return HTTPException(403, str(e))
+    if isinstance(e, SourceNotFound):
+        return HTTPException(404, str(e))
+    return HTTPException(502, str(e))
+
+
+@contextmanager
+def reading_source() -> Iterator[None]:
+    """Turn a source error raised inside the block into its HTTP answer."""
+    try:
+        yield
+    except SourceError as e:
+        raise source_http_error(e) from e
 
 
 @router.get("/models", response_model=list[ModelSummary])
@@ -36,17 +59,17 @@ def search(
     # Keep only repositories with a variant of at most this many GB.
     max_gb: Annotated[float | None, Query(gt=0)] = None,
 ) -> list[ModelSummary]:
-    return src.search(q, format or ["any"], sort, limit, max_gb)
+    with reading_source():
+        return src.search(q, format or ["any"], sort, limit, max_gb)
 
 
 @router.get("/models/{repo:path}", response_model=ModelDetail)
 def detail(repo: str, src: SourceDep, hw: HardwareDep, revision: str | None = None) -> ModelDetail:
-    try:
+    with reading_source():
         return src.detail(repo, revision, hw.memory_budget_gb)
-    except (RepositoryNotFoundError, GatedRepoError) as e:
-        raise _not_found(e, repo) from e
 
 
 @router.get("/card/{repo:path}", response_class=PlainTextResponse)
 def card(repo: str, src: SourceDep, revision: str | None = None) -> str:
-    return src.card(repo, revision)
+    with reading_source():
+        return src.card(repo, revision)

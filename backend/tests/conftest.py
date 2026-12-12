@@ -8,18 +8,43 @@ from fastapi.testclient import TestClient
 
 from modelharbor.app import create_app
 from modelharbor.config import Settings, TierConfig
-from modelharbor.sources.base import ModelDetail, ModelSummary, VariantInfo
+from modelharbor.sources.base import (
+    ModelDetail,
+    ModelSummary,
+    SourceGated,
+    SourceNotFound,
+    SourceUnavailable,
+    VariantInfo,
+)
+
+# Repositories and a revision the fake source cannot read, and how it says so.
+MISSING_REPO, GATED_REPO, DOWN_REPO = "org/missing", "org/gated", "org/down"
+UNKNOWN_REVISION = "f" * 40
+
+
+def _read(repo, revision=None):
+    if repo == MISSING_REPO:
+        raise SourceNotFound(f"{repo} not found", repo)
+    if repo == GATED_REPO:
+        raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo)
+    if repo == DOWN_REPO:
+        raise SourceUnavailable(f"the source did not answer for {repo}", repo)
+    if revision == UNKNOWN_REVISION:
+        raise SourceNotFound(f"{repo} has no revision {revision}", repo, revision)
 
 
 class FakeSource:
     name = "fake"
 
     def search(self, query, fmts, sort, limit, max_gb=None):
+        if query == "down":
+            raise SourceUnavailable("the source did not answer for the search")
         tags = [f"max_gb={max_gb}"] if max_gb else []
         return [ModelSummary(repo=f"org/{query or 'any'}", formats=list(fmts), tags=tags)]
 
     def detail(self, repo, revision, memory_budget_gb):
         from modelharbor.sources.variants import fit
+        _read(repo, revision)
         size = 4 * 10**9
         v = VariantInfo(key="Q4_K_M", format="gguf", quantization="Q4_K_M", total_bytes=size,
                         fit=fit(size, memory_budget_gb), files=[], dependencies=[],
@@ -28,9 +53,11 @@ class FakeSource:
                            variants=[v])
 
     def revisions(self, repo, limit=None):
+        _read(repo)
         return ["a" * 40][:limit]
 
     def card(self, repo, revision):
+        _read(repo, revision)
         return "# card"
 
 

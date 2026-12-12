@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from conftest import DOWN_REPO, GATED_REPO, MISSING_REPO, UNKNOWN_REVISION
 
 
 def test_search_and_detail(client):
@@ -10,6 +11,57 @@ def test_search_and_detail(client):
     assert r.status_code == 200 and r.json()[0]["repo"] == "org/qwen"
     d = client.get("/api/sources/hf/models/org/qwen-GGUF").json()
     assert d["summary"]["repo"] == "org/qwen-GGUF" and d["variants"][0]["fit"] == "fits"
+
+
+def test_unknown_revision_answers_404_naming_repo_and_revision(client):
+    for route in ("models", "card"):
+        r = client.get(f"/api/sources/hf/{route}/org/qwen-GGUF",
+                       params={"revision": UNKNOWN_REVISION})
+        assert r.status_code == 404, route
+        assert "org/qwen-GGUF" in r.json()["detail"] and UNKNOWN_REVISION in r.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ["models", "card"])
+@pytest.mark.parametrize(("repo", "status", "says"), [
+    (MISSING_REPO, 404, "not found"),
+    (GATED_REPO, 403, "gated"),
+    (DOWN_REPO, 502, "did not answer"),
+])
+def test_source_errors_on_detail_and_card(client, route, repo, status, says):
+    r = client.get(f"/api/sources/hf/{route}/{repo}")
+    assert r.status_code == status and says in r.json()["detail"]
+    assert repo in r.json()["detail"]
+
+
+def test_card_reads_at_a_known_revision(client):
+    r = client.get("/api/sources/hf/card/org/qwen-GGUF", params={"revision": "a" * 40})
+    assert r.status_code == 200 and r.text == "# card"
+
+
+def test_search_with_the_source_down_answers_502(client):
+    r = client.get("/api/sources/hf/models", params={"q": "down"})
+    assert r.status_code == 502 and "did not answer" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(("repo", "revision", "status"), [
+    (MISSING_REPO, None, 404), (GATED_REPO, None, 403), (DOWN_REPO, None, 502),
+    ("org/qwen-GGUF", UNKNOWN_REVISION, 404),
+])
+def test_download_maps_source_errors(client, repo, revision, status):
+    r = client.post("/api/downloads",
+                    json={"repo": repo, "variant": "Q4_K_M", "revision": revision})
+    assert r.status_code == status and repo in r.json()["detail"]
+
+
+@pytest.mark.parametrize("route", ["summarize", "recommend"])
+@pytest.mark.parametrize(("repo", "revision", "status"), [
+    (MISSING_REPO, None, 404), (GATED_REPO, None, 403), (DOWN_REPO, None, 502),
+    ("org/qwen-GGUF", UNKNOWN_REVISION, 404),
+])
+def test_assistant_maps_source_errors(client, route, repo, revision, status):
+    client.app.state.llm = object()   # the source is read before the model is asked
+    r = client.post(f"/api/assistant/{route}", json={"repo": repo, "revision": revision})
+    assert r.status_code == status and repo in r.json()["detail"]
 
 
 def test_import_then_catalog_and_tiers(client):
@@ -257,3 +309,94 @@ def test_catalog_by_repo_lists_current_and_superseded(client, provisioning_repo)
                                                             ("big@bbbbbbbb", True)]
     assert rows[0]["dependencies"] == ["big-draft"] and rows[1]["superseded_by"] == "big"
     assert client.get("/api/catalog/by-repo/org/none").json() == []
+
+
+# The Hugging Face source turns the Hub client's errors into source-neutral ones.
+
+def _hub_error(cls, status=404):
+    import httpx2
+    return cls("hub says no", response=httpx2.Response(
+        status, request=httpx2.Request("GET", "https://hub.example.lan/api/models/org/m")))
+
+
+class _RaisingHub:
+    def __init__(self, error):
+        self.error = error
+
+    def model_info(self, *a, **kw):
+        raise self.error
+
+    def list_models(self, **kw):
+        raise self.error
+
+    def list_repo_commits(self, *a, **kw):
+        raise self.error
+
+
+def _hf(error):
+    from modelharbor.sources.huggingface import HuggingFaceSource
+    src = HuggingFaceSource(endpoint="https://hub.example.lan")
+    src.api = _RaisingHub(error)
+    return src
+
+
+def test_hub_errors_become_source_errors():
+    import httpx2
+    from huggingface_hub.errors import (
+        GatedRepoError,
+        HfHubHTTPError,
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
+
+    from modelharbor.sources.base import SourceGated, SourceNotFound, SourceUnavailable
+
+    with pytest.raises(SourceNotFound) as e:
+        _hf(_hub_error(RevisionNotFoundError)).detail("org/m", "f" * 40)
+    assert e.value.revision == "f" * 40 and str(e.value) == f"org/m has no revision {'f' * 40}"
+    with pytest.raises(SourceNotFound, match="org/m not found"):
+        _hf(_hub_error(RepositoryNotFoundError)).detail("org/m", None)
+    with pytest.raises(SourceGated):
+        _hf(_hub_error(GatedRepoError, 403)).detail("org/m", None)
+    with pytest.raises(SourceUnavailable):
+        _hf(_hub_error(HfHubHTTPError, 503)).revisions("org/m")
+    with pytest.raises(SourceUnavailable):
+        _hf(httpx2.ConnectError("refused")).search("q", ["any"], "best", 5)
+    with pytest.raises(KeyError):   # a bug stays a bug, not a source error
+        _hf(KeyError("x")).detail("org/m", None)
+
+
+def test_hub_card_tells_a_missing_readme_from_an_unknown_revision(monkeypatch):
+    import httpx
+    from huggingface_hub.errors import RevisionNotFoundError
+
+    from modelharbor.sources import huggingface
+    from modelharbor.sources.base import SourceGated, SourceNotFound, SourceUnavailable
+
+    def answer(status, code=None):
+        headers = {"X-Error-Code": code} if code else {}
+        monkeypatch.setattr(huggingface.httpx, "get",
+                            lambda *a, **kw: httpx.Response(status, headers=headers, text="x"))
+
+    class Hub:  # the repository and revision exist
+        def model_info(self, *a, **kw):
+            return None
+
+    src = _hf(None)
+    src.api = Hub()
+    answer(404, "EntryNotFound")
+    assert src.card("org/m", "a" * 40) == ""          # no README at a known revision
+    answer(401, "GatedRepo")
+    with pytest.raises(SourceGated):
+        src.card("org/m", None)
+    answer(503)
+    with pytest.raises(SourceUnavailable):
+        src.card("org/m", None)
+    answer(200)
+    assert src.card("org/m", None) == "x"
+
+    # The file endpoint says EntryNotFound for an unknown revision too: metadata decides.
+    src = _hf(_hub_error(RevisionNotFoundError))
+    answer(404, "EntryNotFound")
+    with pytest.raises(SourceNotFound, match="no revision"):
+        src.card("org/m", "f" * 40)
