@@ -9,7 +9,8 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | One search box over Hugging Face; results update as you type | Debounced search (300 ms) against `GET /api/sources/hf/models` |
 | Clicking a result opens the model's page | **Model detail page** at `#model/<owner>/<repo>` (see below); **← Results** returns to the search, which keeps its text, filters and scroll position |
 | Result row: name, author, download and like counts, last updated, format badge | Same, plus format and pipeline badges from repo tags |
-| Format toggle (GGUF / MLX) | Format filter: `mlx`, `gguf`, `safetensors`, any; MLX and GGUF default on |
+| Format toggle (GGUF / MLX) | Format filter: MLX, GGUF and Safetensors can be on together (a model with any of them shows); MLX and GGUF default on; **Any** turns the filter off. The Hub's tag filter means "all of", so the source runs one search per format and merges them: re-sorted for downloads, likes and updated, interleaved for best match and trending |
+| — | **Size limit** ("Under … GB"): only repositories with a variant of at most that size; each result shows its smallest variant. Sizes are read per repository (`model_info`), in result order and only until enough results qualify, so a limit makes the search slower. The limit is applied before the result count is cut, across every format's results. A variant counts only when every one of its files has a known size; a repository with no such variant, or whose sizes cannot be read, is left out. In a family, only the members under the limit are listed |
 | Sort by best match, most downloads, most likes, recently updated | Same sort options |
 | Model card (README) rendered on the model page | Rendered Markdown with tables, with a **Summarize** button (assistant) |
 | "Download options" list: one row per quantization with size and a full-GPU-offload hint | **Variants** list: GGUF quantizations (shards grouped) or the whole MLX repo; size; fit badge for the inference host; "Recommend" (assistant) picks one |
@@ -71,11 +72,11 @@ The model page and the Library's transfer list both show progress, Cancel and Re
 
 ## What we add
 
-- **Library state on every result**: a badge when the repo is already in the catalog, with which tiers hold a verified copy.
+- **Library state on every result**: a result whose repository (or a family member) has a current artifact in the catalog names the tiers holding a `verified` copy, hottest first, or says it has no verified copy yet (`GET /api/catalog/lookup`).
 - **Exact revision**: the variant panel shows the commit the lock would pin.
-- **Dependencies**: `mmproj` files are shown as projector dependencies of every GGUF variant; MLX repos with a known Splash draft show the draft.
+- **Dependencies**: `mmproj` files are shown as projector dependencies of every GGUF variant. Speculative-decoding drafts are not shown in the browser (user decision, 2026-12-11).
 - **License and gating**: license tag shown; gated repos flagged before anyone tries to download.
-- **Plain-language search**: "a coding model under 40 GB for MLX" → the assistant returns filters, the UI shows them as editable chips before running the search.
+- **Plain-language search**: "a coding model under 40 GB for MLX" → the assistant returns filters (search text, formats, sort, size limit), shown as chips the user can edit, remove or add to. Nothing runs until the user clicks **Search with these**; **Discard** drops them. The assistant's reply fills the chips and does nothing else.
 
 ## Fit badge
 

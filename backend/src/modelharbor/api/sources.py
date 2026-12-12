@@ -29,11 +29,14 @@ def _not_found(e: Exception, repo: str) -> HTTPException:
 def search(
     src: SourceDep,
     q: str = "",
-    format: FormatFilter = "any",  # noqa: A002
+    # Repeat to select several formats (any of them); none, or "any", means every format.
+    format: Annotated[list[FormatFilter] | None, Query()] = None,  # noqa: A002
     sort: SortKey = "best",
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    # Keep only repositories with a variant of at most this many GB.
+    max_gb: Annotated[float | None, Query(gt=0)] = None,
 ) -> list[ModelSummary]:
-    return src.search(q, format, sort, limit)
+    return src.search(q, format or ["any"], sort, limit, max_gb)
 
 
 @router.get("/models/{repo:path}", response_model=ModelDetail)

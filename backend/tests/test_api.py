@@ -33,7 +33,31 @@ def test_assistant_reports_disabled(client):
 def test_lookup(client):
     client.post("/api/catalog/import/registry")
     r = client.get("/api/catalog/lookup", params={"repos": "mlx-community/Big-4bit,x/y"})
-    assert r.json() == {"mlx-community/Big-4bit": ["big"]}
+    assert r.json() == {"mlx-community/Big-4bit": [{"alias": "big", "tiers": []}]}
+
+
+def test_lookup_names_the_tiers_holding_a_verified_copy(client):
+    from sqlalchemy import select
+
+    from modelharbor.catalog.models import Artifact, Copy, CopyState, Tier
+    from modelharbor.db import get_session
+
+    client.post("/api/catalog/import/registry")
+    session = next(get_session())
+    big, draft = (session.scalars(select(Artifact).where(Artifact.alias == n)).one()
+                  for n in ("big", "big-draft"))
+    hot, cold = sorted(session.scalars(select(Tier)).all(), key=lambda t: t.level)
+    session.add_all([
+        Copy(artifact=big, tier=cold, path="/x", state=CopyState.verified),
+        Copy(artifact=big, tier=hot, path="/x", state=CopyState.verified),
+        Copy(artifact=draft, tier=hot, path="/x", state=CopyState.transferring),
+    ])
+    session.commit()
+    r = client.get("/api/catalog/lookup",
+                   params={"repos": "mlx-community/Big-4bit," + draft.repo}).json()
+    # Only verified copies count, hottest tier first.
+    assert r["mlx-community/Big-4bit"] == [{"alias": "big", "tiers": [hot.name, cold.name]}]
+    assert {"alias": "big-draft", "tiers": []} in r[draft.repo]
 
 
 def _relock(root, alias, revision):
@@ -56,7 +80,7 @@ def test_new_revision_supersedes_and_keeps_one_current(client, provisioning_repo
     assert arts["big"]["dependencies"] == ["big-draft"]
     # Browser badges only count the current artifact.
     assert client.get("/api/catalog/lookup", params={"repos": "mlx-community/Big-4bit"}).json() \
-        == {"mlx-community/Big-4bit": ["big"]}
+        == {"mlx-community/Big-4bit": [{"alias": "big", "tiers": []}]}
 
     # Importing again with the same lock changes nothing.
     rep = client.post("/api/catalog/import/registry").json()

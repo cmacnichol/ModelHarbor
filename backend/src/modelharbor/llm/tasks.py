@@ -20,15 +20,15 @@ Fields: "variant" (must be one of the given keys exactly), "reason" (one or two 
 Prefer the highest quality variant marked "fits"; avoid "too-large"; mention trade-offs."""
 
 SEARCH = """You turn a plain-language model search into filters for the Hugging Face API.
-Fields: "query" (short search text, model family or name words only), "format" (one of any,
-gguf, mlx, safetensors), "sort" (one of best, downloads, likes, updated, trending),
-"max_gb" (number or null)."""
+Fields: "query" (short search text, model family or name words only), "formats" (list of
+gguf, mlx, safetensors; empty for any format), "sort" (one of best, downloads, likes,
+updated, trending), "max_gb" (largest acceptable download in GB, number or null)."""
 
 EXPLAIN = """You explain a storage-tier proposal to the operator in plain language: what will be
 copied or removed, why, and what was blocked. Fields: "explanation" (under 120 words).
 Do not recommend approving or rejecting; just explain."""
 
-_FORMATS = {"any", "gguf", "mlx", "safetensors"}
+_FORMATS = ("gguf", "mlx", "safetensors")
 _SORTS = {"best", "downloads", "likes", "updated", "trending"}
 
 
@@ -63,11 +63,14 @@ def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
 
 
 def parse_search(llm: LLMClient, text: str) -> dict[str, Any]:
+    """Suggested search filters, for the user to edit before any search runs."""
     out = llm.chat_json(SEARCH, text)
     max_gb = out.get("max_gb")
+    named = out.get("formats", out.get("format"))
+    named = named if isinstance(named, list) else [named]
     return {
         "query": str(out.get("query", "")).strip()[:100],
-        "format": out.get("format") if out.get("format") in _FORMATS else "any",
+        "formats": list(dict.fromkeys(f for f in named if f in _FORMATS)),
         "sort": out.get("sort") if out.get("sort") in _SORTS else "best",
         "max_gb": float(max_gb) if isinstance(max_gb, int | float) and max_gb > 0 else None,
     }

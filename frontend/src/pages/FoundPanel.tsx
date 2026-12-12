@@ -486,7 +486,7 @@ function MatchEditor({
     const timer = setTimeout(() => {
       setSearching(true);
       api
-        .search(q, "any", "best", 8)
+        .search({ query: q, formats: [], sort: "best", max_gb: null }, 8)
         .then((r) => !stale && setHits(r))
         .catch(() => !stale && setHits([]))
         .finally(() => !stale && setSearching(false));
