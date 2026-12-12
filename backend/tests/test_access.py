@@ -94,13 +94,7 @@ def test_every_route_is_a_read_protected_or_a_listed_exception(client, admin):
 
 def test_the_exception_list_is_this_one_and_says_why(client):
     """Adding an exception means changing this test too, with its reason in api/auth.py."""
-    assert set(OPEN_WRITES) == {
-        ("POST", "/api/tiers/evaluate"),
-        ("POST", "/api/assistant/summarize"),
-        ("POST", "/api/assistant/recommend"),
-        ("POST", "/api/assistant/search"),
-        ("POST", "/api/assistant/explain"),
-    }
+    assert set(OPEN_WRITES) == {("POST", "/api/tiers/evaluate")}
     assert all(OPEN_WRITES.values()) and AGENT_PREFIX == "/api/agent/"
     agent_routes = [r.path for r in _routes(client) if r.path.startswith(AGENT_PREFIX)]
     assert agent_routes and all(p.startswith("/api/agent/") for p in agent_routes)
@@ -193,17 +187,35 @@ def test_without_an_admin_token_nothing_is_checked(client, monkeypatch):
         assert r.status_code in ok, (method, path, r.status_code, r.text)
 
 
+# ------------------------------------------------------------------ the assistant
+ASSISTANT = (("/api/assistant/summarize", {"repo": "org/x"}),
+             ("/api/assistant/recommend", {"repo": "org/x"}),
+             ("/api/assistant/search", {"text": "a small coder"}),
+             ("/api/assistant/explain", {"proposal": {}}))
+
+
+def test_the_assistant_needs_the_token(client, admin):
+    """Each assistant call reaches the LLM gateway and can carry the user's notes, so it
+    needs the token like any change. The assistant is off in these tests: past the rule it
+    answers 503."""
+    for path, body in ASSISTANT:
+        for headers in ({}, {"X-Admin-Token": "wrong"}, {"Authorization": "Bearer wrong"}):
+            assert _refused(client.post(path, json=body, headers=headers)), (path, headers)
+        for headers in ({"X-Admin-Token": TOKEN}, {"Authorization": f"Bearer {TOKEN}"}):
+            r = client.post(path, json=body, headers=headers)
+            assert r.status_code == 503, (path, r.status_code, r.text)
+
+
+def test_without_an_admin_token_the_assistant_is_open(client, monkeypatch):
+    monkeypatch.delenv("MODELHARBOR_ADMIN_TOKEN", raising=False)
+    for path, body in ASSISTANT:
+        assert client.post(path, json=body).status_code == 503, path
+
+
 # ------------------------------------------------------------------ the exceptions
 def test_the_exceptions_work_without_the_token(client, admin):
     r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
     assert r.status_code == 200 and "actions" in r.json()
-    # The assistant is off in these tests: it answers 503, not the admin refusal.
-    for path, body in (("/api/assistant/summarize", {"repo": "org/x"}),
-                       ("/api/assistant/recommend", {"repo": "org/x"}),
-                       ("/api/assistant/search", {"text": "a small coder"}),
-                       ("/api/assistant/explain", {"proposal": {}})):
-        r = client.post(path, json=body)
-        assert r.status_code == 503, (path, r.status_code, r.text)
     # Reads stay open.
     for path in ("/api/health", "/api/tiers", "/api/catalog/artifacts", "/api/jobs",
                  "/api/settings", "/api/automation", "/api/moves", "/api/agents"):

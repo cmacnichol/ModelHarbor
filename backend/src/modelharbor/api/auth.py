@@ -70,12 +70,8 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 OPEN_WRITES: dict[tuple[str, str], str] = {
     # Evaluate on the Tiers page: computes a proposal and returns it; it writes nothing.
     ("POST", "/api/tiers/evaluate"): "changes nothing",
-    # The assistant only returns text: it reads the catalog, settings and the source, calls
-    # the LLM gateway, and writes no row, cache or usage record. Nothing approves on it.
-    ("POST", "/api/assistant/summarize"): "returns text only",
-    ("POST", "/api/assistant/recommend"): "returns text only",
-    ("POST", "/api/assistant/search"): "returns text only",
-    ("POST", "/api/assistant/explain"): "returns text only",
+    # Not the assistant routes, though they write nothing: each call reaches the LLM gateway
+    # and its prompt can carry the user's notes, so they need the token (user decision).
 }
 # The host agent protocol: every route under it requires an agent token (`current_agent`)
 # instead, so a host agent never holds the admin token.
