@@ -33,6 +33,7 @@ from modelharbor.db import get_session
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.paths import display_path
+from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -56,6 +57,13 @@ class ArchiveOut(BaseModel):
 
     state: Literal["archived", "not archived yet", "waiting"]
     detail: str | None = None  # what the copy is doing, or why it waits
+
+
+class InUseOut(BaseModel):
+    """One reason the artifact is in use; the in-use guard reads the same rows."""
+
+    kind: Literal["loaded", "profile", "workload", "dependency"]
+    name: str  # the engine, "engine/profile", the workload, or the model that needs it
 
 
 class ArtifactOut(BaseModel):
@@ -85,6 +93,7 @@ class ArtifactOut(BaseModel):
     last_used: str | None = None   # last time an engine or client reported it used
     requests_30d: int = 0          # requests over 30 days (estimates included)
     loaded_on: list[str] = []      # engines that report it loaded now
+    in_use: list[InUseOut] = []    # why it is in use; empty when it is not
     # None with no archive tier, and for a superseded artifact without an archive copy
     archive: ArchiveOut | None = None
 
@@ -93,6 +102,7 @@ class ArtifactOut(BaseModel):
 class Usage:
     requests: dict[int, int]
     loaded: dict[int, list[str]]
+    in_use: dict[int, list[InUse]]
 
     @classmethod
     def read(cls, session) -> Usage:
@@ -104,7 +114,8 @@ class Usage:
             if row.artifact_id is not None:
                 loaded.setdefault(row.artifact_id, []).append(row.engine)
         since = utcnow() - dt.timedelta(days=30)
-        return cls(requests=requests_since(session, since), loaded=loaded)
+        return cls(requests=requests_since(session, since), loaded=loaded,
+                   in_use=with_dependencies(session, in_use_reasons(session)))
 
 
 _JOB_WORDS = {"proposed": "copy proposed: waits for your approval", "queued": "copy queued",
@@ -187,6 +198,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         last_used=a.last_used.isoformat() if a.last_used else None,
         requests_30d=usage.requests.get(a.id, 0) if usage else 0,
         loaded_on=sorted(set(usage.loaded.get(a.id, []))) if usage else [],
+        in_use=[InUseOut(kind=r.kind, name=r.name)
+                for r in (usage.in_use.get(a.id, []) if usage else [])],
         archive=(archive or {}).get(a.id),
     )
 
@@ -248,7 +261,9 @@ def change_artifact(
         if body.assigned_tier_id is not None and session.get(Tier, body.assigned_tier_id) is None:
             raise HTTPException(404, f"no tier {body.assigned_tier_id}")
         art.assigned_tier_id = body.assigned_tier_id
-    if body.protected is not None:
+    if body.protected is not None and body.protected != art.protected:
+        if art.superseded:
+            raise HTTPException(409, "the protected mark of a superseded artifact is read-only")
         art.protected = body.protected
     if "note" in body.model_fields_set:
         if art.superseded:
@@ -266,7 +281,7 @@ def change_artifact(
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
     art = session.get(Artifact, artifact_id)
-    return _out(art, labels, dependents(session), None,
+    return _out(art, labels, dependents(session), Usage.read(session),
                 archive_states(session, [art], cfg.policy.idle_days, cfg))
 
 

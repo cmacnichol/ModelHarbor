@@ -115,8 +115,16 @@ export interface Artifact {
   last_used: string | null; // last time an engine or client reported it used
   requests_30d: number; // requests over 30 days, estimates included
   loaded_on: string[]; // engines that report it loaded now
+  in_use: InUse[]; // why it is in use (the in-use guard reads the same); empty when it is not
   // Its archive copy; null with no archive tier (and for a superseded artifact without one)
   archive: ArchiveState | null;
+}
+
+// One reason an artifact is in use: an engine reports it loaded, an active engine profile or a
+// workload points to it, or it is a dependency of a model that is in use.
+export interface InUse {
+  kind: "loaded" | "profile" | "workload" | "dependency";
+  name: string; // the engine, "engine/profile", the workload, or the model that needs it
 }
 
 export interface ArchiveState {
@@ -286,7 +294,8 @@ export interface Tier {
   agent_warning: string | null; // it does not reach the tier, or is not connected
   marker_written: boolean; // the tier marker is in the tier root
   access_error: string | null; // a failed read or write check of the agent doing its file work
-  has_agent: boolean; // an agent may write this tier now
+  has_agent: boolean; // an agent may write this tier now: imports and downloads run
+  can_scan: boolean; // an agent may read this tier now: a scan runs (read-only is enough)
   reported_free: number | null; // the archive tier's free bytes as an agent reports them
   reported_total: number | null;
   water_warning: string | null; // the archive tier is past its high-water mark
@@ -470,6 +479,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ assigned_tier_id: tierId }),
     }),
+  setProtected: (id: number, value: boolean) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ protected: value }) }),
   setNote: (id: number, note: string | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),

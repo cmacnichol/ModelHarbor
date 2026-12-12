@@ -74,7 +74,7 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 
 | Guard | Blocks |
 |---|---|
-| In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow |
+| In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow. The Library shows the same reasons per artifact (`in_use` on `GET /api/catalog/artifacts`, read from the rows this guard reads) |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |
 | Archive copy | Removing a copy on the archive tier. No rule, assignment or move request removes one; only removing the model will (`CONTEXT.md`, **Remove model**; issue 30, not built) |

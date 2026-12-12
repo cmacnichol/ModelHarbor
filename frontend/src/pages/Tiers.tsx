@@ -394,8 +394,9 @@ export default function Tiers() {
 
       <h3>Evaluate a trigger</h3>
       <p className="muted small">
-        Dry run: the policy engine proposes promotions and demotions with guards applied. Nothing is
-        copied or removed; host agents execute approved proposals in phase 3.
+        Dry run: the policy engine shows what it would promote and demote now, with guards applied. The
+        result changes nothing and queues no job. Transfers an automation rule proposes wait for your
+        approval under Transfers in the Library; assigning a tier there moves a model without one.
       </p>
       <div className="row toolbar">
         <select value={kind} onChange={(e) => setKind(e.target.value as (typeof KINDS)[number])}>
@@ -461,7 +462,6 @@ export default function Tiers() {
             >
               Explain
             </button>
-            <button disabled title="Phase 3: host agents">Approve (phase 3)</button>
           </div>
           {explanation && <div className="note">{explanation}</div>}
         </div>
