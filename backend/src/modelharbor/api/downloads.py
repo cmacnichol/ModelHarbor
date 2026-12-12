@@ -6,7 +6,6 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -16,6 +15,7 @@ from modelharbor.api.catalog import ArtifactOut
 from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
+from modelharbor.api.sources import reading_source
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -102,12 +102,8 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
 
 
 def _variant(src: Source, body: DownloadIn) -> tuple[VariantInfo, str, str | None]:
-    try:
+    with reading_source():
         detail = src.detail(body.repo, body.revision, 0)
-    except (RepositoryNotFoundError, GatedRepoError) as e:
-        if isinstance(e, GatedRepoError):
-            raise HTTPException(403, f"{body.repo} is gated; set HF_TOKEN with access") from e
-        raise HTTPException(404, f"{body.repo} not found") from e
     v = next((x for x in detail.variants
               if x.key == body.variant and x.repo in ("", body.repo)), None)
     if v is None:

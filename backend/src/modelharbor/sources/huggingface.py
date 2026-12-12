@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from itertools import islice, zip_longest
 from typing import Any
 
 import httpx
 from huggingface_hub import HfApi
+from huggingface_hub.errors import (
+    GatedRepoError,
+    HfHubHTTPError,
+    HFValidationError,
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 
 from modelharbor.sources.base import (
     FileInfo,
@@ -16,6 +24,10 @@ from modelharbor.sources.base import (
     ModelDetail,
     ModelSummary,
     SortKey,
+    SourceError,
+    SourceGated,
+    SourceNotFound,
+    SourceUnavailable,
     VariantInfo,
 )
 from modelharbor.sources.variants import (
@@ -28,6 +40,49 @@ from modelharbor.sources.variants import (
     is_projector,
     mlx_quant,
 )
+
+try:  # huggingface_hub's own HTTP client; its transport errors are not httpx's
+    from httpx2 import HTTPError as _Httpx2Error
+
+    _TRANSPORT: tuple[type[Exception], ...] = (httpx.HTTPError, _Httpx2Error, OSError)
+except ImportError:  # pragma: no cover - an older huggingface_hub uses httpx itself
+    _TRANSPORT = (httpx.HTTPError, OSError)
+
+
+def _reason(e: Exception) -> str:
+    first = next((line for line in str(e).splitlines() if line.strip()), "")
+    return f"{type(e).__name__}: {first[:160]}" if first else type(e).__name__
+
+
+def source_error(e: Exception, repo: str | None, revision: str | None) -> SourceError | None:
+    """The source-neutral error for a Hub client error, or None for any other exception
+    (a bug here, which should stay one)."""
+    if isinstance(e, SourceError):
+        return e
+    if isinstance(e, GatedRepoError):  # a subclass of RepositoryNotFoundError: test first
+        return SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
+    if isinstance(e, RevisionNotFoundError):
+        return SourceNotFound(f"{repo} has no revision {revision or 'main'}", repo,
+                              revision or "main")
+    if isinstance(e, RepositoryNotFoundError | HFValidationError):
+        return SourceNotFound(f"{repo} not found", repo)
+    if isinstance(e, (HfHubHTTPError, *_TRANSPORT)):
+        what = repo or "the search"
+        return SourceUnavailable(f"the source did not answer for {what} ({_reason(e)})",
+                                 repo, revision)
+    return None
+
+
+@contextmanager
+def _reading(repo: str | None = None, revision: str | None = None) -> Iterator[None]:
+    try:
+        yield
+    except Exception as e:
+        mapped = source_error(e, repo, revision)
+        if mapped is None or mapped is e:
+            raise
+        raise mapped from e
+
 
 _SORT = {
     "best": None,
@@ -141,6 +196,17 @@ class HuggingFaceSource:
         wanted: list[str | None] = (
             [None] if not fmts or "any" in fmts else list(dict.fromkeys(fmts))
         )
+        with _reading():
+            lists = self._search_lists(query, wanted, sort, limit)
+        rows = merge_results(lists, sort)
+        # The size filter goes before the cut, so a result from another format's search
+        # that meets the limit is not lost to one ranked above it that does not.
+        rows = self._under(rows, max_gb, limit) if max_gb is not None else rows[:limit]
+        return group_families(rows)
+
+    def _search_lists(
+        self, query: str, wanted: list[str | None], sort: SortKey, limit: int,
+    ) -> list[list[ModelSummary]]:
         lists = []
         for fmt in wanted:
             kwargs: dict[str, Any] = {"search": query or None, "limit": limit, "expand": _EXPAND}
@@ -149,11 +215,7 @@ class HuggingFaceSource:
             if _SORT[sort]:
                 kwargs["sort"] = _SORT[sort]
             lists.append([_summary(m) for m in self.api.list_models(**kwargs)])
-        rows = merge_results(lists, sort)
-        # The size filter goes before the cut, so a result from another format's search
-        # that meets the limit is not lost to one ranked above it that does not.
-        rows = self._under(rows, max_gb, limit) if max_gb is not None else rows[:limit]
-        return group_families(rows)
+        return lists
 
     def smallest_variant(self, repo: str) -> int | None:
         """Bytes of the repository's smallest variant whose every file has a known size, or
@@ -201,8 +263,9 @@ class HuggingFaceSource:
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
     ) -> ModelDetail:
         """One model page: the repo's own detail, plus the variants of its sibling repos."""
-        own = self._single(repo, revision, memory_budget_gb)
-        others = self.siblings(repo) if revision is None else []
+        with _reading(repo, revision):
+            own = self._single(repo, revision, memory_budget_gb)
+            others = self.siblings(repo) if revision is None else []
         if not others:
             return own
 
@@ -278,6 +341,10 @@ class HuggingFaceSource:
         """The repository's commits on its main branch, newest first. With `limit`, only the
         pages that hold the first `limit` commits are requested (the Hub pages this list;
         `list_repo_commits` would read every page)."""
+        with _reading(repo):
+            return self._revisions(repo, limit)
+
+    def _revisions(self, repo: str, limit: int | None) -> list[str]:
         if limit is None:
             return [c.commit_id for c in self.api.list_repo_commits(repo)]
         from huggingface_hub.utils import build_hf_headers, paginate
@@ -287,10 +354,23 @@ class HuggingFaceSource:
         return [str(item["id"]) for item in islice(pages, max(limit, 0))]
 
     def card(self, repo: str, revision: str | None = None) -> str:
+        """The README at `revision` (default: main), or "" when the repository has none."""
         url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/README.md"
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        r = httpx.get(url, headers=headers, follow_redirects=True, timeout=30)
-        if r.status_code == 404:
-            return ""
-        r.raise_for_status()
-        return r.text
+        with _reading(repo, revision):
+            r = httpx.get(url, headers=headers, follow_redirects=True, timeout=30)
+            if r.status_code < 400:
+                return r.text
+            code = r.headers.get("X-Error-Code")
+            if code == "GatedRepo":
+                raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
+            if r.status_code in (401, 403, 404):
+                # The file endpoint answers a missing README and an unknown revision alike
+                # (404, EntryNotFound), and a missing repository with a bare 401: the
+                # repository's metadata says which it is, raising when it is not there.
+                self.api.model_info(repo, revision=revision)
+                if r.status_code == 404:
+                    return ""
+                raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
+            raise SourceUnavailable(
+                f"the source did not answer for {repo} (HTTP {r.status_code})", repo, revision)

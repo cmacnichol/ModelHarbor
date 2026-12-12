@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, inspect, text
 from sqlalchemy.dialects import postgresql
@@ -33,7 +34,7 @@ def _old_and_new(url: str):
 
 
 def test_missing_columns_are_added_and_rows_kept(tmp_path, caplog):
-    engine, new = _old_and_new(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    engine, new = _old_and_new(database_url(tmp_path, "old"))
     with caplog.at_level(logging.INFO, logger="modelharbor.db"):
         added = add_missing_columns(engine, new)
     assert added == ["thing.remark", "thing.count", "thing.flag"]
@@ -51,7 +52,7 @@ def test_missing_columns_are_added_and_rows_kept(tmp_path, caplog):
 
 
 def test_a_current_database_is_left_alone(tmp_path, caplog):
-    engine, new = _old_and_new(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    engine, new = _old_and_new(database_url(tmp_path, "old"))
     add_missing_columns(engine, new)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="modelharbor.db"):

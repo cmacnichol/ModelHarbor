@@ -14,6 +14,10 @@ dependencies = [
     "mcp>=1.2",
 ]
 
+[project.optional-dependencies]
+# PostgreSQL instead of the default SQLite (docs/adr/0002): `uv tool install "modelharbor[postgres]"`.
+postgres = ["psycopg[binary]>=3.2"]
+
 [project.scripts]
 modelharbor = "modelharbor.app:main"
 modelharbor-mcp = "modelharbor.mcp_server:main"
@@ -23,6 +27,7 @@ modelharbor-agent = "modelharbor.agent.cli:main"
 dev = [
     "pytest>=8",
     "ruff>=0.8",
+    "psycopg[binary]>=3.2",
 ]
 
 [build-system]
