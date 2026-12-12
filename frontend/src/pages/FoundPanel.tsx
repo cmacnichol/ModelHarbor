@@ -641,9 +641,8 @@ function MatchEditor({
       })
       .catch((e) => {
         if (stale) return;
-        const why = e instanceof Error ? e.message : String(e);
-        // The source answers an unknown revision with a server error, not a 404.
-        setError(at ? `${repo} could not be read at revision ${at}: no such commit, branch or tag, or the source did not answer (${why}).` : why);
+        // The server names the repository and, for an unknown revision, the revision.
+        setError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       stale = true;
