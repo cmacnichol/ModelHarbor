@@ -6,6 +6,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
+import VariantPicker from "../components/VariantPicker";
 import { api, ago, compact, gb, since, type Artifact, type ModelDetail, type Usage, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
@@ -14,8 +15,6 @@ const CAPABILITY: Record<string, { label: string; hint: string }> = {
   reasoning: { label: "Reasoning", hint: "The chat template has a thinking mode" },
   embedding: { label: "Embedding", hint: "Produces embeddings or rankings, not chat" },
 };
-
-const COMMON = new Set(["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]);
 
 function params(n: number | null): string | null {
   if (!n) return null;
@@ -37,7 +36,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
     setDetail(null);
@@ -47,7 +45,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
     setChosen(null);
     setAdvice(null);
     setSummary(null);
-    setShowAll(false);
     api
       .detail(repo)
       .then((d) => {
@@ -115,19 +112,6 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
         a.repo === v.repo &&
         (perRepo(v.repo) === 1 || (a.quantization ?? "default") === (v.quantization ?? "default")),
     );
-  // Long quantization lists start folded to the usual choices, the best fit, the selection
-  // and anything already in the library.
-  const foldable = detail.variants.length > 8;
-  const visible =
-    foldable && !showAll
-      ? detail.variants.filter(
-          (v) =>
-            (COMMON.has(v.key) && v.fit !== "too-large") ||
-            v.id === detail.best_fit ||
-            v.id === chosen ||
-            inLibrary(v),
-        )
-      : detail.variants;
   const facts: [string, string | null][] = [
     ["Parameters", params(detail.parameters)],
     ["Architecture", detail.architecture],
@@ -195,38 +179,19 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
             </div>
             {advice && <div className="note">{advice}</div>}
             {detail.variants.length === 0 && <p className="muted">This repository has no downloadable weights.</p>}
-            <div className="options" role="radiogroup" aria-label="Download options">
-              {visible.map((v) => {
+            <VariantPicker
+              key={repo}
+              label="Download options"
+              variants={detail.variants}
+              chosen={chosen}
+              onChoose={setChosen}
+              bestFit={detail.best_fit}
+              keep={(v) => inLibrary(v) !== undefined}
+              tags={(v) => {
                 const have = inLibrary(v);
-                return (
-                  <button
-                    key={v.id}
-                    role="radio"
-                    aria-checked={chosen === v.id}
-                    className={`option ${chosen === v.id ? "selected" : ""}`}
-                    onClick={() => setChosen(v.id)}
-                  >
-                    <span className="mono option-name">{v.quantization ?? v.key}</span>
-                    <span className="option-tags">
-                      {detail.best_fit === v.id && detail.variants.length > 1 && (
-                        <span className="badge lib" title="The largest option that fits the memory budget">best fit</span>
-                      )}
-                      {have && <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>}
-                      {v.dependencies.length > 0 && (
-                        <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>+ projector</span>
-                      )}
-                    </span>
-                    <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>
-                    <span className="num option-size">{gb(v.total_bytes)}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {foldable && (
-              <button className="link" onClick={() => setShowAll(!showAll)}>
-                {showAll ? "Show fewer options" : `Show all ${detail.variants.length} options`}
-              </button>
-            )}
+                return have && <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>;
+              }}
+            />
             <p className="muted small">
               {combined && `Combined from ${detail.repos.length} repositories that differ only in quantization. `}
               Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need.
