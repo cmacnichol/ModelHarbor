@@ -19,6 +19,9 @@ Policy = Literal["pinned", "cached", "nas-only", "archived"]
 State = Literal["verified", "transferring", "partial", "missing"]
 
 OCCUPYING: tuple[State, ...] = ("verified", "transferring", "partial")
+# The rule that removes the copies of an artifact the user removed from the library.
+REMOVE_MODEL = "remove-model"
+REMOVED = "removed from the library"
 
 
 @dataclass(frozen=True)
@@ -95,8 +98,9 @@ class ArtifactView:
     # The user's Download click approved a copy to the archive tier once the download
     # verifies (docs/tiering.md, rule 9).
     archive_approved: bool = False
-    # Removed from the library (Remove model, issue 30; nothing sets it yet): never copied
-    # back to the archive.
+    # Removed from the library by the user (Remove model, issue 30; Artifact.removed_at).
+    # Rule `remove-model` removes every copy of it, the archive copy included and the last
+    # copy included; no other rule copies, promotes or removes it.
     removed: bool = False
 
 
@@ -243,12 +247,15 @@ class _Planner:
 
     # ------------------------------------------------------------ guards
     def _held(self, alias: str, tier: str) -> str | None:
-        """Guards that keep a copy where it is, whatever other copies exist."""
+        """Guards that keep a copy where it is, whatever other copies exist. Every removal
+        but rule `remove-model` goes through here."""
         a = self.arts[alias]
         if tier == self.archive:
             # ADR 0004: no rule, assignment or request removes an archive copy; only
-            # removing the model from the library will (issue 30).
+            # removing the model from the library does (rule_removed, which skips this).
             return "an archive copy is removed only with its model"
+        if a.removed:
+            return "removed from the library: its copies go by Remove model only"
         if self._transferring(alias):
             return "a copy is transferring"
         if tier == self.hot and alias in self.in_use:
@@ -328,6 +335,9 @@ class _Planner:
             self.p.warnings.append(f"{alias}: not in the catalog")
             return False
         a = self.arts[alias]
+        if a.removed:
+            self._block("copy", alias, tier, rule, REMOVED)
+            return False
         if a.superseded:
             self._block("copy", alias, tier, rule, "superseded by a newer revision")
             return False
@@ -621,6 +631,9 @@ class _Planner:
         """Copy to a ready or archive tier from the nearest verified copy, in either direction."""
         if (a.alias, tier) in self.adding:
             return
+        if a.removed:
+            self._block("copy", a.alias, tier, rule, REMOVED)
+            return
         if self._transferring(a.alias):
             self._block("copy", a.alias, tier, rule, "a copy is transferring")
             return
@@ -643,6 +656,42 @@ class _Planner:
         self.adding.add((a.alias, tier))
         self.p.actions.append(Action("copy", a.alias, tier, a.bytes, rule, reason,
                                      source_tier=src[0].name))
+
+    def rule_removed(self) -> None:
+        """Remove model (issue 30): every copy of an artifact the user removed from the
+        library is removed, on every tier, the archive copy last. This is the only rule that
+        removes an archive copy or a last verified copy, and it does so only for an artifact
+        whose `removed` is set, which only the user's Remove model sets. The other guards
+        still apply and are checked again when the job runs."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if not a.removed:
+                continue
+            on = sorted((t for t in a.copies if t in self.tier), key=lambda t: self.tier[t].level)
+            for tier in on:
+                why = self._removed_guard(a, tier, [t for t in on if t != self.archive])
+                if why:
+                    self._block("remove", a.alias, tier, REMOVE_MODEL, why)
+                    continue
+                self.present[tier].discard(a.alias)
+                self.p.actions.append(Action("remove", a.alias, tier, a.bytes, REMOVE_MODEL,
+                                             "removed from the library by the user"))
+
+    def _removed_guard(self, a: ArtifactView, tier: str, working: list[str]) -> str | None:
+        """What keeps a removed artifact's copy on `tier` for now. Not the archive guard and
+        not the last-copy guard: removing those is what Remove model is for."""
+        if a.protected:
+            return "protected: clear Protected first"
+        if self._transferring(a.alias):
+            return "a copy is transferring"
+        if a.alias in self.in_use:
+            return "in use" if a.in_use else "in use as a dependency"
+        staying = [x for x in self._dependents_staying(a.alias, tier)
+                   if not self.arts[x].removed]
+        if staying:
+            return f"required by {', '.join(staying)} on {tier}"
+        if tier == self.archive and working:
+            return "the archive copy goes last, once the other copies are removed"
+        return None
 
     # ------------------------------------------------------------ manual
     def manual(self, trig: Trigger) -> None:
@@ -681,6 +730,7 @@ def evaluate(
         pl.rule_idle()
     elif k == "assignment":
         # Only what the user's tier assignments ask for; these run without further approval.
+        pl.rule_removed()
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()
@@ -689,6 +739,7 @@ def evaluate(
     elif k == "automation":
         # What runs in the background: the assignments, approved move requests, and the
         # rules the user switched on. Who may run unattended is decided by the caller.
+        pl.rule_removed()   # first: its reasons win over another rule's for the same copy
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()
@@ -702,6 +753,7 @@ def evaluate(
         if "archive" in trigger.rules:
             pl.rule_archive()
     else:  # schedule, or manual without aliases: full evaluation
+        pl.rule_removed()
         pl.rule_pinned()
         pl.rule_policy_mismatch()
         pl.rule_home()

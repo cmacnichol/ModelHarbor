@@ -151,6 +151,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             ),
             local=a.source == "local",
             archive_approved=bool(a.archive_approved),
+            removed=a.removed,
         )
         for a in rows
     ]

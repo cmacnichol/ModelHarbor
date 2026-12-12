@@ -118,8 +118,27 @@ export interface Artifact {
   requests_30d: number; // requests over 30 days, estimates included
   loaded_on: string[]; // engines that report it loaded now
   in_use: InUse[]; // why it is in use (the in-use guard reads the same); empty when it is not
-  // Its archive copy; null with no archive tier (and for a superseded artifact without one)
+  // Its archive copy; null with no archive tier (and for a superseded or removed artifact without one)
   archive: ArchiveState | null;
+  // Remove model: "removing" while copy records remain, "removed" once none does; null in the library
+  removed: "removing" | "removed" | null;
+  removed_at: string | null;
+}
+
+// What Remove model would delete, or why the service refuses it now.
+export interface RemovalCopy {
+  tier: string;
+  role: string;
+  state: string;
+  bytes: number | null;
+  path: string;
+}
+export interface RemovalPreview {
+  artifact: string; // the label the confirmation names
+  allowed: boolean;
+  refusals: string[];
+  going: { label: string; total_bytes: number | null; copies: RemovalCopy[] }[]; // the model, then its dependencies
+  kept: { label: string; used_by: string[] }[]; // its dependencies that stay
 }
 
 // One reason an artifact is in use: an engine reports it loaded, an active engine profile or a
@@ -545,6 +564,10 @@ export const api = {
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ protected: value }) }),
   setHeld: (id: number, value: boolean) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ held: value }) }),
+  removal: (id: number) => req<RemovalPreview>(`/api/catalog/artifacts/${id}/removal`),
+  // The user's confirmed Remove model; `confirm` is the label the confirmation named.
+  removeModel: (id: number, confirm: string) =>
+    req<RemovalPreview>(`/api/catalog/artifacts/${id}/remove`, post({ confirm })),
   setNote: (id: number, note: string | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),

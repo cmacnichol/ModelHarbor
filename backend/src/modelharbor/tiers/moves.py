@@ -100,6 +100,8 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
     art, dest = find_artifact(session, artifact), find_tier(session, tier)
     if art.superseded:
         raise MoveError(f"{art.label} is superseded by a newer revision")
+    if art.removed:
+        raise MoveError(f"{art.label} was removed from the library")
     using = dependents(session).get(art.id)
     if using:
         names = ", ".join(sorted(u.label for u in using))
@@ -164,8 +166,9 @@ def settle(session: Session) -> None:
     """Close approved one-time moves whose copies are now where they were asked to be."""
     for req, _ in approved_moves(session):
         art = req.artifact
-        if art.superseded or art.assigned_tier_id is not None:
-            _finish(req, MoveState.cancelled, "the artifact was superseded or assigned since")
+        if art.superseded or art.assigned_tier_id is not None or art.removed:
+            _finish(req, MoveState.cancelled,
+                    "the artifact was superseded, assigned or removed since")
             continue
         copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
                                  .options(selectinload(Copy.tier))).all()

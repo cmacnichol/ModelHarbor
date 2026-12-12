@@ -227,6 +227,11 @@ class Artifact(Base):
     # hf/<owner>/<repo>@<short commit>. Stored when the artifact is made, never recomputed,
     # so no copy moves when the layout rule or the hold changes. Unset: the default.
     folder: Mapped[str | None] = mapped_column(String(300))
+    # Removed from the library (Remove model, issue 30): when the user confirmed it. Set only
+    # by that action (tiers/removal.py); cleared only by a download or import that restores
+    # the artifact. While set, the artifact's copies, the archive copy included, are removed
+    # by transfer jobs and nothing copies it anywhere. Unset: in the library.
+    removed_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
 
     # Compatibility / validation notes (free-form until benchmarks exist)
     validation: Mapped[dict | None] = mapped_column(JSON)
@@ -261,6 +266,11 @@ class Artifact(Base):
     @property
     def superseded(self) -> bool:
         return self.superseded_by_id is not None
+
+    @property
+    def removed(self) -> bool:
+        """Removed from the library by the user (some copies may still be going)."""
+        return self.removed_at is not None
 
     @property
     def label(self) -> str:

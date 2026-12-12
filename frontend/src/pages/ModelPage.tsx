@@ -150,7 +150,7 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
             </span>
           ))}
           {s.gated ? <span className="badge warn" title="Needs HF_TOKEN with access">gated</span> : null}
-          {current.length > 0 && <span className="badge lib">in library</span>}
+          {current.some((a) => !a.removed) && <span className="badge lib">in library</span>}
         </div>
         <div className="result-meta">
           <span title="downloads">↓ {compact(s.downloads)}</span>
@@ -198,10 +198,17 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
               keep={(v) => inLibrary(v) !== undefined}
               tags={(v) => {
                 const have = inLibrary(v);
+                // A removed model keeps its entry: downloading this variant again restores it.
                 return (
                   have && (
                     <>
-                      <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>
+                      {have.removed ? (
+                        <span className="badge" title={`Alias ${have.alias}: removed from the library; download it to bring it back`}>
+                          {have.removed}
+                        </span>
+                      ) : (
+                        <span className="badge lib" title={`Alias ${have.alias}`}>in library</span>
+                      )}
                       {have.note && <span className="badge" title={have.note}>note</span>}
                     </>
                   )
@@ -305,6 +312,11 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 <div className="mono">
                   {a.label}
                   {a.superseded && <span className="badge">superseded</span>}
+                  {a.removed && (
+                    <span className="badge" title="Removed from the library: download this variant again to bring it back under the same alias">
+                      {a.removed}
+                    </span>
+                  )}
                   {a.held && (
                     <span className="badge lib" title="Hold revision is ticked in the Library">
                       held

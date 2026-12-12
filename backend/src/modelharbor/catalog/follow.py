@@ -32,9 +32,11 @@ def _rank(tier: Tier | None) -> tuple[int, int]:
 
 
 def dependents(session: Session) -> dict[int, list[Artifact]]:
-    """Current artifacts that depend on each artifact: required id -> dependents."""
+    """Current artifacts in the library that depend on each artifact: required id ->
+    dependents. A removed artifact no longer decides its dependencies' tier."""
     out: dict[int, list[Artifact]] = {}
-    rows = session.scalars(select(Artifact).where(Artifact.superseded_by_id.is_(None))
+    rows = session.scalars(select(Artifact).where(Artifact.superseded_by_id.is_(None),
+                                                  Artifact.removed_at.is_(None))
                            .options(selectinload(Artifact.dependencies))).all()
     for a in rows:
         for d in a.dependencies:

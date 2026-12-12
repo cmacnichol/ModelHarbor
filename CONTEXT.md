@@ -99,7 +99,7 @@ The one tier whose role is serving. Inference reads from it and only from it. It
 A tier whose role is ready: it holds ready copies and is a source for promotion. Any number may exist.
 
 **Archive tier**:
-The tier whose role is archive, if there is one. Every current artifact keeps a verified copy on it, and the other tiers hold working copies; nothing is served from it, and nothing is removed from it except by removing a model. It must be the coldest tier ([ADR 0004](docs/adr/0004-archive-keeps-every-artifact.md)). Removing a model is not built yet (issue 30), so today nothing removes an archive copy.
+The tier whose role is archive, if there is one. Every current artifact keeps a verified copy on it, and the other tiers hold working copies; nothing is served from it, and nothing is removed from it except by removing a model. It must be the coldest tier ([ADR 0004](docs/adr/0004-archive-keeps-every-artifact.md)).
 
 The default tiers:
 
@@ -121,7 +121,7 @@ To assign an artifact to the archive tier: its working copies are removed once i
 _Avoid_: "archive" as a verb
 
 **Remove model**:
-To delete every copy of an artifact, its archive copy included. The artifact is kept, marked removed, with its lock and note, and its alias stays reserved, so a later download restores it. Only the user removes a model; it is refused while the artifact is protected, in use or pointed to by a workload, and a dependency goes with the last artifact that uses it.
+To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock and note, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use, pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
 _Avoid_: "delete" for removing one copy (say which copy)
 
 **Download staging**:
@@ -151,7 +151,7 @@ A request, from the user, an API client, an agent or an MCP client, to move one 
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, and clicking Import that one import. States: proposed (an automation rule proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, and confirming Remove model the removal of that model's copies. States: proposed (an automation rule proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:
@@ -159,7 +159,7 @@ An artifact an engine reports as loaded, or one an active engine profile or a wo
 _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 
 **Guard**:
-A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy; never remove an archive copy except by removing the model; never promote without budget headroom.
+A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy or an archive copy except by removing the model; never promote without budget headroom.
 
 **Agent**:
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.

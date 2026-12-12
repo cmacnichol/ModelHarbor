@@ -308,7 +308,8 @@ def test_the_archive_rule_skips_what_it_must_not_or_cannot_copy():
             art("partial", 5, copies={"nas-flash": "verified", "nas-archive": "partial"}),
             art("wanted", 5)]
     p = evaluate(TIERS, arts, ARCHIVE_RULE, NOW)
-    assert ops(p) == [("copy", "wanted", "nas-archive")]
+    # The removed artifact's copy goes (rule remove-model); nothing copies it to the archive.
+    assert ops(p) == [("remove", "gone", "nas-flash"), ("copy", "wanted", "nas-archive")]
     assert p.blocked == []
 
 

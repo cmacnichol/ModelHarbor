@@ -35,7 +35,8 @@ def _notes(session: Session, *where: Any) -> list[dict[str, Any]]:
     if not mcp_assistant(session).assistant_notes:
         return []
     arts = session.scalars(select(Artifact).where(
-        Artifact.superseded_by_id.is_(None), Artifact.user_note.is_not(None), *where,
+        Artifact.superseded_by_id.is_(None), Artifact.removed_at.is_(None),
+        Artifact.user_note.is_not(None), *where,
     ).order_by(Artifact.alias))
     # Alias, repository and quantization tie each note to the variant it is about.
     return [{"alias": a.alias, "repo": a.repo, "quantization": a.quantization,
