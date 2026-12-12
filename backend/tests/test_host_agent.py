@@ -579,6 +579,83 @@ def test_the_write_probe_names_the_step_and_reason(tmp_path):
     assert "(create the probe file)" in out["write_why"]
 
 
+PROBE = ".modelharbor-probe-x"
+
+
+def test_a_leftover_regular_probe_is_replaced_and_removed(tmp_path):
+    from modelharbor.agent.runner import write_probe
+
+    (tmp_path / PROBE).write_bytes(b"left by a check that stopped")
+    write_probe(tmp_path, PROBE)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_symlink_at_the_probe_name_never_changes_its_target(tmp_path):
+    from modelharbor.agent.runner import write_probe
+
+    outside = tmp_path / "elsewhere" / "model.gguf"
+    outside.parent.mkdir()
+    outside.write_bytes(b"weights")
+    root = tmp_path / "tier"
+    root.mkdir()
+    try:
+        (root / PROBE).symlink_to(outside)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this platform cannot create a symlink here: {e}")
+    write_probe(root, PROBE)
+    assert outside.read_bytes() == b"weights"
+    assert list(root.iterdir()) == []  # the link was removed, then the probe
+
+
+def test_a_hard_link_at_the_probe_name_never_changes_the_file(tmp_path):
+    import os
+
+    from modelharbor.agent.runner import write_probe
+
+    model = tmp_path / "hf" / "org" / "m" / "model.gguf"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"weights")
+    try:
+        os.link(model, tmp_path / PROBE)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"this filesystem cannot create a hard link: {e}")
+    write_probe(tmp_path, PROBE)
+    assert model.read_bytes() == b"weights"
+    assert not (tmp_path / PROBE).exists()
+
+
+def test_a_folder_at_the_probe_name_fails_the_write_check(tmp_path):
+    from modelharbor.agent.runner import check_access
+
+    (tmp_path / PROBE).mkdir()
+    (tmp_path / PROBE / "keep").write_bytes(b"x")
+    out = check_access(tmp_path, PROBE)
+    assert out["read"] is True and out["write"] is False
+    assert "folder is in the way" in out["write_why"]
+    assert (tmp_path / PROBE / "keep").read_bytes() == b"x"
+
+
+def test_a_dry_run_writes_no_probe_and_reports_write_not_checked(world, monkeypatch):
+    from modelharbor.agent import runner
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+
+    def no_writes(*_a):
+        raise AssertionError("a dry run must not write a probe")
+    monkeypatch.setattr(runner, "write_probe", no_writes)
+    agent = _host(client, token, roots, execute=False, access_s=0)
+    agent.hello()
+    agent.report_access()
+    t = _reported(client)
+    assert t["ssd"]["read"] is True and t["ssd"]["write"] is None
+    assert "dry run" in t["ssd"]["write_why"] and t["ssd"]["error"] is None
+    _assign(client, _artifact(roots), "ssd")
+    assert _wait(client) is None  # not checked holds nothing back, as for protocol 1
+    assert _tiers(client)["ssd"]["has_agent"] is True
+
+
 def test_a_failed_write_check_blocks_jobs_that_write_there(world, monkeypatch):
     client, _, roots = world
     _, token = _add_agent(client)
@@ -659,7 +736,8 @@ def test_checks_are_suspended_on_the_tiers_of_a_running_job(world, monkeypatch):
     checked: list[str] = []
     real = runner.check_access
     monkeypatch.setattr(runner, "check_access",
-                        lambda root, *a: checked.append(Path(root).name) or real(root, *a))
+                        lambda root, *a, **k: checked.append(Path(root).name)
+                        or real(root, *a, **k))
     agent.job = JobSpec(job=1, claim="c", op="copy", dest=Place("ssd", "hf/o/m"), files=[],
                         source=Place("flash", "hf/o/m"))
     assert agent.run_checks() == [] and checked == []

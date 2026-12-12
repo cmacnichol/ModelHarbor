@@ -12,6 +12,7 @@ import os
 import platform
 import secrets
 import shutil
+import stat
 import threading
 import time
 from pathlib import Path
@@ -91,33 +92,61 @@ def read_root(root: Path) -> None:
         (root / MARKER_FILE).read_bytes()
 
 
+# Never follow a link at the probe's name, and open files as bytes on Windows.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+
+
 def write_probe(root: Path, name: str) -> None:
     """The write check: create, write, read back and delete one small file in the tier
-    root. Opening it for writing replaces a leftover probe. Raises OSError naming the step
-    that failed. Never touches anything but that one file."""
+    root. Raises OSError naming the step that failed.
+
+    The probe's name is predictable, so an existing entry there is never opened: a
+    leftover is unlinked first (which removes a symlink or hard link itself, never what it
+    points to; a folder there fails the check), then the probe is created exclusively. A
+    probe that cannot be created exclusively fails the check; it is never overwritten."""
     probe = root / name
     data = secrets.token_hex(16).encode()
-    step = "create the probe file"
+    created = False
+    step = "remove a leftover probe file"
     try:
-        with open(probe, "wb") as f:
-            step = "write the probe file"
-            f.write(data)
+        try:
+            st = os.lstat(probe)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if stat.S_ISDIR(st.st_mode):
+                raise OSError(errno.EISDIR, "a folder is in the way of the probe file")
+            os.unlink(probe)
+        step = "create the probe file"
+        fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW, 0o600)
+        created = True
+        step = "write the probe file"
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
         step = "read the probe file back"
-        if probe.read_bytes() != data:
+        fd = os.open(probe, os.O_RDONLY | _NOFOLLOW)
+        try:
+            back = os.read(fd, len(data) + 1)
+        finally:
+            os.close(fd)
+        if back != data:
             raise OSError(errno.EIO, "the probe file read back different bytes")
         step = "delete the probe file"
-        probe.unlink()
+        os.unlink(probe)
     except OSError as e:
-        if step != "delete the probe file":
+        if created and step != "delete the probe file":
             with contextlib.suppress(OSError):
-                probe.unlink()
+                os.unlink(probe)  # only the file this check created
         raise OSError(e.errno, f"{_reason(e)} ({step})") from e
 
 
-def check_access(root: Path, probe: str, read_only: bool = False) -> dict:
-    """Run the read check and, unless the tier is read-only for this agent, the write
-    check on a tier root that is there. True, False with the operating system's reason,
-    or None when not checked."""
+def check_access(root: Path, probe: str, read_only: bool = False,
+                 write: bool = True) -> dict:
+    """Run the read check and, unless the tier is read-only for this agent or `write` is
+    off (a dry run, which changes no file), the write check on a tier root that is there.
+    True, False with the operating system's reason, or None when not checked."""
     out: dict = {"read": None, "read_why": None, "write": None, "write_why": None}
     try:
         read_root(root)
@@ -126,6 +155,8 @@ def check_access(root: Path, probe: str, read_only: bool = False) -> dict:
         out["read"], out["read_why"] = False, _reason(e)
     if read_only:
         out["write_why"] = "read-only for this agent"
+    elif not write:
+        out["write_why"] = "not checked: a dry run writes no file"
     else:
         try:
             write_probe(root, probe)
@@ -245,8 +276,9 @@ class Agent:
                     continue
                 present, why = presence(tier)
                 if present:
+                    # A dry run (no --execute) changes no file: read check only.
                     self.access[name] = check_access(tier.path, probe_name(self.cfg.name),
-                                                     tier.read_only)
+                                                     tier.read_only, write=self.execute)
                 else:
                     self.access[name] = {"read": None, "read_why": f"not checked: {why}",
                                          "write": None, "write_why": None}
