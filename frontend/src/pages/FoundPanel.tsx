@@ -2,11 +2,14 @@
 // one adds it to the registry; an agent hashes the files where they are and then moves them
 // into the library folder layout on the same tier.
 import { useEffect, useState } from "react";
+import HeldOffer from "../components/HeldOffer";
 import VariantPicker from "../components/VariantPicker";
 import {
   api,
   gb,
+  heldRefusal,
   type FoundModel,
+  type HeldRefusal,
   type ImportRequest,
   type ModelDetail,
   type ModelSummary,
@@ -42,6 +45,8 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
   const [bulkProtect, setBulkProtect] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // An import that met a held registry entry: offered as a new alias at that row.
+  const [heldFor, setHeldFor] = useState<{ id: number; refusal: HeldRefusal } | null>(null);
   const [scanTier, setScanTier] = useState<number | "all" | null>(null);
   // Closed unless the user left it open last time.
   const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === "1");
@@ -67,15 +72,19 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
     return () => clearInterval(timer);
   }, [busy]);
 
-  async function run(action: Promise<unknown>): Promise<boolean> {
+  // `foundId`: an import of that found model, whose held refusal is shown at its row.
+  async function run(action: Promise<unknown>, foundId?: number): Promise<boolean> {
     setNote(null);
     let ok = true;
     try {
       const out = await action;
       const warning = (out as { warning?: string | null } | undefined)?.warning;
       if (warning) setNote(warning);
+      if (foundId !== undefined) setHeldFor(null);
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      const refusal = heldRefusal(e);
+      if (refusal && foundId !== undefined) setHeldFor({ id: foundId, refusal });
+      else setNote(e instanceof Error ? e.message : String(e));
       ok = false;
     }
     load();
@@ -321,7 +330,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                       {f.state === "new" && (
                         <>
                           {ready && (
-                            <button className="primary" onClick={() => run(api.importFound(f.id, {}))}>
+                            <button className="primary" onClick={() => run(api.importFound(f.id, {}), f.id)}>
                               Import
                             </button>
                           )}
@@ -333,6 +342,29 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                       {f.state === "ignored" && <button onClick={() => run(api.restoreFound(f.id))}>Restore</button>}
                     </td>
                   </tr>
+                  {heldFor?.id === f.id && f.state === "new" && (
+                    <tr key={`${f.id}-held`}>
+                      <td></td>
+                      <td colSpan={columns - 1}>
+                        <HeldOffer
+                          key={heldFor.refusal.requested}
+                          refusal={heldFor.refusal}
+                          busy={false}
+                          onAdd={(name) =>
+                            run(
+                              api.importFound(f.id, {
+                                ...(editing === f.id ? choices() : {}),
+                                alias: name,
+                                new_alias: true,
+                              }),
+                              f.id,
+                            )
+                          }
+                          onDismiss={() => setHeldFor(null)}
+                        />
+                      </td>
+                    </tr>
+                  )}
                   {editing === f.id && f.state === "new" && (
                     <tr key={`${f.id}-edit`}>
                       <td></td>
@@ -406,7 +438,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {ready && (
                             <button
                               className="primary"
-                              onClick={() => run(api.importFound(f.id, m?.alias ? {} : { ...choices(), alias: alias || null }))}
+                              onClick={() =>
+                                run(api.importFound(f.id, m?.alias ? {} : { ...choices(), alias: alias || null }), f.id)
+                              }
                             >
                               Import as {m?.alias ?? (alias || "suggested alias")}
                             </button>

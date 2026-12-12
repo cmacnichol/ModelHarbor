@@ -50,6 +50,7 @@ Selecting a variant shows a form: **Alias** (suggested from the repository name 
    - Not in the registry: a new artifact under the alias. A taken alias is refused.
    - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
    - In the registry at another commit: the alias moves to a new artifact and the old one is superseded. The new artifact starts with a copy of the old one's note; the superseded artifact keeps its own, read-only, so a later edit changes only the current one. The same holds wherever an alias moves to a newer revision (Import of a found model, a registry import). A new artifact that supersedes nothing starts without a note.
+   - In the registry at another commit, and **held** (Hold revision ticked in the Library): refused, and nothing is queued. The panel says which alias is held at which commit and offers **Add as a new alias**, with an alias field (proposed: `<held alias>-<first 8 characters of the commit>`, then `-2`, `-3` while taken). That adds the commit as a second entry of the variant, downloaded into its own folder (`hf/<owner>/<repo>@<short commit>`); the held artifact and its copies stay as they are. With a held entry, "A newer revision is on the source" says the model is not updated in place. Rules: [tiering.md](tiering.md), "Held revisions".
 2. **Lock.** The commit and every file's size and sha256 come from the source. A projector the variant needs is part of the artifact's file list. Small files the source does not hash are verified by size, and the agent records the sha256 it computes.
 3. **Download job.** A transfer job with the operation `download` and no source tier. The copy on the destination tier is `transferring` until the job ends.
 
@@ -67,6 +68,7 @@ Rules:
 | Failure | The job fails and names the file; the copy is `partial`; staging is kept, and Retry fetches only what is missing |
 | Cancel | Allowed while queued, running or failed. The copy record goes; the agent deletes staging. A cancel that arrives while the verified files are being renamed into the tier is too late: the download finishes |
 | Duplicates | A second download of an artifact that is downloading, or to a tier with a verified copy, is refused |
+| Held | Another commit of a held entry is refused with the held alias and a proposed new alias (`409`, `detail.held`); `new_alias: true` adds it beside the held entry. The variant panel shows the entry at the variant's commit, else the one a new commit goes to |
 | Token | The agent reads `HF_TOKEN` from its environment. A refusal fails the job with a message saying a token with access is needed |
 
 The model page and the Library's transfer list both show progress, Cancel and Retry.

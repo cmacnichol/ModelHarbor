@@ -223,6 +223,10 @@ table.variants tr.selected { background: var(--panel-2); }
 .artifact-controls ul { margin: 4px 0 0; padding-left: 18px; }
 .artifact-controls p { margin: 4px 0 0; }
 .artifact-controls label.check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.artifact-controls .hold { margin-top: 10px; }
+.held-offer { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 6px; padding: 8px 12px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.held-offer p { margin: 0; }
+.held-offer label { display: inline-flex; align-items: center; gap: 6px; }
 .library tr.note-row td { white-space: normal; padding: 8px 12px 12px; background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
 .note-editor textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }
 .note-editor textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }

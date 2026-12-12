@@ -163,6 +163,8 @@ export default function Library() {
       setNote(
         `Created ${r.created.length}, updated ${r.updated.length}` +
           (r.unlocked.length ? `; not locked yet: ${r.unlocked.join(", ")}` : "") +
+          (r.superseded.length ? `; new revisions: ${r.superseded.join(", ")}` : "") +
+          (r.skipped.length ? `; skipped: ${r.skipped.join("; ")}` : "") +
           (r.warnings.length ? `; warnings: ${r.warnings.join("; ")}` : ""),
       );
       load();
@@ -225,7 +227,7 @@ export default function Library() {
                   <button
                     className="link alias-toggle"
                     aria-expanded={openCopies === a.id}
-                    title="Show in-use reasons, the protected mark and each tier's copy"
+                    title="Show in-use reasons, the protected mark, Hold revision and each tier's copy"
                     onClick={() => setOpenCopies(openCopies === a.id ? null : a.id)}
                   >
                     {a.label}
@@ -238,6 +240,11 @@ export default function Library() {
                   {a.protected && (
                     <span className="badge lib" title="Cannot be downloaded again: it will not be removed from the library while this is set">
                       protected
+                    </span>
+                  )}
+                  {a.held && (
+                    <span className="badge lib" title={`Held at ${(a.revision ?? "").slice(0, 8)}: another commit is refused and offered as a new alias`}>
+                      held
                     </span>
                   )}
                   {a.archive && (
