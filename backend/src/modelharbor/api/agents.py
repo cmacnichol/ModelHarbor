@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
@@ -23,11 +23,12 @@ from modelharbor.catalog.models import (
     Scan,
     ScanState,
     Tier,
+    TierReadOnly,
     TransferJob,
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import dispatch
+from modelharbor.tiers import access, dispatch
 from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -50,6 +51,7 @@ class TierReport(BaseModel):
     write: bool | None = None      # the write check: None when not checked or read-only
     write_why: str | None = None
     read_only: bool = False        # set in the agent's agent.yml: expected, not an error
+    read_only_set: bool = False    # set read-only for it on the Tiers page: expected too
     checked: str | None = None     # when the service received the checks
     error: str | None = None       # a failed check, as shown ("Write failed: ...")
 
@@ -131,14 +133,14 @@ def status_of(agent: Agent, cfg: Settings) -> str:
     return "active" if dispatch.connected(agent, cfg) else "inactive"
 
 
-def _report(name: str, info: dict | None) -> TierReport:
+def _report(name: str, info: dict | None, set_here: bool) -> TierReport:
     info = info or {}
     fields = {k: v for k, v in info.items() if k in TierReport.model_fields
-              and k not in ("tier", "error")}
-    error = dispatch.failure_text(info)
-    if error and info.get("read_only") and info.get("read") is not False:
-        error = None  # read-only is what agent.yml asks for, not an error
-    return TierReport(tier=name, error=error, **fields)
+              and k not in ("tier", "error", "read_only_set")}
+    # Read-only (agent.yml or the Tiers page) is expected, not an error, and a failed write
+    # check of a read-only pair is not one either: no job writes there.
+    error = dispatch.check_error(info, access.why_read_only(info, set_here))
+    return TierReport(tier=name, error=error, read_only_set=set_here, **fields)
 
 
 def _local_report(tier: Tier) -> TierReport:
@@ -148,13 +150,15 @@ def _local_report(tier: Tier) -> TierReport:
                       why=info.get("read_why") if info.get("read") is None else None,
                       read=info.get("read"), read_why=info.get("read_why"),
                       write=info.get("write"), write_why=info.get("write_why"),
-                      checked=info.get("checked"),
-                      error=dispatch.failure_text(info))
+                      checked=info.get("checked"), read_only_set=bool(tier.local_read_only),
+                      error=dispatch.check_error(info, access.read_only(tier, None)))
 
 
 def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
     job = session.scalar(select(TransferJob.id).where(
         TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES)))
+    set_here = set(session.scalars(select(Tier.name).join(
+        TierReadOnly, TierReadOnly.tier_id == Tier.id).where(TierReadOnly.agent_id == agent.id)))
     doing = agent.ping_state
     if doing == "running" and agent.ping_job_id:
         doing = f"running job {agent.ping_job_id}"
@@ -164,7 +168,8 @@ def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
         version=agent.version, protocol=agent.protocol,
         needs_upgrade=agent.protocol is not None and agent.protocol < cfg.agents.min_protocol,
         os=agent.os,
-        tiers=[_report(name, info) for name, info in sorted((agent.tiers or {}).items())],
+        tiers=[_report(name, info, name in set_here)
+               for name, info in sorted((agent.tiers or {}).items())],
         chosen_by=[t.name for t in session.scalars(
             select(Tier).where(Tier.agent_id == agent.id).order_by(Tier.level))],
         job=job, engines=_engines(session, agent.id),
@@ -249,9 +254,9 @@ def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
 @router.delete("/{agent_id}", status_code=204)
 def remove(agent_id: int, session: SessionDep) -> None:
     """Only when no tier chooses it and it runs no job or scan. Every other row that names
-    it is cleared (finished jobs and scans) or deleted (its engine states and the profiles
-    its reports made). Checked here as well: a foreign key added to an existing database
-    is not enforced (db.add_missing_columns)."""
+    it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its
+    reports made, and the tiers' read-only settings for it). Checked here as well: a foreign
+    key added to an existing database is not enforced (db.add_missing_columns)."""
     agent = _get(session, agent_id)
     chosen = [t.name for t in session.scalars(select(Tier).where(Tier.agent_id == agent.id))]
     if chosen:
@@ -274,6 +279,8 @@ def remove(agent_id: int, session: SessionDep) -> None:
     for profile in session.scalars(select(EngineProfile).where(
             EngineProfile.agent_id == agent.id)):
         session.delete(profile)  # made from its reports; hand-written ones have no agent
+    # The tiers set read-only for it: the setting goes with the agent (issue 32).
+    session.execute(delete(TierReadOnly).where(TierReadOnly.agent_id == agent.id))
     # Engine states and profiles have no relationship to the agent, so the session would
     # not know to write them first: flush, then delete the agent.
     session.flush()

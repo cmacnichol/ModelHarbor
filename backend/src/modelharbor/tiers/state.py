@@ -19,6 +19,7 @@ from modelharbor.catalog.models import (
     Workload,
 )
 from modelharbor.config import GB
+from modelharbor.tiers import access
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
 
@@ -162,30 +163,28 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
 
 def _copier_lacks(agent: Agent, source: Tier, dest: Tier) -> str | None:
     """What keeps a host agent from copying `source` to `dest` by its configuration, or None
-    when it may: its last report maps both tiers and does not have `dest` read-only. An agent
-    that has not said hello yet has reported no map: it is given the benefit of the doubt."""
-    if agent.last_hello is None:
-        return None
+    when it may: its last report maps both tiers, and it may write `dest` by access.read_only
+    (neither its agent.yml nor the Tiers page has `dest` read-only for it), the rule
+    dispatch.runner routes by. An agent that has not said hello yet has reported no map: it
+    is given the benefit of the doubt for the map, not for the Tiers page's setting."""
     tiers = agent.tiers or {}
-    lacks = [f"does not have {t.name} in its agent.yml" for t in (source, dest)
-             if t.name not in tiers]
-    if dest.name in tiers and (tiers[dest.name] or {}).get("read_only"):
-        lacks.append(f"has {dest.name} read-only")
+    lacks = [] if agent.last_hello is None else [
+        f"does not have {t.name} in its agent.yml" for t in (source, dest)
+        if t.name not in tiers]
+    if agent.last_hello is None or dest.name in tiers:
+        why = access.read_only(dest, agent)
+        if why is not None:
+            lacks.append(f"has {dest.name} read-only"
+                         + ("" if why == access.AGENT_YML else f" ({why})"))
     return " and ".join(lacks) or None
 
 
 def _may_download(dest: Tier) -> bool:
     """A configured agent could write `dest`: the local agent ticked there, or its host agent
-    (not revoked) mapping it writable, or not having reported its map yet."""
-    if dest.local_agent:
-        return True
-    agent = dest.agent
-    if agent is None or agent.revoked:
-        return False
-    if agent.last_hello is None:
-        return True
-    info = (agent.tiers or {}).get(dest.name)
-    return info is not None and not (info or {}).get("read_only")
+    (not revoked) mapping it, or not having reported its map yet; in each case one that does
+    not have it read-only (access.configured_writer)."""
+    return access.configured_writer(dest, None) or (
+        dest.agent is not None and access.configured_writer(dest, dest.agent))
 
 
 def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
@@ -194,11 +193,13 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
 
     The candidates are those `dispatch.runner` tries for a copy: the destination tier's
     agent, the source tier's agent, and the local agent when both tiers have Local agent
-    ticked (as their agent or as the fallback). This reads configuration, not the moment: an
-    agent that is not connected, or whose last read or write check failed, still counts, so
-    a restart or a dropped share does not turn copies into downloads; the copy waits with
-    the reason instead. A revoked agent does not count. A pair is listed only when a
-    configured agent could write the destination, so that a download could run there."""
+    ticked (as their agent or as the fallback), each only where it may write the destination
+    by access.read_only (agent.yml, or the Tiers page's read-only setting), as in the routing.
+    This reads configuration, not the moment: an agent that is not connected, or whose last
+    read or write check failed, still counts, so a restart or a dropped share does not turn
+    copies into downloads; the copy waits with the reason instead. A revoked agent does not
+    count. A pair is listed only when a configured agent could write the destination, so that
+    a download could run there."""
     tiers = list_tiers(session)
     out: dict[tuple[str, str], str] = {}
     for dest in tiers:
@@ -206,7 +207,8 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
             if source.id == dest.id:
                 continue
             notes: list[str] = []
-            routed = source.local_agent and dest.local_agent
+            local_writes = access.configured_writer(dest, None)
+            routed = source.local_agent and local_writes
             seen: set[int] = set()
             for agent in (dest.agent, source.agent):
                 if routed or agent is None or agent.id in seen or agent.revoked:
@@ -222,8 +224,12 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
                 # download could not run either: the copy stays, and waits with its reason.
                 continue
             if source.local_agent or dest.local_agent:
-                off = source if not source.local_agent else dest
-                notes.append(f"the local agent does not work {off.name}")
+                if not source.local_agent or not dest.local_agent:
+                    off = source if not source.local_agent else dest
+                    notes.append(f"the local agent does not work {off.name}")
+                else:  # it works both, and has dest read-only
+                    notes.append(f"the local agent has {dest.name} read-only "
+                                 f"({access.read_only(dest, None)})")
             mapped = dest.agent is not None and not dest.agent.revoked and \
                 source.name not in (dest.agent.tiers or {})
             if mapped:

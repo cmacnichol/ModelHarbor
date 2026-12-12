@@ -372,6 +372,20 @@ export interface Tier {
   reported_free: number | null; // the archive tier's free bytes as an agent reports them
   reported_total: number | null;
   water_warning: string | null; // the archive tier is past its high-water mark
+  read_only_note: string | null; // the agent doing its file work has it read-only: nothing writes it
+  local_read_only: boolean; // set read-only for the local agent (issue 32)
+  read_only_agents: number[]; // host agents it is set read-only for
+  agents: TierAgent[]; // its agent list: one row per agent that has the tier
+}
+
+// One row of a tier's agent list (issue 32). Read-only only narrows what the agent may do.
+export interface TierAgent {
+  agent_id: number | null; // null: the local agent
+  name: string;
+  part: "file work" | "fallback" | "mapped";
+  read_only: boolean; // set read-only for it here, on the Tiers page
+  access: string; // as shown: "reads and writes", "read-only (agent.yml)", a failed check
+  error: boolean; // `access` is a failed check or a missing map; read-only never is
 }
 
 export interface Engine {
@@ -397,6 +411,7 @@ export interface AgentTierReport {
   write: boolean | null; // the write check; null when not checked or read-only
   write_why: string | null;
   read_only: boolean; // set in the agent's agent.yml: expected, not an error
+  read_only_set: boolean; // set read-only for it on the Tiers page: expected too
   checked: string | null; // when the checks were received
   error: string | null; // a failed check, as shown ("Write failed: …")
 }
@@ -613,7 +628,14 @@ export const api = {
   addTier: (body: TierInput) => req<Tier>("/api/tiers", post(body)),
   updateTier: (
     id: number,
-    body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean; agent_id?: number; clear_agent?: boolean },
+    body: Partial<TierInput> & {
+      clear_budget?: boolean;
+      swap?: boolean;
+      agent_id?: number;
+      clear_agent?: boolean;
+      local_read_only?: boolean;
+      read_only_agents?: number[];
+    },
   ) =>
     req<Tier>(`/api/tiers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),

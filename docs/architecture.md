@@ -55,6 +55,16 @@ flowchart LR
 6. **Serve**: the engine profile or workload is pointed at the artifact. Usage events update `last_used`.
 7. **Demote**: idle or space pressure triggers a proposal; guards stop it if the copy is loaded, pinned, transferring or the last verified copy.
 
+## Deployment
+
+One Python package, `modelharbor`, with the service (`modelharbor`), the host agent (`modelharbor-agent`) and the MCP server (`modelharbor-mcp`). Its wheel carries the built UI (`modelharbor/ui`, added at build time by `backend/hatch_build.py` from `frontend/dist`); a checkout serves `frontend/dist` directly, and `npm run dev` proxies `/api` to the service.
+
+The service reads `MODELHARBOR_CONFIG`, else `config/harbor.yml` under its home folder: `MODELHARBOR_HOME`, the repository root in a checkout, or `~/.modelharbor` when installed. A relative SQLite path resolves against the same folder.
+
+The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes tier folders as further volumes, and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
+
+The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control").
+
 ## Security
 
 - The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.

@@ -28,7 +28,32 @@ npm run dev
 
 Open http://localhost:5173. The API listens on http://localhost:8765 (`/docs` for OpenAPI).
 
-Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when set, every API call that changes something needs it, and the UI asks for it once; [plan](docs/plan.md), "Known gaps", "Access control"), `MODELHARBOR_LLM_API_KEY` (LLM gateway), `MODELHARBOR_CONFIG` (config path), `MODELHARBOR_DATABASE_URL` (a database URL that overrides `database_url`), `PGPASSWORD` (the PostgreSQL password).
+Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when set, every API call that changes something needs it, and the UI asks for it once; [plan](docs/plan.md), "Known gaps", "Access control"), `MODELHARBOR_LLM_API_KEY` (LLM gateway), `MODELHARBOR_CONFIG` (config path), `MODELHARBOR_HOME` (the folder holding `config/harbor.yml` and the SQLite database under `data/`), `MODELHARBOR_DATABASE_URL` (a database URL that overrides `database_url`), `PGPASSWORD` (the PostgreSQL password), `MODELHARBOR_HOST` and `MODELHARBOR_PORT` (listen address and port, also `--host` and `--port`).
+
+The service listens on `127.0.0.1` by default. It refuses to start on any other address unless `MODELHARBOR_ADMIN_TOKEN` is set (the UI then asks for it) or `MODELHARBOR_BEHIND_SSO_PROXY=true` says a reverse proxy with single sign-on is the only way to reach it; with the proxy setting and no token every route is open to whoever reaches the port.
+
+### Installed package
+
+`uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
+
+## Run with Docker
+
+One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
+
+```sh
+docker build -t modelharbor .
+# The admin token comes from your environment or an env file you keep out of Git.
+docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
+  -e MODELHARBOR_ADMIN_TOKEN \
+  -v modelharbor-data:/var/lib/modelharbor \
+  -v /path/to/models:/tiers/flash \
+  modelharbor
+```
+
+- The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN` or `MODELHARBOR_BEHIND_SSO_PROXY=true` (see above). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
+- `/var/lib/modelharbor` holds `config/harbor.yml` (optional) and the SQLite database (`data/modelharbor.db`). Mount each tier folder (here under `/tiers`) and give the tier that path with Local agent ticked on the Tiers page.
+- It runs as user `10001:10001`. To match the owner of mounted folders, run it as another user with `--user <uid>:<gid>` (compose and Swarm: `user:`); the data and tier mount points are writable by any user id, and a bind-mounted folder must be writable by the one you choose.
+- `docker run --rm modelharbor modelharbor-agent --help` runs the host agent instead. The health check calls `GET /api/health`.
 
 The database is SQLite by default. To use PostgreSQL instead, install the `postgres` extra (`uv sync --extra postgres`, or `uv tool install "modelharbor[postgres]"`) and set `database_url` to `postgresql://<user>@<host>:5432/<database>`; the password comes only from the environment, never the config file ([ADR 0002](docs/adr/0002-sqlite-default-postgres-in-the-homelab.md)). To run the tests against PostgreSQL, set `MODELHARBOR_TEST_DATABASE_URL` to a database whose name contains `test`: each test gets its own schema there, dropped when it ends.
 
