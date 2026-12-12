@@ -20,16 +20,17 @@ Rules:
 
 ## Where things stand
 
-[docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md), [host agent](docs/host-agent.md) (planned). Background research: [docs/research/](docs/research/).
+[docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md), [host agent](docs/host-agent.md). Background research: [docs/research/](docs/research/).
 
 ModelHarbor owns the registry and lock. It reads the provisioning repo's registry and lock once, as a registry import, and never writes them ([ADR 0003](docs/adr/0003-no-registry-export.md)).
 
 ## Layout
 
 ```text
-backend/    Python service (uv): src/modelharbor/{sources,catalog,tiers,llm,api}, tests/
+backend/    Python service (uv): src/modelharbor/{sources,catalog,tiers,agent,llm,api}, tests/
 frontend/   React + TypeScript + Vite UI
 config/     harbor.example.yml (copy to harbor.yml, which is ignored)
+deploy/     host agent service templates (macOS, Windows, Linux)
 docs/       plan, specs, research
 ```
 
@@ -43,7 +44,7 @@ cd frontend; npm install; npm run dev                                       # UI
 ## Guardrails
 
 - **Ask before any action that changes shared infrastructure**: NAS shares or permissions, the LLM gateway, container orchestration, reverse proxy, the inference host. Reading state is fine.
-- **Model files are downloaded, copied, moved or removed only by agents (`modelharbor/agent/`) running approved transfer jobs.** No request handler fetches, copies or deletes weights. A tier assignment approves the transfers for that one artifact, clicking Download approves that one download, clicking Import approves that one import of a found model, and an automation rule the user set to automatic approves that rule's actions; every other proposed action, and every move request from an MCP client by default, needs the user's approval. Every mutating command is dry-run by default, and the local agent works only on the tiers the user ticks Local agent for.
+- **Model files are downloaded, copied, moved or removed only by agents (`modelharbor/agent/`) running approved transfer jobs.** No request handler fetches, copies or deletes weights. A tier assignment approves the transfers for that one artifact, clicking Download approves that one download, clicking Import approves that one import of a found model, and an automation rule the user set to automatic approves that rule's actions; every other proposed action, and every move request from an MCP client by default, needs the user's approval. An automation rule proposes by default (each starts in propose mode), Evaluate on the Tiers page only shows a proposal and changes nothing, and the local agent works only on the tiers the user ticks Local agent for.
 - **The assistant (LLM calls) suggests only.** Never let a model's output approve, execute or delete anything.
 - **Downloads** start as soon as the user clicks Download; ModelHarbor does not check which internet link is active (decided 2026-12-10, plan "Downloads"). The provisioning repo's own download script keeps its primary-link rule.
 - **Secrets** come from environment variables, never command-line arguments or committed files.
