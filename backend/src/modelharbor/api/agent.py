@@ -11,10 +11,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent.spec import OPS, JobResult
+from modelharbor.agent.spec import IMPORT, OPS, OPS_V2, SCAN, SCAN_PROTOCOL, JobResult
 from modelharbor.api import deps
 from modelharbor.api.auth import current_agent
-from modelharbor.catalog.models import CLAIMED_JOB_STATES, Agent, Tier, TransferJob, utcnow
+from modelharbor.catalog.models import (
+    CLAIMED_JOB_STATES,
+    Agent,
+    Scan,
+    ScanState,
+    Tier,
+    TransferJob,
+    utcnow,
+)
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import dispatch, engines
@@ -48,7 +56,8 @@ class AccessIn(BaseModel):
 class HelloIn(BaseModel):
     version: str | None = None
     protocol: int = 1
-    ops: list[str] = Field(default_factory=lambda: list(OPS))
+    # An agent that lists no ops runs what protocol 2 had: never a scan or an import.
+    ops: list[str] = Field(default_factory=lambda: list(OPS_V2))
     os: str | None = None
     tiers: dict[str, TierIn] = Field(default_factory=dict)
     running: list[int] = Field(default_factory=list)   # jobs the agent is running now
@@ -60,8 +69,22 @@ class PingIn(BaseModel):
     state: str = "idle"          # idle | running | stopping
     job: int | None = None
     claim: str | None = None
+    scan: int | None = None      # protocol 3: the scan it is running, and its claim id
+    scan_claim: str | None = None
     version: str | None = None
     uptime_s: float | None = None
+
+
+class ScanProgressIn(BaseModel):
+    claim: str
+    step: str | None = None
+
+
+class ScanReportIn(BaseModel):
+    claim: str
+    found: list[dict[str, Any]] = Field(default_factory=list)  # one page (spec.py bounds)
+    final: bool = False          # the last page: record the scan
+    error: str | None = None     # the scan failed on the agent: why
 
 
 class ClaimIn(BaseModel):
@@ -136,7 +159,8 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
 def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     now = utcnow()
     agent.version, agent.protocol, agent.os = body.version, body.protocol, body.os
-    agent.ops = [op for op in body.ops if op in OPS]
+    agent.ops = [op for op in body.ops if op in OPS and (
+        op not in (SCAN, IMPORT) or body.protocol >= SCAN_PROTOCOL)]
     agent.engines = body.engines or None
     tiers = _record_tiers(session, agent, body.tiers, now)
     agent.last_hello = agent.last_ping = now
@@ -147,12 +171,15 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     if old is not None:
         return old
     released = dispatch.release_unknown(session, agent, set(body.running), cfg)
+    # An agent says hello only between tasks, so a scan it had claimed is not running.
+    scans = dispatch.release_scans(session, agent)
     return {
         **_settings_out(cfg),
         "agent": agent.name,
         "markers": {n: tiers[n].marker_id for n in body.tiers if n in tiers},
         "jobs": dispatch.running_jobs(session, agent),
         "released": released,
+        "released_scans": scans,
         "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent)),
     }
 
@@ -211,6 +238,11 @@ def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -
         if job is not None and job.agent_id == agent.id and job.claim_id == body.claim:
             dispatch.extend(job, cfg, now)
             cancel = job.state.value == "cancelling"
+    if body.scan is not None and body.scan_claim:
+        scan = session.get(Scan, body.scan)
+        if scan is not None and scan.agent_id == agent.id and scan.claim_id == body.scan_claim:
+            dispatch.extend_scan(scan, cfg, now)
+            cancel = cancel or scan.state == ScanState.cancelled.value
     out = {"ping_interval_s": cfg.agents.ping_interval_s, "cancel": cancel,
            "hello": _wants_hello(session, agent, body)}
     session.commit()
@@ -220,7 +252,7 @@ def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -
 @router.get("/jobs/next")
 def next_job(agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     """The job `claim` would give this agent now, without claiming it (a dry run)."""
-    job = dispatch.peek(session, cfg, agent, tuple(agent.ops or OPS))
+    job = dispatch.peek(session, cfg, agent, tuple(agent.ops or OPS_V2))
     if job is None:
         return Response(status_code=204)
     return {"job": job.id, "op": job.op, "artifact": job.artifact.label, "tier": job.tier.name,
@@ -236,14 +268,71 @@ def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     old = _too_old(agent, cfg)
     if old is not None:
         return old
-    claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS))
+    claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS_V2))
     if claimed is None:
         return Response(status_code=204)
-    job, spec = claimed
-    if spec is None:  # imports are not handed to host agents; never reached
-        raise HTTPException(500, "an import was claimed by a host agent")
+    _, spec = claimed
     return {"spec": spec.to_dict(),
             "cleanup": dispatch.cleanup_list(session, dispatch.writable(agent))}
+
+
+# ------------------------------------------------------------------ scans (protocol 3)
+@router.post("/scans/claim")
+def claim_scan(agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+    """Take the oldest open scan of a tier this agent works and may read: the tier, its
+    marker and the paths copy records cover. `204` when there is none, and always for an
+    agent that did not list `scan` (an older agent is never given one)."""
+    if agent.last_hello is None:
+        raise HTTPException(409, "send hello first")
+    old = _too_old(agent, cfg)
+    if old is not None:
+        return old
+    if not dispatch.supports(agent, SCAN):
+        return Response(status_code=204)
+    scan = dispatch.claim_scan(session, cfg, agent)
+    if scan is None:
+        return Response(status_code=204)
+    return dispatch.describe_scan(session, scan)
+
+
+def _own_scan(session: Session, agent: Agent, scan_id: int) -> Scan:
+    scan = session.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(404, f"no scan {scan_id}")
+    if scan.agent_id != agent.id:
+        raise HTTPException(409, f"scan {scan_id} is not claimed by {agent.name}")
+    return scan
+
+
+@router.post("/scans/{scan_id}/progress")
+def scan_progress(scan_id: int, body: ScanProgressIn, agent: AgentDep, session: SessionDep,
+                  cfg: SettingsDep) -> dict:
+    scan = _own_scan(session, agent, scan_id)
+    try:
+        return {"cancel": dispatch.scan_progress(session, scan, body.claim, cfg, body.step)}
+    except dispatch.Stale as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/scans/{scan_id}/report")
+def scan_report(scan_id: int, body: ScanReportIn, agent: AgentDep, session: SessionDep,
+                cfg: SettingsDep, request: Request) -> dict:
+    """One page of found models. The last page (`final`) records the scan; `error` fails
+    it. `413` for a page over the bound, `422` for a malformed one."""
+    scan = _own_scan(session, agent, scan_id)
+    try:
+        cancel = dispatch.scan_report(session, scan, body.claim, cfg, body.found,
+                                      body.final, body.error)
+    except dispatch.Stale as e:
+        raise HTTPException(409, str(e)) from e
+    except dispatch.TooLarge as e:
+        raise HTTPException(413, str(e)) from e
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(422, f"unreadable scan report: {e}") from e
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None and scan.state == ScanState.done.value:
+        worker.wake()  # match the new found models
+    return {"cancel": cancel, "state": scan.state}
 
 
 def _own(session: Session, agent: Agent, job_id: int) -> TransferJob:

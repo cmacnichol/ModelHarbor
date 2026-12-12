@@ -12,10 +12,24 @@ import logging
 import secrets
 from dataclasses import dataclass
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from modelharbor.agent.spec import PROTOCOL, FetchFrom, JobResult, JobSpec, Place
+from modelharbor.agent.scan import Found
+from modelharbor.agent.spec import (
+    IMPORT,
+    OPS_V2,
+    PROTOCOL,
+    SCAN,
+    SCAN_PAGE_FILES,
+    SCAN_PAGE_MAX,
+    SCAN_PAGE_MODELS,
+    SCAN_PROTOCOL,
+    FetchFrom,
+    JobResult,
+    JobSpec,
+    Place,
+)
 from modelharbor.agent.transfer import FileSpec
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
@@ -23,6 +37,8 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    FoundModel,
+    FoundState,
     JobState,
     Scan,
     ScanState,
@@ -160,17 +176,56 @@ class Runner:
         return self.agent_id is None
 
 
+def supports(agent: Agent, op: str) -> bool:
+    """The agent said in its hello that it runs `op`. Scans and imports also need protocol
+    3, so an older agent is never given one (docs/host-agent.md, "Versions")."""
+    if op not in (agent.ops or OPS_V2):
+        return False
+    return op not in (SCAN, IMPORT) or (agent.protocol or 0) >= SCAN_PROTOCOL
+
+
+def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
+                now: dt.datetime | None = None) -> tuple[Runner | None, str | None]:
+    """Who runs a scan (`need` READ) or an import (WRITE) on one tier now, or None and the
+    reason it waits: the tier's agent while it is connected, runs `op`, reaches the tier and
+    may `need` it; otherwise the local agent where the tier has it ticked and its own checks
+    allow `need` (whatever the host agent's state: both take the folder lock)."""
+    agent = tier.agent
+    if agent is not None and connected(agent, settings, now) and supports(agent, op) \
+            and can(agent, tier, need):
+        return Runner(agent.id), None
+    if tier.local_agent and failed(tier.local_access, need) is None:
+        return Runner(None), None
+    local = (f"the local agent cannot {need} {tier.name} "
+             f"({failure_text(tier.local_access, need)})") if tier.local_agent else None
+    if agent is not None:
+        if not connected(agent, settings, now):
+            why = "is not connected"
+        elif not supports(agent, op):
+            what = "scan" if op == SCAN else "import"
+            why = (f"cannot {what} (it speaks protocol {agent.protocol or 1}; scans and "
+                   f"imports need {SCAN_PROTOCOL}): upgrade it")
+        else:
+            why = _lack(agent, tier, need) or "cannot run it"
+        return None, f"waiting for agent {agent.name}, which {why}" + (
+            f"; {local}" if local else "")
+    if local:
+        return None, f"waiting: {local}"
+    return None, (f"waiting: no agent works on {tier.name}: choose its agent on the Tiers "
+                  f"page, or tick Local agent for {tier.name} if this service reaches it")
+
+
+def scan_runner(scan: Scan, settings: Settings,
+                now: dt.datetime | None = None) -> tuple[Runner | None, str | None]:
+    return tier_runner(scan.tier, READ, SCAN, settings, now)
+
+
 def runner(job: TransferJob, settings: Settings,
            now: dt.datetime | None = None) -> tuple[Runner | None, str | None]:
     """Who runs a job now, or None and the reason it waits ("Which agent runs a job")."""
     tier, source = job.tier, job.source_tier
     if job.op == jobq.IMPORT:
-        if tier.local_agent:
-            text = failure_text(tier.local_access)
-            if text:
-                return None, f"waiting: the local agent cannot work {tier.name}: {text}"
-            return Runner(None), None
-        return None, f"imports on {tier.name} wait until they are built for host agents"
+        return tier_runner(tier, WRITE, IMPORT, settings, now)
     if job.op == "copy" and source is not None:
         # Reads the source, writes the destination: the destination tier's agent first,
         # then the source tier's, then the local agent.
@@ -355,8 +410,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
           ops: tuple[str, ...] | None = None,
           now: dt.datetime | None = None) -> tuple[TransferJob, JobSpec | None] | None:
     """Take the oldest job this agent is to run: guards checked again, marked running under
-    a new claim id and lease in one compare-and-set, and described. Imports are returned
-    without a description (the local agent runs them with its own code)."""
+    a new claim id and lease in one compare-and-set, and described. Every op, imports
+    included, runs from its description, on the local agent as on a host agent."""
     now = now or utcnow()
     for job in candidates(session, settings, agent, ops, now):
         if job.op not in jobq.USER_OPS:
@@ -383,11 +438,11 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
         if got.rowcount != 1:
             continue  # another claimant took it first
         session.refresh(job)
-        if job.op == jobq.IMPORT:
-            return job, None
         try:
             spec = describe(session, job, settings, previous)
         except _Fail as e:
+            if job.op == IMPORT:
+                jobq.release_import(session, job)  # nothing moved: it waits for the user
             job.state, job.finished, job.detail = JobState.failed, now, str(e)[:500]
             session.commit()
             continue
@@ -428,8 +483,20 @@ def describe(session: Session, job: TransferJob, settings: Settings,
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
                    dest=Place(tier.name, folder), files=_specs(artifact),
                    staging=job.staging, markers=markers,
-                   delete_after=stale_after(session, artifact, tier, folder))
-    if job.op == "copy":
+                   delete_after=[] if job.op == IMPORT and artifact.superseded
+                   else stale_after(session, artifact, tier, folder))
+    if job.op == IMPORT:
+        from modelharbor.catalog.found import file_map
+
+        found = jobq.importing(session, job)
+        if found is None:
+            raise _Fail("the found model this import was for is gone")
+        try:
+            spec.on_disk = file_map(found, [(f.path, f.size) for f in artifact.files])
+        except LookupError as e:
+            raise _Fail(f"{e.args[0]} is not among the files found") from e
+        spec.source = Place(tier.name, found.path)
+    elif job.op == "copy":
         source = job.source_tier
         if source is None:
             raise _Fail("copy job has no source tier")
@@ -513,6 +580,10 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     cancelling = job.state == JobState.cancelling or late_cancel
     status = result.status
 
+    if job.op == IMPORT and status != "released":
+        _apply_import(session, job, row, result, cancelling, late, now)
+        session.commit()
+        return
     if status == "done":
         if job.op == "remove":
             if row is not None:
@@ -577,6 +648,53 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     session.commit()
 
 
+def _found_of(session: Session, job: TransferJob) -> FoundModel | None:
+    """The found model an import job was for: importing, or put back to new when the job's
+    lease ran out (a late result still finds it)."""
+    return session.scalars(select(FoundModel).where(
+        FoundModel.artifact_id == job.artifact_id, FoundModel.tier_id == job.tier_id,
+        FoundModel.state.in_((FoundState.importing.value, FoundState.new.value)))
+        .order_by(FoundModel.state)).first()
+
+
+def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: JobResult,
+                  cancelling: bool, late: bool, now: dt.datetime) -> None:
+    """The end of an import. Done: the files are in the library folder and verified.
+    Otherwise the found model waits for the user again; a copy record stays (as partial)
+    only when a file was moved."""
+    artifact, tier = job.artifact, job.tier
+    found = _found_of(session, job)
+    if result.status == "done":
+        for f in artifact.files:
+            f.sha256 = f.sha256 or result.hashes.get(f.path)  # a local artifact's lock
+        if row is None:
+            row = Copy(artifact_id=artifact.id, tier_id=tier.id)
+            session.add(row)
+        row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
+        row.path, row.path_mismatch = copy_folder(artifact.repo), None
+        if found is not None:
+            found.state, found.artifact_id = FoundState.imported.value, artifact.id
+        if not artifact.superseded:
+            for old in jobq.replaced_copies(session, artifact, tier):
+                session.delete(old)
+        job.state, job.finished, job.bytes_done = JobState.done, now, job.bytes_total
+        job.detail = ("the cancel came too late: the files were already in place"
+                      if cancelling else ("finished after the lease ran out" if late else None))
+        return
+    if row is not None and row.state != CopyState.verified:
+        if result.touched:
+            row.state = CopyState.partial  # some files may have moved: not a copy yet
+        else:
+            session.delete(row)
+    if found is not None:
+        found.state = FoundState.new.value
+    if result.status == "cancelled" or cancelling:
+        job.state, job.detail = JobState.cancelled, "cancelled by the user"
+    else:
+        job.state, job.detail = JobState.failed, (result.reason or "failed")[:500]
+    job.finished = now
+
+
 def expire(session: Session, settings: Settings, now: dt.datetime | None = None) -> list[int]:
     """End claims whose lease ran out, and keep each agent's active flag current. Every
     copy record such a job could have changed becomes unconfirmed. Local-agent claims are
@@ -598,6 +716,14 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
         job.finished = now
         expired.append(job.id)
         log.warning("job %s: %s", job.id, LEASE_EXPIRED)
+    for scan in session.scalars(select(Scan).where(
+            Scan.state == ScanState.running.value, Scan.agent_id.is_not(None),
+            Scan.lease_until < now)):
+        # A scan changed no file, so nothing is unconfirmed; the user scans again.
+        scan.state, scan.detail = ScanState.failed.value, (
+            f"{LEASE_EXPIRED}; nothing was recorded: scan again")
+        scan.report, scan.finished = None, now
+        log.warning("scan %s: %s", scan.id, LEASE_EXPIRED)
     for agent in session.scalars(select(Agent)):
         active = connected(agent, settings, now)
         if bool(agent.active) != active:
@@ -617,6 +743,10 @@ def unconfirm(session: Session, job: TransferJob) -> None:
         return
     if row is not None and row.state != CopyState.verified:
         row.state = CopyState.partial
+    if job.op == IMPORT:
+        found = _found_of(session, job)
+        if found is not None:
+            found.state = FoundState.new.value  # the user may scan and import it again
     # An older revision shares the folder and is replaced in place, file by file: its
     # files may now hold new bytes or a mix, whether or not any name became stale.
     for old in jobq.replaced_copies(session, job.artifact, job.tier):
@@ -636,6 +766,158 @@ def release_unknown(session: Session, agent: Agent, running: set[int],
             "cancelled" if job.state == JobState.cancelling else "released",
             "the agent restarted"), settings)
         out.append(job.id)
+    return out
+
+
+# ------------------------------------------------------------------ scans
+class TooLarge(ValueError):
+    """A scan report page over the bound in agent/spec.py."""
+
+
+OPEN_SCAN = (ScanState.queued.value, ScanState.waiting.value)
+
+
+def tier_busy(session: Session, tier_id: int) -> bool:
+    """A claimed job holds a folder on the tier: a scan, which holds the whole tier, waits
+    for it (the folder lock, docs/host-agent.md, "One job, self-contained")."""
+    return session.scalars(select(TransferJob.id).where(
+        TransferJob.state.in_(CLAIMED_JOB_STATES),
+        or_(TransferJob.tier_id == tier_id, TransferJob.source_tier_id == tier_id))
+    ).first() is not None
+
+
+def scan_candidates(session: Session, settings: Settings, agent: Agent | None,
+                    now: dt.datetime) -> list[Scan]:
+    """Open scans this agent (None: the local agent) is to run now, oldest first, skipping
+    those whose tier a running job holds."""
+    out = []
+    for scan in session.scalars(select(Scan).where(Scan.state.in_(OPEN_SCAN))
+                                .order_by(Scan.id)):
+        who, _ = scan_runner(scan, settings, now)
+        if who is None or who.agent_id != (agent.id if agent else None):
+            continue
+        if not tier_busy(session, scan.tier_id):
+            out.append(scan)
+    return out
+
+
+def claim_scan(session: Session, settings: Settings, agent: Agent | None = None,
+               now: dt.datetime | None = None) -> Scan | None:
+    """Take the oldest open scan this agent is to run: marked running under a new claim id
+    and lease in one compare-and-set, as a job is claimed."""
+    now = now or utcnow()
+    for scan in scan_candidates(session, settings, agent, now):
+        got = session.execute(
+            update(Scan)
+            .where(Scan.id == scan.id, Scan.state.in_(OPEN_SCAN))
+            .values(state=ScanState.running.value, claim_id=secrets.token_hex(4),
+                    agent_id=agent.id if agent else None, detail=None, report=None,
+                    lease_until=now + dt.timedelta(seconds=settings.agents.lease_s))
+            .execution_options(synchronize_session=False))
+        session.commit()
+        if got.rowcount == 1:
+            session.refresh(scan)
+            return scan
+    return None
+
+
+def describe_scan(session: Session, scan: Scan) -> dict:
+    """What a host agent needs to run a scan: the tier, its marker, and the paths copy
+    records already account for (left out of the report, as the local agent leaves them)."""
+    from modelharbor.catalog.found import covered_paths
+
+    return {"v": PROTOCOL, "scan": scan.id, "claim": scan.claim_id, "tier": scan.tier.name,
+            "marker": scan.tier.marker_id, "covered": sorted(covered_paths(session, scan.tier)),
+            "page_files": SCAN_PAGE_FILES}
+
+
+def _scan_current(scan: Scan, claim_id: str) -> None:
+    if not claim_id or scan.claim_id != claim_id:
+        raise Stale(f"claim {claim_id} is not the current claim of scan {scan.id}")
+
+
+def extend_scan(scan: Scan, settings: Settings, now: dt.datetime | None = None) -> None:
+    if scan.state == ScanState.running.value:
+        scan.lease_until = (now or utcnow()) + dt.timedelta(seconds=settings.agents.lease_s)
+
+
+def scan_progress(session: Session, scan: Scan, claim_id: str, settings: Settings,
+                  step: str | None = None) -> bool:
+    """A host agent's scan is still under way: extend its lease. True when the user
+    cancelled it (the agent stops; nothing is recorded)."""
+    _scan_current(scan, claim_id)
+    if scan.state == ScanState.cancelled.value:
+        return True
+    if scan.state != ScanState.running.value:
+        raise Stale(f"scan {scan.id} is {scan.state}")
+    if step:
+        scan.detail = step[:500]
+    extend_scan(scan, settings)
+    session.commit()
+    return False
+
+
+def _checked_page(found: list[dict]) -> list[Found]:
+    from modelharbor.agent.transfer import TransferError, safe_relative
+
+    if len(found) > SCAN_PAGE_MODELS:
+        raise TooLarge(f"a page holds at most {SCAN_PAGE_MODELS} found models")
+    items = [Found.from_dict(d) for d in found]
+    if sum(f.entries for f in items) > SCAN_PAGE_MAX:
+        raise TooLarge(f"a page holds at most {SCAN_PAGE_MAX} file entries")
+    try:
+        for f in items:
+            if f.path:
+                safe_relative(f.path)
+            for x in (*f.files, *f.extras):
+                safe_relative(x.path)
+    except TransferError as e:
+        raise ValueError(str(e)) from e
+    return items
+
+
+def scan_report(session: Session, scan: Scan, claim_id: str, settings: Settings,
+                found: list[dict], final: bool = False, error: str | None = None) -> bool:
+    """One page of a host agent's scan report. The pages are kept on the scan and recorded
+    together when the last arrives, so a scan cut off half-way records nothing, as on the
+    local agent. `error` ends the scan as failed. True when the user cancelled it. Raises
+    Stale, TooLarge or ValueError (a malformed page)."""
+    from modelharbor.catalog import found as store
+
+    _scan_current(scan, claim_id)
+    if scan.state == ScanState.cancelled.value:
+        return True
+    if scan.state != ScanState.running.value:
+        raise Stale(f"scan {scan.id} is {scan.state}")
+    now = utcnow()
+    if error:
+        scan.state, scan.detail = ScanState.failed.value, error[:500]
+        scan.report, scan.finished = None, now
+        session.commit()
+        return False
+    items = _checked_page(found)
+    scan.report = [*(scan.report or []), *(f.to_dict() for f in items)]
+    extend_scan(scan, settings, now)
+    if final:
+        scan.found = store.record(session, scan.tier,
+                                  [Found.from_dict(d) for d in scan.report])
+        scan.state, scan.detail = ScanState.done.value, None
+        scan.report, scan.finished = None, now
+    session.commit()
+    return False
+
+
+def release_scans(session: Session, agent: Agent) -> list[int]:
+    """A restarted agent is running no scan: its claimed ones are queued again (a scan
+    changed no file, so it simply starts over)."""
+    out = []
+    for scan in session.scalars(select(Scan).where(
+            Scan.agent_id == agent.id, Scan.state == ScanState.running.value)):
+        scan.state, scan.detail = ScanState.queued.value, None
+        scan.claim_id = scan.lease_until = scan.agent_id = None
+        scan.report = None
+        out.append(scan.id)
+    session.commit()
     return out
 
 
@@ -660,5 +942,7 @@ def running_jobs(session: Session, agent: Agent) -> list[dict]:
 
 
 __all__ = ["PROTOCOL", "LOCAL", "READ", "WRITE", "Runner", "Stale", "access_error", "apply",
-           "can", "claim", "connected", "describe", "expire", "extend", "failed",
-           "failure_text", "folder_of", "local_can", "peek", "progress", "runner", "writable"]
+           "can", "claim", "claim_scan", "connected", "describe", "describe_scan", "expire",
+           "extend", "extend_scan", "failed", "failure_text", "folder_of", "local_can", "peek",
+           "progress", "release_scans", "runner", "scan_progress", "scan_report",
+           "scan_runner", "supports", "tier_runner", "writable"]

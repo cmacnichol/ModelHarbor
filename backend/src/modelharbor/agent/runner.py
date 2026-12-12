@@ -23,12 +23,14 @@ from modelharbor.agent import executor
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
+from modelharbor.agent.scan import pages, scan_tier
 from modelharbor.agent.spec import (
     ACCESS_INTERVAL_S,
     MARKER_FILE,
     OPS,
     PROBE_PREFIX,
     PROTOCOL,
+    SCAN_PAGE_FILES,
     JobResult,
     JobSpec,
 )
@@ -242,6 +244,7 @@ class Agent:
         self._answered = time.monotonic()
         self.poll_s, self.ping_s, self.lease_s, self.engine_s = 10.0, 30.0, 600.0, 15.0
         self.job: JobSpec | None = None
+        self.scan: dict | None = None   # the scan being run: {"scan", "claim", "tier"}
         self.cleaned: list[int] = []
         self._threads: list[threading.Thread] = []
         self._ping_failed = False
@@ -265,6 +268,8 @@ class Agent:
         `force`), skipping tiers that are not there and the tiers of the running job: a job
         suspends its tiers' checks until it ends. Returns the tiers checked."""
         busy = set(self.job.tiers) if self.job else set()
+        if self.scan:
+            busy.add(self.scan["tier"])
         ran = []
         with self._access_lock:
             for name, tier in self.cfg.tiers.items():
@@ -344,10 +349,12 @@ class Agent:
     # ------------------------------------------------------------ threads
     def _ping_loop(self) -> None:
         while not self.stop.is_set():
-            job = self.job
+            job, scan = self.job, self.scan
             body = {"state": "stopping" if self.stop.is_set() else
-                    ("running" if job else "idle"),
+                    ("running" if job or scan else "idle"),
                     "job": job.job if job else None, "claim": job.claim if job else None,
+                    "scan": scan["scan"] if scan else None,
+                    "scan_claim": scan["claim"] if scan else None,
                     "version": __version__, "uptime_s": round(time.monotonic() - self.started)}
             try:
                 out = self.client.ping(body)
@@ -439,8 +446,100 @@ class Agent:
                 time.sleep(min(delay, 60))
                 delay *= 2
 
+    # ------------------------------------------------------------ scans
+    def run_scan(self, desc: dict) -> str:
+        """Run one scan the service gave this agent: check the tier marker, list the tier
+        with the scanner the local agent uses, and report the found models in pages. Reads
+        only. Returns how it ended: done, failed, cancelled, lost or stopped."""
+        scan_id, claim, tier = int(desc["scan"]), str(desc["claim"]), str(desc["tier"])
+        self.scan = {"scan": scan_id, "claim": claim, "tier": tier}
+        self.cancel.clear()
+        last = time.monotonic()
+        log.info("scan %s: listing %s", scan_id, tier)
+
+        def progress() -> None:
+            try:
+                out = self.client.scan_progress(scan_id, claim, f"listing {tier}")
+            except Unreachable:
+                return
+            except Refused as e:
+                if e.status in (401, 404, 409):
+                    raise executor.Lost from e
+                return
+            self.answered()
+            if out.get("cancel"):
+                self.cancel.set()
+
+        def check() -> None:
+            nonlocal last
+            if self.stop.is_set():
+                raise executor.Stopping
+            if time.monotonic() - last >= REPORT_EVERY_S:
+                last = time.monotonic()
+                progress()
+            if self.cancel.is_set():
+                raise Cancelled
+            if self.silent_for() >= CONFIRM_SHARE * self.lease_s:
+                raise executor.Lost  # the service would expire the lease: stop
+
+        try:
+            mapped = self.cfg.tiers.get(tier)
+            if mapped is None:
+                raise executor.Released(f"this agent has no path for {tier}")
+            present, why = presence(mapped)
+            if not present:
+                raise executor.Released(f"the folder of {tier} is not there: {why}")
+            executor.check_marker(mapped.path, tier, desc.get("marker"))
+            found = scan_tier(mapped.path, set(desc.get("covered") or []), check)
+            check()
+            limit = max(1, int(desc.get("page_files") or SCAN_PAGE_FILES))
+            chunks = pages(found, limit)
+            for i, chunk in enumerate(chunks):
+                out = self._scan_page(scan_id, claim, [f.to_dict() for f in chunk],
+                                      final=i == len(chunks) - 1)
+                if out.get("cancel"):
+                    raise Cancelled
+            log.info("scan %s: %d found model(s) reported", scan_id, len(found))
+            return "done"
+        except Cancelled:
+            log.info("scan %s: cancelled", scan_id)
+            return "cancelled"
+        except executor.Lost:
+            log.warning("scan %s stopped: the service no longer confirms it", scan_id)
+            return "lost"
+        except executor.Stopping:
+            return "stopped"  # the next hello queues it again
+        except (executor.Released, TransferError, OSError) as e:
+            log.warning("scan %s failed: %s", scan_id, e)
+            with contextlib.suppress(executor.Lost, Refused, Unreachable):
+                self._scan_page(scan_id, claim, [], error=str(e)[:500])
+            return "failed"
+        finally:
+            self.scan = None
+            self.access_wake.set()
+
+    def _scan_page(self, scan_id: int, claim: str, found: list[dict], final: bool = False,
+                   error: str | None = None) -> dict:
+        """Send one report page, retrying while the service does not answer and the claim
+        is still young enough. A refusal of the claim stops the scan (Lost)."""
+        delay = 1.0
+        while True:
+            try:
+                out = self.client.scan_report(scan_id, claim, found, final, error)
+                self.answered()
+                return out
+            except Refused as e:
+                if e.status in (401, 404, 409):
+                    raise executor.Lost from e
+                raise TransferError(f"the service refused the scan report: {e}") from e
+            except Unreachable:
+                if self.stop.is_set() or self.silent_for() >= CONFIRM_SHARE * self.lease_s:
+                    raise executor.Lost from None
+                self.stop.wait(min(delay, 30))
+                delay *= 2
+
     def once(self) -> bool:
-        """One pass: claim a job and run it. True when a job ran."""
+        """One pass: claim a scan, else a job, and run it. True when one ran."""
         if self.need_hello.is_set():
             self.hello()
         if not self.execute:
@@ -450,10 +549,15 @@ class Agent:
                          job["job"], job["op"], job["artifact"], job["tier"])
             return False
         try:
+            scan = self.client.claim_scan()
+            if scan:
+                self.answered()
+                self.run_scan(scan)
+                return True
             out = self.client.claim(self.cleaned)
         except Unreachable:
-            # The service may have claimed a job whose answer was lost: say hello again,
-            # so it releases claims this agent is not running.
+            # The service may have claimed a job or scan whose answer was lost: say hello
+            # again, so it releases claims this agent is not running.
             self.need_hello.set()
             raise
         self.cleaned = []

@@ -24,7 +24,7 @@ from test_downloads import (
     sha,
 )
 
-from modelharbor.agent import local
+from modelharbor.agent import scan as scanner
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
 from modelharbor.catalog.models import Artifact, ArtifactFile
@@ -108,8 +108,11 @@ def _found(client, **params) -> list[dict]:
 
 
 def _tree(root) -> dict[str, bytes]:
+    """Every file under root but the database and the tier marker (an agent writes the
+    marker before its first job on a tier; it is not a model file)."""
     return {p.relative_to(root).as_posix(): p.read_bytes()
-            for p in sorted(root.rglob("*")) if p.is_file() and p.suffix != ".db"}
+            for p in sorted(root.rglob("*"))
+            if p.is_file() and p.suffix != ".db" and p.name != ".modelharbor-tier"}
 
 
 # ------------------------------------------------------------------ scan
@@ -161,7 +164,7 @@ def test_with_the_local_agent_off_a_scan_waits_even_when_the_folder_is_readable(
     client, worker, _, root = _make(tmp_path, enabled=False)
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     scan = _scan(client, worker)
-    assert scan["state"] == "waiting" and "agent on local" in scan["detail"]
+    assert scan["state"] == "waiting" and "no agent works on flash" in scan["detail"]
     assert _found(client) == []
     assert all(t["has_agent"] is False for t in client.get("/api/tiers").json())
 
@@ -171,7 +174,7 @@ def test_the_local_agent_is_enabled_per_tier_on_the_tiers_page(tmp_path):
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     assert client.get("/api/jobs").json()["local_agent"] is None
     waiting = _scan(client, worker)
-    assert waiting["state"] == "waiting" and "enabled for flash" in waiting["detail"]
+    assert waiting["state"] == "waiting" and "tick Local agent for flash" in waiting["detail"]
 
     # Enabled for the tier, the same worker takes the waiting scan up: no restart.
     flash = _tier_id(client, "flash")
@@ -195,7 +198,7 @@ def test_a_scan_of_another_hosts_tier_waits_until_the_agent_works_for_that_host(
     client, worker, _, root = _make(tmp_path, tiers)   # no tier has the local agent
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     scan = _scan(client, worker)
-    assert scan["state"] == "waiting" and "agent on nas" in scan["detail"]
+    assert scan["state"] == "waiting" and "no agent works on flash" in scan["detail"]
     assert _found(client) == []
     # Asking again keeps the same scan waiting.
     assert _scan(client, worker)["id"] == scan["id"]
@@ -235,8 +238,8 @@ def test_a_running_scan_stops_when_cancelled_and_records_nothing(env, monkeypatc
         assert client.post(f"/api/scans/{scan['id']}/cancel").status_code == 200
         return real(folder, check)
 
-    real = local.list_tier
-    monkeypatch.setattr(local, "list_tier", cancel_midway)
+    real = scanner.list_tier   # the scanner both agents share
+    monkeypatch.setattr(scanner, "list_tier", cancel_midway)
     worker.tick()
     [after] = client.get("/api/scans").json()
     assert after["state"] == "cancelled" and _found(client) == []

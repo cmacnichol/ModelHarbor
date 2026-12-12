@@ -195,14 +195,27 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
 def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
                     on_disk: dict[str, str], stop_at: Path,
                     progress: Callable[[int], None] = lambda n: None,
-                    status: Callable[[str], None] = lambda text: None) -> dict[str, str]:
+                    status: Callable[[str], None] = lambda text: None,
+                    before_move: Callable[[], None] = lambda: None) -> dict[str, str]:
     """Check files that are already on the tier, then move them into dst_dir on the same
     filesystem. `on_disk` maps each lock path to where the file is under src_dir. A file not
     there is looked for at its place in dst_dir (another variant's import may have moved a
     shared file already). Every file is hashed before any is moved, so a failure leaves the
-    tier as it was. Returns the sha256 of every file. `status` may raise to stop."""
+    tier as it was. Returns the sha256 of every file. `status` may raise to stop;
+    `before_move` runs just before the first file moves and may raise to stop.
+
+    Confined to the tier root `stop_at`: a file, or a link, whose real place is outside it
+    is refused before anything is hashed or moved, and so is a destination that resolves
+    outside it (a linked folder in the way)."""
     if not files:
         raise TransferError("the artifact has no locked file list")
+    root = stop_at.resolve()
+
+    def confined(path: Path, what: str) -> None:
+        real = path.resolve()
+        if real != root and root not in real.parents:
+            raise TransferError(f"{what} resolves outside the tier root")
+
     total = len(files)
     moves: list[tuple[Path, Path]] = []
     hashes: dict[str, str] = {}
@@ -213,6 +226,8 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
         status(f"verifying file {i} of {total}: {final.name}")
         if not src.is_file():
             raise TransferError(f"{spec.path} is not on the tier")
+        confined(src, spec.path)
+        confined(final, f"the library place of {spec.path}")
         if src.stat().st_size != spec.size:
             raise TransferError(
                 f"size mismatch for {spec.path}: {src.stat().st_size} != {spec.size}")
@@ -224,6 +239,8 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
         if src != final:
             moves.append((src, final))
     status("moving the files into the library folder")
+    if moves:
+        before_move()
     for src, final in moves:
         final.parent.mkdir(parents=True, exist_ok=True)
         if src.is_symlink():
