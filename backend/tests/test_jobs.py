@@ -6,6 +6,7 @@ import hashlib
 import os
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -31,7 +32,7 @@ GB = 1_000_000_000
 def local(tmp_path):
     """A standalone install: three tiers in temp folders on this machine, local agent on."""
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
                           budget_gb=1)
                for i, (n, r) in enumerate(

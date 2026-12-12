@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from databases import database_url
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -38,7 +39,7 @@ FILES = {"model.safetensors": b"w" * 4096, "sub/config.json": b"{}"}
 @pytest.fixture
 def world(tmp_path):
     s = Settings(
-        database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        database_url=database_url(tmp_path),
         tiers=[TierConfig(name="ssd", level=1, role="serving", host="ai-01",
                           root="/Users/x/AI/models", budget_gb=1),
                TierConfig(name="flash", level=2, role="ready", host="nas",
@@ -219,6 +220,20 @@ def test_an_old_protocol_is_told_to_upgrade(world):
     r = client.post("/api/agent/hello", json={"protocol": 1}, headers=_auth(token))
     assert r.status_code == 426 and r.json()["min_protocol"] == 2
     assert client.get("/api/agents").json()["agents"][0]["needs_upgrade"] is True
+
+
+def test_a_hello_with_a_long_version_and_os_is_stored_cut_to_size(world):
+    """PostgreSQL refuses a value longer than its column, where SQLite kept it."""
+    client, _, _ = world
+    _, token = _add_agent(client, tiers=())
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": 3, "version": "1." + "9" * 60, "os": "x" * 300})
+    assert r.status_code == 200
+    with new_session() as session:
+        agent = session.scalars(select(Agent)).one()
+        assert (len(agent.version), len(agent.os)) == (40, 100)
+    r = client.post("/api/agent/ping", json={"version": "1." + "9" * 60}, headers=_auth(token))
+    assert r.status_code == 200 and not r.json().get("hello")
 
 
 # ------------------------------------------------------------------ claims

@@ -10,6 +10,10 @@
 # service do that tier's file work itself, opening `root` on its own machine. Without it
 # the tier's file work waits for an agent on `host`.
 
+# SQLite by default. PostgreSQL needs the `postgres` extra (psycopg 3), for example
+#   database_url: postgresql://modelharbor@db.example.lan:5432/modelharbor
+# with the password in the PGPASSWORD environment variable: a password here is refused.
+# MODELHARBOR_DATABASE_URL in the environment overrides this value.
 database_url: sqlite:///data/modelharbor.db
 
 hardware:

@@ -4,10 +4,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import TIER_LEVELS, Artifact, Copy, Tier, TierRole
+from modelharbor.catalog.models import (
+    OPEN_JOB_STATES,
+    OPEN_SCAN_STATES,
+    TIER_LEVELS,
+    Artifact,
+    Copy,
+    FoundModel,
+    MoveRequest,
+    MoveState,
+    Scan,
+    StagingCleanup,
+    Tier,
+    TierRole,
+    TransferJob,
+)
 from modelharbor.config import Settings
 from modelharbor.tiers.paths import native_root
 
@@ -149,5 +163,26 @@ def delete_tier(session: Session, tier: Tier) -> None:
     if assigned:
         raise TierError(f"{assigned} models are assigned to {tier.name}; reassign them first",
                         conflict=True)
+    on_tier = or_(TransferJob.tier_id == tier.id, TransferJob.source_tier_id == tier.id)
+    if session.scalar(select(func.count()).select_from(TransferJob).where(
+            on_tier, TransferJob.state.in_(OPEN_JOB_STATES))):
+        raise TierError(f"transfer jobs on {tier.name} are under way; wait for them or "
+                        "cancel them first", conflict=True)
+    if session.scalar(select(func.count()).select_from(Scan).where(
+            Scan.tier_id == tier.id, Scan.state.in_(OPEN_SCAN_STATES))):
+        raise TierError(f"a scan of {tier.name} is under way; wait for it or cancel it first",
+                        conflict=True)
+    if session.scalar(select(func.count()).select_from(MoveRequest).where(
+            MoveRequest.tier_id == tier.id,
+            MoveRequest.state.in_((MoveState.pending.value, MoveState.approved.value)))):
+        raise TierError(f"a move request to {tier.name} is open; approve, decline or let it "
+                        "finish first", conflict=True)
+    # What remains refers to the tier only as history: finished jobs, scans and move requests,
+    # found models it reported, and staging folders no agent will reach once it is gone.
+    session.execute(delete(TransferJob).where(on_tier))
+    session.execute(delete(FoundModel).where(FoundModel.tier_id == tier.id))
+    session.execute(delete(Scan).where(Scan.tier_id == tier.id))
+    session.execute(delete(MoveRequest).where(MoveRequest.tier_id == tier.id))
+    session.execute(delete(StagingCleanup).where(StagingCleanup.tier_id == tier.id))
     session.delete(tier)
     session.commit()

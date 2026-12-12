@@ -9,6 +9,7 @@ import json
 import textwrap
 
 import pytest
+from databases import database_url
 from sqlalchemy import text
 from test_downloads import (
     CONFIG,
@@ -463,7 +464,7 @@ def test_a_library_folder_with_a_commit_is_read_as_its_repository():
 
 
 def test_the_short_commit_grows_while_it_names_another_commits_folder(tmp_path):
-    init_db(f"sqlite:///{(tmp_path / 'f.db').as_posix()}")
+    init_db(database_url(tmp_path, "f"))
     first, second = "abcdef01" + "1" * 32, "abcdef01" + "2" * 32
     with new_session() as session:
         assert folder_for(session, REPO, first) == f"hf/{REPO}@abcdef01"
