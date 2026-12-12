@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from test_downloads import (
     CONFIG,
     FOLDER,
@@ -26,7 +27,9 @@ from test_downloads import (
 from modelharbor.agent import local
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
+from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.config import Settings
+from modelharbor.db import new_session
 from modelharbor.sources.base import ModelSummary
 
 REPO = "org/m-GGUF"
@@ -70,7 +73,8 @@ def _make(tmp_path, tiers=None, enabled: bool = True):
     s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}",
                  tiers=tiers or _tiers(tmp_path))
     s.llm.enabled = False
-    s.local_agent.enabled = enabled
+    for t in s.tiers:   # the local agent works on this machine's tiers, not another host's
+        t.local_agent = enabled and t.host == "local"
     hub = Source()
     app = create_app(s)
     app.state.hf = hub
@@ -162,43 +166,43 @@ def test_with_the_local_agent_off_a_scan_waits_even_when_the_folder_is_readable(
     assert all(t["has_agent"] is False for t in client.get("/api/tiers").json())
 
 
-def test_the_local_agent_is_switched_on_and_off_in_settings(tmp_path):
+def test_the_local_agent_is_enabled_per_tier_on_the_tiers_page(tmp_path):
     client, worker, _, root = _make(tmp_path, enabled=False)
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
-    assert client.get("/api/settings").json()["local_agent"] == {
-        "enabled": False, "host": "local", "also_hosts": []}
+    assert client.get("/api/jobs").json()["local_agent"] is None
     waiting = _scan(client, worker)
-    assert waiting["state"] == "waiting"
+    assert waiting["state"] == "waiting" and "enabled for flash" in waiting["detail"]
 
-    # Switched on, the same worker takes the waiting scan up: no restart, no config change.
-    r = client.put("/api/settings/local-agent", json={"enabled": True})
-    assert r.status_code == 200 and r.json()["enabled"] is True
-    assert all(t["has_agent"] for t in client.get("/api/tiers").json())
+    # Enabled for the tier, the same worker takes the waiting scan up: no restart.
+    flash = _tier_id(client, "flash")
+    r = client.patch(f"/api/tiers/{flash}", json={"local_agent": True})
+    assert r.status_code == 200 and r.json()["local_agent"] and r.json()["has_agent"]
+    assert {t["name"]: t["has_agent"] for t in client.get("/api/tiers").json()} == {
+        "ssd": False, "flash": True, "archive": False}
+    assert client.get("/api/jobs").json()["local_agent"] == "flash"
     worker.tick()
     [scan] = client.get("/api/scans").json()
     assert (scan["id"], scan["state"], scan["found"]) == (waiting["id"], "done", 1)
 
-    # Switched off, the setting wins over the config default too, and scans wait again.
-    worker.settings.local_agent.enabled = True
-    client.put("/api/settings/local-agent", json={"enabled": False})
-    assert client.get("/api/settings").json()["local_agent"]["enabled"] is False
+    # Cleared again, scans of the tier wait; a change that leaves the field out keeps it.
+    client.patch(f"/api/tiers/{flash}", json={"local_agent": False})
+    assert client.patch(f"/api/tiers/{flash}", json={"budget_gb": 5}).json()["local_agent"] is False
     assert _scan(client, worker)["state"] == "waiting"
-    assert client.get("/api/jobs").json()["local_agent"] is None
 
 
 def test_a_scan_of_another_hosts_tier_waits_until_the_agent_works_for_that_host(tmp_path):
     tiers = _tiers(tmp_path, host="nas")
-    client, worker, _, root = _make(tmp_path, tiers)   # the agent works on "local" only
+    client, worker, _, root = _make(tmp_path, tiers)   # no tier has the local agent
     _put(root, "flash", "a/one", {"one-Q4.gguf": b"1" * 10})
     scan = _scan(client, worker)
     assert scan["state"] == "waiting" and "agent on nas" in scan["detail"]
     assert _found(client) == []
     # Asking again keeps the same scan waiting.
     assert _scan(client, worker)["id"] == scan["id"]
-    # An agent that lists the host (its storage is mounted here) takes the waiting scan up.
-    s = Settings(database_url=f"sqlite:///{(root / 't.db').as_posix()}", tiers=tiers)
-    s.local_agent.enabled, s.local_agent.also_hosts = True, ["nas"]
-    Worker(s, source=Source()).tick()
+    # The share is mounted here: with the local agent enabled for the tier, the waiting
+    # scan is taken up.
+    client.patch(f"/api/tiers/{_tier_id(client, 'flash')}", json={"local_agent": True})
+    worker.tick()
     [after] = client.get("/api/scans").json()
     assert (after["id"], after["state"], after["found"]) == (scan["id"], "done", 1)
 
@@ -413,6 +417,65 @@ def test_import_attaches_to_the_registry_entry_and_leaves_its_assignment(env):
     # The assignment then promotes the imported copy; nothing is downloaded.
     assert _copies(client, "chat-small") == {"flash": "verified", "ssd": "verified"}
     assert hub.fetched == [] and len(client.get("/api/catalog/artifacts").json()) == 1
+
+
+README = b"# model card"
+
+
+def _as_provisioned(alias: str, **fields) -> None:
+    """Make a registry entry look like one read from a provisioning repo: its own format
+    label, a lock that lists the model card, and whatever else `fields` sets."""
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(
+            Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).one()
+        for k, v in fields.items():
+            setattr(art, k, v)
+        art.files.append(ArtifactFile(path="README.md", size=len(README), sha256=sha(README)))
+        session.commit()
+
+
+def test_files_a_provisioning_repo_downloaded_are_imported_into_its_registry_entry(env):
+    client, worker, hub, root = env
+    entry = _start(client, alias="chat-small").json()
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    # The provisioning repo labels the format its own way and downloaded at the lock's
+    # commit, which is older than the source's newest one.
+    _as_provisioned("chat-small", format="pytorch", revision=REV2)
+    hub.history = [REV, REV2]
+    _put(root, "flash", f"hf/{REPO}", Q4 | {"README.md": README})
+    f = _one(client, worker)
+    m = f["match"]
+    assert (m["confidence"], m["alias"], m["revision"]) == ("likely", "chat-small", REV2)
+    assert "registry entry chat-small" in m["reason"]
+    # The flash copy waits for its files; the waiting reason says a scan found them.
+    flash = _tier_id(client, "flash")
+    client.patch(f"/api/catalog/artifacts/{entry['artifact']['id']}",
+                 json={"assigned_tier_id": flash})
+    waiting = client.get("/api/jobs").json()["waiting"]
+    assert any(w["artifact"] == "chat-small" and "found its files on flash" in w["reason"]
+               for w in waiting), waiting
+
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    assert r.json()["artifact"]["id"] == entry["artifact"]["id"]
+    worker.tick()
+    assert _copies(client, "chat-small") == {"flash": "verified"}
+    arts = client.get("/api/catalog/artifacts").json()
+    assert [(a["label"], a["revision"]) for a in arts] == [("chat-small", REV2)]
+    assert hub.fetched == []
+
+
+def test_a_found_model_is_matched_to_the_registry_entry_in_a_bulk_import(env):
+    client, worker, _, root = env
+    entry = _start(client, alias="chat-small").json()
+    client.post(f"/api/jobs/{entry['job']['id']}/cancel")
+    _as_provisioned("chat-small", format="pytorch")
+    _put(root, "flash", f"hf/{REPO}", Q4 | {"README.md": README})
+    f = _one(client, worker)
+    [item] = client.post("/api/found/import", json={"ids": [f["id"]]}).json()
+    assert item["ok"] and item["artifact"] == "chat-small", item
+    worker.tick()
+    assert _copies(client, "chat-small") == {"flash": "verified"}
 
 
 def test_a_second_tier_becomes_a_second_copy_of_the_same_artifact(env):

@@ -12,6 +12,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.models import (
     Artifact,
     Copy,
@@ -99,6 +100,11 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
     art, dest = find_artifact(session, artifact), find_tier(session, tier)
     if art.superseded:
         raise MoveError(f"{art.label} is superseded by a newer revision")
+    using = dependents(session).get(art.id)
+    if using:
+        names = ", ".join(sorted(u.label for u in using))
+        raise MoveError(f"{art.alias} is a dependency and follows {names}: "
+                        "ask to move the model that uses it", 409)
     if assign:
         if art.assigned_tier_id == dest.id:
             raise MoveError(f"{art.alias} is already assigned to {dest.name}")

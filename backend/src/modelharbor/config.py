@@ -23,6 +23,9 @@ class TierConfig(BaseModel):
     role: Literal["serving", "ready", "archive"] | None = None
     host: str
     root: str
+    # The built-in local agent does this tier's file work (`root` is then a path on the
+    # service's own machine). Changed afterwards with the checkbox on the Tiers page.
+    local_agent: bool = False
     budget_gb: float | None = None
     high_water: float = 0.90
     low_water: float = 0.80
@@ -60,24 +63,6 @@ class LLMConfig(BaseModel):
     enabled: bool = True
 
 
-class LocalAgentConfig(BaseModel):
-    """The agent built into the service. It runs a job only when every tier the job touches
-    has this host name, so it never reaches for another machine's storage."""
-
-    # Only the default: the user switches the agent on and off in Settings, and that choice
-    # (kept in the database) wins. Ask agent.switch whether it is on, not this field.
-    enabled: bool = False
-    host: str = "local"
-    # Other hosts whose storage is mounted on this machine (for example a NAS share), so
-    # this agent can do their file work too.
-    also_hosts: list[str] = []
-
-    @property
-    def all_hosts(self) -> frozenset[str]:
-        """Host names this agent works for when it is on."""
-        return frozenset({self.host, *self.also_hosts})
-
-
 class DownloadsConfig(BaseModel):
     # Download staging: a folder per job, relative to the destination tier's root so the
     # final move is a rename on one filesystem. Never a folder an engine reads.
@@ -88,9 +73,31 @@ class JobsConfig(BaseModel):
     interval_s: float = 30  # how often assignments are re-checked and local jobs run
 
 
+class AgentsConfig(BaseModel):
+    """Host agents (docs/host-agent.md). Each value is sent to agents with `hello`."""
+
+    ping_interval_s: float = 30     # three missed pings make an agent inactive
+    poll_interval_s: float = 10     # how often an idle agent asks for a job
+    lease_s: float = 600            # a claim without ping or progress for this long expires
+    engine_interval_s: float = 15   # how often an agent reads its engines
+    max_backoff_s: float = 900      # longest wait before a released job is handed out again
+    min_protocol: int = 1           # agents below this are refused jobs
+
+
+class EngineConfig(BaseModel):
+    """One engine on the service's own machine, watched by the local agent (step 10)."""
+
+    name: str
+    type: str
+    url: str
+    loads: Literal["itself", "at-start"] | None = None
+    profile: str | None = None
+    models: dict[str, str] = Field(default_factory=dict)  # engine id -> tier-relative folder
+    key_env: str | None = None  # the environment variable holding its admin key
+
+
 class Settings(BaseModel):
     database_url: str = "sqlite:///data/modelharbor.db"
-    local_agent: LocalAgentConfig = Field(default_factory=LocalAgentConfig)
     downloads: DownloadsConfig = Field(default_factory=DownloadsConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
@@ -99,6 +106,8 @@ class Settings(BaseModel):
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    engines: list[EngineConfig] = Field(default_factory=list)
 
     # Secrets: environment only, never config files or CLI arguments.
     @property
@@ -108,6 +117,11 @@ class Settings(BaseModel):
     @property
     def llm_api_key(self) -> str | None:
         return os.environ.get("MODELHARBOR_LLM_API_KEY") or None
+
+    @property
+    def admin_token(self) -> str | None:
+        """When set, the routes that manage agents and choose a tier's agent require it."""
+        return os.environ.get("MODELHARBOR_ADMIN_TOKEN") or None
 
 
 def config_path() -> Path:

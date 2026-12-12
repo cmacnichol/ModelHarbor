@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
+from modelharbor.agent import executor
 from modelharbor.api import deps
-from modelharbor.catalog.models import Tier
+from modelharbor.api.auth import require_admin
+from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers import dispatch
 from modelharbor.tiers.paths import native_root
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate
 from modelharbor.tiers.state import artifact_views, tier_specs
@@ -48,7 +52,12 @@ class TierOut(BaseModel):
     used_bytes: int
     copies: int
     role: Role
-    has_agent: bool  # an agent works on this tier's host: scans, imports and downloads run
+    local_agent: bool  # the local agent does this tier's file work, or is the fallback
+    agent_id: int | None    # the host agent that does this tier's file work
+    agent: str | None       # its name
+    agent_warning: str | None  # it does not reach the tier, or is not connected
+    marker_written: bool    # the tier marker is in the tier root
+    has_agent: bool    # an agent works on this tier now: scans, imports and downloads run
 
 
 class TierIn(BaseModel):
@@ -57,6 +66,7 @@ class TierIn(BaseModel):
     role: Role = "ready"
     host: str = ""
     root: str = ""
+    local_agent: bool = False
     budget_gb: float | None = Field(default=None, gt=0)
     high_water: float = Field(default=0.90, gt=0, le=1)
     low_water: float = Field(default=0.80, gt=0, le=1)
@@ -68,6 +78,9 @@ class TierPatch(BaseModel):
     role: Role | None = None
     host: str | None = None
     root: str | None = None
+    local_agent: bool | None = None
+    agent_id: int | None = None
+    clear_agent: bool = False
     budget_gb: float | None = Field(default=None, gt=0)
     clear_budget: bool = False
     high_water: float | None = Field(default=None, gt=0, le=1)
@@ -97,10 +110,18 @@ def _get(session: Session, tier_id: int) -> Tier:
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
-    hosts = switch.hosts(session, cfg)
     out = []
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
+        warning = None
+        if t.agent is not None:
+            if t.agent.revoked:
+                warning = f"{t.agent.name} is revoked"
+            elif not dispatch.connected(t.agent, cfg):
+                warning = f"{t.agent.name} is not connected"
+            elif not dispatch.reaches(t.agent, t):
+                why = ((t.agent.tiers or {}).get(t.name) or {}).get("why")
+                warning = f"{t.agent.name} does not reach {t.name}" + (f": {why}" if why else "")
         out.append(TierOut(
             id=t.id, name=t.name, level=t.level, host=t.host,
             root=native_root(t.root),
@@ -108,7 +129,10 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,
             copies=copy_count(session, t), role=t.role,  # type: ignore[arg-type]
-            has_agent=t.host in hosts,
+            local_agent=t.local_agent, agent_id=t.agent_id,
+            agent=t.agent.name if t.agent else None, agent_warning=warning,
+            marker_written=t.marker_written is not None,
+            has_agent=dispatch.tier_has_agent(t, cfg),
         ))
     return out
 
@@ -123,13 +147,47 @@ def add_tier(body: TierIn, session: SessionDep, cfg: SettingsDep) -> TierOut:
 
 
 @router.patch("/{tier_id}", response_model=TierOut)
-def change_tier(tier_id: int, body: TierPatch, session: SessionDep,
+def change_tier(tier_id: int, body: TierPatch, request: Request, session: SessionDep,
                 cfg: SettingsDep) -> TierOut:
     tier = _get(session, tier_id)
+    if body.agent_id is not None or body.clear_agent:
+        require_admin(request)  # choosing who does a tier's file work redirects it
+        if body.agent_id is not None and session.get(Agent, body.agent_id) is None:
+            raise HTTPException(422, f"no agent {body.agent_id}")
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
+    return next(t for t in tiers(session, cfg) if t.id == tier_id)
+
+
+@router.post("/{tier_id}/marker", response_model=TierOut)
+def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut:
+    """Write the tier marker in a tier the local agent works (the Write marker button). The
+    same checks as `modelharbor-agent init-tier`: the folder must hold one of the tier's
+    verified copies, or the tier must have none (docs/host-agent.md, "Tier marker")."""
+    tier = _get(session, tier_id)
+    if not tier.local_agent:
+        raise HTTPException(409, f"the local agent does not work {tier.name}; run "
+                                 "`modelharbor-agent init-tier` on its agent's host")
+    root = Path(tier.root)
+    if not tier.root or not root.is_dir():
+        raise HTTPException(409, f"the folder of {tier.name} is not there: {tier.root}")
+    found = executor.read_marker(root)
+    if found is not None and found != tier.marker_id:
+        raise HTTPException(409, f"{root} holds another tier's marker")
+    verified = session.scalars(select(Copy).where(
+        Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
+    folders = [dispatch.folder_of(c) for c in verified]
+    if verified and not any(f is not None and (root / f).is_dir() for f in folders):
+        raise HTTPException(409, f"none of the copies on {tier.name} is under {root}: check "
+                                 "that this is the tier's folder and that the share is mounted")
+    try:
+        executor.write_marker(root, tier.marker_id or "", tier.name)
+    except OSError as e:
+        raise HTTPException(409, f"the marker could not be written: {e}") from e
+    tier.marker_written = utcnow()
+    session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
 
 

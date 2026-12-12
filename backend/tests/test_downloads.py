@@ -83,12 +83,12 @@ class Hub:
             progress(len(data))
 
 
-def _make(tmp_path, tiers, enabled: bool = True, also_hosts: list[str] | None = None):
+def _make(tmp_path, tiers, enabled: bool = True):
     tmp_path.mkdir(parents=True, exist_ok=True)
     s = Settings(database_url=f"sqlite:///{(tmp_path / 't.db').as_posix()}", tiers=tiers)
     s.llm.enabled = False
-    s.local_agent.enabled = enabled
-    s.local_agent.also_hosts = also_hosts or []
+    for t in s.tiers:   # the local agent works on this machine's tiers, not another host's
+        t.local_agent = enabled and t.host == "local"
     hub = Hub()
     app = create_app(s)
     app.state.hf = hub
@@ -500,15 +500,18 @@ def test_a_cancelled_download_the_agent_never_saw_is_cleared_on_the_next_pass(en
     assert _copies(client, "m-gguf-q4") == {}
 
 
-def test_the_local_agent_also_serves_hosts_mounted_on_its_machine(tmp_path):
+def test_the_local_agent_serves_another_hosts_tier_once_enabled_for_it(tmp_path):
     tiers = _tiers(tmp_path)
     tiers[1].host = "nas"   # the flash tier is a share mounted here
-    s_client, worker, hub, root = _make(tmp_path, tiers)
-    assert _start(s_client).json()["job"]["has_agent"] is False
-
-    client, worker, hub, root = _make(tmp_path / "b", [t.model_copy() for t in tiers],
-                                      also_hosts=["nas"])
+    client, worker, hub, root = _make(tmp_path, tiers)
     job = _start(client).json()["job"]
-    assert job["tier"] == "flash" and job["has_agent"] is True
+    assert job["tier"] == "flash" and job["has_agent"] is False
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "transferring"}   # waits for an agent
+
+    # Ticking Local agent on the tier makes the service use its path itself.
+    flash = next(t for t in client.get("/api/tiers").json() if t["name"] == "flash")
+    r = client.patch(f"/api/tiers/{flash['id']}", json={"local_agent": True})
+    assert r.status_code == 200 and r.json()["local_agent"] and r.json()["host"] == "nas"
     worker.tick()
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}

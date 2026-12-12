@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
 from modelharbor.api import deps
 from modelharbor.catalog.models import Setting
 from modelharbor.config import Settings
@@ -37,21 +36,8 @@ class HardwareIn(BaseModel):
     memory_budget_gb: float = Field(gt=0, le=4096)
 
 
-class LocalAgent(BaseModel):
-    """The agent built into the service: on or off, and the hosts it works for."""
-
-    enabled: bool
-    host: str               # from the config file
-    also_hosts: list[str]   # from the config file: storage mounted on the service's machine
-
-
-class LocalAgentIn(BaseModel):
-    enabled: bool
-
-
 class SettingsOut(BaseModel):
     hardware: Hardware
-    local_agent: LocalAgent
     host: str
     fit_overhead: float  # a variant needs its size times this
     fits_below: float    # "fits" when the need is at most this share of the budget
@@ -69,15 +55,9 @@ def hardware(session: SessionDep, cfg: SettingsDep) -> Hardware:
 HardwareDep = Annotated[Hardware, Depends(hardware)]
 
 
-def local_agent(session: Session, cfg: Settings) -> LocalAgent:
-    return LocalAgent(enabled=switch.enabled(session, cfg), host=cfg.local_agent.host,
-                      also_hosts=sorted(cfg.local_agent.also_hosts))
-
-
 @router.get("", response_model=SettingsOut)
-def get_settings(hw: HardwareDep, session: SessionDep, cfg: SettingsDep) -> SettingsOut:
-    return SettingsOut(hardware=hw, local_agent=local_agent(session, cfg),
-                       host=cfg.hardware.host,
+def get_settings(hw: HardwareDep, cfg: SettingsDep) -> SettingsOut:
+    return SettingsOut(hardware=hw, host=cfg.hardware.host,
                        fit_overhead=FIT_OVERHEAD, fits_below=FITS_BELOW)
 
 
@@ -103,16 +83,3 @@ def reset_hardware(session: SessionDep, cfg: SettingsDep) -> Hardware:
         session.delete(row)
         session.commit()
     return hardware(session, cfg)
-
-
-@router.put("/local-agent", response_model=LocalAgent)
-def set_local_agent(body: LocalAgentIn, request: Request, session: SessionDep,
-                    cfg: SettingsDep) -> LocalAgent:
-    """Switch the local agent on or off. On, it does the file work for the tiers on its
-    hosts: waiting scans and queued jobs start on the next pass. Off, it finishes the job
-    it is running and then the service touches no tier folder."""
-    switch.set_enabled(session, body.enabled)
-    worker = getattr(request.app.state, "worker", None)
-    if worker is not None:
-        worker.wake()
-    return local_agent(session, cfg)

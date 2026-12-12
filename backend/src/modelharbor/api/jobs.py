@@ -6,14 +6,16 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session
 
-from modelharbor.agent import switch
 from modelharbor.api import deps
+from modelharbor.catalog.found import found_entries
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.tiers import dispatch
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -35,6 +37,8 @@ class JobOut(BaseModel):
     bytes_done: int
     attempts: int
     has_agent: bool  # an agent that can run it exists; otherwise it waits for a host agent
+    agent: str | None = None    # the agent running it ("local" for the local agent)
+    waits_for: str | None = None  # for a queued job no agent takes: what it waits for
 
 
 class WaitingOut(BaseModel):
@@ -48,13 +52,11 @@ class JobsOut(BaseModel):
     jobs: list[JobOut]
     waiting: list[WaitingOut]
     warnings: list[str]
-    local_agent: str | None  # host name the built-in agent works on, if enabled
+    local_agent: str | None  # the tiers the built-in local agent works on, if any
 
 
 def has_agent(job: TransferJob, cfg: Settings) -> bool:
-    tiers = [job.tier] + ([job.source_tier] if job.source_tier else [])
-    hosts = switch.hosts(object_session(job), cfg)
-    return all(t.host in hosts for t in tiers)
+    return dispatch.has_runner(job, cfg)
 
 
 def _out(job: TransferJob, cfg: Settings) -> JobOut:
@@ -64,6 +66,9 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
         rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
         bytes_done=job.bytes_done, attempts=job.attempts, has_agent=has_agent(job, cfg),
+        agent=job.agent.name if job.agent else (
+            "local" if job.started and job.state.value != "queued" else None),
+        waits_for=dispatch.runner(job, cfg)[1] if job.state.value == "queued" else None,
     )
 
 
@@ -76,13 +81,24 @@ def wake(request: Request) -> None:
 @router.get("", response_model=JobsOut)
 def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
     proposal = jobq.current_proposal(session, cfg.policy.idle_days)
+    blocked = proposal.blocked if proposal else []
+    found = found_entries(session) if any(
+        b.reason.startswith("no verified source") for b in blocked) else {}
+
+    def reason(b) -> str:
+        tiers = found.get(b.alias)
+        if not tiers or not b.reason.startswith("no verified source"):
+            return b.reason
+        return (f"{b.reason}; a scan found its files on {', '.join(tiers)}: import them in "
+                "the Library to make a verified copy")
+
     return JobsOut(
         jobs=[_out(j, cfg) for j in jobq.list_jobs(session, limit)],
-        waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=b.reason)
-                 for b in (proposal.blocked if proposal else [])],
+        waiting=[WaitingOut(op=b.op, artifact=b.alias, tier=b.tier, reason=reason(b))
+                 for b in blocked],
         warnings=(proposal.warnings if proposal
                   else ["no serving tier: nothing is moved"]),
-        local_agent=", ".join(sorted(switch.hosts(session, cfg))) or None,
+        local_agent=", ".join(t.name for t in list_tiers(session) if t.local_agent) or None,
     )
 
 

@@ -6,7 +6,7 @@ the import job; this module keeps the records.
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from sqlalchemy import null, select
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ from modelharbor.agent.scan import Found
 from modelharbor.catalog import match
 from modelharbor.catalog.models import (
     OPEN_SCAN_STATES,
+    Artifact,
     Copy,
     CopyState,
     FoundModel,
@@ -25,6 +26,7 @@ from modelharbor.catalog.models import (
     utcnow,
 )
 from modelharbor.sources.base import Source
+from modelharbor.sources.variants import _DOC_SUFFIXES
 
 
 def queue_scan(session: Session, tier: Tier) -> Scan:
@@ -40,15 +42,16 @@ def queue_scan(session: Session, tier: Tier) -> Scan:
     return scan
 
 
-def park_scans(session: Session, hosts: frozenset[str]) -> None:
-    """Mark the queued scans no agent can run as waiting, with the reason. `hosts` are the
-    hosts an agent works on. Only an agent reads a tier's folder, so the service does not
-    try the folder itself."""
+def park_scans(session: Session) -> None:
+    """Mark the queued scans no agent can run as waiting, with the reason. Only an agent
+    reads a tier's folder: the local agent where the tier has it enabled, otherwise an
+    agent on the tier's host."""
     for scan in session.scalars(select(Scan).where(Scan.state == ScanState.queued.value)):
-        if scan.tier.host not in hosts:
+        if not scan.tier.local_agent:
             scan.state = ScanState.waiting.value
             scan.detail = (f"no agent works on {scan.tier.host}: the scan waits for an agent "
-                           f"on {scan.tier.host}")[:500]
+                           f"on {scan.tier.host}, or for the local agent to be enabled "
+                           f"for {scan.tier.name}")[:500]
     session.commit()
 
 
@@ -63,18 +66,16 @@ def cancel_scan(scan: Scan) -> None:
 
 def covered_paths(session: Session, tier: Tier) -> set[str]:
     """Paths under the tier root that copy records account for, relative to the root."""
-    from modelharbor.agent.local import copy_dir  # the one layout rule lives with the agent
+    from modelharbor.tiers.dispatch import folder_of
 
-    root = Path(tier.root)
     paths: set[str] = set()
     for row in session.scalars(select(Copy).where(Copy.tier_id == tier.id)):
         if row.state == CopyState.missing:
             continue
-        folder = Path(row.path) if row.path else copy_dir(tier, row.artifact)
-        try:
-            rel = PurePosixPath(folder.relative_to(root).as_posix())
-        except ValueError:
+        folder = folder_of(row)
+        if folder is None:
             continue
+        rel = PurePosixPath(folder) if folder else PurePosixPath()
         paths |= {(rel / f.path).as_posix() for f in row.artifact.files}
     return paths
 
@@ -131,18 +132,53 @@ def rematch(session: Session, row: FoundModel, src: Source, repo: str | None = N
         row.candidates = match.candidates(row, src)
     else:
         chosen = match.check(row, src, repo, variant, revision, by_size=True)
-        chosen.reason = f"chosen by hand; {chosen.reason}"
+        chosen.reason, chosen.by_hand = f"chosen by hand; {chosen.reason}", True
         rest = [c for c in (row.candidates or [])
                 if c["repo"] != repo and c["confidence"] != match.NONE]
         row.candidates = [chosen.as_dict(), *rest]
     session.commit()
 
 
+def registry_entry(session: Session, row: FoundModel) -> Artifact | None:
+    """The current registry entry these files are, if any: an entry for the repository the
+    match (or the folder) names, whose lock's weight files are all here under the same names
+    and sizes. The entry's own lock decides, not the source: a provisioning repo downloads
+    with include filters and labels formats its own way, so the source's newest commit and
+    its format may not look like what is on disk. A repository the user chose by hand at
+    another commit wins over the entry."""
+    best = (row.candidates or [None])[0]
+    repo = (best or {}).get("repo") or row.repo
+    if not repo:
+        return None
+    entries = session.scalars(select(Artifact).where(
+        Artifact.superseded_by_id.is_(None), Artifact.repo == repo,
+        Artifact.revision.is_not(None)).order_by(Artifact.id))
+    for art in entries:
+        if (best or {}).get("by_hand") and best.get("revision") not in (None, art.revision):
+            continue
+        if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]):
+            return art
+    return None
+
+
+def found_entries(session: Session) -> dict[str, list[str]]:
+    """For each registry entry that found models waiting for the user are: the tiers they
+    were found on. Label -> tier names."""
+    out: dict[str, list[str]] = {}
+    for row in session.scalars(select(FoundModel).where(
+            FoundModel.state == FoundState.new.value)):
+        art = registry_entry(session, row)
+        if art is not None and row.tier.name not in out.get(art.label, []):
+            out.setdefault(art.label, []).append(row.tier.name)
+    return out
+
+
 def file_map(row: FoundModel, wanted: list[tuple[str, int]]) -> dict[str, str]:
     """Where each of an artifact's files is among the files found: lock path -> path under
     the found model's folder. By path, then by file name, then (for a file the user
-    renamed) by a size no other file has. Raises LookupError naming a file that is not
-    there."""
+    renamed) by a size no other file has. A scan never lists text and image files (a model
+    card, `merges.txt`), so such a lock file keeps its own path: the import job finds and
+    hashes it there or fails. Raises LookupError naming any other file that is not there."""
     have = [(f["path"], f["size"]) for f in (*row.files, *row.extras)]
     out: dict[str, str] = {}
     for path, size in wanted:
@@ -151,6 +187,8 @@ def file_map(row: FoundModel, wanted: list[tuple[str, int]]) -> dict[str, str]:
         named = [p for p, _ in have if p.rsplit("/", 1)[-1] == name]
         sized = [p for p, s in have if s == size and p not in out.values()]
         pick = exact or named or (sized if len(sized) == 1 else [])
+        if not pick and path.lower().endswith(_DOC_SUFFIXES):
+            pick = [path]
         if not pick:
             raise LookupError(path)
         out[path] = pick[0]

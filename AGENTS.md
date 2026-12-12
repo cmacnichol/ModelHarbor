@@ -20,7 +20,7 @@ Rules:
 
 ## Where things stand
 
-[docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md). Background research: [docs/research/](docs/research/).
+[docs/plan.md](docs/plan.md) is the source of truth for decisions, phases, open questions and what is unverified. Read it before starting, and update it in the same change when a task finishes or a fact is confirmed. Specs: [architecture](docs/architecture.md), [model browser](docs/model-browser.md), [tiering](docs/tiering.md), [host agent](docs/host-agent.md) (planned). Background research: [docs/research/](docs/research/).
 
 ModelHarbor reads the provisioning repo's registry and lock; it does not write them until open question 2 in the plan is decided.
 
@@ -43,7 +43,7 @@ cd frontend; npm install; npm run dev                                       # UI
 ## Guardrails
 
 - **Ask before any action that changes shared infrastructure**: NAS shares or permissions, the LLM gateway, container orchestration, reverse proxy, the inference host. Reading state is fine.
-- **Model files are downloaded, copied, moved or removed only by agents (`modelharbor/agent/`) running approved transfer jobs.** No request handler fetches, copies or deletes weights. A tier assignment approves the transfers for that one artifact, clicking Download approves that one download, clicking Import approves that one import of a found model, and an automation rule the user set to automatic approves that rule's actions; every other proposed action, and every move request from an MCP client by default, needs the user's approval. Every mutating command is dry-run by default, and the local agent is off until the user turns it on in Settings.
+- **Model files are downloaded, copied, moved or removed only by agents (`modelharbor/agent/`) running approved transfer jobs.** No request handler fetches, copies or deletes weights. A tier assignment approves the transfers for that one artifact, clicking Download approves that one download, clicking Import approves that one import of a found model, and an automation rule the user set to automatic approves that rule's actions; every other proposed action, and every move request from an MCP client by default, needs the user's approval. Every mutating command is dry-run by default, and the local agent works only on the tiers the user ticks Local agent for.
 - **The assistant (LLM calls) suggests only.** Never let a model's output approve, execute or delete anything.
 - **Downloads** start as soon as the user clicks Download; ModelHarbor does not check which internet link is active (decided 2026-12-10, plan "Downloads"). The provisioning repo's own download script keeps its primary-link rule.
 - **Secrets** come from environment variables, never command-line arguments or committed files.

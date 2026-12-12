@@ -1,0 +1,150 @@
+"""Reading the engines on an agent's machine (docs/host-agent.md, step 10).
+
+One small adapter per engine type, each with one job: read the engine over localhost and
+say what it has loaded. No database. An engine that does not answer is reported as not
+reachable, never as "nothing loaded".
+
+A report is a plain dict, sent as it is to POST /api/agent/engines:
+
+    {"name": "llama", "type": "llama-server", "loads": "at-start", "reachable": true,
+     "profile": "/path/to/profile.yml" | None,
+     "models": [{"model": "<as the engine names it>", "tier": "mac-ssd" | None,
+                 "dir": "hf/owner/repo" | None, "file": "model.gguf" | None,
+                 "loaded": true, "busy": false,
+                 "requests": 3 | None, "tokens_in": 0, "tokens_out": 0}]}
+
+`requests` and the token counts are differences since the previous read; None when the
+engine has no counters.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePath
+from typing import Any
+
+import httpx
+
+DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
+                 "llama-server": "at-start", "splash": "at-start"}
+
+
+@dataclass
+class Engine:
+    name: str
+    type: str
+    url: str
+    loads: str | None = None
+    profile: str | None = None
+    models: dict[str, str] = field(default_factory=dict)  # engine id -> tier-relative folder
+    key_env: str | None = None  # the environment variable holding its admin key
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Engine:
+        kind = str(data["type"])
+        return cls(name=str(data["name"]), type=kind, url=str(data["url"]).rstrip("/"),
+                   loads=data.get("loads") or DEFAULT_LOADS.get(kind),
+                   profile=data.get("profile"), models=dict(data.get("models") or {}),
+                   key_env=data.get("key_env"))
+
+    @property
+    def key(self) -> str | None:
+        return os.environ.get(self.key_env) if self.key_env else None
+
+
+def locate(path: str | None, roots: Mapping[str, Path]) -> tuple[str, str, str] | None:
+    """A model file's path as (tier, folder relative to the tier root, file name) when it is
+    under one of the agent's tier roots. The folder is the library folder hf/<owner>/<repo>
+    when the file is in that layout, else the file's own folder."""
+    if not path:
+        return None
+    candidate = PurePath(path)
+    for tier, root in roots.items():
+        try:
+            rel = PurePath(os.path.normcase(str(candidate))).relative_to(
+                PurePath(os.path.normcase(str(root))))
+        except ValueError:
+            continue
+        # Use the original case of the path for the folder names.
+        parts = candidate.parts[len(candidate.parts) - len(rel.parts):]
+        if not parts:
+            return None
+        if len(parts) >= 4 and parts[0].lower() == "hf":
+            folder, file = "/".join(parts[:3]), "/".join(parts[3:])
+        else:
+            folder, file = "/".join(parts[:-1]), parts[-1]
+        return tier, folder, file
+    return None
+
+
+def by_id(engine: Engine, model_id: str) -> tuple[str | None, str | None]:
+    """A model the engine names only by id, mapped through `models` in agent.yml to a
+    folder as `tier:folder` or `folder` (the tier is then unknown)."""
+    target = engine.models.get(model_id)
+    if not target:
+        return None, None
+    tier, _, folder = target.partition(":")
+    return (tier, folder) if folder else (None, tier)
+
+
+Adapter = Callable[[Engine, Mapping[str, Path], httpx.Client], dict]
+ADAPTERS: dict[str, Adapter] = {}
+
+
+def adapter(kind: str) -> Callable[[Adapter], Adapter]:
+    def register(fn: Adapter) -> Adapter:
+        ADAPTERS[kind] = fn
+        return fn
+    return register
+
+
+def _load_adapters() -> None:
+    # Imported for their @adapter registrations.
+    from modelharbor.agent.engines import adapters  # noqa: F401
+
+
+def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = None,
+         counters: bool = True) -> dict:
+    """One engine's report. Never raises: an engine that cannot be read is not reachable.
+    With counters False the read leaves the usage counters' baseline where it was."""
+    _load_adapters()
+    base = {"name": engine.name, "type": engine.type, "loads": engine.loads,
+            "profile": engine.profile, "models": []}
+    fn = ADAPTERS.get(engine.type)
+    if fn is None:
+        return {**base, "reachable": False, "error": f"no adapter for {engine.type}"}
+    client = http or httpx.Client(timeout=5)
+    try:
+        if counters:
+            out = fn(engine, roots, client)
+        else:
+            from modelharbor.agent.engines.adapters import counters_unchanged
+            with counters_unchanged():
+                out = fn(engine, roots, client)
+    except Exception as e:  # a broken adapter or engine reads as not reachable
+        return {**base, "reachable": False, "error": f"{type(e).__name__}: {e}"[:200]}
+    finally:
+        if http is None:
+            client.close()
+    return {**base, "reachable": True, **out}
+
+
+def read_all(engines: list[dict], roots: Mapping[str, Path],
+             http: httpx.Client | None = None, counters: bool = True) -> list[dict]:
+    return [read(Engine.from_dict(e), roots, http, counters) for e in engines]
+
+
+def loaded_under(reports: list[dict], tier: str, folder: str) -> bool:
+    """True when a fresh report has a model loaded whose files are in `folder` on `tier`.
+    An engine that could not be read adds nothing here: its last report, kept by the
+    service, already guarded the claim (fail safe)."""
+    for r in reports:
+        if not r.get("reachable", False):
+            continue
+        for m in r.get("models") or []:
+            if m.get("loaded") and m.get("tier") == tier and \
+                    (m.get("dir") or "").lower() == folder.strip("/").lower():
+                return True
+    return False

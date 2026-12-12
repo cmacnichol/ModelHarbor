@@ -61,15 +61,8 @@ export interface Hardware {
   source: "manual" | "config" | "detected";
 }
 
-export interface LocalAgentSetting {
-  enabled: boolean;
-  host: string;
-  also_hosts: string[];
-}
-
 export interface AppSettings {
   hardware: Hardware;
-  local_agent: LocalAgentSetting;
   host: string;
   fit_overhead: number;
   fits_below: number;
@@ -94,9 +87,20 @@ export interface Artifact {
   personal_use: boolean;
   engines: string[];
   purpose: string[];
-  copies: { tier: string; state: string; path: string }[];
+  copies: { tier: string; state: string; path: string; path_mismatch: boolean }[];
   dependencies: string[];
+  follows: string[]; // a dependency takes the tier of these models; empty otherwise
   note: string | null; // the user's own text; read-only on a superseded artifact
+  last_used: string | null; // last time an engine or client reported it used
+  requests_30d: number; // requests over 30 days, estimates included
+  loaded_on: string[]; // engines that report it loaded now
+}
+
+export interface Usage {
+  by_hour: number[]; // 24 values, hour of day in UTC, last 30 days
+  by_day: { day: string; requests: number }[]; // 30 entries
+  estimated: boolean; // some counts are estimates
+  seconds_loaded: number;
 }
 
 export const NOTE_MAX = 4000;
@@ -108,7 +112,7 @@ export interface Job {
   artifact_id: number;
   tier: string;
   source_tier: string | null;
-  state: "proposed" | "queued" | "running" | "done" | "failed" | "cancelled";
+  state: "proposed" | "queued" | "running" | "cancelling" | "done" | "failed" | "cancelled";
   rule: string;
   reason: string;
   detail: string | null;
@@ -116,6 +120,8 @@ export interface Job {
   bytes_done: number;
   attempts: number;
   has_agent: boolean;
+  agent: string | null; // who runs it: an agent's name, or "local"
+  waits_for: string | null; // why a queued job has no agent
 }
 
 export interface DownloadOptions {
@@ -246,7 +252,69 @@ export interface Tier {
   used_bytes: number;
   copies: number;
   role: TierRole;
-  has_agent: boolean; // an agent works on this tier's host
+  local_agent: boolean; // the local agent does this tier's file work, or is the fallback
+  agent_id: number | null; // the host agent that does this tier's file work
+  agent: string | null; // its name
+  agent_warning: string | null; // it does not reach the tier, or is not connected
+  marker_written: boolean; // the tier marker is in the tier root
+  has_agent: boolean; // an agent works on this tier now
+}
+
+export interface Engine {
+  engine: string;
+  model: string;
+  artifact: string | null;
+  loaded: boolean;
+  busy: boolean;
+}
+
+export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
+
+export interface AgentTierReport {
+  tier: string;
+  path: string | null;
+  present: boolean;
+  reached: boolean;
+  why: string | null;
+  free: number | null;
+  total: number | null;
+}
+
+export interface HostAgent {
+  id: number;
+  name: string;
+  status: AgentStatus;
+  last_ping: string | null;
+  changed: string | null; // when it last became active or inactive
+  doing: string | null;
+  version: string | null;
+  protocol: number | null;
+  needs_upgrade: boolean;
+  os: string | null;
+  tiers: AgentTierReport[];
+  chosen_by: string[]; // tiers whose file work it does
+  job: number | null;
+  engines: Engine[];
+}
+
+export interface Agents {
+  local: { active: boolean; last_pass: string | null; works: string[]; fallback_for: string[]; engines: Engine[] };
+  agents: HostAgent[];
+  ping_interval_s: number;
+}
+
+export interface AgentCreated {
+  agent: HostAgent;
+  token: string; // shown once
+  env: string;
+  config: string;
+}
+
+export interface Health {
+  ok: boolean;
+  version: string;
+  llm_enabled: boolean;
+  agents: { active: number; inactive: number; never_connected: number };
 }
 
 export type TierRole = "serving" | "ready" | "archive";
@@ -258,6 +326,7 @@ export interface TierInput {
   role: TierRole;
   host: string;
   root: string;
+  local_agent: boolean;
   budget_gb: number | null;
   high_water: number;
   low_water: number;
@@ -275,17 +344,37 @@ export interface Proposal {
   usage_after: Record<string, number>;
 }
 
-async function req<T>(path: string, init?: RequestInit, text = false): Promise<T> {
-  const r = await fetch(path, {
-    ...init,
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
-  });
+// With MODELHARBOR_ADMIN_TOKEN set on the server, routes that hand out agent tokens or
+// choose a tier's agent answer 401 until this browser sends the admin token.
+const ADMIN_KEY = "modelharbor.adminToken";
+const ADMIN_NEEDED = "this needs the admin token";
+
+function headers(init?: RequestInit): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (init?.body) h["Content-Type"] = "application/json";
+  const admin = localStorage.getItem(ADMIN_KEY);
+  if (admin) h["X-Admin-Token"] = admin;
+  return h;
+}
+
+async function req<T>(path: string, init?: RequestInit, text = false, retried = false): Promise<T> {
+  const r = await fetch(path, { ...init, headers: headers(init) });
   if (!r.ok) {
     let detail: unknown = r.statusText;
     try {
       detail = (await r.json()).detail ?? detail;
     } catch {
       /* not JSON */
+    }
+    if (r.status === 401 && detail === ADMIN_NEEDED) {
+      // A stored token that no longer works is forgotten; ask once and try again.
+      if (retried) localStorage.removeItem(ADMIN_KEY);
+      const given = retried ? null : window.prompt("This needs the admin token (MODELHARBOR_ADMIN_TOKEN):");
+      if (given && given.trim()) {
+        localStorage.setItem(ADMIN_KEY, given.trim());
+        return req<T>(path, init, text, true);
+      }
+      throw new Error(retried ? "The admin token was not accepted." : "This needs the admin token.");
     }
     // FastAPI validation errors are a list of {loc, msg}.
     if (Array.isArray(detail)) detail = detail.map((d) => `${d.loc?.at(-1)}: ${d.msg}`).join("; ");
@@ -328,11 +417,6 @@ export const api = {
       body: JSON.stringify({ memory_gb, memory_budget_gb }),
     }),
   resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
-  setLocalAgent: (enabled: boolean) =>
-    req<LocalAgentSetting>("/api/settings/local-agent", {
-      method: "PUT",
-      body: JSON.stringify({ enabled }),
-    }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {
@@ -378,9 +462,22 @@ export const api = {
   restoreFound: (id: number) => req<FoundModel>(`/api/found/${id}/restore`, { method: "POST" }),
   tiers: () => req<Tier[]>("/api/tiers"),
   addTier: (body: TierInput) => req<Tier>("/api/tiers", post(body)),
-  updateTier: (id: number, body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean }) =>
+  updateTier: (
+    id: number,
+    body: Partial<TierInput> & { clear_budget?: boolean; swap?: boolean; agent_id?: number; clear_agent?: boolean },
+  ) =>
     req<Tier>(`/api/tiers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),
+  writeMarker: (id: number) => req<Tier>(`/api/tiers/${id}/marker`, { method: "POST" }),
+  usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
+  health: () => req<Health>("/api/health"),
+  agents: () => req<Agents>("/api/agents"),
+  addAgent: (name: string, token: string | null) =>
+    req<AgentCreated>("/api/agents", post(token ? { name, token } : { name })),
+  replaceToken: (id: number, token: string | null) =>
+    req<AgentCreated>(`/api/agents/${id}/token`, post(token ? { token } : {})),
+  revokeAgent: (id: number) => req<HostAgent>(`/api/agents/${id}/revoke`, { method: "POST" }),
+  removeAgent: (id: number) => req<void>(`/api/agents/${id}`, { method: "DELETE" }),
   evaluate: (body: { kind: string; aliases: string[]; op: string | null; tier: string | null }) =>
     req<Proposal>("/api/tiers/evaluate", post(body)),
   summarize: (repo: string) =>
@@ -407,6 +504,16 @@ export const gb = (bytes: number | null | undefined) =>
 
 export const compact = (n: number | null | undefined) =>
   n == null ? "—" : Intl.NumberFormat("en", { notation: "compact" }).format(n);
+
+// Seconds-to-days precision, for agent pings and usage.
+export function since(iso: string | null): string {
+  if (!iso) return "—";
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86_400)}d ago`;
+}
 
 export function ago(iso: string | null): string {
   if (!iso) return "—";

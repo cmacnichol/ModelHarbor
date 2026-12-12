@@ -73,7 +73,7 @@ An artifact with no source to download it from again: found on a tier and matche
 _Avoid_: "manifest" alone
 
 **Dependency**:
-Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact.
+Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
 The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.
@@ -154,13 +154,13 @@ _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy; never promote without budget headroom.
 
 **Agent**:
-A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; nothing connects in to it. Transfers run where the bytes are, not in the web service.
+A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.
 
 **Local agent**:
-The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. It runs a scan or a transfer job only when every tier it touches is on its own host or on a host whose storage is mounted there and listed for it, which is what lets a standalone install scan, download and transfer files; in the homelab it is off. The user turns it on and off in Settings. With it off, the service reads and writes no tier folder.
+The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. The user enables it per tier, with the Local agent checkbox on the Tiers page: the service then does that tier's file work itself and opens the tier's path on its own machine, whatever host the tier names. It runs a scan or a transfer job only when every tier it touches has it enabled, which is what lets a standalone install scan, download and transfer files. A tier without it waits for an agent on its host, and with no tier enabled the service reads and writes no tier folder.
 
 **Engine endpoint**:
-How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; ModelHarbor polls an engine endpoint directly only for a host without an agent.
+How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; the local agent watches those of the service's own machine. The service itself never polls an engine endpoint.
 _Avoid_: "endpoint profile" (a profile says what an engine serves; see Engine profile)
 
 ## Serving and LLM calls

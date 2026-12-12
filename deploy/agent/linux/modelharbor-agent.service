@@ -1,0 +1,36 @@
+# ModelHarbor host agent: systemd unit template (docs/host-agent.md, step 13).
+#
+# Replace <service-user>, <service-group> and the RequiresMountsFor= paths (one per network
+# tier path in agent.yml). Install as /etc/systemd/system/modelharbor-agent.service.
+# No secret here: the tokens are in the file MODELHARBOR_AGENT_TOKEN_FILE names.
+
+[Unit]
+Description=ModelHarbor host agent
+Wants=network-online.target
+After=network-online.target
+# Start only once the NAS tiers are mounted; stop if they are unmounted.
+RequiresMountsFor=/mnt/models-flash /mnt/models-archive
+
+[Service]
+Type=simple
+User=<service-user>
+Group=<service-group>
+Environment=MODELHARBOR_AGENT_CONFIG=/etc/modelharbor/agent.yml
+Environment=MODELHARBOR_AGENT_TOKEN_FILE=/etc/modelharbor/agent.env
+ExecStart=/home/<service-user>/.local/bin/modelharbor-agent run --execute
+
+Restart=on-failure
+RestartSec=30
+
+# A stop sends SIGTERM; the agent releases its job between chunks. SIGKILL after
+# TimeoutStopSec if it has not exited by then.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+# Light hardening that leaves the tier paths writable.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

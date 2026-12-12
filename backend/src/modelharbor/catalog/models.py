@@ -7,11 +7,13 @@ requirements). One artifact = one exact repo + commit + variant.
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from enum import StrEnum
 
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -108,12 +110,65 @@ class Tier(Base):
     role: Mapped[str] = mapped_column(String(20), default=TierRole.ready.value)
     host: Mapped[str] = mapped_column(String(100))
     root: Mapped[str] = mapped_column(String(500))
+    # The service's built-in local agent does this tier's file work, reading `root` as a
+    # path on the service's own machine. Unset: the work waits for an agent on `host`.
+    local_agent: Mapped[bool] = mapped_column(Boolean, default=False)
+    # A host agent configured on the Agents page does this tier's file work. With
+    # `local_agent` also set, the local agent is the fallback while that agent is not
+    # connected (docs/host-agent.md, "Each tier chooses its agent").
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
+    # The id written in <root>/.modelharbor-tier: a random UUID, never the database id.
+    marker_id: Mapped[str | None] = mapped_column(String(36), default=lambda: str(uuid.uuid4()))
+    marker_written: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     budget_gb: Mapped[float | None] = mapped_column(Float)
     high_water: Mapped[float] = mapped_column(Float, default=0.90)
     low_water: Mapped[float] = mapped_column(Float, default=0.80)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     copies: Mapped[list[Copy]] = relationship(back_populates="tier")
+    agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
+
+
+class Agent(Base):
+    """A host agent configured on the Agents page. It calls the service with its own
+    token; the service keeps only the token's sha256 (docs/host-agent.md, "Connection")."""
+
+    __tablename__ = "agent"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    token_sha256: Mapped[str] = mapped_column(String(64), index=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    last_hello: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    last_ping: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    ping_state: Mapped[str | None] = mapped_column(String(20))   # idle | running | stopping
+    ping_job_id: Mapped[int | None] = mapped_column()
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    changed: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)  # last active/inactive
+    version: Mapped[str | None] = mapped_column(String(40))
+    protocol: Mapped[int | None] = mapped_column()
+    ops: Mapped[list[str] | None] = mapped_column(JSON)
+    os: Mapped[str | None] = mapped_column(String(100))
+    # {tier name: {path, present, reached, why, free, total}} as the agent last reported
+    tiers: Mapped[dict | None] = mapped_column(JSON)
+    engines: Mapped[list[dict] | None] = mapped_column(JSON)  # engines it watches (step 10)
+
+
+class StagingCleanup(Base):
+    """A staging folder that will not be resumed and that an agent reaching its tier
+    deletes. Agents delete only folders on this list (docs/host-agent.md, "Staging")."""
+
+    __tablename__ = "staging_cleanup"
+    __table_args__ = (UniqueConstraint("tier_id", "folder"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    folder: Mapped[str] = mapped_column(String(200))  # relative to the tier root
+    since: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    tier: Mapped[Tier] = relationship()
 
 
 class Artifact(Base):
@@ -249,6 +304,9 @@ class Copy(Base):
     )
     bytes: Mapped[int | None] = mapped_column(BigInteger)
     verified_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # Set when the stored path is an absolute path that does not match the tier root and
+    # the artifact's folder: no job runs on the copy until the user fixes it.
+    path_mismatch: Mapped[bool | None] = mapped_column(Boolean)
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
     tier: Mapped[Tier] = relationship(back_populates="copies")
@@ -276,7 +334,10 @@ class EngineProfile(Base):
     __table_args__ = (UniqueConstraint("host", "engine", "name"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    host: Mapped[str] = mapped_column(String(100))
+    host: Mapped[str] = mapped_column(String(100))  # the name shown
+    # The agent whose engine reports create and update this profile; unset for a profile
+    # written by hand, which reports never change.
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
     engine: Mapped[str] = mapped_column(String(40))
     name: Mapped[str] = mapped_column(String(100))
     artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
@@ -301,12 +362,14 @@ class JobState(StrEnum):
     proposed = "proposed"    # an automation rule proposes it; waits for the user's approval
     queued = "queued"        # approved; waiting for an agent on the right host
     running = "running"
+    cancelling = "cancelling"  # the user cancelled; the agent running it has not stopped yet
     done = "done"
     failed = "failed"        # needs a retry from the user
     cancelled = "cancelled"
 
 
-OPEN_JOB_STATES = (JobState.queued, JobState.running)
+OPEN_JOB_STATES = (JobState.queued, JobState.running, JobState.cancelling)
+CLAIMED_JOB_STATES = (JobState.running, JobState.cancelling)
 
 
 class TransferJob(Base):
@@ -332,9 +395,19 @@ class TransferJob(Base):
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
     started: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # Who runs it and under which claim (docs/host-agent.md, "Claims and leases"). A claim
+    # by the local agent has no agent_id.
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
+    claim_id: Mapped[str | None] = mapped_column(String(16))
+    lease_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    not_before: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)  # release back-off
+    releases: Mapped[int | None] = mapped_column()
+    wait_reason: Mapped[str | None] = mapped_column(String(300))
+    staging: Mapped[str | None] = mapped_column(String(200))  # this claim's staging folder
 
     artifact: Mapped[Artifact] = relationship()
     tier: Mapped[Tier] = relationship(foreign_keys=[tier_id])
+    agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
     source_tier: Mapped[Tier | None] = relationship(foreign_keys=[source_tier_id])
 
 
@@ -376,6 +449,43 @@ class UsageEvent(Base):
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     engine: Mapped[str] = mapped_column(String(40))
     at: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class EngineState(Base):
+    """What one engine an agent watches reported last: one row per model it holds.
+    A model that matched no copy keeps artifact_id unset and guards nothing."""
+
+    __tablename__ = "engine_state"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"), index=True)  # unset: local
+    engine: Mapped[str] = mapped_column(String(60))
+    model: Mapped[str] = mapped_column(String(500))      # as the engine named it
+    artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
+    loaded: Mapped[bool] = mapped_column(Boolean, default=True)
+    busy: Mapped[bool] = mapped_column(Boolean, default=False)
+    seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    artifact: Mapped[Artifact | None] = relationship()
+
+
+class UsageHour(Base):
+    """Use of one artifact on one engine in one hour (UTC): counts only, never what was
+    asked (docs/host-agent.md, step 11)."""
+
+    __tablename__ = "usage_hour"
+    __table_args__ = (UniqueConstraint("artifact_id", "engine", "agent", "hour"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
+    engine: Mapped[str] = mapped_column(String(60))
+    agent: Mapped[str] = mapped_column(String(60))       # agent name; "local" or "client"
+    hour: Mapped[dt.datetime] = mapped_column(UTCDateTime, index=True)
+    requests: Mapped[int] = mapped_column(default=0)
+    tokens_in: Mapped[int] = mapped_column(BigInteger, default=0)
+    tokens_out: Mapped[int] = mapped_column(BigInteger, default=0)
+    seconds_loaded: Mapped[int] = mapped_column(default=0)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class FoundState(StrEnum):

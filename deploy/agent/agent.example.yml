@@ -1,0 +1,83 @@
+# ModelHarbor host agent configuration: examples (docs/host-agent.md).
+#
+# This file holds three YAML documents, one per host, separated by `---`. Copy the one for
+# your host into agent.yml and change the placeholders:
+#
+#   macOS    /Library/Application Support/ModelHarbor/agent.yml
+#   Windows  %ProgramData%\ModelHarbor\agent.yml
+#   Linux    /etc/modelharbor/agent.yml
+#
+# MODELHARBOR_AGENT_CONFIG overrides that location.
+#
+# Keys:
+#   service     The ModelHarbor address. https only; plain http is refused unless the host
+#               is a loopback address or `allow_http: true` is set (logged as a warning at
+#               every start, since the agent token would travel unencrypted).
+#   name        The agent's name, as added on the Agents page.
+#   tiers       Tier name (as on the Tiers page) -> the tier root on this machine. Either a
+#               path, or {path: ..., mount: true} to require that the path is a mount point
+#               (a network share): an unmounted share then counts as "not present" instead
+#               of an empty local folder. `mount` is checked on macOS and Linux only.
+#   engines     Inference engines on this machine to watch, over localhost (optional).
+#
+# Never put a token here. The agent token, HF_TOKEN and engine admin keys go in the file
+# MODELHARBOR_AGENT_TOKEN_FILE names (agent.env, readable only by the service account).
+
+# --- Inference host (macOS) -------------------------------------------------------------
+service: https://modelharbor.example.lan
+name: ai-01
+tiers:
+  # The serving tier on the local SSD, under the service account's home.
+  mac-ssd: /Users/<service-user>/AI/models
+  # The NAS flash share, mounted for the daemon by autofs (deploy/agent/macos/README.md).
+  # Never a /Volumes/... path from a desktop login: the daemon does not see it.
+  nas-flash:
+    path: /System/Volumes/Data/mnt/models-flash
+    mount: true
+engines:
+  - name: llama
+    type: llama-server          # llama-server, llama-swap, omlx, splash or lm-studio
+    url: http://127.0.0.1:8002
+    loads: at-start             # serves the one model it was started with
+  - name: omlx
+    type: omlx
+    url: http://127.0.0.1:8001
+    loads: itself               # loads any model it holds when a request names it
+    key_env: OMLX_ADMIN_KEY     # the admin key's variable name; the value is in agent.env
+    models:                     # engine model id -> folder under a tier root, where the
+      chat-small: hf/example-org/chat-small-4bit   # engine does not report the path
+  - name: splash
+    type: splash
+    url: http://127.0.0.1:8000
+    loads: at-start
+    profile: /Users/<service-user>/AI/profiles/splash.yml   # what the process was started with
+
+---
+# --- Download host (Windows) ------------------------------------------------------------
+service: https://modelharbor.example.lan
+name: workstation
+tiers:
+  # Network (UNC) paths: a drive letter mapped in a desktop session does not exist in the
+  # scheduled task's session (deploy/agent/windows/README.md). Single quotes keep the
+  # backslashes literal.
+  nas-flash: '\\nas.example.lan\models-flash\models'
+  nas-archive: '\\nas.example.lan\models-archive\models\retired'
+engines:
+  - name: lmstudio
+    type: lm-studio
+    url: http://127.0.0.1:1234
+    loads: itself
+
+---
+# --- Linux host -------------------------------------------------------------------------
+service: https://modelharbor.example.lan
+name: linux-01
+tiers:
+  # Mounted by /etc/fstab (deploy/agent/linux/README.md); the unit waits for it with
+  # RequiresMountsFor=.
+  nas-flash:
+    path: /mnt/models-flash
+    mount: true
+  nas-archive:
+    path: /mnt/models-archive
+    mount: true

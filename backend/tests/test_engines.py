@@ -1,0 +1,366 @@
+"""Engine adapters (docs/host-agent.md, step 10) against recorded-style responses.
+
+The responses follow each engine's documentation; none was recorded from a live engine."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from modelharbor.agent import engines
+from modelharbor.agent.engines import Engine, adapters, by_id, locate
+
+
+@pytest.fixture(autouse=True)
+def _fresh_counters():
+    adapters.reset_counters()
+    yield
+    adapters.reset_counters()
+
+
+@pytest.fixture
+def roots(tmp_path: Path) -> dict[str, Path]:
+    return {"mac-ssd": tmp_path / "ssd", "nas-flash": tmp_path / "flash"}
+
+
+def client(routes: dict, seen: list | None = None) -> httpx.Client:
+    """A client whose answers come from `routes`: path (or path?query) -> (status, body),
+    a body, or a callable returning either. A missing route answers 404."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        key = request.url.path
+        q = request.url.query.decode() if isinstance(request.url.query, bytes) \
+            else str(request.url.query)
+        hit = routes.get(f"{key}?{q}") if q else None
+        hit = hit if hit is not None else routes.get(key)
+        if callable(hit):
+            hit = hit()
+        if hit is None:
+            return httpx.Response(404, json={"error": "not found"})
+        status, body = hit if isinstance(hit, tuple) else (200, hit)
+        if isinstance(body, str):
+            return httpx.Response(status, text=body)
+        return httpx.Response(status, json=body)
+
+    return httpx.Client(transport=httpx.MockTransport(handle), base_url="http://engine")
+
+
+def down() -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def engine(kind: str, **kw) -> Engine:
+    return Engine.from_dict({"name": kw.pop("name", kind), "type": kind,
+                             "url": "http://127.0.0.1:9000", **kw})
+
+
+def only(report: dict) -> dict:
+    assert report["reachable"], report
+    assert len(report["models"]) == 1, report["models"]
+    return report["models"][0]
+
+
+# ---------------------------------------------------------------- locate, by_id
+
+def test_locate_hf_layout(roots):
+    path = roots["mac-ssd"] / "hf" / "owner" / "repo" / "sub" / "model-00001.gguf"
+    assert locate(str(path), roots) == ("mac-ssd", "hf/owner/repo", "sub/model-00001.gguf")
+
+
+def test_locate_other_layout_and_outside(roots, tmp_path):
+    path = roots["nas-flash"] / "local" / "mine" / "model.gguf"
+    assert locate(str(path), roots) == ("nas-flash", "local/mine", "model.gguf")
+    assert locate(str(tmp_path / "elsewhere" / "model.gguf"), roots) is None
+    assert locate(None, roots) is None
+
+
+def test_by_id():
+    e = engine("lm-studio", models={"a": "mac-ssd:hf/o/a", "b": "hf/o/b"})
+    assert by_id(e, "a") == ("mac-ssd", "hf/o/a")
+    assert by_id(e, "b") == (None, "hf/o/b")
+    assert by_id(e, "c") == (None, None)
+
+
+# ---------------------------------------------------------------- lm-studio
+
+LMS_V1 = {"models": [
+    {"type": "llm", "publisher": "owner", "key": "owner/chat-small", "format": "gguf",
+     "loaded_instances": [{"id": "owner/chat-small", "config": {}}]},
+    {"type": "llm", "publisher": "owner", "key": "owner/coder", "format": "mlx",
+     "loaded_instances": []},
+]}
+
+
+def test_lm_studio_v1_loaded_and_mapped(roots):
+    e = engine("lm-studio", models={"owner/chat-small": "mac-ssd:hf/owner/chat-small"})
+    r = engines.read(e, roots, client({"/api/v1/models": LMS_V1}))
+    assert r["reachable"] and r["loads"] == "itself"
+    by = {m["model"]: m for m in r["models"]}
+    assert by["owner/chat-small"]["loaded"] and by["owner/chat-small"]["tier"] == "mac-ssd"
+    assert by["owner/chat-small"]["dir"] == "hf/owner/chat-small"
+    assert by["owner/chat-small"]["requests"] is None
+    assert not by["owner/coder"]["loaded"] and by["owner/coder"]["dir"] is None
+    assert engines.loaded_under([r], "mac-ssd", "hf/owner/chat-small")
+    assert not engines.loaded_under([r], "mac-ssd", "hf/owner/coder")
+
+
+def test_lm_studio_v0_fallback_with_path(roots):
+    path = roots["mac-ssd"] / "hf" / "owner" / "repo" / "m.gguf"
+    v0 = {"object": "list", "data": [
+        {"id": "owner/repo", "state": "loaded", "path": str(path)},
+        {"id": "other", "state": "not-loaded"}]}
+    r = engines.read(engine("lm-studio"), roots, client({"/api/v0/models": v0}))
+    by = {m["model"]: m for m in r["models"]}
+    assert by["owner/repo"]["loaded"]
+    assert (by["owner/repo"]["tier"], by["owner/repo"]["dir"], by["owner/repo"]["file"]) == \
+        ("mac-ssd", "hf/owner/repo", "m.gguf")
+    assert not by["other"]["loaded"]
+
+
+def test_lm_studio_server_error_is_unreachable(roots):
+    r = engines.read(engine("lm-studio"), roots,
+                     client({"/api/v1/models": (500, {"error": "boom"})}))
+    assert r["reachable"] is False and r["models"] == []
+
+
+# ---------------------------------------------------------------- llama-server
+
+def metrics(prompt: int, predicted: int, processing: int = 0, requests: int | None = None):
+    lines = ["# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.",
+             "# TYPE llamacpp:prompt_tokens_total counter",
+             f"llamacpp:prompt_tokens_total {prompt}",
+             f"llamacpp:tokens_predicted_total {predicted}",
+             f"llamacpp:requests_processing {processing}"]
+    if requests is not None:
+        lines.append(f"llamacpp:requests_total {requests}")
+    return "\n".join(lines) + "\n"
+
+
+def test_llama_server_single_model(roots):
+    path = roots["mac-ssd"] / "hf" / "owner" / "repo" / "model-Q4_K_M.gguf"
+    routes = {
+        "/models": {"object": "list", "data": [{"id": str(path), "object": "model"}]},
+        "/props": {"model_path": str(path), "total_slots": 2},
+        "/slots": [{"id": 0, "is_processing": False}, {"id": 1, "is_processing": True}],
+    }
+    r = engines.read(engine("llama-server"), roots, client(routes))
+    m = only(r)
+    assert r["loads"] == "at-start"
+    assert m["loaded"] and m["busy"]
+    assert (m["tier"], m["dir"], m["file"]) == ("mac-ssd", "hf/owner/repo",
+                                                "model-Q4_K_M.gguf")
+    assert m["requests"] is None  # no /metrics
+    assert engines.loaded_under([r], "mac-ssd", "hf/owner/repo/")
+
+
+def test_llama_server_slots_off_and_metrics_counters(roots):
+    state = {"m": metrics(100, 50, processing=1, requests=4)}
+    routes = {"/props": {"model_path": "/somewhere/else/m.gguf", "model_alias": "chat"},
+              "/slots": (501, {"error": "slots endpoint disabled"}),
+              "/metrics": lambda: (200, state["m"])}
+    e = engine("llama-server", models={"chat": "nas-flash:local/chat"})
+    first = only(engines.read(e, roots, client(routes)))
+    assert first["busy"]  # from requests_processing
+    assert first["model"] == "chat" and first["dir"] == "local/chat"
+    assert first["tier"] == "nas-flash"
+    assert (first["requests"], first["tokens_in"], first["tokens_out"]) == (0, 0, 0)
+
+    state["m"] = metrics(160, 90, requests=6)
+    second = only(engines.read(e, roots, client(routes)))
+    assert (second["requests"], second["tokens_in"], second["tokens_out"]) == (2, 60, 40)
+    assert not second["busy"]
+
+    state["m"] = metrics(10, 5, requests=1)  # restarted
+    third = only(engines.read(e, roots, client(routes)))
+    assert (third["requests"], third["tokens_in"], third["tokens_out"]) == (1, 10, 5)
+
+
+def test_llama_server_router_mode(roots):
+    path = roots["mac-ssd"] / "hf" / "o" / "big" / "big.gguf"
+    routes = {"/models": {"data": [
+        {"id": "small", "status": {"value": "loaded"}},
+        {"id": "big", "status": {"value": "loading"}, "args": ["llama-server", "-m",
+                                                               str(path)]},
+        {"id": "cold", "status": {"value": "unloaded"}}]}}
+    e = engine("llama-server", models={"small": "mac-ssd:hf/o/small"})
+    r = engines.read(e, roots, client(routes))
+    by = {m["model"]: m for m in r["models"]}
+    assert by["small"]["loaded"] and by["small"]["dir"] == "hf/o/small"
+    assert by["big"]["loaded"] and by["big"]["dir"] == "hf/o/big"  # loading counts
+    assert not by["cold"]["loaded"]
+
+
+def test_llama_server_down(roots):
+    r = engines.read(engine("llama-server"), roots, down())
+    assert r["reachable"] is False and r["models"] == []
+    assert "ConnectError" in r["error"]
+
+
+# ---------------------------------------------------------------- omlx
+
+def test_omlx_loaded_busy_and_stats(roots, monkeypatch):
+    monkeypatch.setenv("OMLX_KEY", "secret")
+    path = roots["mac-ssd"] / "hf" / "mlx-community" / "qwen" / "model.safetensors"
+    stats = {"n": 3, "i": 300, "o": 120}
+    routes = {
+        "/admin/api/models": {"models": [
+            {"id": "qwen", "path": str(path), "loaded": True},
+            {"id": "embed", "state": "unloaded"}]},
+        "/admin/api/activity": {"loaded_models": ["qwen"],
+                                "running": [{"model": "qwen", "tokens": 12}]},
+        "/admin/api/stats?scope=session&model=qwen": lambda: {
+            "requests": stats["n"], "prompt_tokens": stats["i"],
+            "completion_tokens": stats["o"]},
+    }
+    seen: list[httpx.Request] = []
+    e = engine("omlx", key_env="OMLX_KEY")
+    r = engines.read(e, roots, client(routes, seen))
+    by = {m["model"]: m for m in r["models"]}
+    assert by["qwen"]["loaded"] and by["qwen"]["busy"]
+    assert (by["qwen"]["tier"], by["qwen"]["dir"]) == ("mac-ssd", "hf/mlx-community/qwen")
+    assert by["qwen"]["requests"] == 0
+    assert not by["embed"]["loaded"] and by["embed"]["requests"] is None
+    assert all(req.headers["Authorization"] == "Bearer secret" for req in seen)
+
+    stats.update(n=5, i=500, o=200)
+    by = {m["model"]: m for m in engines.read(e, roots, client(routes))["models"]}
+    assert (by["qwen"]["requests"], by["qwen"]["tokens_in"], by["qwen"]["tokens_out"]) == \
+        (2, 200, 80)
+
+
+def test_omlx_without_activity_or_stats(roots):
+    routes = {"/admin/api/models": [{"id": "a", "status": "loaded"},
+                                    {"id": "b", "loaded": False}]}
+    r = engines.read(engine("omlx", models={"a": "mac-ssd:hf/o/a"}), roots, client(routes))
+    by = {m["model"]: m for m in r["models"]}
+    assert by["a"]["loaded"] and not by["a"]["busy"] and by["a"]["dir"] == "hf/o/a"
+    assert not by["b"]["loaded"]
+
+
+def test_omlx_refused_key_is_unreachable(roots):
+    r = engines.read(engine("omlx"), roots,
+                     client({"/admin/api/models": (401, {"detail": "unauthorized"})}))
+    assert r["reachable"] is False
+
+
+# ---------------------------------------------------------------- splash
+
+def test_splash_profile_yaml(roots, tmp_path):
+    path = roots["mac-ssd"] / "hf" / "owner" / "flash" / "flash-Q2_0.gguf"
+    profile = tmp_path / "splash.yml"
+    profile.write_text(f"model: {path.as_posix()}\nctx: 32768\n", encoding="utf-8")
+    e = engine("splash", profile=str(profile))
+    r = engines.read(e, roots, client({"/v1/models": {"data": [{"id": "flash-next"}]}}))
+    m = only(r)
+    assert r["profile"] == str(profile) and r["loads"] == "at-start"
+    assert m["model"] == "flash-next" and m["loaded"] and not m["busy"]
+    assert (m["tier"], m["dir"], m["file"]) == ("mac-ssd", "hf/owner/flash",
+                                                "flash-Q2_0.gguf")
+    assert m["requests"] is None
+    assert engines.loaded_under([r], "mac-ssd", "hf/owner/flash")
+
+
+def test_splash_json_profile_and_health_fallback(roots, tmp_path):
+    path = roots["mac-ssd"] / "local" / "conv" / "m.gguf"
+    profile = tmp_path / "splash.json"
+    profile.write_text(json.dumps({"model": str(path)}), encoding="utf-8")
+    e = engine("splash", profile=str(profile))
+    m = only(engines.read(e, roots, client({"/health": {"status": "ok"}})))
+    assert (m["tier"], m["dir"], m["model"]) == ("mac-ssd", "local/conv", "m.gguf")
+
+
+def test_splash_without_profile_uses_ids(roots):
+    e = engine("splash", models={"flash-next": "mac-ssd:hf/o/flash"})
+    m = only(engines.read(e, roots, client({"/v1/models": {"data": [{"id": "flash-next"}]}})))
+    assert m["dir"] == "hf/o/flash" and m["loaded"]
+
+
+def test_splash_down_is_unreachable(roots, tmp_path):
+    profile = tmp_path / "splash.yml"
+    profile.write_text("model: /x/m.gguf\n", encoding="utf-8")
+    r = engines.read(engine("splash", profile=str(profile)), roots, down())
+    assert r["reachable"] is False and r["models"] == []
+    assert not engines.loaded_under([r], "mac-ssd", "x")
+    r = engines.read(engine("splash"), roots, client({}))  # both calls 404
+    assert r["reachable"] is False
+
+
+# ---------------------------------------------------------------- llama-swap
+
+def test_llama_swap_running_and_activity(roots):
+    path = roots["mac-ssd"] / "hf" / "o" / "coder" / "coder.gguf"
+    activity = {"rows": [
+        {"id": 1, "model": "coder", "input_tokens": 10, "output_tokens": 5},
+        {"id": 2, "model": "chat", "input_tokens": 7, "output_tokens": 3}]}
+    routes = {
+        "/running": {"running": [
+            {"model": "coder", "state": "ready",
+             "cmd": f"llama-server --port 9001 -m {path.as_posix()}"},
+            {"model": "chat", "state": "starting"},
+            {"model": "old", "state": "stopped"}]},
+        "/api/metrics/activity": lambda: activity["rows"],
+    }
+    e = engine("llama-swap", models={"chat": "mac-ssd:hf/o/chat"})
+    r = engines.read(e, roots, client(routes))
+    by = {m["model"]: m for m in r["models"]}
+    assert by["coder"]["loaded"] and by["coder"]["dir"] == "hf/o/coder"
+    assert by["coder"]["file"] == "coder.gguf"
+    assert by["chat"]["loaded"] and by["chat"]["dir"] == "hf/o/chat"
+    assert not by["old"]["loaded"]
+    assert by["coder"]["requests"] == 0 and by["coder"]["tokens_in"] == 0
+
+    activity["rows"] = activity["rows"] + [
+        {"id": 3, "model": "coder", "input_tokens": 100, "output_tokens": 40},
+        {"id": 4, "model": "coder", "tokens": {"input_tokens": 1, "output_tokens": 2}}]
+    by = {m["model"]: m for m in engines.read(e, roots, client(routes))["models"]}
+    assert (by["coder"]["requests"], by["coder"]["tokens_in"], by["coder"]["tokens_out"]) \
+        == (2, 101, 42)
+    assert by["chat"]["requests"] == 0
+
+    activity["rows"] = [{"id": 1, "model": "chat", "input_tokens": 9, "output_tokens": 1}]
+    by = {m["model"]: m for m in engines.read(e, roots, client(routes))["models"]}
+    assert (by["chat"]["requests"], by["chat"]["tokens_in"]) == (1, 9)  # restarted
+    assert by["coder"]["requests"] == 0
+
+
+def test_llama_swap_without_activity(roots):
+    r = engines.read(engine("llama-swap"), roots,
+                     client({"/running": {"running": [{"model": "a", "state": "ready"}]}}))
+    m = only(r)
+    assert m["loaded"] and m["requests"] is None and m["dir"] is None
+
+
+def test_llama_swap_down(roots):
+    assert engines.read(engine("llama-swap"), roots, down())["reachable"] is False
+
+
+# ---------------------------------------------------------------- read_all, loaded_under
+
+def test_unknown_type_and_loaded_under_skips_unreachable(roots):
+    r = engines.read(engine("nope"), roots, client({}))
+    assert r["reachable"] is False and "no adapter" in r["error"]
+    stale = {"reachable": False, "models": [{"loaded": True, "tier": "mac-ssd",
+                                             "dir": "hf/o/a"}]}
+    fresh = {"reachable": True, "models": [{"loaded": False, "tier": "mac-ssd",
+                                            "dir": "hf/o/a"}]}
+    assert not engines.loaded_under([stale, fresh], "mac-ssd", "hf/o/a")
+    fresh["models"][0]["loaded"] = True
+    assert engines.loaded_under([stale, fresh], "mac-ssd", "HF/o/a")
+    assert not engines.loaded_under([fresh], "nas-flash", "hf/o/a")
+
+
+def test_counters_are_per_engine(roots):
+    routes = {"/props": {"model_path": "/x/m.gguf", "model_alias": "m"},
+              "/metrics": metrics(100, 10, requests=5)}
+    a, b = engine("llama-server", name="a"), engine("llama-server", name="b")
+    assert only(engines.read(a, roots, client(routes)))["requests"] == 0
+    assert only(engines.read(b, roots, client(routes)))["requests"] == 0
+    routes["/metrics"] = metrics(150, 20, requests=7)
+    assert only(engines.read(a, roots, client(routes)))["requests"] == 2

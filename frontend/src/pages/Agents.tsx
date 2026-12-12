@@ -1,0 +1,385 @@
+// Agents: the local agent and every host agent, what each reports, and their tokens
+// (docs/host-agent.md, "Agents page").
+import { useEffect, useState } from "react";
+import { api, gb, since, type AgentCreated, type Agents, type Engine, type HostAgent } from "../api";
+
+const MIN_TOKEN = 24;
+
+const STATUS_HINT: Record<HostAgent["status"], string> = {
+  active: "pinged within the expected interval",
+  inactive: "has not pinged lately; its tiers fall back to the local agent where that is ticked",
+  "never connected": "has never pinged this service",
+  revoked: "its token is refused",
+};
+
+function StatusBadge({ status }: { status: HostAgent["status"] }) {
+  return (
+    <span className={`badge agent-${status.replace(" ", "-")}`} title={STATUS_HINT[status]}>
+      {status}
+    </span>
+  );
+}
+
+function Engines({ engines }: { engines: Engine[] }) {
+  if (engines.length === 0) return <span className="muted">none reported</span>;
+  return (
+    <ul className="plain">
+      {engines.map((e) => (
+        <li key={`${e.engine}/${e.model}`}>
+          <strong>{e.engine}</strong> <span className="mono">{e.model}</span>
+          {e.artifact && <span className="muted"> ({e.artifact})</span>}
+          {e.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
+          {e.busy && <span className="badge warn">busy</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function CopyBlock({ label, text }: { label: string; text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="yaml">
+      <div className="small muted">{label}</div>
+      <button
+        className="copy"
+        onClick={() =>
+          navigator.clipboard.writeText(text).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+        }
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <pre>{text}</pre>
+    </div>
+  );
+}
+
+// The token is in this response only; the service keeps its hash.
+function CreatedBox({ created, onDone }: { created: AgentCreated; onDone: () => void }) {
+  return (
+    <section className="side-box created">
+      <h3>Token for {created.agent.name}</h3>
+      <p className="warn-text small">
+        This token is shown once. Copy it now: the service keeps only its hash and cannot show it again.
+      </p>
+      <CopyBlock label="Token" text={created.token} />
+      <CopyBlock label="On the agent's host" text={created.env} />
+      <CopyBlock label="agent.yml to start from" text={created.config} />
+      <div className="row">
+        <button className="primary" onClick={onDone}>I have copied it</button>
+      </div>
+    </section>
+  );
+}
+
+function TokenForm({
+  withName,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  withName: boolean;
+  submitLabel: string;
+  onSubmit: (name: string, token: string | null) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const short = token.trim().length > 0 && token.trim().length < MIN_TOKEN;
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      await onSubmit(name.trim(), token.trim() || null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <form className="tier-form" onSubmit={submit}>
+      {withName && (
+        <label>
+          Name
+          <input required maxLength={60} value={name} placeholder="ai-01" onChange={(e) => setName(e.target.value)} />
+        </label>
+      )}
+      <label className="wide">
+        Token (optional)
+        <input
+          value={token}
+          maxLength={200}
+          autoComplete="off"
+          placeholder={`leave empty and the service makes one; at least ${MIN_TOKEN} characters`}
+          onChange={(e) => setToken(e.target.value)}
+        />
+      </label>
+      {short && <p className="error wide">A token needs at least {MIN_TOKEN} characters.</p>}
+      {error && <p className="error wide">{error}</p>}
+      <div className="row wide">
+        <button type="submit" className="primary" disabled={busy || short || (withName && !name.trim())}>
+          {submitLabel}
+        </button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+function AgentCard({
+  a,
+  editing,
+  onReplace,
+  onRevoke,
+  onRemove,
+  onCancelReplace,
+  onSubmitReplace,
+}: {
+  a: HostAgent;
+  editing: boolean;
+  onReplace: () => void;
+  onRevoke: () => void;
+  onRemove: () => void;
+  onCancelReplace: () => void;
+  onSubmitReplace: (token: string | null) => Promise<void>;
+}) {
+  const changed =
+    a.changed && (a.status === "active" || a.status === "inactive")
+      ? `${a.status} since ${since(a.changed)}`
+      : null;
+  return (
+    <section className="side-box agent">
+      <div className="row page-head">
+        <span>
+          <strong>{a.name}</strong> <StatusBadge status={a.status} />
+          {a.needs_upgrade && (
+            <span className="badge warn" title="Its protocol is older than this service accepts for jobs">
+              needs upgrade
+            </span>
+          )}
+        </span>
+        <span className="row">
+          <button onClick={onReplace} disabled={editing}>Replace token</button>
+          <button onClick={onRevoke} disabled={a.status === "revoked"}>Revoke</button>
+          <button onClick={onRemove}>Remove</button>
+        </span>
+      </div>
+      <dl className="facts">
+        <div>
+          <dt>Last ping</dt>
+          <dd title={a.last_ping ?? undefined}>
+            {a.last_ping ? since(a.last_ping) : "never"}
+            {changed && <span className="muted"> · {changed}</span>}
+          </dd>
+        </div>
+        <div>
+          <dt>Doing</dt>
+          <dd>{a.doing ?? "—"}{a.job !== null && <span className="muted"> (job {a.job})</span>}</dd>
+        </div>
+        <div>
+          <dt>Version</dt>
+          <dd>
+            {a.version ?? "—"}
+            {a.protocol !== null && <span className="muted"> · protocol {a.protocol}</span>}
+          </dd>
+        </div>
+        <div>
+          <dt>OS</dt>
+          <dd>{a.os ?? "—"}</dd>
+        </div>
+        <div>
+          <dt>Does the file work of</dt>
+          <dd>{a.chosen_by.join(", ") || <span className="muted">no tier chose it</span>}</dd>
+        </div>
+      </dl>
+      <h4>Tiers it reports</h4>
+      {a.tiers.length === 0 ? (
+        <p className="small muted">None reported yet.</p>
+      ) : (
+        <table className="agent-tiers">
+          <thead>
+            <tr>
+              <th>Tier</th>
+              <th>Path on its host</th>
+              <th>Reached</th>
+              <th className="num">Free</th>
+            </tr>
+          </thead>
+          <tbody>
+            {a.tiers.map((t) => (
+              <tr key={t.tier}>
+                <td>{t.tier}</td>
+                <td className="mono small path">{t.path ?? <span className="muted">—</span>}</td>
+                <td className="small">
+                  {t.reached ? (
+                    <span className="copy copy-verified">reached</span>
+                  ) : (
+                    <>
+                      <span className="copy copy-missing">not reached</span>
+                      {t.why && <span className="muted"> {t.why}</span>}
+                    </>
+                  )}
+                </td>
+                <td className="num small">
+                  {gb(t.free)}
+                  {t.total !== null && <span className="muted"> of {gb(t.total)}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h4>Engines</h4>
+      <Engines engines={a.engines} />
+      {editing && (
+        <div className="replace">
+          <h4>Replace token</h4>
+          <p className="small warn-text">The old token stops working at once; a job it is running stops.</p>
+          <TokenForm
+            withName={false}
+            submitLabel="Replace token"
+            onSubmit={(_name, token) => onSubmitReplace(token)}
+            onCancel={onCancelReplace}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function AgentsPage() {
+  const [data, setData] = useState<Agents | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [replacing, setReplacing] = useState<number | null>(null);
+  const [created, setCreated] = useState<AgentCreated | null>(null);
+
+  const load = () =>
+    api.agents().then((d) => {
+      setData(d);
+      setError(null);
+    }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+
+  // Refresh about once per ping interval, so status and last ping stay current.
+  const interval = Math.max(5, data?.ping_interval_s ?? 15) * 1000;
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, interval);
+    return () => clearInterval(timer);
+  }, [interval]);
+
+  async function act(run: () => Promise<unknown>) {
+    setError(null);
+    try {
+      await run();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    load();
+  }
+
+  function revoke(a: HostAgent) {
+    if (!confirm(`Revoke ${a.name}? Its token stops working at once; a job it is running stops. Replace its token to let it back in.`)) return;
+    act(() => api.revokeAgent(a.id));
+  }
+
+  function remove(a: HostAgent) {
+    if (!confirm(`Remove ${a.name}? Its reports and engine states are deleted.`)) return;
+    act(() => api.removeAgent(a.id));
+  }
+
+  if (!data) return <div className="page muted">{error ?? "Loading…"}</div>;
+  const local = data.local;
+
+  return (
+    <div className="page agents">
+      <div className="row page-head">
+        <h2>Agents</h2>
+        <button onClick={() => setAdding(true)} disabled={adding || created !== null}>Add agent</button>
+      </div>
+      <p className="muted small">
+        An agent runs approved transfers on its host and reports copies, free space and engines. It only
+        connects out to this service. Choose which agent does each tier's file work on the Tiers page.
+      </p>
+      {error && <div className="error">{error}</div>}
+
+      {created && <CreatedBox created={created} onDone={() => setCreated(null)} />}
+
+      {adding && (
+        <section className="side-box">
+          <h3>Add agent</h3>
+          <TokenForm
+            withName
+            submitLabel="Add agent"
+            onSubmit={async (name, token) => {
+              const out = await api.addAgent(name, token);
+              setAdding(false);
+              setCreated(out);
+              load();
+            }}
+            onCancel={() => setAdding(false)}
+          />
+        </section>
+      )}
+
+      <section className="side-box agent">
+        <div className="row page-head">
+          <span>
+            <strong>Local agent</strong>{" "}
+            <span className={`badge agent-${local.active ? "active" : "inactive"}`}>
+              {local.active ? "active" : "inactive"}
+            </span>
+            <span className="badge">built in</span>
+          </span>
+        </div>
+        <p className="small muted">Part of this service: no token, works on this machine's paths.</p>
+        <dl className="facts">
+          <div>
+            <dt>Last pass</dt>
+            <dd title={local.last_pass ?? undefined}>{local.last_pass ? since(local.last_pass) : "none yet"}</dd>
+          </div>
+          <div>
+            <dt>Does the file work of</dt>
+            <dd>{local.works.join(", ") || <span className="muted">no tier</span>}</dd>
+          </div>
+          <div>
+            <dt>Fallback for</dt>
+            <dd>{local.fallback_for.join(", ") || <span className="muted">no tier</span>}</dd>
+          </div>
+        </dl>
+        <h4>Engines on this machine</h4>
+        <Engines engines={local.engines} />
+      </section>
+
+      {data.agents.length === 0 && (
+        <p className="muted">No host agents yet. Add one, then start it on its host with the token.</p>
+      )}
+      {data.agents.map((a) => (
+        <AgentCard
+          key={a.id}
+          a={a}
+          editing={replacing === a.id}
+          onReplace={() => setReplacing(a.id)}
+          onRevoke={() => revoke(a)}
+          onRemove={() => remove(a)}
+          onCancelReplace={() => setReplacing(null)}
+          onSubmitReplace={async (token) => {
+            if (!confirm(`Replace the token of ${a.name}? The old token stops working at once.`)) return;
+            const out = await api.replaceToken(a.id, token);
+            setReplacing(null);
+            setCreated(out);
+            load();
+          }}
+        />
+      ))}
+    </div>
+  );
+}

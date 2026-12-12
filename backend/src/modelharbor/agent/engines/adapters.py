@@ -1,0 +1,524 @@
+"""Engine adapters, one per engine type. Each reads its engine over localhost and returns
+the `models` part of a report (see modelharbor.agent.engines).
+
+Every endpoint and field used here comes from the engines' documentation (docs/host-agent.md,
+step 10 and the research sections); none has been checked against a live engine. Parsing
+is lenient: a missing field falls back to a default, but an engine that did not answer
+raises, so that the caller reports it as not reachable rather than as "nothing loaded".
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import shlex
+import threading
+from collections.abc import Iterable, Mapping
+from pathlib import Path, PurePath
+from typing import Any
+
+import httpx
+import yaml
+
+from modelharbor.agent.engines import Engine, adapter, by_id, locate
+
+# ---------------------------------------------------------------- counters
+
+# engine name -> model -> last cumulative (requests, tokens in, tokens out)
+_LAST: dict[str, dict[str, tuple[int | None, int, int]]] = {}
+# engine name -> highest activity id seen (llama-swap)
+_LAST_ACTIVITY: dict[str, int] = {}
+_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def counters_unchanged():
+    """A read that does not move the counter baseline: the fresh read before a removal
+    must not swallow differences the next engine report would send."""
+    with _LOCK:
+        last = {k: dict(v) for k, v in _LAST.items()}
+        activity = dict(_LAST_ACTIVITY)
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _LAST.clear()
+            _LAST.update(last)
+            _LAST_ACTIVITY.clear()
+            _LAST_ACTIVITY.update(activity)
+
+
+def reset_counters() -> None:
+    """Forget every engine's last counters (tests, or an agent restart)."""
+    with _LOCK:
+        _LAST.clear()
+        _LAST_ACTIVITY.clear()
+
+
+def _diff(new: int | None, old: int | None) -> int | None:
+    if new is None:
+        return None
+    if old is None:
+        return 0
+    return new - old if new >= old else new  # went down: the engine restarted
+
+
+def _delta(engine: Engine, model: str, requests: int | None, tokens_in: int | None,
+           tokens_out: int | None) -> tuple[int | None, int, int]:
+    """Differences since the previous read of this engine's model. The first read reports
+    0, not the cumulative total; a counter that went down reports its new value."""
+    cur = (requests, tokens_in or 0, tokens_out or 0)
+    with _LOCK:
+        prev = _LAST.setdefault(engine.name, {}).get(model)
+        _LAST[engine.name][model] = cur
+    if prev is None:
+        return (None if requests is None else 0), 0, 0
+    if requests is not None and prev[0] is not None and requests < prev[0]:
+        return requests, cur[1], cur[2]  # restart: everything counts from zero
+    return (_diff(requests, prev[0]), _diff(cur[1], prev[1]) or 0,
+            _diff(cur[2], prev[2]) or 0)
+
+
+# ---------------------------------------------------------------- helpers
+
+def _get(http: httpx.Client, url: str, headers: Mapping[str, str] | None = None,
+         params: Mapping[str, str] | None = None) -> Any:
+    r = http.get(url, headers=dict(headers or {}), params=dict(params or {}))
+    r.raise_for_status()
+    return r.json()
+
+
+def _get_text(http: httpx.Client, url: str) -> str:
+    r = http.get(url)
+    r.raise_for_status()
+    return r.text
+
+
+def _is_status(e: httpx.HTTPError, *codes: int) -> bool:
+    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code in codes
+
+
+def _int(v: Any) -> int | None:
+    try:
+        return None if v is None or isinstance(v, bool) else int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _first(d: Mapping[str, Any], *keys: str) -> Any:
+    for k in keys:
+        if d.get(k) is not None:
+            return d[k]
+    return None
+
+
+def _items(data: Any, *keys: str) -> list[dict]:
+    """The list of entries in a response that is either a list or a dict holding one."""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if isinstance(data, dict):
+        for k in keys:
+            v = data.get(k)
+            if isinstance(v, list):
+                return [x for x in v if isinstance(x, dict)]
+            if isinstance(v, dict):  # {"<id>": {...}}
+                return [{"id": name, **x} for name, x in v.items() if isinstance(x, dict)]
+    return []
+
+
+def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | None,
+           loaded: bool, busy: bool, requests: int | None = None,
+           tokens_in: int | None = None, tokens_out: int | None = None) -> dict:
+    """One model of a report: located by its path where the engine gives one under a tier
+    root, else by the id map in agent.yml."""
+    tier = folder = file = None
+    found = locate(path, roots)
+    if found:
+        tier, folder, file = found
+    else:
+        tier, folder = by_id(engine, model)
+        if path and folder is None:
+            file = PurePath(path).name
+    r, ti, to = _delta(engine, model, requests, tokens_in, tokens_out)
+    return {"model": model, "tier": tier, "dir": folder, "file": file,
+            "loaded": bool(loaded), "busy": bool(busy),
+            "requests": r, "tokens_in": ti, "tokens_out": to}
+
+
+_LOADED_WORDS = {"loaded", "ready", "running", "active", "loading", "starting"}
+
+
+def _state_loaded(v: Any) -> bool:
+    """A state field read as loaded. A model being loaded counts as loaded (fail safe)."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, dict):
+        return _state_loaded(_first(v, "value", "state", "status"))
+    return str(v or "").strip().lower() in _LOADED_WORDS
+
+
+# ---------------------------------------------------------------- Prometheus text
+
+_METRIC = re.compile(r'^([A-Za-z_:][\w:]*)(\{[^}]*\})?\s+(\S+)')
+
+
+def _prometheus(text: str) -> dict[str, list[tuple[dict[str, str], float]]]:
+    out: dict[str, list[tuple[dict[str, str], float]]] = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        m = _METRIC.match(line.strip())
+        if not m:
+            continue
+        labels = dict(re.findall(r'(\w+)="((?:[^"\\]|\\.)*)"', m.group(2) or ""))
+        try:
+            value = float(m.group(3))
+        except ValueError:
+            continue
+        out.setdefault(m.group(1), []).append((labels, value))
+    return out
+
+
+def _metric(metrics: Mapping[str, list[tuple[dict[str, str], float]]], *names: str,
+            model: str | None = None) -> int | None:
+    """The sum of the first named metric found, for one model's label where given."""
+    for name in names:
+        for key in (name, name.replace(":", "_")):
+            rows = metrics.get(key)
+            if not rows:
+                continue
+            if model is not None and any("model" in labels for labels, _ in rows):
+                rows = [(labels, v) for labels, v in rows if labels.get("model") == model]
+                if not rows:
+                    continue
+            return int(sum(v for _, v in rows))
+    return None
+
+
+# ---------------------------------------------------------------- lm-studio
+
+@adapter("lm-studio")
+def lm_studio(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """LM Studio's REST API. From the docs; unverified against a live engine.
+
+    GET /api/v1/models: {"models": [{"key", "path"?, "loaded_instances": [...]}]}; a model
+    with a non-empty `loaded_instances` is loaded. Older builds (v1 answers 404):
+    GET /api/v0/models: {"data": [{"id", "path"?, "state": "loaded" | "not-loaded"}]}.
+    Models are named by key; a `path` is located under the tier roots when given, else the
+    key is mapped through `models:`. No counters, no busy state.
+    """
+    try:
+        data = _get(http, f"{engine.url}/api/v1/models")
+        rows = _items(data, "models", "data")
+        models = []
+        for m in rows:
+            key = str(_first(m, "key", "id", "model_key") or "")
+            if key:
+                models.append(_entry(engine, roots, key, _first(m, "path", "model_path"),
+                                     bool(m.get("loaded_instances")), False))
+        return {"models": models}
+    except httpx.HTTPError as e:
+        if not _is_status(e, 404):
+            raise
+    data = _get(http, f"{engine.url}/api/v0/models")
+    models = []
+    for m in _items(data, "data", "models"):
+        key = str(_first(m, "id", "key") or "")
+        if key:
+            models.append(_entry(engine, roots, key, _first(m, "path", "model_path"),
+                                 str(m.get("state", "")).lower() == "loaded", False))
+    return {"models": models}
+
+
+# ---------------------------------------------------------------- llama-server
+
+def _slot_busy(slot: Mapping[str, Any]) -> bool:
+    if "is_processing" in slot:
+        return bool(slot["is_processing"])
+    state = slot.get("state")
+    return bool(state) and state not in ("idle", 0, "0")  # older builds: 0 idle, 1 busy
+
+
+def _llama_metrics(engine: Engine, http: httpx.Client) -> dict | None:
+    try:
+        return _prometheus(_get_text(http, f"{engine.url}/metrics"))
+    except httpx.HTTPError as e:
+        if isinstance(e, httpx.HTTPStatusError):
+            return None  # started without --metrics
+        raise
+
+
+@adapter("llama-server")
+def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """llama.cpp's llama-server. From the docs; unverified against a live engine.
+
+    Router mode is told apart by GET /models listing entries with a `status`
+    ({"data": [{"id", "path"?, "status": {"value": "loaded" | "loading" | "unloaded"}}]}).
+    Otherwise one model: GET /props gives `model_path` (and `model_alias`), GET /slots
+    a list of slots with `is_processing` (older: `state` 0/1); /slots answering 501 (turned
+    off) leaves busy to the `requests_processing` metric. GET /metrics (Prometheus text,
+    with --metrics): `llamacpp:prompt_tokens_total`, `llamacpp:tokens_predicted_total`,
+    and `llamacpp:requests_total` when a build has it (otherwise `requests` is None).
+    """
+    router: list[dict] = []
+    try:
+        listed = _items(_get(http, f"{engine.url}/models"), "data", "models")
+        router = [m for m in listed if "status" in m or "state" in m]
+    except httpx.HTTPError as e:
+        if not isinstance(e, httpx.HTTPStatusError):
+            raise
+    except ValueError:
+        pass  # not JSON: not router mode
+    metrics = _llama_metrics(engine, http)
+    if router:
+        models = []
+        for m in router:
+            mid = str(_first(m, "id", "name", "model") or "")
+            if not mid:
+                continue
+            path = _first(m, "path", "model_path")
+            if path is None and isinstance(m.get("args"), list):
+                path = _model_arg(m["args"])
+            req = tin = tout = None
+            if metrics:
+                req = _metric(metrics, "llamacpp:requests_total", model=mid)
+                tin = _metric(metrics, "llamacpp:prompt_tokens_total", model=mid)
+                tout = _metric(metrics, "llamacpp:tokens_predicted_total", model=mid)
+            busy = bool(metrics and (_metric(metrics, "llamacpp:requests_processing",
+                                             model=mid) or 0) > 0)
+            models.append(_entry(engine, roots, mid, path,
+                                 _state_loaded(_first(m, "status", "state")), busy,
+                                 req, tin, tout))
+        return {"models": models}
+
+    props = _get(http, f"{engine.url}/props")
+    if not isinstance(props, dict):
+        raise ValueError("llama-server /props did not answer with an object")
+    path = _first(props, "model_path", "model")
+    name = str(_first(props, "model_alias", "model_path", "model") or engine.name)
+    busy = False
+    try:
+        slots = _get(http, f"{engine.url}/slots")
+        busy = any(_slot_busy(s) for s in _items(slots, "slots"))
+    except httpx.HTTPStatusError:
+        if metrics:
+            busy = (_metric(metrics, "llamacpp:requests_processing") or 0) > 0
+    req = tin = tout = None
+    if metrics:
+        req = _metric(metrics, "llamacpp:requests_total")
+        tin = _metric(metrics, "llamacpp:prompt_tokens_total")
+        tout = _metric(metrics, "llamacpp:tokens_predicted_total")
+    return {"models": [_entry(engine, roots, name, path, True, busy, req, tin, tout)]}
+
+
+def _model_arg(args: Iterable[str]) -> str | None:
+    """The model path in a llama-server command line (-m / --model)."""
+    args = list(args)
+    for i, a in enumerate(args):
+        if a in ("-m", "--model") and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--model="):
+            return a.split("=", 1)[1]
+    return None
+
+
+# ---------------------------------------------------------------- omlx
+
+def _omlx_ids(entries: Iterable[Any]) -> set[str]:
+    ids = set()
+    for e in entries:
+        if isinstance(e, str):
+            ids.add(e)
+        elif isinstance(e, dict):
+            v = _first(e, "model", "model_id", "id", "name")
+            if v:
+                ids.add(str(v))
+    return ids
+
+
+@adapter("omlx")
+def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """oMLX's admin API, with the main key as a bearer token. From the repository's
+    docs/admin-api.md; unverified against a live engine.
+
+    GET /admin/api/models: a list (or {"models": [...]}) of {"id", "path"?, "loaded" |
+    "state" | "status"}. GET /admin/api/activity: `loaded`/`loaded_models` (adds to the
+    load state) and `running`/`active`/`requests` (entries naming a model: busy).
+    GET /admin/api/stats?scope=session&model=<id>: `requests`/`total_requests`,
+    `prompt_tokens`/`input_tokens`, `completion_tokens`/`output_tokens`. Activity and
+    stats are optional; the models call must answer.
+    """
+    headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
+    rows = _items(_get(http, f"{engine.url}/admin/api/models", headers), "models", "data")
+    loaded_ids: set[str] = set()
+    busy_ids: set[str] = set()
+    try:
+        act = _get(http, f"{engine.url}/admin/api/activity", headers)
+        if isinstance(act, dict):
+            loaded_ids = _omlx_ids(_first(act, "loaded_models", "loaded") or [])
+            busy_ids = _omlx_ids(_first(act, "running", "active", "requests",
+                                        "in_flight") or [])
+    except (httpx.HTTPStatusError, ValueError):
+        pass
+    models = []
+    for m in rows:
+        mid = str(_first(m, "id", "model_id", "name") or "")
+        if not mid:
+            continue
+        state = _first(m, "loaded", "is_loaded", "state", "status")
+        loaded = _state_loaded(state) or mid in loaded_ids
+        req = tin = tout = None
+        try:
+            st = _get(http, f"{engine.url}/admin/api/stats", headers,
+                      {"scope": "session", "model": mid})
+            if isinstance(st, dict):
+                st = st.get("stats") if isinstance(st.get("stats"), dict) else st
+                req = _int(_first(st, "requests", "total_requests", "request_count"))
+                tin = _int(_first(st, "prompt_tokens", "input_tokens", "tokens_in",
+                                  "total_prompt_tokens"))
+                tout = _int(_first(st, "completion_tokens", "output_tokens", "tokens_out",
+                                   "total_completion_tokens"))
+        except (httpx.HTTPStatusError, ValueError):
+            pass
+        models.append(_entry(engine, roots, mid, _first(m, "path", "model_path"),
+                             loaded or mid in busy_ids, mid in busy_ids, req, tin, tout))
+    return {"models": models}
+
+
+# ---------------------------------------------------------------- splash
+
+def _profile_model(profile: str | None) -> str | None:
+    """The `model` path in a YAML or JSON profile file, if it has one."""
+    if not profile:
+        return None
+    p = Path(profile)
+    if not p.is_file():
+        return None
+    text = p.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text) if p.suffix.lower() == ".json" else yaml.safe_load(text)
+    except (json.JSONDecodeError, yaml.YAMLError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get("model"), str):
+        return data["model"]
+    return None
+
+
+@adapter("splash")
+def splash(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """Splash has no load-state API: one model per process. From the plan (open question
+    5); unverified against a live engine.
+
+    Reachable when GET /v1/models (OpenAI list, {"data": [{"id"}]}) or GET /health answers.
+    The model is the `model` path in the profile file the process was started with
+    (`profile` in agent.yml, YAML or JSON), located under the tier roots; without one, the
+    ids /v1/models lists, mapped through `models:`. Loaded while the process answers. No
+    counters, no busy state.
+    """
+    ids: list[str] = []
+    try:
+        ids = [str(m["id"]) for m in _items(_get(http, f"{engine.url}/v1/models"), "data")
+               if m.get("id")]
+    except (httpx.HTTPStatusError, ValueError):
+        r = http.get(f"{engine.url}/health")
+        r.raise_for_status()
+    path = _profile_model(engine.profile)
+    if path:
+        name = ids[0] if len(ids) == 1 else PurePath(path).name
+        return {"models": [_entry(engine, roots, name, path, True, False)],
+                "profile": engine.profile}
+    return {"models": [_entry(engine, roots, mid, None, True, False) for mid in ids],
+            "profile": engine.profile}
+
+
+# ---------------------------------------------------------------- llama-swap
+
+def _cmd_model(cmd: Any) -> str | None:
+    if isinstance(cmd, list):
+        return _model_arg(str(a) for a in cmd)
+    if isinstance(cmd, str):
+        try:
+            return _model_arg(shlex.split(cmd, posix=True))
+        except ValueError:
+            return None
+    return None
+
+
+def _swap_activity(engine: Engine, http: httpx.Client) -> dict[str, list[int]] | None:
+    """Requests and tokens per model since the previous read, from llama-swap's in-memory
+    request list. None when the list cannot be read."""
+    try:
+        data = _get(http, f"{engine.url}/api/metrics/activity")
+    except (httpx.HTTPStatusError, ValueError):
+        return None
+    rows = _items(data, "activity", "metrics", "data", "requests")
+    ids = [i for i in (_int(r.get("id")) for r in rows) if i is not None]
+    if rows and not ids:
+        return None  # no ids: requests cannot be told apart between reads
+    top = max(ids) if ids else None
+    with _LOCK:
+        last = _LAST_ACTIVITY.get(engine.name)
+        if top is not None:
+            _LAST_ACTIVITY[engine.name] = top
+    totals: dict[str, list[int]] = {}
+    for r in rows:
+        model = r.get("model")
+        if not model:
+            continue
+        t = totals.setdefault(str(model), [0, 0, 0])
+        rid = _int(r.get("id"))
+        if last is None or rid is None:
+            continue  # first read reports 0
+        if top is not None and top < last:
+            pass  # restarted: the list is new, count all of it
+        elif rid <= last:
+            continue
+        tokens = r.get("tokens") if isinstance(r.get("tokens"), dict) else r
+        t[0] += 1
+        t[1] += _int(_first(tokens, "input_tokens", "prompt_tokens")) or 0
+        t[2] += _int(_first(tokens, "output_tokens", "completion_tokens")) or 0
+    return totals
+
+
+@adapter("llama-swap")
+def llama_swap(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """llama-swap in front of engines it starts. From its docs and the 2026-12-11 check of
+    v280 (which confirmed the endpoints exist, not every field); unverified against a live
+    engine on the inference host.
+
+    GET /running: {"running": [{"model", "state": "ready" | "starting" | ..., "cmd"?}]};
+    a model is loaded while its state is ready, starting or stopping. The model path is
+    the -m/--model argument of `cmd` when given, else the name is mapped through
+    `models:`. GET /api/metrics/activity: a list of requests with `id`, `model`,
+    `input_tokens`, `output_tokens` (or nested under `tokens`); the agent counts the ones
+    newer than the last id it saw. A model with activity but no longer running is reported
+    not loaded, so its counts are not lost.
+    """
+    data = _get(http, f"{engine.url}/running")
+    running = _items(data, "running", "models", "data")
+    activity = _swap_activity(engine, http)
+    models, seen = [], set()
+    for m in running:
+        name = str(_first(m, "model", "id", "name") or "")
+        if not name:
+            continue
+        seen.add(name)
+        state = str(m.get("state", "ready")).lower()
+        loaded = state in {"ready", "starting", "stopping", "loading", "running"}
+        counts = (activity or {}).get(name)
+        models.append(_swap_entry(engine, roots, name, _cmd_model(m.get("cmd")),
+                                  loaded, counts, activity is not None))
+    for name, counts in (activity or {}).items():
+        if name not in seen and counts[0]:
+            models.append(_swap_entry(engine, roots, name, None, False, counts, True))
+    return {"models": models}
+
+
+def _swap_entry(engine: Engine, roots: Mapping[str, Path], name: str, path: str | None,
+                loaded: bool, counts: list[int] | None, has_activity: bool) -> dict:
+    out = _entry(engine, roots, name, path, loaded, False)
+    if has_activity:
+        c = counts or [0, 0, 0]
+        out.update(requests=c[0], tokens_in=c[1], tokens_out=c[2])
+    return out

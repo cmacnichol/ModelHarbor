@@ -11,6 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from modelharbor import __version__
 from modelharbor.agent.local import Worker
 from modelharbor.api import (
+    agent,
+    agents,
     assistant,
     automation,
     catalog,
@@ -51,10 +53,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled}
+        """The service's own health. It never depends on an agent: an inactive agent does
+        not make the service unhealthy (docs/host-agent.md, "Health ping")."""
+        from modelharbor.catalog.models import Agent
+        from modelharbor.tiers.dispatch import connected
+
+        with new_session() as session:
+            rows = [a for a in session.query(Agent).all() if not a.revoked]
+            active = sum(1 for a in rows if connected(a, settings))
+            never = sum(1 for a in rows if a.last_ping is None)
+        return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled,
+                "agents": {"active": active, "inactive": len(rows) - active - never,
+                           "never_connected": never}}
 
     for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router,
-              settings_api.router, downloads.router, automation.router, found.router):
+              settings_api.router, downloads.router, automation.router, found.router,
+              agents.router, agent.router):
         app.include_router(r)
 
     dist = REPO_ROOT / "frontend" / "dist"

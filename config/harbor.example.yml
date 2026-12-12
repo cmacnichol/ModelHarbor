@@ -5,6 +5,10 @@
 # Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level. Roles: one
 # `serving` tier (the hottest; inference reads it), `ready` tiers, and at most one `archive`
 # tier (the coldest).
+#
+# `local_agent: true` on a tier (the Local agent checkbox on the Tiers page) has this
+# service do that tier's file work itself, opening `root` on its own machine. Without it
+# the tier's file work waits for an agent on `host`.
 
 database_url: sqlite:///data/modelharbor.db
 
@@ -47,16 +51,6 @@ sources:
   huggingface:
     endpoint: https://huggingface.co
     # token: from HF_TOKEN env only
-
-# The built-in agent does all file work on tiers (scans, downloads, imports, copies and
-# removals), but only for tiers whose `host` is this host name or one of also_hosts. With
-# it off the service touches no tier folder. Leave it off when the tiers live on other
-# machines (their own agents do the work). It is switched on and off in the UI, under
-# Settings; `enabled` here is only the default until it has been switched there.
-local_agent:
-  enabled: false
-  host: local
-  also_hosts: []                 # other hosts whose storage is mounted here, e.g. [nas]
 
 downloads:
   staging_dir: .modelharbor-staging   # download staging, relative to the destination tier's root
