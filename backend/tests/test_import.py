@@ -56,6 +56,7 @@ class Source(Hub):
         self.down = False
         self.read: list[str | None] = []          # the commits detail was asked for
         self.limits: list[int | None] = []        # the limits revisions was asked for
+        self.unhashed: set[str] = set()   # commits whose weights the source lists no sha256 for
 
     def detail(self, repo, revision, memory_budget_gb):
         if self.down:
@@ -68,9 +69,14 @@ class Source(Hub):
         if repo != REPO:   # another repository holds other files
             self.content = {k: v + b"!" for k, v in now.items()}
         try:
-            return super().detail(repo, revision, memory_budget_gb)
+            d = super().detail(repo, revision, memory_budget_gb)
         finally:
             self.content = now
+        if revision in self.unhashed:   # stored without LFS: no sha256 at the source
+            for v in d.variants:
+                for f in (*v.files, *v.dependencies):
+                    f.sha256 = None
+        return d
 
     def revisions(self, repo, limit=None):
         if self.down:
@@ -1043,6 +1049,7 @@ def test_hashes_that_agree_with_no_commit_say_so_and_import_as_local(env):
     after = _one_found(client, f["id"])
     assert after["hash_check"]["state"] == "none"
     assert "agree with no other commit" in after["hash_check"]["reason"]
+    assert (after["hash_check"]["checked"], after["hash_check"]["unchecked"]) == (0, 0)
     assert (after["match"]["confidence"], after["match"]["repo"]) == ("repository", REPO)
     assert after["match"]["alias"] == "m-gguf-q4"   # the entry the failed import wrote
     assert _import(client, f["id"]).status_code == 422
@@ -1055,6 +1062,42 @@ def test_hashes_that_agree_with_no_commit_say_so_and_import_as_local(env):
     assert lock["m-Q4.gguf"] == sha(mine["m-Q4.gguf"])   # the kept hashes, checked again
     worker.tick()
     assert _copies(client, label) == {"flash": "verified"}
+
+
+def test_a_commit_the_source_lists_no_sha256_for_could_not_be_checked(env):
+    """Issue 63: at the files' own commit the source lists no sha256 for them. The row says
+    that commit could not be checked, not that no commit agrees."""
+    client, worker, hub, root = env
+    _from_older_commit(hub, root)
+    hub.unhashed = {REV2}
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    worker.tick()
+    after = _one_found(client, f["id"])
+    h = after["hash_check"]
+    assert (h["state"], h["checked"], h["unchecked"]) == ("none", 1, 1)
+    why = (f"no commit of {REPO} could be checked: the source lists no sha256 for one or "
+           "more of these files at the 1 commit read")
+    assert h["reason"] == why
+    assert (after["match"]["confidence"], after["match"]["reason"]) == ("repository", why)
+    assert _import(client, f["id"]).status_code == 422
+
+
+def test_commits_that_disagree_and_commits_that_could_not_be_checked_say_both(env):
+    client, worker, hub, root = env
+    old = _from_older_commit(hub, root)
+    rev3 = "3" * 40
+    hub.history = [REV, REV2, rev3]
+    hub.at[rev3] = hub.content | old | {"m-Q4.gguf": b"q" * len(WEIGHTS)}
+    hub.unhashed = {REV2}
+    f = _one(client, worker)
+    _fail_once(client, worker, f)
+    worker.tick()
+    h = _one_found(client, f["id"])["hash_check"]
+    assert (h["state"], h["checked"], h["unchecked"]) == ("none", 2, 1)
+    assert h["reason"] == (f"1 of the 2 commits of {REPO} read could not be checked (the "
+                           "source lists no sha256 for one or more of these files), and the "
+                           "hashes read agree with none of the other 1")
 
 
 def test_import_as_local_still_hashes_and_fails_on_a_changed_file(env):

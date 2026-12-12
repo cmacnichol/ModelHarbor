@@ -111,6 +111,8 @@ class HashCheckOut(BaseModel):
     revision: str | None = None  # the commit whose hashes agree, when found
     variant: str | None = None
     reason: str | None = None
+    checked: int | None = None   # commits read, once the search has ended
+    unchecked: int = 0           # of those, commits the source lists no sha256 for these files at
 
 
 class FoundOut(BaseModel):
