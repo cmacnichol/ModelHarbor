@@ -53,6 +53,37 @@ def test_suggested_alias_keeps_the_bit_width():
     assert suggest_alias("org/Model-MLX", "4bit-dwq") == "model-mlx-4bit-dwq"
 
 
+def test_upgrade_brings_stored_mlx_labels_up_to_date():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from modelharbor.catalog.models import Artifact
+    from modelharbor.db import Base
+    from modelharbor.tiers.upgrade import quantization_labels
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        current = Artifact(alias="a", repo="org/M-4bit-DWQ", format="mlx", quantization="dwq")
+        s.add(current)
+        s.flush()
+        s.add_all([
+            Artifact(alias="a", repo="org/M-4bit-DWQ", format="mlx", quantization="dwq",
+                     superseded_by_id=current.id),
+            Artifact(alias="b", repo="org/M-8bit", format="mlx", quantization="8bit"),
+            Artifact(alias="c", repo="org/M-bf16-4bit", format="mlx", quantization="bf16"),
+            Artifact(alias="g", repo="org/M-4bit-DWQ-GGUF", format="gguf", quantization="dwq"),
+            Artifact(alias="l", source="local", repo="Folder-4bit-DWQ", format="mlx",
+                     quantization="dwq"),
+        ])
+        s.flush()
+        assert quantization_labels(s) == 2      # the current and the superseded artifact
+        got = [(a.alias, a.quantization) for a in s.scalars(select(Artifact).order_by(Artifact.id))]
+        assert got == [("a", "4bit-dwq"), ("a", "4bit-dwq"), ("b", "8bit"), ("c", "bf16"),
+                       ("g", "dwq"), ("l", "dwq")]
+        assert quantization_labels(s) == 0      # a second run changes nothing
+
+
 def test_gguf_variants_group_shards_and_attach_projector():
     files = [
         RepoFile("README.md", 10),

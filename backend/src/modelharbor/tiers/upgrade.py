@@ -12,7 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import Copy, Tier
+from modelharbor.catalog.models import Artifact, Copy, Tier
+from modelharbor.sources.variants import mlx_quant
 from modelharbor.tiers.paths import copy_folder, is_absolute, relative_under
 
 log = logging.getLogger("modelharbor.upgrade")
@@ -76,7 +77,27 @@ def copy_paths(session: Session) -> int:
     return n
 
 
+def quantization_labels(session: Session) -> int:
+    """Bring the stored quantization of MLX and other whole-repo artifacts in line with the
+    label the source reports now (issue 19): a repo named ``Model-4bit-DWQ`` was stored as
+    ``dwq`` and is now ``4bit-dwq``, and the registry matches variants by that label. Only a
+    label that the new one extends is changed; the alias never is. GGUF and local artifacts
+    are left alone. Returns the rows rewritten."""
+    n = 0
+    rows = session.scalars(select(Artifact).where(
+        Artifact.format != "gguf", Artifact.source != "local", Artifact.quantization.is_not(None)))
+    for art in rows:
+        label = mlx_quant(art.repo or "")
+        if label and label != art.quantization and label.endswith(f"-{art.quantization}"):
+            log.info("%s (%s): quantization label %s is now %s",
+                     art.alias, art.repo, art.quantization, label)
+            art.quantization = label
+            n += 1
+    return n
+
+
 def run(session: Session) -> None:
     marker_ids(session)
     copy_paths(session)
+    quantization_labels(session)
     session.commit()
