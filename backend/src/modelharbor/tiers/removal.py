@@ -172,8 +172,9 @@ def restore(session: Session, art: Artifact) -> bool:
     """A download or import of `art` brings it, and every removed dependency it needs
     (transitively), back into the library: `art` under the same alias with its lock and note
     when it was the removed entry itself; dependencies with no copy until they are downloaded
-    too. Called for every artifact a download or import lands on, removed or not: a newer
-    commit of a removed model is a new artifact that keeps the old one's dependency links.
+    too. Called for every artifact a download or import lands on, removed or not: another
+    commit of a removed model, newer or older, is the alias's current artifact again and
+    keeps the removed one's dependency links (resolve_entry).
 
     Refused, before anything changes, while any of them still has copy records (its removal
     is not finished): the model would come back needing a dependency that is half removed.

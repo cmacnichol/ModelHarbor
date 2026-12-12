@@ -52,8 +52,40 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
-def supersede(session: Session, old: Artifact) -> Artifact:
-    """Create the alias's new current artifact and mark ``old`` superseded by it.
+def _current_of(session: Session, art: Artifact) -> Artifact:
+    """The alias's current artifact: `art`, or the end of its chain of newer revisions."""
+    seen: set[int] = set()
+    while art.superseded_by_id is not None and art.id not in seen:
+        seen.add(art.id)
+        art = session.get(Artifact, art.superseded_by_id) or art
+    return art
+
+
+def _follow_dependencies(session: Session, art: Artifact) -> None:
+    """Re-point the links of `art`, current again after being superseded, to the current
+    revision of each dependency, as a dependency's supersede re-points the links of the
+    artifacts current then (`supersede`, below). One link per dependency, the first by id
+    kept; none to `art` itself. A dependency whose current revision is removed stays linked:
+    the caller's restore brings it back."""
+    keep: dict[int, Dependency] = {}   # current dependency id -> the link that goes there
+    for d in sorted(art.dependencies, key=lambda x: x.id):
+        target = _current_of(session, d.requires)
+        if target.id == art.id or target.id in keep:
+            art.dependencies.remove(d)
+        else:
+            keep[target.id] = d
+    session.flush()   # the dropped links go first: one link per artifact and dependency
+    for target_id, d in keep.items():
+        if d.requires_id != target_id:
+            d.requires = session.get(Artifact, target_id)
+    session.flush()
+
+
+def supersede(session: Session, old: Artifact, revived: Artifact | None = None) -> Artifact:
+    """Create the alias's new current artifact and mark ``old`` superseded by it. With
+    ``revived``, a superseded revision of the same alias (the commit the alias moves to is
+    already in the library), that row is current again instead: the UniqueConstraint allows
+    one row per alias and commit, and it keeps its own lock, folder and copies.
 
     The new artifact starts with what the old one had beyond its revision and files: role,
     engines, purpose, personal use, protected, the assigned tier, its folder, its
@@ -67,16 +99,26 @@ def supersede(session: Session, old: Artifact) -> Artifact:
     # out of "current" (a temporary self-reference) before the new row is inserted.
     old.superseded_by_id = old.id
     session.flush()
-    new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
-                   protected=old.protected, assigned_tier_id=old.assigned_tier_id,
-                   personal_use=old.personal_use, engines=list(old.engines or []),
-                   purpose=list(old.purpose or []), user_note=old.user_note,
-                   folder=old.folder)
-    session.add(new)
+    if revived is None:
+        new = Artifact(alias=old.alias, repo=old.repo, format=old.format, folder=old.folder)
+        session.add(new)
+    else:
+        new = revived
+        # Starts as a new row would: an archive copy a Download click approved for it back
+        # when it was current is not approved now (the caller approves its own).
+        new.superseded_by_id, new.archive_approved = None, None
+    new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
+    new.personal_use, new.user_note = old.personal_use, old.user_note
+    new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id
+    session.flush()
+    if revived is not None:
+        _follow_dependencies(session, new)
+    have = {d.requires_id for d in new.dependencies}
     for d in old.dependencies:
-        new.dependencies.append(Dependency(requires_id=d.requires_id, kind=d.kind))
+        if d.requires_id not in have and d.requires_id != new.id:
+            new.dependencies.append(Dependency(requires_id=d.requires_id, kind=d.kind))
     dependents = session.scalars(
         select(Dependency).join(Artifact, Dependency.artifact_id == Artifact.id).where(
             Dependency.requires_id == old.id, Artifact.superseded_by_id.is_(None))
