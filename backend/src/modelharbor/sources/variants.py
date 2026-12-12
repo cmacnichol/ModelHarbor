@@ -59,8 +59,19 @@ def gguf_quant(path: str) -> str | None:
 
 
 def mlx_quant(repo: str) -> str | None:
-    m = _MLX_QUANT.findall(repo.split("/")[-1])
-    return m[-1].lower().replace("-", "") if m else None
+    """Quantization label from a repo name: the last run of adjacent markers, joined, so a bit
+    width and a method stay together (``Model-4bit-DWQ`` → ``4bit-dwq``)."""
+    name = repo.split("/")[-1]
+    run: list[str] = []
+    end = -2
+    for m in _MLX_QUANT.finditer(name):
+        if m.start() != end + 1 or name[end] not in "-_.":
+            run = []  # not adjacent to the previous marker: a new run starts
+        token = m.group(1).lower().replace("-", "")
+        if token not in run:
+            run.append(token)
+        end = m.end()
+    return "-".join(run) if run else None
 
 
 _FAMILY_QUANT = re.compile(

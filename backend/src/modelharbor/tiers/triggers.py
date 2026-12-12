@@ -1,7 +1,9 @@
-"""Trigger sources (docs/tiering.md, Triggers).
+"""Trigger constructors and a high-water check (docs/tiering.md, "Rules").
 
-Phase 0 defines the types and the watermark check. The scheduler (phase 4) and
-agent watermark reports (phase 3) call `evaluate` with these triggers.
+There is no scheduler: the worker pass evaluates the rules on every pass with an
+`automation` trigger (tiers.jobs), and the evaluate endpoint builds its trigger from the
+request. Nothing calls these helpers yet; agents' free-space reports may use the
+high-water check.
 """
 
 from __future__ import annotations

@@ -55,8 +55,9 @@ def supersede(session: Session, old: Artifact) -> Artifact:
     """Create the alias's new current artifact and mark ``old`` superseded by it.
 
     The new artifact starts with what the old one had beyond its revision and files: role,
-    engines, purpose, personal use, protected, the assigned tier and its dependencies. The
-    current artifacts that depended on ``old`` depend on the new one from here on, because
+    engines, purpose, personal use, protected, the assigned tier, its dependencies and the
+    user's note (a copy: ``old`` keeps its own, read-only from here on). The current
+    artifacts that depended on ``old`` depend on the new one from here on, because
     dependencies move with their artifact and a superseded artifact is never promoted. The
     caller then sets the fields it knows better (a registry import sets all of them)."""
     # The partial unique index allows one current artifact per alias, so take the old one
@@ -66,7 +67,7 @@ def supersede(session: Session, old: Artifact) -> Artifact:
     new = Artifact(alias=old.alias, repo=old.repo, format=old.format, role=old.role,
                    protected=old.protected, assigned_tier_id=old.assigned_tier_id,
                    personal_use=old.personal_use, engines=list(old.engines or []),
-                   purpose=list(old.purpose or []))
+                   purpose=list(old.purpose or []), user_note=old.user_note)
     session.add(new)
     session.flush()
     old.superseded_by_id = new.id
