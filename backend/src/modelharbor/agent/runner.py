@@ -250,6 +250,37 @@ class Agent:
         self._checked: dict[str, float] = {}
         self._access_lock = threading.Lock()
         self.access_wake = threading.Event()   # a job ended: suspended checks may be due
+        # Tiers the user set read-only for this agent on the Tiers page (issue 32), as the
+        # service last said: treated like `read_only: true` in agent.yml, except that the
+        # tier report's `read_only` stays agent.yml's own.
+        self.service_read_only: set[str] = set()
+
+    def read_only(self, name: str) -> bool:
+        """This agent writes nothing on the tier: agent.yml or the Tiers page says so."""
+        tier = self.cfg.tiers.get(name)
+        return bool(tier is not None and tier.read_only) or name in self.service_read_only
+
+    def learn_read_only(self, names) -> None:
+        """The service's list of tiers set read-only for this agent. A tier whose setting
+        changed is checked again at once."""
+        new = {str(n) for n in names or []}
+        changed = new ^ self.service_read_only
+        self.service_read_only = new
+        if changed:
+            with self._access_lock:
+                for name in changed:
+                    self._checked.pop(name, None)
+            self.access_wake.set()
+
+    def fetch_read_only(self) -> None:
+        """Ask the service, before the first checks, which tiers it set read-only for this
+        agent. A service from before issue 32 says nothing: nothing is read-only then."""
+        try:
+            known = self.client.tiers(list(self.cfg.tiers)).get("tiers") or {}
+        except (Unreachable, Refused) as e:
+            log.debug("tier info not read: %s", e)
+            return
+        self.learn_read_only(n for n, info in known.items() if (info or {}).get("read_only"))
 
     # ------------------------------------------------------------ timing
     def answered(self) -> None:
@@ -279,7 +310,7 @@ class Agent:
                 if present:
                     # A dry run (no --execute) changes no file: read check only.
                     self.access[name] = check_access(tier.path, probe_name(self.cfg.name),
-                                                     tier.read_only, write=self.execute)
+                                                     self.read_only(name), write=self.execute)
                 else:
                     self.access[name] = {"read": None, "read_why": f"not checked: {why}",
                                          "write": None, "write_why": None}
@@ -309,6 +340,7 @@ class Agent:
 
     # ------------------------------------------------------------ calls
     def hello(self) -> dict:
+        self.fetch_read_only()
         self.run_checks(force=True)
         body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
                 "os": f"{platform.system()} {platform.release()}",
@@ -333,8 +365,8 @@ class Agent:
         roots = self.cfg.roots
         for e in entries:
             root = roots.get(e.get("tier", ""))
-            if root is None or not self.execute:
-                continue
+            if root is None or not self.execute or self.read_only(e.get("tier", "")):
+                continue  # the service lists no read-only tier; never delete there anyway
             try:
                 if root.is_dir():
                     remove_staging(executor.inside(root, e["folder"]))
@@ -345,36 +377,42 @@ class Agent:
     # ------------------------------------------------------------ threads
     def _ping_loop(self) -> None:
         while not self.stop.is_set():
-            job, scan = self.job, self.scan
-            body = {"state": "stopping" if self.stop.is_set() else
-                    ("running" if job or scan else "idle"),
-                    "job": job.job if job else None, "claim": job.claim if job else None,
-                    "scan": scan["scan"] if scan else None,
-                    "scan_claim": scan["claim"] if scan else None,
-                    "version": __version__, "uptime_s": round(time.monotonic() - self.started)}
-            try:
-                out = self.client.ping(body)
-                if self._ping_failed:
-                    log.info("the service answers again")
-                self._ping_failed = False
-                self.answered()
-                self.ping_s = float(out.get("ping_interval_s", self.ping_s))
-                if out.get("cancel"):
-                    self.cancel.set()
-                if out.get("hello"):
-                    self.need_hello.set()
-            except Unreachable as e:
-                if not self._ping_failed:
-                    log.warning("the service does not answer the ping: %s", e)
-                self._ping_failed = True
-            except Refused as e:
-                if e.status == 401:
-                    if not self.refused.is_set():
-                        log.error("the service refused this agent's token: it was replaced "
-                                  "or revoked. Claiming nothing until restarted with a "
-                                  "valid token")
-                    self.refused.set()
+            self.ping_once()
             self.stop.wait(self.ping_s)
+
+    def ping_once(self) -> None:
+        """One health ping, and what its answer says (cancel, hello, read-only tiers)."""
+        job, scan = self.job, self.scan
+        body = {"state": "stopping" if self.stop.is_set() else
+                ("running" if job or scan else "idle"),
+                "job": job.job if job else None, "claim": job.claim if job else None,
+                "scan": scan["scan"] if scan else None,
+                "scan_claim": scan["claim"] if scan else None,
+                "version": __version__, "uptime_s": round(time.monotonic() - self.started)}
+        try:
+            out = self.client.ping(body)
+            if self._ping_failed:
+                log.info("the service answers again")
+            self._ping_failed = False
+            self.answered()
+            self.ping_s = float(out.get("ping_interval_s", self.ping_s))
+            if out.get("cancel"):
+                self.cancel.set()
+            if out.get("hello"):
+                self.need_hello.set()
+            if "read_only" in out:
+                self.learn_read_only(out["read_only"])
+        except Unreachable as e:
+            if not self._ping_failed:
+                log.warning("the service does not answer the ping: %s", e)
+            self._ping_failed = True
+        except Refused as e:
+            if e.status == 401:
+                if not self.refused.is_set():
+                    log.error("the service refused this agent's token: it was replaced "
+                              "or revoked. Claiming nothing until restarted with a "
+                              "valid token")
+                self.refused.set()
 
     def engine_reports(self) -> list[dict]:
         return engine_io.read_all(self.cfg.engines, self.cfg.roots)
@@ -404,10 +442,11 @@ class Agent:
         log.info("job %s: %s %s on %s", spec.job, spec.op, spec.dest.dir, spec.dest.tier)
         dest = self.cfg.tiers.get(spec.dest.tier)
         try:
-            if dest is not None and dest.read_only:
+            if dest is not None and self.read_only(spec.dest.tier):
                 # Every op writes its destination; the service should never route it here.
+                where = "agent.yml" if dest.read_only else "set on the Tiers page"
                 result = JobResult("released", f"{spec.dest.tier} is read-only for agent "
-                                               f"{self.cfg.name} (agent.yml)")
+                                               f"{self.cfg.name} ({where})")
             else:
                 result = executor.run(spec, self.cfg.roots, report, self.fetch,
                                       in_use=self._in_use, stop=self.stop)

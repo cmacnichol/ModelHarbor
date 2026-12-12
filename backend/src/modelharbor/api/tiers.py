@@ -18,7 +18,7 @@ from modelharbor.api.auth import AdminDep
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import dispatch
+from modelharbor.tiers import access, dispatch
 from modelharbor.tiers.paths import native_root
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
 from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
@@ -38,6 +38,18 @@ SettingsDep = Annotated[Settings, Depends(deps.settings)]
 
 
 Role = Literal["serving", "ready", "archive"]
+
+
+class TierAgentOut(BaseModel):
+    """One row of a tier's agent list: an agent that has the tier in its agent.yml, the
+    tier's chosen agent, an agent the tier is set read-only for, or the local agent where the
+    tier has it ticked (issue 32)."""
+    agent_id: int | None          # None: the local agent
+    name: str
+    part: Literal["file work", "fallback", "mapped"]  # its part in the tier's file work
+    read_only: bool               # the user set the tier read-only for it, here
+    access: str                   # its access as shown: "reads and writes", "read-only (...)"
+    error: bool                   # `access` is a failed check or a missing map, not expected
 
 
 class TierOut(BaseModel):
@@ -63,6 +75,11 @@ class TierOut(BaseModel):
     access_error: str | None
     has_agent: bool    # an agent may write this tier now: imports and downloads run
     can_scan: bool     # an agent may read this tier now: a scan runs (read-only is enough)
+    # The agent that does the tier's file work now has it read-only: nothing writes it.
+    read_only_note: str | None = None
+    local_read_only: bool = False     # set read-only for the local agent
+    read_only_agents: list[int] = []  # host agents it is set read-only for
+    agents: list[TierAgentOut] = []
     # The free and total bytes an agent last reported for the archive tier; None otherwise.
     reported_free: int | None = None
     reported_total: int | None = None
@@ -92,6 +109,8 @@ class TierPatch(BaseModel):
     local_agent: bool | None = None
     agent_id: int | None = None
     clear_agent: bool = False
+    local_read_only: bool | None = None
+    read_only_agents: list[int] | None = None  # the full set; [] clears it
     budget_gb: float | None = Field(default=None, gt=0)
     clear_budget: bool = False
     high_water: float | None = Field(default=None, gt=0, le=1)
@@ -115,6 +134,58 @@ def _get(session: Session, tier_id: int) -> Tier:
     if tier is None:
         raise HTTPException(404, f"no tier {tier_id}")
     return tier
+
+
+def _pair(tier: Tier, agent: Agent | None) -> tuple[str, bool]:
+    """One agent's access to one tier as the agent list shows it, and whether it is an
+    error. Read-only is expected, never an error."""
+    ro = access.read_only(tier, agent)
+    if agent is None:
+        info = tier.local_access
+        if not info or (info.get("read") is None and info.get("write") is None):
+            return (f"read-only ({ro})" if ro else "not checked yet"), False
+    else:
+        if agent.revoked:
+            return "revoked", True
+        if tier.name not in (agent.tiers or {}):
+            if agent.last_hello is None:
+                return "has not said hello yet", False
+            return f"does not have {tier.name} in its agent.yml", True
+        info = (agent.tiers or {}).get(tier.name) or {}
+        if not info.get("reached"):
+            why = info.get("why")
+            return f"does not reach {tier.name}" + (f" ({why})" if why else ""), True
+    f = dispatch.failed(info, dispatch.WRITE, ro)
+    if f is None:
+        if info.get("write"):
+            return "reads and writes", False
+        return ("reached; not checked" if info.get("read") is None
+                else "reads; write not checked"), False
+    return dispatch.failure_text(info, dispatch.WRITE, ro) or "", f[0] != "read-only"
+
+
+def _agent_rows(session: Session, tier: Tier) -> list[TierAgentOut]:
+    """The tier's agent list: its chosen agent, the local agent where ticked, then every
+    other agent that has the tier in its agent.yml or is set read-only for it, by name."""
+    set_ids = {r.agent_id for r in tier.read_only_rows}
+    rows: list[TierAgentOut] = []
+
+    def add(agent: Agent | None, part: str) -> None:
+        text, error = _pair(tier, agent)
+        rows.append(TierAgentOut(
+            agent_id=agent.id if agent else None,
+            name=agent.name if agent else "local agent", part=part,  # type: ignore[arg-type]
+            read_only=access.set_read_only(tier, agent), access=text, error=error))
+
+    if tier.agent is not None:
+        add(tier.agent, "file work")
+    if tier.local_agent:
+        add(None, "fallback" if tier.agent is not None else "file work")
+    for agent in session.scalars(select(Agent).order_by(Agent.name)):
+        if agent.id != tier.agent_id and (
+                tier.name in (agent.tiers or {}) or agent.id in set_ids):
+            add(agent, "mapped")
+    return rows
 
 
 @router.get("", response_model=list[TierOut])
@@ -149,6 +220,10 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             access_error=dispatch.access_error(t, cfg),
             has_agent=dispatch.tier_has_agent(t, cfg),
             can_scan=dispatch.tier_can_scan(t, cfg),
+            read_only_note=dispatch.read_only_note(t, cfg),
+            local_read_only=bool(t.local_read_only),
+            read_only_agents=[r.agent_id for r in t.read_only_rows],
+            agents=_agent_rows(session, t),
             reported_free=spec.free_bytes, reported_total=spec.total_bytes,
             water_warning=water,
         ))
@@ -167,14 +242,16 @@ def add_tier(body: TierIn, session: SessionDep, cfg: SettingsDep) -> TierOut:
 @router.patch("/{tier_id}", response_model=TierOut, dependencies=[AdminDep])
 def change_tier(tier_id: int, body: TierPatch, session: SessionDep, cfg: SettingsDep) -> TierOut:
     tier = _get(session, tier_id)
-    if body.agent_id is not None and session.get(Agent, body.agent_id) is None:
-        raise HTTPException(422, f"no agent {body.agent_id}")
-    before = (tier.root, tier.local_agent)
+    for agent_id in [body.agent_id, *(body.read_only_agents or [])]:
+        if agent_id is not None and session.get(Agent, agent_id) is None:
+            raise HTTPException(422, f"no agent {agent_id}")
+    before = (tier.root, tier.local_agent, tier.local_read_only)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
-    if (tier.root, tier.local_agent) != before and tier.local_access is not None:
+    if (tier.root, tier.local_agent, tier.local_read_only) != before \
+            and tier.local_access is not None:
         tier.local_access = None  # the local agent checks the new folder on its next pass
         session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
@@ -189,6 +266,10 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
     if not tier.local_agent:
         raise HTTPException(409, f"the local agent does not work {tier.name}; run "
                                  "`modelharbor-agent init-tier` on its agent's host")
+    if access.read_only(tier, None) is not None:
+        raise HTTPException(409, f"the local agent has {tier.name} read-only "
+                                 f"({access.TIERS_PAGE}); write the marker with the agent "
+                                 "that writes the tier, or clear the setting")
     root = Path(tier.root)
     if not tier.root or not root.is_dir():
         raise HTTPException(409, f"the folder of {tier.name} is not there: {tier.root}")

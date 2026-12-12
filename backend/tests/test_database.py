@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
+    Agent,
     Artifact,
     Copy,
     CopyState,
@@ -23,6 +24,7 @@ from modelharbor.catalog.models import (
     Scan,
     StagingCleanup,
     Tier,
+    TierReadOnly,
     TransferJob,
 )
 from modelharbor.config import Settings, load_settings
@@ -81,14 +83,42 @@ def test_removing_a_tier_removes_the_history_that_refers_to_it(client):
             MoveRequest(artifact_id=art.id, tier_id=flash.id, source="ui", state="done"),
             StagingCleanup(tier_id=flash.id, folder="s/job1"),
         ])
+        agent = Agent(name="ai-01", token_sha256="0" * 64)
+        session.add(agent)
+        session.flush()
+        session.add_all([TierReadOnly(tier_id=flash.id, agent_id=agent.id),
+                         TierReadOnly(tier_id=ssd.id, agent_id=agent.id)])
         session.commit()
-        flash_id = flash.id
+        flash_id, ssd_id = flash.id, ssd.id
 
     assert client.delete(f"/api/tiers/{flash_id}").status_code == 204
     with new_session() as session:
         assert session.get(Tier, flash_id) is None
         for model in (TransferJob, Scan, FoundModel, MoveRequest, StagingCleanup):
             assert session.scalars(select(model)).all() == [], model.__name__
+        # The read-only setting goes with the tier; the other tier's stays.
+        assert [r.tier_id for r in session.scalars(select(TierReadOnly))] == [ssd_id]
+
+
+def test_removing_an_agent_removes_the_read_only_settings_for_it(client):
+    with new_session() as session:
+        ssd, flash = session.scalars(select(Tier).order_by(Tier.level)).all()
+        gone, kept = Agent(name="gone", token_sha256="0" * 64), \
+            Agent(name="kept", token_sha256="1" * 64)
+        session.add_all([gone, kept])
+        session.flush()
+        session.add_all([TierReadOnly(tier_id=t.id, agent_id=a.id)
+                         for t in (ssd, flash) for a in (gone, kept)])
+        session.commit()
+        gone_id, kept_id = gone.id, kept.id
+
+    assert client.delete(f"/api/agents/{gone_id}").status_code == 204
+    with new_session() as session:
+        assert session.get(Agent, gone_id) is None
+        rows = session.scalars(select(TierReadOnly).order_by(TierReadOnly.tier_id)).all()
+        assert [r.agent_id for r in rows] == [kept_id, kept_id]
+    tiers = client.get("/api/tiers").json()
+    assert [t["read_only_agents"] for t in tiers] == [[kept_id], [kept_id]]
 
 
 def test_a_tier_with_an_open_job_or_scan_is_not_removed(client):

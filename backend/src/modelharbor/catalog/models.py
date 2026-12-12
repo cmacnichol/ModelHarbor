@@ -125,6 +125,9 @@ class Tier(Base):
     # write_why, checked}. None until it first checks (docs/host-agent.md, "Read and write
     # checks"); cleared when the root or the Local agent checkbox changes.
     local_access: Mapped[dict | None] = mapped_column(JSON)
+    # The user set this tier read-only for the local agent (Tiers page; issue 32): it scans
+    # the tier and copies out of it, and writes nothing there. Host agents: TierReadOnly.
+    local_read_only: Mapped[bool] = mapped_column(Boolean, default=False)
     budget_gb: Mapped[float | None] = mapped_column(Float)
     high_water: Mapped[float] = mapped_column(Float, default=0.90)
     low_water: Mapped[float] = mapped_column(Float, default=0.80)
@@ -132,6 +135,9 @@ class Tier(Base):
 
     copies: Mapped[list[Copy]] = relationship(back_populates="tier", order_by="Copy.id")
     agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
+    # Host agents the user set this tier read-only for. Written through tiers.store only.
+    read_only_rows: Mapped[list[TierReadOnly]] = relationship(
+        viewonly=True, order_by="TierReadOnly.agent_id")
 
 
 class Agent(Base):
@@ -159,6 +165,19 @@ class Agent(Base):
     # {tier name: {path, present, reached, why, free, total}} as the agent last reported
     tiers: Mapped[dict | None] = mapped_column(JSON)
     engines: Mapped[list[dict] | None] = mapped_column(JSON)  # engines it watches (step 10)
+
+
+class TierReadOnly(Base):
+    """The user set one tier read-only for one host agent, in the tier's settings on the
+    Tiers page (issue 32). It only narrows: that agent is given scans of the tier and copies
+    out of it, never a job that writes there, whatever its agent.yml says; the row never
+    makes it a writer (tiers/access.py). Deleting the tier or the agent deletes the row
+    (tiers.store.delete_tier, api/agents.py)."""
+
+    __tablename__ = "tier_read_only"
+
+    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"), primary_key=True)
+    agent_id: Mapped[int] = mapped_column(ForeignKey("agent.id"), primary_key=True)
 
 
 class StagingCleanup(Base):

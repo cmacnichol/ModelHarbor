@@ -41,7 +41,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 from modelharbor.sources.base import Source
-from modelharbor.tiers import dispatch, moves
+from modelharbor.tiers import access, dispatch, moves
 from modelharbor.tiers import jobs as jobq
 
 log = logging.getLogger("modelharbor.agent")
@@ -114,6 +114,14 @@ class LocalAgent:
             tier = session.scalar(select(Tier).where(Tier.name == name))
             if tier is None:
                 continue
+            if access.read_only(tier, None) is not None:
+                if executor.read_marker(Path(tier.root)) == tier.marker_id:
+                    tier.marker_written = tier.marker_written or utcnow()
+                    spec.markers[name] = tier.marker_id  # there already: only read it
+                    continue
+                return (f"the tier marker of {tier.name} is not written, and the local agent "
+                        f"has {tier.name} read-only ({access.TIERS_PAGE}): write it with the "
+                        "agent that writes the tier")
             root = Path(tier.root)
             verified = session.scalars(select(Copy).where(
                 Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
@@ -174,7 +182,9 @@ class LocalAgent:
             except OSError:
                 present = False
             if present:
-                result = check_access(root, probe_name(dispatch.LOCAL))
+                # No write probe on a tier set read-only for the local agent (issue 32).
+                result = check_access(root, probe_name(dispatch.LOCAL),
+                                      access.read_only(tier, None) is not None)
             else:
                 result = {"read": None, "read_why": "not checked: the folder is not there",
                           "write": None, "write_why": None}
@@ -224,8 +234,8 @@ class LocalAgent:
         jobq.fail_interrupted(session, self.staging_dir, only_cancelling=True)
         for row in session.scalars(select(StagingCleanup)).all():
             tier = row.tier
-            if not dispatch.local_may(tier, self.settings):
-                continue
+            if not dispatch.local_can(tier, dispatch.WRITE, self.settings):
+                continue  # kept until this agent may write the tier (read-only, a failed check)
             root = Path(tier.root)
             try:
                 if root.is_dir():

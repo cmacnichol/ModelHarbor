@@ -31,18 +31,21 @@ function StatusBadge({ status }: { status: HostAgent["status"] }) {
 
 // The read and write checks of one tier root (docs/host-agent.md, "Read and write checks").
 // A failed check is an error: jobs that need that access wait. Read-only is what the agent's
-// agent.yml asks for, so it is shown as expected.
+// agent.yml or the tier's settings on the Tiers page ask for, so it is shown as expected.
 function Access({ t }: { t: AgentTierReport }) {
   const when = t.checked ? `checked ${since(t.checked)}` : undefined;
   if (t.error) return <span className="copy copy-missing" title={when}>{t.error}</span>;
-  if (t.read === null && t.write === null && !t.read_only) {
+  const readOnly = t.read_only || t.read_only_set;
+  if (t.read === null && t.write === null && !readOnly) {
     return <span className="muted" title={t.read_why ?? undefined}>not checked</span>;
   }
   return (
     <span title={when}>
       {t.read && <span className="copy copy-verified">read</span>}{" "}
-      {t.read_only ? (
-        <span className="badge" title="read_only: true in its agent.yml: no job writes here">read-only</span>
+      {readOnly ? (
+        <span className="badge" title={t.read_only
+          ? "read_only: true in its agent.yml: no job writes here"
+          : "set read-only for this agent on the Tiers page: no job writes here"}>read-only</span>
       ) : (
         t.write && <span className="copy copy-verified">write</span>
       )}
