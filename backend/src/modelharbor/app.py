@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -28,6 +32,54 @@ from modelharbor.db import init_db, new_session
 from modelharbor.llm.client import LLMClient
 from modelharbor.sources.huggingface import HuggingFaceSource
 from modelharbor.tiers.store import seed_from_config
+
+log = logging.getLogger("modelharbor")
+
+# The built UI: inside the installed package (put there by the wheel build hook,
+# backend/hatch_build.py), else the checkout's frontend/dist after `npm run build`.
+PACKAGE_UI = Path(__file__).resolve().parent / "ui"
+
+
+def ui_dir() -> Path | None:
+    for d in (PACKAGE_UI, REPO_ROOT / "frontend" / "dist"):
+        if (d / "index.html").exists():
+            return d
+    return None
+
+
+class ListenRefused(SystemExit):
+    pass
+
+
+def is_loopback(host: str) -> bool:
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip().strip("[]")).is_loopback
+    except ValueError:
+        return False  # a host name or a wildcard: assume it reaches the network
+
+
+def check_listen(host: str, settings: Settings) -> None:
+    """The access-control rule (docs/plan.md, "Access control"): a loopback address needs
+    nothing; any other address needs the admin token, or the explicit setting that a reverse
+    proxy with single sign-on is the only way in. Raises ListenRefused naming both ways out."""
+    if is_loopback(host):
+        return
+    if settings.admin_token:
+        log.info("listening on %s; the admin token guards the routes that require it", host)
+        return
+    if settings.behind_sso_proxy:
+        log.warning(
+            "listening on %s with no admin token because MODELHARBOR_BEHIND_SSO_PROXY is set: "
+            "every route is open to whoever reaches this port, so the single-sign-on reverse "
+            "proxy must be the only way in", host)
+        return
+    raise ListenRefused(
+        f"modelharbor: refusing to listen on {host}, which is not a loopback address, without "
+        "an admin token. Either set MODELHARBOR_ADMIN_TOKEN (the UI then asks for it), or set "
+        "MODELHARBOR_BEHIND_SSO_PROXY=true when a reverse proxy with single sign-on is the only "
+        "way to reach this port. To listen on this machine only, use --host 127.0.0.1.")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -74,9 +126,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
               agents.router, agent.router):
         app.include_router(r)
 
-    dist = REPO_ROOT / "frontend" / "dist"
-    if dist.exists():
+    dist = ui_dir()
+    if dist:
         app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
+    else:
+        log.warning("no built UI found (run `npm run build` in frontend/); serving the API only")
     return app
 
 
@@ -84,10 +138,15 @@ def main() -> None:
     import uvicorn
 
     p = argparse.ArgumentParser(description="Run the ModelHarbor API")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", default=os.environ.get("MODELHARBOR_HOST") or "127.0.0.1",
+                   help="listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any "
+                        "non-loopback address needs MODELHARBOR_ADMIN_TOKEN or "
+                        "MODELHARBOR_BEHIND_SSO_PROXY")
+    p.add_argument("--port", type=int, default=int(os.environ.get("MODELHARBOR_PORT") or 8765),
+                   help="listen port (env MODELHARBOR_PORT; default 8765)")
     p.add_argument("--reload", action="store_true")
     a = p.parse_args()
+    check_listen(a.host, get_settings())
     if a.reload:
         uvicorn.run("modelharbor.app:create_app", factory=True, host=a.host, port=a.port,
                     reload=True)

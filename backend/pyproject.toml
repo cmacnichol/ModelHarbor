@@ -37,6 +37,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/modelharbor"]
 
+# Adds the built UI (../frontend/dist) to the wheel as modelharbor/ui (hatch_build.py).
+[tool.hatch.build.targets.wheel.hooks.custom]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

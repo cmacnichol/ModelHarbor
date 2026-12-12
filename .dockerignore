@@ -1,0 +1,28 @@
+# The image builds from backend/ and frontend/ only: everything else stays out of the build
+# context, so config/harbor.yml, CONTEXT.local.md, local/, .git and .claude never enter it.
+*
+!backend
+!frontend
+
+# Inside those two, nothing local or built.
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.egg-info
+frontend/dist
+backend/dist
+backend/src/modelharbor/ui
+**/data
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/.env
+**/.env.*
+**/*.local.md
+**/*.gguf
+**/*.safetensors
+**/*.bin
+**/*.mlx
+**/*.npz
