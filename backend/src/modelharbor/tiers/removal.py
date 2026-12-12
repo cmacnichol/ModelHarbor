@@ -81,6 +81,14 @@ def plan(session: Session, art: Artifact) -> Plan:
         p.refusals.append(f"{art.label} is a superseded revision with no copies: there is "
                           "nothing to remove")
         return p
+    # A dependency another model in the library still needs goes with the last of them, not
+    # on its own: removing it would leave that model unable to serve, and its copies held
+    # by the dependency guard wherever the model has one, so the removal would never end.
+    needed_by = [u.label for u in users(session, art)]
+    if needed_by:
+        p.refusals.append(f"{art.label} is a dependency of {', '.join(needed_by)}: remove "
+                          f"{'that' if len(needed_by) == 1 else 'those'} first, and "
+                          f"{art.label} goes with the last model that uses it")
     # The dependencies that go: those no artifact staying in the library needs.
     p.going = [art]
     stack = [d.requires for d in art.dependencies]
@@ -161,21 +169,31 @@ def check_restorable(session: Session, alias: str) -> None:
 
 
 def restore(session: Session, art: Artifact) -> bool:
-    """A download or import of a removed artifact brings it back into the library, under the
-    same alias, with its lock and note; so do its removed dependencies, which then have no
-    copy until they are downloaded too. True when it was removed. Call check_restorable
-    first."""
-    if not art.removed:
-        return False
-    if art.copies:
-        raise RemovalError(f"{art.label} is still being removed")
+    """A download or import of `art` brings it, and every removed dependency it needs
+    (transitively), back into the library: `art` under the same alias with its lock and note
+    when it was the removed entry itself; dependencies with no copy until they are downloaded
+    too. Called for every artifact a download or import lands on, removed or not: a newer
+    commit of a removed model is a new artifact that keeps the old one's dependency links.
+
+    Refused, before anything changes, while any of them still has copy records (its removal
+    is not finished): the model would come back needing a dependency that is half removed.
+    True when `art` itself was removed. Call check_restorable first."""
+    back: list[Artifact] = []
     seen: set[int] = set()
     stack = [art]
     while stack:
         a = stack.pop()
-        if a.id in seen or not a.removed or a.copies:
+        if a.id in seen:
             continue
         seen.add(a.id)
-        a.removed_at = None
+        if a.removed:
+            if a.copies:
+                who = a.label if a is art else f"{a.label}, a dependency of {art.label},"
+                raise RemovalError(f"{who} is still being removed: {len(a.copies)} copy "
+                                   "record(s) left. Download or import it again once its "
+                                   "removal has finished")
+            back.append(a)
         stack.extend(d.requires for d in a.dependencies)
-    return True
+    for a in back:
+        a.removed_at = None
+    return art in back

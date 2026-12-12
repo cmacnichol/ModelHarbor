@@ -440,6 +440,8 @@ def test_a_model_that_is_a_dependency_of_one_in_use_is_refused(env):
         s.add(Workload(name="w", artifact_id=q8, engine="llama-cpp"))
     _db(link)
     _refused(client, worker, root, "m-gguf-q4",
+             "m-gguf-q4 is a dependency of m-gguf-q8: remove that first, and m-gguf-q4 goes "
+             "with the last model that uses it",
              "m-gguf-q4 is in use: a dependency of m-gguf-q8, which is in use")
 
 
@@ -710,6 +712,121 @@ def test_restoring_a_model_restores_the_dependencies_that_went_with_it(env):
     assert _start(client).status_code == 201
     assert _artifact(client, "m-gguf-q8")["removed"] is None   # in the library, no copy yet
     assert _copies(client, "m-gguf-q8") == {}
+
+
+def test_a_newer_commit_restores_the_dependencies_and_supersedes_the_removed_entry(env):
+    """Download again at a newer commit makes a new artifact that keeps the dependency links:
+    its removed dependencies come back with it. The removed revision stays a superseded,
+    removed record: it no longer holds the alias."""
+    client, worker, hub, _ = env
+    _downloaded(env, "Q4", "Q8")
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    _newer(hub)
+    r = _start(client)
+    assert r.status_code == 201, r.text
+    art = r.json()["artifact"]
+    assert (art["revision"], art["removed"], art["dependencies"]) == (REV2, None, ["m-gguf-q8"])
+    assert _artifact(client, "m-gguf-q8")["removed"] is None
+    old = _artifact(client, f"m-gguf-q4@{REV[:8]}")
+    assert (old["superseded"], old["removed"], old["copies"]) == (True, "removed", [])
+    assert [a["label"] for a in client.get("/api/catalog/artifacts").json()
+            if a["alias"] == "m-gguf-q4" and not a["superseded"]] == ["m-gguf-q4"]
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+    # The dependency is downloaded again like any model in the library.
+    assert _start(client, variant="Q8").status_code == 201
+    worker.tick()
+    assert _copies(client, "m-gguf-q8") == {"flash": "verified", "archive": "verified"}
+
+
+def test_importing_found_files_at_a_newer_commit_restores_the_dependencies(env):
+    client, worker, hub, root = env
+    _downloaded(env, "Q4", "Q8")
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    _newer(hub)
+    _put(root, "flash", "org/m-GGUF", Q4 | {"m-Q4.gguf": NEW})
+    _scan(client, worker)
+    [f] = _found(client)
+    r = _import(client, f["id"])
+    assert r.status_code == 201, r.text
+    assert (r.json()["artifact"]["revision"], r.json()["artifact"]["removed"]) == (REV2, None)
+    assert _artifact(client, "m-gguf-q8")["removed"] is None
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+
+
+def test_a_new_alias_of_a_removed_variant_inherits_no_removed_dependency(env):
+    client, worker, hub, _ = env
+    _downloaded(env, "Q4", "Q8")
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    _newer(hub)
+    r = _start(client, new_alias=True)
+    assert r.status_code == 201, r.text
+    assert (r.json()["artifact"]["dependencies"], r.json()["artifact"]["removed"]) == ([], None)
+    worker.tick()
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+    assert _artifact(client, "m-gguf-q4")["removed"] == "removed"
+
+
+def test_a_model_another_model_needs_cannot_be_removed(env):
+    client, worker, _, root = env
+    _downloaded(env, "Q4", "Q8")
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    _refused(client, worker, root, "m-gguf-q8",
+             "m-gguf-q8 is a dependency of m-gguf-q4: remove that first, and m-gguf-q8 goes "
+             "with the last model that uses it")
+    # Removing the model that uses it takes it along.
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    worker.tick()
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+
+
+def test_a_model_is_not_restored_while_a_dependency_of_it_is_still_being_removed(env):
+    """An agent reports the draft loaded after the removal was confirmed: its removal waits
+    (in use). Download again of the model that uses it is refused until the draft is gone,
+    so the model never comes back needing a dependency that is half removed."""
+    client, worker, _, root = env
+    _downloaded(env, "Q4", "Q8")
+    _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
+    assert _remove(client, "m-gguf-q4").status_code == 200
+    _db(lambda s: s.add(EngineState(engine="e", model="m", loaded=True,
+                                    artifact_id=_art_id(s, "m-gguf-q8"))))
+    worker.tick()
+    assert _artifact(client, "m-gguf-q4")["removed"] == "removed"
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removing"
+    r = _start(client)
+    assert r.status_code == 409, r.text
+    assert "m-gguf-q8, a dependency of m-gguf-q4, is still being removed" in r.json()["detail"]
+    assert _artifact(client, "m-gguf-q4")["removed"] == "removed"
+    # Once the engine lets go, the removal finishes and Download again works.
+    _db(lambda s: s.execute(text("DELETE FROM engine_state")))
+    worker.tick()
+    assert _artifact(client, "m-gguf-q8")["removed"] == "removed"
+    assert _start(client).status_code == 201
+    assert _artifact(client, "m-gguf-q8")["removed"] is None
+
+
+def test_a_registry_import_never_makes_a_model_depend_on_a_removed_draft(tmp_path):
+    client, _, _, _ = _make(tmp_path / "svc")
+    repo = tmp_path / "provisioning"
+    _provisioning(repo, REV)
+    client.app.state.settings.registry.repo = str(repo)
+    assert client.post("/api/catalog/import/registry").status_code == 200
+    assert _remove(client, "small").status_code == 200   # no copies: removed at once
+    models = repo / "storage" / "models.yml"
+    models.write_text(models.read_text(encoding="utf-8").replace(
+        "    storage_policy: nas-only\n", "    storage_policy: nas-only\n    draft: small\n", 1),
+        encoding="utf-8")
+    report = client.post("/api/catalog/import/registry").json()
+    assert "big: draft small was removed from the library; download it again to link it" \
+        in report["warnings"]
+    assert _artifact(client, "big")["dependencies"] == []
 
 
 def test_a_scan_finds_leftover_files_and_does_not_restore_the_model(env):

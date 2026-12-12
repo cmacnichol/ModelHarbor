@@ -186,6 +186,12 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         art, dep = existing[alias], existing[draft]
         if art.removed:
             continue
+        if dep.removed:
+            # A model never depends on a removed one: it could not serve, and the removed
+            # draft's copies would be held wherever the model has one.
+            report.warnings.append(f"{alias}: draft {draft} was removed from the library; "
+                                   "download it again to link it")
+            continue
         # The draft dependency follows the draft alias to its current artifact.
         for d in list(art.dependencies):
             if d.kind == DependencyKind.draft and d.requires_id != dep.id:
