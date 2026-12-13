@@ -60,7 +60,7 @@ const matches = (a: Artifact, text: string) =>
   [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
 
 const PATH_MISMATCH =
-  "Recorded outside the tier root; no job runs on it until the tier root is fixed or the record removed.";
+  "Recorded outside the tier's model folder; no job runs on it until the root is fixed or the record removed.";
 
 // Who runs a job, or why a queued one has nobody yet.
 function jobAgent(j: Job) {

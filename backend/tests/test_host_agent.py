@@ -50,7 +50,10 @@ def world(tmp_path):
     )
     s.llm.enabled = False
     client = TestClient(create_app(s))
-    roots = {"ssd": tmp_path / "host" / "ssd", "flash": tmp_path / "host" / "flash"}
+    # The model folders on the host: each tier's root there joined with its folder,
+    # `models` (split from the seeded roots, as at the upgrade).
+    roots = {"ssd": tmp_path / "host" / "ssd" / "models",
+             "flash": tmp_path / "host" / "flash" / "models"}
     for r in roots.values():
         r.mkdir(parents=True)
     return client, s, roots
@@ -72,8 +75,10 @@ def _add_agent(client, name="ai-01", tiers=("ssd", "flash")) -> tuple[int, str]:
 
 def _host(client, token, roots, execute=True, name="ai-01", read_only=(),
           access_s=1800.0) -> HostAgent:
+    """An agent whose model folders are `roots`: its agent.yml names their parents, the
+    tiers' roots, and the service adds the folder (protocol 5)."""
     cfg = AgentConfig(service="http://testserver", name=name,
-                      tiers={n: TierPath(p, read_only=n in read_only)
+                      tiers={n: TierPath(p.parent, read_only=n in read_only)
                              for n, p in roots.items()})
     agent = HostAgent(cfg, ServiceClient("http://testserver", token, http=client),
                       execute=execute, access_s=access_s)
@@ -216,13 +221,30 @@ def test_unknown_and_revoked_tokens_are_refused(world):
     assert client.post("/api/agent/ping", json={}, headers=_auth(token)).status_code == 401
 
 
-def test_an_old_protocol_is_told_to_upgrade(world):
-    client, settings, _ = world
-    settings.agents.min_protocol = 2
+def test_a_protocol_4_agent_is_refused_and_counts_as_not_connected(world, tmp_path):
+    """Protocol 5 (tier folders): an older agent reads a tier's root as its model folder,
+    so the service refuses it (426), keeps nothing it reported, and does not count it as
+    connected: its tiers' jobs wait with the reason, or go to the local agent."""
+    client, settings, roots = world
+    settings.agents.min_protocol = 2        # a lower setting does not lower the minimum
     _, token = _add_agent(client)
-    r = client.post("/api/agent/hello", json={"protocol": 1}, headers=_auth(token))
-    assert r.status_code == 426 and r.json()["min_protocol"] == 2
-    assert client.get("/api/agents").json()["agents"][0]["needs_upgrade"] is True
+    _markers(client, token, roots)
+    info = ServiceClient("http://testserver", token, http=client).tiers(list(roots))["tiers"]
+    tiers = {n: {"path": str(p), "present": True, "marker": info[n]["marker_id"]}
+             for n, p in roots.items()}
+    r = client.post("/api/agent/hello", json={"protocol": 4, "tiers": tiers},
+                    headers=_auth(token))
+    assert r.status_code == 426 and r.json()["min_protocol"] == 5
+    assert "speaks protocol 4; the service needs 5" in r.json()["detail"]
+    out = client.get("/api/agents").json()["agents"][0]
+    assert out["needs_upgrade"] is True and out["tiers"] == []
+    assert client.post("/api/agent/ping", json={}, headers=_auth(token)).status_code == 200
+    assert client.post("/api/agent/jobs/claim", json={}, headers=_auth(token)).status_code == 426
+    _assign(client, _artifact(roots), "ssd")
+    assert _wait(client) == ("waiting: no agent reads flash and writes ssd: ai-01 speaks "
+                             "protocol 4; the service needs 5 or later: upgrade it")
+    assert _tiers(client)["ssd"]["agent_warning"] == (
+        "ai-01 speaks protocol 4; the service needs 5 or later: upgrade it")
 
 
 def test_a_hello_with_a_long_version_and_os_is_stored_cut_to_size(world):
@@ -230,7 +252,7 @@ def test_a_hello_with_a_long_version_and_os_is_stored_cut_to_size(world):
     client, _, _ = world
     _, token = _add_agent(client, tiers=())
     r = client.post("/api/agent/hello", headers=_auth(token),
-                    json={"protocol": 3, "version": "1." + "9" * 60, "os": "x" * 300})
+                    json={"protocol": 5, "version": "1." + "9" * 60, "os": "x" * 300})
     assert r.status_code == 200
     with new_session() as session:
         agent = session.scalars(select(Agent)).one()
@@ -340,7 +362,8 @@ def test_a_restarted_agent_releases_the_jobs_it_no_longer_runs(world):
     client, _, roots = world
     _, token = _add_agent(client)
     spec = _claimed(client, token, roots)
-    r = client.post("/api/agent/hello", headers=_auth(token), json={"running": []})
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": 5, "running": []})
     assert r.json()["released"] == [spec["job"]]
     assert _jobs(client)[0][2] == "queued"
     with new_session() as session:
@@ -912,7 +935,7 @@ def test_a_configured_copier_that_is_offline_leaves_the_copy_waiting(world):
                              "workstation is not connected; ai-01 is not connected")
 
 
-def test_a_protocol_1_agent_without_checks_is_not_blocked(world):
+def test_an_agent_without_checks_is_not_blocked(world):
     client, _, roots = world
     _, token = _add_agent(client)
     _markers(client, token, roots)
@@ -920,7 +943,7 @@ def test_a_protocol_1_agent_without_checks_is_not_blocked(world):
     tiers = {n: {"path": str(p), "present": True, "marker": info[n]["marker_id"]}
              for n, p in roots.items()}
     r = client.post("/api/agent/hello", headers=_auth(token),
-                    json={"protocol": 1, "tiers": tiers})
+                    json={"protocol": 5, "tiers": tiers})
     assert r.status_code == 200
     t = _reported(client)
     assert t["ssd"]["reached"] and t["ssd"]["read"] is None and t["ssd"]["checked"] is None
@@ -933,11 +956,12 @@ def test_the_local_agent_checks_its_tiers(world, tmp_path, monkeypatch):
     from modelharbor.catalog.models import Tier
 
     client, settings, _ = world
-    local = {"ssd": tmp_path / "svc" / "ssd", "flash": tmp_path / "svc" / "flash"}
+    local = {"ssd": tmp_path / "svc" / "ssd" / "models",
+             "flash": tmp_path / "svc" / "flash" / "models"}
     for name, root in local.items():
         root.mkdir(parents=True)
-        r = client.patch(f"/api/tiers/{_tier_id(client, name)}",
-                         json={"root": str(root), "local_agent": True})
+        settings.local_roots[name] = str(root.parent)
+        r = client.patch(f"/api/tiers/{_tier_id(client, name)}", json={"local_agent": True})
         assert r.status_code == 200, r.text
     agent = LocalAgent(settings=settings, access_s=1800)
     with new_session() as session:
@@ -961,8 +985,9 @@ def test_the_local_agent_checks_its_tiers(world, tmp_path, monkeypatch):
     with new_session() as session:
         assert agent.next_job(session) is None
 
-    # A new root is checked afresh.
-    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"root": str(tmp_path)})
+    # A new folder is checked afresh.
+    r = client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}", json={"folder": "other"})
+    assert r.status_code == 200, r.text
     with new_session() as session:
         tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
         assert tier.local_access is None
@@ -1230,30 +1255,25 @@ def test_a_read_only_tier_is_scanned_but_never_imported_into(world):
     assert _jobs(client)[-1][2] == "queued" and _files(roots["flash"]) == before
 
 
-def test_an_older_agent_is_never_given_a_scan_or_an_import(world):
+def test_an_agent_that_does_not_list_scans_is_never_given_one(world):
     client, _, roots = world
     _, token = _add_agent(client)
     _markers(client, token, roots)
     info = ServiceClient("http://testserver", token, http=client).tiers(list(roots))["tiers"]
     tiers = {n: {"path": str(p), "present": True, "marker": info[n]["marker_id"],
                  "read": True, "write": True} for n, p in roots.items()}
-    # A protocol 2 agent: even listing the new ops does not make it get them.
+    # An agent that lists no ops runs copy, remove and download only.
     r = client.post("/api/agent/hello", headers=_auth(token), json={
-        "protocol": 2, "tiers": tiers,
-        "ops": ["copy", "remove", "download", "scan", "import"]})
+        "protocol": 5, "tiers": tiers})
     assert r.status_code == 200
     with new_session() as session:
         assert session.scalars(select(Agent)).one().ops == ["copy", "remove", "download"]
     scan = _scan(client)
     s = _scan_now(client, scan["id"])
     assert s["state"] == "waiting" and s["detail"] == (
-        "waiting for agent ai-01, which cannot scan (it speaks protocol 2; scans and "
-        "imports need 3): upgrade it")
+        "waiting for agent ai-01, which does not run scans (its hello did not list them)")
     r = client.post("/api/agent/scans/claim", headers=_auth(token))
     assert r.status_code == 204
-    # A protocol 3 agent that lists no ops runs only the protocol 2 ones.
-    client.post("/api/agent/hello", headers=_auth(token), json={"protocol": 3, "tiers": tiers})
-    assert client.post("/api/agent/scans/claim", headers=_auth(token)).status_code == 204
 
 
 def _claimed_scan(client, roots) -> tuple[str, dict]:

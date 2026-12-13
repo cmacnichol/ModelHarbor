@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 from modelharbor.catalog.models import Artifact, Copy, Setting, Tier, TransferJob
 from modelharbor.sources.variants import mlx_quant
 from modelharbor.tiers import automation as auto_settings
-from modelharbor.tiers.paths import is_absolute, relative_under
+from modelharbor.tiers import roots
+from modelharbor.tiers.paths import is_absolute, relative_under, split_root
 
 log = logging.getLogger("modelharbor.upgrade")
 
@@ -66,7 +67,7 @@ def copy_paths(session: Session) -> int:
             row.path = expected
             n += 1
             continue
-        rel = relative_under(row.tier.root, path)
+        rel = relative_under(row.tier.root or roots.local_path(row.tier, None) or "", path)
         if rel is not None and rel.lower() == expected.lower():
             row.path = expected if rel == expected else rel
             n += 1
@@ -75,6 +76,27 @@ def copy_paths(session: Session) -> int:
             log.warning("the copy of %s on %s is recorded at %s, which is not %s under the "
                         "tier root: no job runs on it until the tier root is fixed or the "
                         "record removed", row.artifact.label, row.tier.name, path, expected)
+    return n
+
+
+def tier_folders(session: Session) -> int:
+    """Tier folders (docs/host-agent.md, "Tier paths"): split each tier's old absolute root
+    into its folder (the last part) and the local agent's root (the rest, kept in
+    `Tier.local_root`; `local_roots` in harbor.yml overrides it), and clear the old root.
+    The model folder, and so the tier marker, staging and every copy's folder, stay where
+    they are on disk. A tier with a folder already is left alone, so this runs once per
+    tier. Returns the tiers changed."""
+    n = 0
+    for tier in session.scalars(select(Tier).where(Tier.folder.is_(None))).all():
+        local, folder = split_root(tier.root or "")
+        tier.folder = folder
+        if tier.local_root is None:
+            tier.local_root = local
+        if tier.root:
+            log.info("tier %s: root %s is now the folder %r under the local root %s",
+                     tier.name, tier.root, folder, local)
+        tier.root = ""
+        n += 1
     return n
 
 
@@ -130,7 +152,8 @@ def rule_names(session: Session) -> int:
 
 def run(session: Session) -> None:
     marker_ids(session)
-    copy_paths(session)
+    copy_paths(session)      # reads the old root: before tier_folders clears it
+    tier_folders(session)
     quantization_labels(session)
     rule_names(session)
     session.commit()

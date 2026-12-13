@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent.spec import IMPORT, OPS, OPS_V2, SCAN, SCAN_PROTOCOL, JobResult
+from modelharbor.agent.spec import OPS, OPS_V2, SCAN, JobResult
 from modelharbor.api import deps
 from modelharbor.api.auth import current_agent
 from modelharbor.api.jobs import wake
@@ -38,7 +38,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import access as tier_access
-from modelharbor.tiers import dispatch, engines, moves
+from modelharbor.tiers import dispatch, engines, moves, roots
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import MovePhase, MoveStatus
 
@@ -49,9 +49,17 @@ AgentDep = Annotated[Agent, Depends(current_agent)]
 
 
 class TierIn(BaseModel):
+    # Protocol 5: the tier's root in the agent's agent.yml, the tier's folder it used, and
+    # `path`, the model folder they resolve to (root joined with folder).
+    root: str | None = None
+    folder: str | None = None
     path: str | None = None
+    # Whether the root is a mount point, and the mount's source (`host:/export`, or
+    # `\\host\share` on Windows); None when agent.yml does not ask (`mount: true`).
+    mount: bool | None = None
+    mount_source: str | None = None
     present: bool = False
-    marker: str | None = None   # the marker id the agent read in the tier root
+    marker: str | None = None   # the marker id the agent read in the model folder
     why: str | None = None      # why it is not present
     free: int | None = None
     total: int | None = None
@@ -130,11 +138,12 @@ def _settings_out(cfg: Settings) -> dict:
 
 
 def _too_old(agent: Agent, cfg: Settings) -> JSONResponse | None:
-    if (agent.protocol or 0) < cfg.agents.min_protocol:
+    need = dispatch.min_protocol(cfg)
+    if (agent.protocol or 0) < need:
         return JSONResponse(status_code=426, content={
             "detail": f"this agent speaks protocol {agent.protocol}; the service needs "
-                      f"{cfg.agents.min_protocol} or later: upgrade it",
-            "min_protocol": cfg.agents.min_protocol})
+                      f"{need} or later: upgrade it",
+            "min_protocol": need})
     return None
 
 
@@ -151,8 +160,16 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
             why = "no tier of that name"
         elif not info.present:
             why = why or "the folder is not there"
+        elif info.folder is not None and info.folder != roots.folder(tier):
+            why = (f"it used the folder {info.folder!r}, and the tier's folder is "
+                   f"{roots.folder(tier)!r}: it uses the new one after its next hello")
         elif info.read is False:
             why = f"cannot read the tier root: {info.read_why}"
+        elif info.marker is None and tier.marker_written is not None:
+            # It was there before (issue 117): most likely the share is not mounted.
+            why = (f"the tier marker is missing in {info.path or 'the model folder'}: the "
+                   "share may not be mounted there; if the marker was removed, run "
+                   f"`modelharbor-agent init-tier {name}`")
         elif info.marker is None:
             why = "no tier marker: run `modelharbor-agent init-tier " + name + "`"
         elif info.marker != tier.marker_id:
@@ -161,7 +178,9 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
             reached, why = True, None
             tier.marker_written = tier.marker_written or now
         checked = info.read is not None or info.write is not None
-        report[name] = {"path": info.path, "present": info.present, "reached": reached,
+        report[name] = {"root": info.root, "folder": info.folder, "path": info.path,
+                        "mount": info.mount, "mount_source": info.mount_source,
+                        "present": info.present, "reached": reached,
                         "why": why, "free": info.free, "total": info.total,
                         "read": info.read, "read_why": info.read_why,
                         "write": info.write, "write_why": info.write_why,
@@ -178,17 +197,20 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     # SQLite kept it (catalog/limits.py).
     agent.version, agent.protocol = limits.cut(body.version, Agent.version) or None, body.protocol
     agent.os = limits.cut(body.os, Agent.os) or None
-    agent.ops = [op for op in body.ops if op in OPS and (
-        op not in (SCAN, IMPORT) or body.protocol >= SCAN_PROTOCOL)]
-    agent.engines = body.engines or None
-    tiers = _record_tiers(session, agent, body.tiers, now)
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"
-    dispatch.cleaned(session, body.cleaned)
-    session.commit()
     old = _too_old(agent, cfg)
     if old is not None:
+        # An older agent reads each tier's root as the model folder: nothing it reports is
+        # kept, and it is never connected (dispatch.connected), so it is given nothing.
+        agent.tiers, agent.ops, agent.engines = None, None, None
+        session.commit()
         return old
+    agent.ops = [op for op in body.ops if op in OPS]
+    agent.engines = body.engines or None
+    tiers = _record_tiers(session, agent, body.tiers, now)
+    dispatch.cleaned(session, body.cleaned)
+    session.commit()
     released = dispatch.release_unknown(session, agent, set(body.running), cfg)
     # An agent says hello only between tasks, so a scan it had claimed is not running.
     scans = dispatch.release_scans(session, agent)
@@ -196,6 +218,10 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
         **_settings_out(cfg),
         "agent": agent.name,
         "markers": {n: tiers[n].marker_id for n in body.tiers if n in tiers},
+        # Each tier's folder under the agent's root (protocol 5). The agent read them from
+        # GET /api/agent/tiers before this report; a different value here makes it say
+        # hello again with the new one.
+        "folders": {n: roots.folder(tiers[n]) for n in body.tiers if n in tiers},
         "jobs": dispatch.running_jobs(session, agent),
         "released": released,
         "released_scans": scans,
@@ -204,9 +230,14 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
 
 
 @router.post("/access")
-def access(body: AccessIn, agent: AgentDep, session: SessionDep) -> dict:
-    """The scheduled tier report (every 30 minutes by default): the same per-tier fields as
-    in `hello`, so a permission that changes is seen without a restart."""
+def access(body: AccessIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+    """The tier report between hellos: the same per-tier fields as in `hello`, sent when
+    the scheduled checks ran (every 30 minutes by default), so a permission that changes is
+    seen without a restart, and at once when a tier's root, mount, folder or marker changed
+    (issue 117). An agent below the minimum protocol is refused, as at hello."""
+    old = _too_old(agent, cfg)
+    if old is not None:
+        return old
     _record_tiers(session, agent, body.tiers, utcnow())
     session.commit()
     return {"tiers": len(body.tiers)}
@@ -221,13 +252,18 @@ def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
     for tier in session.scalars(select(Tier).where(Tier.agent_id == agent.id)):
         if tier.name not in reported:
             return True  # a tier chose this agent since its last hello
+    for tier in session.scalars(select(Tier).where(Tier.name.in_(reported))):
+        used = ((agent.tiers or {}).get(tier.name) or {}).get("folder")
+        if used is not None and used != roots.folder(tier):
+            return True  # the tier's folder changed since the agent's last report
     return any(t.marker_written and t.marker_written > agent.last_hello
                for t in session.scalars(select(Tier).where(Tier.name.in_(reported))))
 
 
 @router.get("/tiers")
 def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
-    """Read-only: each named tier's marker id and the folders of its verified copies, for
+    """Read-only: each named tier's folder (under the agent's root for it; protocol 5),
+    marker id and the folders of its verified copies, for the agent's tier report,
     `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier
     read-only for this agent on the Tiers page (init-tier then writes no marker). Changes
     nothing."""
@@ -239,7 +275,8 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
         folders = sorted({f for f in (dispatch.folder_of(c) for c in session.scalars(
             select(Copy).where(Copy.tier_id == tier.id, Copy.state == CopyState.verified)))
             if f})
-        out[tier.name] = {"marker_id": tier.marker_id, "folders": folders,
+        out[tier.name] = {"folder": roots.folder(tier), "marker_id": tier.marker_id,
+                          "folders": folders,
                           "marker_written": tier.marker_written is not None,
                           "read_only": tier_access.set_read_only(tier, agent)}
     return {"agent": agent.name, "tiers": out}

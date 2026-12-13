@@ -31,12 +31,18 @@ from modelharbor.agent.transfer import FileSpec
 # 4 would ignore the field and move them, so the service never gives it an import with a
 # non-empty `keep`; that import waits for an agent of protocol 4 or the local agent
 # (docs/host-agent.md, "Versions"). Imports without one still go to protocol 3 agents.
-PROTOCOL = 4
-KEEP_PROTOCOL = 4
+# 5: tier folders (docs/host-agent.md, "Tier paths"). A tier's value in agent.yml is its
+# root, and the model folder is the root joined with the tier's folder, which the service
+# sends (`folder` in `GET /api/agent/tiers`, `folders` in the hello answer, a job's
+# description and a scan's). The tier report gains `root`, `folder`, `mount` and
+# `mount_source`, and `path` is the resolved model folder. An older agent would read the
+# root as the model folder, so the service refuses every agent below MIN_PROTOCOL (`426`);
+# the protocol checks for scans (3) and `keep` (4) went with it.
+PROTOCOL = 5
+MIN_PROTOCOL = 5
 SCAN, IMPORT = "scan", "import"
 OPS = ("copy", "remove", "download", SCAN, IMPORT)
 OPS_V2 = ("copy", "remove", "download")  # what an agent that lists no ops can run
-SCAN_PROTOCOL = 3                         # scans and imports need this protocol or later
 # A scan report is sent in pages of found models, never splitting one: a page holds up to
 # SCAN_PAGE_FILES file entries (files and extras together), or one found model if it alone
 # has more. The service refuses a page over SCAN_PAGE_MAX entries or SCAN_PAGE_MODELS models.
@@ -51,6 +57,7 @@ MARKER_FILE = ".modelharbor-tier"
 STAGING_ROOT = ".modelharbor-staging"
 PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
 ACCESS_INTERVAL_S = 1800.0             # the read and write checks run this often
+REACH_RECHECK_S = 60.0                 # a tier reported not reached is looked at this often
 
 Status = Literal["done", "failed", "released", "cancelled", "lost"]
 
@@ -81,6 +88,9 @@ class JobSpec:
     resume_from: str | None = None    # an earlier claim's staging folder (downloads)
     delete_after: list[str] = field(default_factory=list)
     markers: dict[str, str | None] = field(default_factory=dict)  # tier -> marker id
+    # tier -> its folder under the agent's root for it (protocol 5): the model folder the
+    # paths above are relative to is root / folder.
+    folders: dict[str, str] = field(default_factory=dict)
     # An import: lock path -> where the file is under `source.dir` (the found model's
     # folder on the same tier as `dest`).
     on_disk: dict[str, str] = field(default_factory=dict)
@@ -115,6 +125,7 @@ class JobSpec:
             staging=data.get("staging"), resume_from=data.get("resume_from"),
             delete_after=list(data.get("delete_after") or []),
             markers=dict(data.get("markers") or {}),
+            folders={str(k): str(v) for k, v in (data.get("folders") or {}).items()},
             on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
             keep=[str(p) for p in data.get("keep") or []],
             v=int(data.get("v", PROTOCOL)),

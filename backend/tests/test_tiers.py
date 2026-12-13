@@ -223,8 +223,11 @@ def _local_tier(client, tmp_path) -> int:
     """A tier the local agent works, in an empty folder: Write marker can succeed."""
     root = tmp_path / "scratch-tier"
     root.mkdir()
-    r = client.post("/api/tiers", json={"name": "scratch", "level": 6, "root": str(root),
-                                        "local_agent": True})
+    # Its root on this machine comes from harbor.yml, by name (it is renamed below).
+    for name in ("scratch", "renamed"):
+        client.app.state.settings.local_roots[name] = str(tmp_path)
+    r = client.post("/api/tiers", json={"name": "scratch", "level": 6,
+                                        "folder": "scratch-tier", "local_agent": True})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 

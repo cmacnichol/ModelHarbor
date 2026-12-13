@@ -301,7 +301,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                       )}
                     </td>
                     <td className="small">
-                      {f.tier} · <span className="mono">{f.display_path || "(tier folder)"}</span>
+                      {f.tier} · <span className="mono">{f.display_path || "(the tier's model folder)"}</span>
                       <div className="muted">{f.files.map((x) => x.path).join(", ")}</div>
                     </td>
                     <td>

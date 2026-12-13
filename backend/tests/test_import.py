@@ -618,7 +618,7 @@ def test_import_adds_the_artifact_and_moves_the_files_into_the_library_layout(en
         f"hf/{REPO}/m-Q4.gguf": WEIGHTS, f"hf/{REPO}/config.json": CONFIG,
         f"hf/{REPO}/mmproj.gguf": PROJECTOR, "lmstudio/m-GGUF/notes.txt": b"keep me"}
     copy = _artifact(client, "m-gguf-q4")["copies"][0]
-    assert copy["path"] == str((root / "flash").joinpath(*FOLDER))
+    assert copy["path"] == "/".join(("flash", *FOLDER))   # under the tier's folder
     assert hub.fetched == []          # nothing was downloaded
     assert _state(client, f["id"]) == "imported"
     assert _scan(client, worker)["found"] == 0 and _found(client, state="new") == []

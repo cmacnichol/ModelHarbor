@@ -34,9 +34,8 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import removal
+from modelharbor.tiers import removal, roots
 from modelharbor.tiers.jobs import reconcile
-from modelharbor.tiers.paths import display_path
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
@@ -228,7 +227,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         assigned_tier_id=a.assigned_tier_id, personal_use=a.personal_use,
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value,
-                        path=display_path(c.tier.root, c.path),
+                        path=roots.shown(c.tier, c.path),
                         path_mismatch=bool(c.path_mismatch)) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         follows=[] if a.superseded or a.removed
@@ -381,7 +380,7 @@ def _removal_out(p: removal.Plan) -> RemovalOut:
         return RemovalItemOut(label=a.label, total_bytes=a.total_bytes, copies=[
             RemovalCopyOut(tier=c.tier.name, role=c.tier.role, state=c.state.value,
                            bytes=c.bytes or a.total_bytes,
-                           path=display_path(c.tier.root, c.path))
+                           path=roots.shown(c.tier, c.path))
             for c in sorted(a.copies, key=lambda c: c.tier.level)])
 
     return RemovalOut(artifact=p.artifact.label, allowed=not p.refusals, refusals=p.refusals,

@@ -14,6 +14,7 @@ import secrets
 import shutil
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from modelharbor import __version__
@@ -22,6 +23,7 @@ from modelharbor.agent import executor
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
+from modelharbor.agent.mounts import mount_info
 from modelharbor.agent.scan import pages, scan_tier
 from modelharbor.agent.spec import (
     ACCESS_INTERVAL_S,
@@ -29,6 +31,7 @@ from modelharbor.agent.spec import (
     OPS,
     PROBE_PREFIX,
     PROTOCOL,
+    REACH_RECHECK_S,
     SCAN_PAGE_FILES,
     SCAN_PAGE_MODELS,
     JobResult,
@@ -49,36 +52,124 @@ CONFIRM_SHARE = 0.8   # an irreversible step needs an answer younger than 80% of
 REPORT_EVERY_S = 2.0
 
 
-def presence(tier: TierPath) -> tuple[bool, str | None]:
-    """Whether a mapped tier's folder is there (and mounted, where the map says so)."""
+@dataclass
+class Located:
+    """Where a mapped tier is on this host: its root from agent.yml, the tier's folder from
+    the service, and the model folder they make (docs/host-agent.md, "Tier paths")."""
+    root: Path
+    folder: str | None
+    path: Path | None              # root joined with folder; None while the folder is unknown
+    present: bool                  # the model folder is there (and the root mounted if asked)
+    why: str | None = None         # why not
+    mount: bool | None = None      # the root is a mount point; None: `mount: true` not set
+    mount_source: str | None = None
+    folder_missing: bool = False   # only the folder under a usable root is missing
+
+
+def model_folder(root: Path, folder: str) -> Path:
+    return root.joinpath(*[p for p in folder.split("/") if p])
+
+
+def old_layout(name: str, root: Path, folder: str) -> str | None:
+    """Why `root` looks like the model folder itself (agent.yml from before protocol 5),
+    or None: the tier marker is in the root and not in the model folder, or the root's last
+    part is the folder's and there is no such folder under it."""
+    if not folder:
+        return None
+    last = folder.rstrip("/").rsplit("/", 1)[-1]
+    path = model_folder(root, folder)
     try:
-        present = tier.path.is_dir()
+        marker_here = (root / MARKER_FILE).is_file() and not (path / MARKER_FILE).is_file()
+        named = root.name.lower() == last.lower() and not path.is_dir()
+    except OSError:
+        return None
+    if not (marker_here or named):
+        return None
+    fix = (f"remove the trailing {root.name!r} ({root.parent})" if root.name.lower() ==
+           last.lower() else f"give the folder that holds {folder!r}")
+    return (f"agent.yml gives the model folder of {name}, not its root: since protocol 5 a "
+            f"tier's value is its root and the service adds the folder {folder!r}; {fix}")
+
+
+def locate(name: str, tier: TierPath, folder: str | None) -> Located:
+    """Find a mapped tier's model folder: the root is there (and a mount point where
+    agent.yml says `mount: true`), the service gave the folder, agent.yml is not in the
+    old layout, and the folder is there under the root. A root that is an empty local folder
+    where a share should be mounted is "not present", never an empty tier."""
+    root = tier.root
+    path = model_folder(root, folder) if folder is not None else None
+    out = Located(root=root, folder=folder, path=path, present=False)
+    try:
+        there = root.is_dir()
     except OSError as e:
-        return False, str(e)[:200]
-    if present and tier.mount and os.name != "nt" and not os.path.ismount(tier.path):
-        return False, "not a mount point: the share is not mounted"
-    return present, None if present else "the folder is not there"
+        out.why = f"the root {root} cannot be opened: {str(e)[:200]}"
+        return out
+    if tier.mount:
+        out.mount, out.mount_source = mount_info(root) if there else (False, None)
+    if not there:
+        out.why = f"the root {root} is not there"
+        return out
+    if tier.mount and not out.mount:
+        out.why = f"the root {root} is not a mount point: the share is not mounted there"
+        return out
+    if folder is None or path is None:
+        out.why = f"the service has not given the folder of {name}"
+        return out
+    out.why = old_layout(name, root, folder)
+    if out.why is not None:
+        return out
+    try:
+        out.present = path.is_dir()
+    except OSError as e:
+        out.why = f"the folder {path} cannot be opened: {str(e)[:200]}"
+        return out
+    if not out.present:
+        out.why = f"the folder {folder!r} is not there under the root {root}"
+        out.folder_missing = True
+    return out
 
 
-def tier_report(cfg: AgentConfig, access: dict[str, dict] | None = None) -> dict[str, dict]:
-    """Each tier in the map: path, present, the marker found, free and total bytes, and,
-    when `access` is given, the last read and write checks."""
+def tier_report(cfg: AgentConfig, folders: dict[str, str] | None = None,
+                access: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Each tier in the map: its root, the folder and the model folder they make, whether
+    the root is a mount point and the mount's source (`mount: true` only), present, the
+    marker found, free and total bytes, and, when `access` is given, the last read and
+    write checks. `folders` is what the service gave for each tier."""
     out: dict[str, dict] = {}
     for name, tier in cfg.tiers.items():
-        present, why = presence(tier)
-        info: dict = {"path": str(tier.path), "present": present, "marker": None, "why": why,
+        loc = locate(name, tier, (folders or {}).get(name))
+        info: dict = {"root": str(loc.root), "folder": loc.folder,
+                      "path": str(loc.path) if loc.path is not None else None,
+                      "mount": loc.mount, "mount_source": loc.mount_source,
+                      "present": loc.present, "marker": None, "why": loc.why,
                       "free": None, "total": None, "read_only": tier.read_only}
-        if present:
-            info["marker"] = executor.read_marker(tier.path)
+        if loc.present and loc.path is not None:
+            info["marker"] = executor.read_marker(loc.path)
             try:
-                usage = shutil.disk_usage(tier.path)
+                usage = shutil.disk_usage(loc.path)
                 info["free"], info["total"] = usage.free, usage.total
-            except OSError:
-                pass
+            except OSError as e:
+                # Not fatal for the report, but never silent (issue 125).
+                log.warning("free space of %s not read at %s: %s", name, loc.path, e)
         if access is not None:
             info.update(access.get(name) or {})
         out[name] = info
     return out
+
+
+def reach_key(info: dict) -> tuple:
+    """What decides whether the service has a tier reached, from one tier report entry:
+    a report is sent again only when this changes (issue 117). Free space is left out."""
+    return (info.get("present"), info.get("marker"), info.get("why"), info.get("folder"),
+            info.get("read"), info.get("write"))
+
+
+def reached(info: dict, marker_id: str | None) -> bool:
+    """The tier is reached by this report as the service judges it: there, readable, with
+    a marker that is the tier's (when its id is known here)."""
+    marker = info.get("marker")
+    return bool(info.get("present")) and marker is not None and info.get("read") is not False \
+        and (marker_id is None or marker == marker_id)
 
 
 # ------------------------------------------------------------------ read and write checks
@@ -230,7 +321,8 @@ class AgentReport:
 
 class Agent:
     def __init__(self, cfg: AgentConfig, client: ServiceClient, fetch: Fetch | None = None,
-                 execute: bool = False, access_s: float = ACCESS_INTERVAL_S):
+                 execute: bool = False, access_s: float = ACCESS_INTERVAL_S,
+                 reach_s: float = REACH_RECHECK_S):
         self.cfg, self.client, self.fetch, self.execute = cfg, client, fetch, execute
         self.stop = threading.Event()
         self.cancel = threading.Event()
@@ -254,6 +346,16 @@ class Agent:
         # service last said: treated like `read_only: true` in agent.yml, except that the
         # tier report's `read_only` stays agent.yml's own.
         self.service_read_only: set[str] = set()
+        # Each mapped tier's folder under its root, as the service last said (protocol 5).
+        self.folders: dict[str, str] = {}
+        # Each mapped tier's marker id, as the service last said.
+        self.markers: dict[str, str] = {}
+        # The tier report the service last took (issue 117): reach_key per tier, and the
+        # tiers it does not have reached. Every `reach_s` the tiers are looked at again.
+        self.reach_s = reach_s
+        self._sent: dict[str, tuple] = {}
+        self._down: set[str] = set()
+        self._report_lock = threading.RLock()
 
     def read_only(self, name: str) -> bool:
         """This agent writes nothing on the tier: agent.yml or the Tiers page says so."""
@@ -272,15 +374,47 @@ class Agent:
                     self._checked.pop(name, None)
             self.access_wake.set()
 
-    def fetch_read_only(self) -> None:
-        """Ask the service, before the first checks, which tiers it set read-only for this
-        agent. A service from before issue 32 says nothing: nothing is read-only then."""
+    def learn_folders(self, folders: dict) -> bool:
+        """The service's folder for each tier. True when one changed: checks run again."""
+        new = {str(k): str(v) for k, v in (folders or {}).items() if v is not None}
+        changed = {n for n in set(new) | set(self.folders)
+                   if new.get(n) != self.folders.get(n)}
+        self.folders = new
+        if changed:
+            with self._access_lock:
+                for name in changed:
+                    self._checked.pop(name, None)
+            self.access_wake.set()
+        return bool(changed)
+
+    def fetch_tiers(self) -> None:
+        """Ask the service, before the checks of each hello, for each mapped tier's folder
+        (the model folder is the root joined with it) and which tiers it set read-only for
+        this agent. Without an answer the folders already known are kept."""
         try:
             known = self.client.tiers(list(self.cfg.tiers)).get("tiers") or {}
         except (Unreachable, Refused) as e:
             log.debug("tier info not read: %s", e)
             return
+        self.learn_folders({n: (info or {}).get("folder") for n, info in known.items()})
+        self.learn_markers({n: (info or {}).get("marker_id") for n, info in known.items()})
         self.learn_read_only(n for n, info in known.items() if (info or {}).get("read_only"))
+
+    def learn_markers(self, markers: dict) -> None:
+        self.markers.update({str(k): str(v) for k, v in (markers or {}).items() if v})
+
+    def locate(self, name: str, folder: str | None = None) -> Located | None:
+        """Where a mapped tier is on this host, with the service's folder (or `folder`)."""
+        tier = self.cfg.tiers.get(name)
+        if tier is None:
+            return None
+        return locate(name, tier, folder if folder is not None else self.folders.get(name))
+
+    def model_folders(self, folders: dict[str, str] | None = None) -> dict[str, Path]:
+        """Each mapped tier's model folder, where the service gave its folder."""
+        given = {**self.folders, **(folders or {})}
+        return {name: model_folder(t.root, given[name]) for name, t in self.cfg.tiers.items()
+                if name in given}
 
     # ------------------------------------------------------------ timing
     def answered(self) -> None:
@@ -290,64 +424,117 @@ class Agent:
         return time.monotonic() - self._answered
 
     # ------------------------------------------------------------ access checks
-    def run_checks(self, force: bool = False) -> list[str]:
+    def run_checks(self, force: bool = False, names: list[str] | None = None) -> list[str]:
         """Check the tiers whose last check is older than the interval (all of them with
-        `force`), skipping tiers that are not there and the tiers of the running job: a job
-        suspends its tiers' checks until it ends. Returns the tiers checked."""
+        `force`; only `names` when given), skipping tiers that are not there and the tiers
+        of the running job: a job suspends its tiers' checks until it ends. Returns the
+        tiers checked."""
         busy = set(self.job.tiers) if self.job else set()
         if self.scan:
             busy.add(self.scan["tier"])
         ran = []
         with self._access_lock:
             for name, tier in self.cfg.tiers.items():
-                if name in busy:
+                if name in busy or (names is not None and name not in names):
                     continue
                 now = time.monotonic()
                 last = self._checked.get(name)
                 if not force and last is not None and now - last < self.access_s:
                     continue
-                present, why = presence(tier)
-                if present:
+                loc = locate(name, tier, self.folders.get(name))
+                if loc.present and loc.path is not None:
                     # A dry run (no --execute) changes no file: read check only.
-                    self.access[name] = check_access(tier.path, probe_name(self.cfg.name),
+                    self.access[name] = check_access(loc.path, probe_name(self.cfg.name),
                                                      self.read_only(name), write=self.execute)
                 else:
-                    self.access[name] = {"read": None, "read_why": f"not checked: {why}",
+                    self.access[name] = {"read": None, "read_why": f"not checked: {loc.why}",
                                          "write": None, "write_why": None}
                 self._checked[name] = now
                 ran.append(name)
         return ran
 
+    def _taken(self, report: dict[str, dict]) -> None:
+        """The service took this tier report: remember what it says per tier."""
+        self._sent = {name: reach_key(info) for name, info in report.items()}
+        self._down = {name for name, info in report.items()
+                      if not reached(info, self.markers.get(name))}
+
     def report_access(self) -> bool:
         """The scheduled report: run the checks that are due and, when any ran, send the
         tier report. True when it was sent."""
-        if not self.run_checks():
-            return False
-        self.client.access(tier_report(self.cfg, self.access))
-        self.answered()
-        return True
+        with self._report_lock:
+            if not self.run_checks():
+                return False
+            report = tier_report(self.cfg, self.folders, self.access)
+            self.client.access(report)
+            self.answered()
+            self._taken(report)
+            return True
+
+    def report_reach(self, names: list[str] | None = None) -> bool:
+        """Look at the named tiers again (every mapped tier by default): where one's root,
+        mount, folder or marker changed since the service last took a tier report, check
+        it again and send the report at once (issue 117). One report per change of a
+        tier's state, however many jobs are released meanwhile; a report the service did
+        not take is sent at the next look. True when it was sent."""
+        with self._report_lock:
+            wanted = [n for n in (names if names is not None else self.cfg.tiers)
+                      if n in self.cfg.tiers]
+            report = tier_report(self.cfg, self.folders, self.access)
+            changed = [n for n in wanted if reach_key(report[n]) != self._sent.get(n)]
+            if not changed:
+                return False
+            self.run_checks(force=True, names=changed)
+            report = tier_report(self.cfg, self.folders, self.access)
+            self.client.access(report)
+            self.answered()
+            self._taken(report)
+            for name in changed:
+                log.info("tier %s: %s", name, "reached" if name not in self._down else
+                         f"not reached ({report[name].get('why') or 'see the tier report'})")
+            return True
+
+    def recheck(self, names: list[str]) -> None:
+        """After a job or scan on these tiers was released or failed: report a tier whose
+        state changed. A report that cannot be sent now is sent by the access loop."""
+        try:
+            self.report_reach(names)
+        except (Unreachable, Refused) as e:
+            log.debug("tier report not sent: %s", e)
+
+    def access_pass(self) -> bool:
+        """One pass of the access loop: the scheduled checks when due, otherwise a look at
+        each tier's root, mount, folder and marker (no file written), with a report only
+        when one changed. True when a report was sent."""
+        return self.report_access() or self.report_reach()
 
     def _access_loop(self) -> None:
         while not self.stop.is_set():
-            if self.access_wake.wait(min(self.access_s, 60.0)):
+            # Every `reach_s`, so a share that goes away, or comes back, is seen soon.
+            if self.access_wake.wait(min(self.access_s, self.reach_s)):
                 self.access_wake.clear()
             if self.stop.is_set():
                 break
+            if self.refused.is_set():
+                continue  # the token or the protocol was refused: report nothing
             try:
-                self.report_access()
+                self.access_pass()
             except (Unreachable, Refused) as e:
                 log.debug("access report not sent: %s", e)
 
     # ------------------------------------------------------------ calls
     def hello(self) -> dict:
-        self.fetch_read_only()
-        self.run_checks(force=True)
-        body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
-                "os": f"{platform.system()} {platform.release()}",
-                "tiers": tier_report(self.cfg, self.access),
-                "running": [self.job.job] if self.job else [],
-                "cleaned": self.cleaned, "engines": self.cfg.engines}
-        out = self.client.hello(body)
+        with self._report_lock:
+            self.fetch_tiers()
+            self.run_checks(force=True)
+            body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
+                    "os": f"{platform.system()} {platform.release()}",
+                    "tiers": tier_report(self.cfg, self.folders, self.access),
+                    "running": [self.job.job] if self.job else [],
+                    "cleaned": self.cleaned, "engines": self.cfg.engines}
+            out = self.client.hello(body)
+            self.learn_markers(out.get("markers") or {})
+            self._taken(body["tiers"])
         self.cleaned = []
         self.answered()
         self.poll_s = float(out.get("poll_interval_s", self.poll_s))
@@ -355,6 +542,8 @@ class Agent:
         self.lease_s = float(out.get("lease_s", self.lease_s))
         self.engine_s = float(out.get("engine_interval_s", self.engine_s))
         self.need_hello.clear()
+        if "folders" in out and self.learn_folders(out["folders"]):
+            self.need_hello.set()   # the folders changed since GET tiers: report again
         self.do_cleanup(out.get("cleanup") or [])
         for job in out.get("released") or []:
             log.info("job %s was released: this agent restarted", job)
@@ -362,7 +551,7 @@ class Agent:
 
     def do_cleanup(self, entries: list[dict]) -> None:
         """Delete the staging folders the service listed, and nothing else."""
-        roots = self.cfg.roots
+        roots = self.model_folders()
         for e in entries:
             root = roots.get(e.get("tier", ""))
             if root is None or not self.execute or self.read_only(e.get("tier", "")):
@@ -415,7 +604,7 @@ class Agent:
                 self.refused.set()
 
     def engine_reports(self) -> list[dict]:
-        return engine_io.read_all(self.cfg.engines, self.cfg.roots)
+        return engine_io.read_all(self.cfg.engines, self.model_folders())
 
     def _engine_loop(self) -> None:
         while not self.stop.is_set():
@@ -430,7 +619,8 @@ class Agent:
         """A fresh read of this host's engines just before a removal (step 10)."""
         if not self.cfg.engines or self.job is None:
             return False
-        reports = engine_io.read_all(self.cfg.engines, self.cfg.roots, counters=False)
+        reports = engine_io.read_all(self.cfg.engines, self.model_folders(self.job.folders),
+                                     counters=False)
         return engine_io.loaded_under(reports, self.job.dest.tier,
                                       self.job.dest.dir)
 
@@ -442,18 +632,27 @@ class Agent:
         log.info("job %s: %s %s on %s", spec.job, spec.op, spec.dest.dir, spec.dest.tier)
         dest = self.cfg.tiers.get(spec.dest.tier)
         try:
+            missing = [f"{name}: {loc.why}" for name in spec.tiers
+                       if (loc := self.locate(name, spec.folders.get(name))) is not None
+                       and not loc.present]
             if dest is not None and self.read_only(spec.dest.tier):
                 # Every op writes its destination; the service should never route it here.
                 where = "agent.yml" if dest.read_only else "set on the Tiers page"
                 result = JobResult("released", f"{spec.dest.tier} is read-only for agent "
                                                f"{self.cfg.name} ({where})")
+            elif missing:
+                result = JobResult("released", "; ".join(missing))
             else:
-                result = executor.run(spec, self.cfg.roots, report, self.fetch,
-                                      in_use=self._in_use, stop=self.stop)
+                result = executor.run(spec, self.model_folders(spec.folders), report,
+                                      self.fetch, in_use=self._in_use, stop=self.stop)
         finally:
             self.job = None
             self.access_wake.set()  # the job's tiers' checks may run again
         self.finish(spec, result)
+        if result.status in ("released", "failed"):
+            # A root, mount, folder or marker that went away is reported now, not at the
+            # next scheduled check (issue 117); nothing is sent when no tier changed.
+            self.recheck(spec.tiers)
         return result
 
     def finish(self, spec: JobSpec, result: JobResult) -> None:
@@ -485,7 +684,14 @@ class Agent:
     def run_scan(self, desc: dict) -> str:
         """Run one scan the service gave this agent: check the tier marker, list the tier
         with the scanner the local agent uses, and report the found models in pages. Reads
-        only. Returns how it ended: done, failed, cancelled, lost or stopped."""
+        only. Returns how it ended: done, failed, cancelled, lost or stopped. A failed scan
+        reports its tier again when the tier's state changed (issue 117)."""
+        ended = self._run_scan(desc)
+        if ended == "failed":
+            self.recheck([str(desc["tier"])])
+        return ended
+
+    def _run_scan(self, desc: dict) -> str:
         scan_id, claim, tier = int(desc["scan"]), str(desc["claim"]), str(desc["tier"])
         self.scan = {"scan": scan_id, "claim": claim, "tier": tier}
         self.cancel.clear()
@@ -518,14 +724,13 @@ class Agent:
                 raise executor.Lost  # the service would expire the lease: stop
 
         try:
-            mapped = self.cfg.tiers.get(tier)
-            if mapped is None:
-                raise executor.Released(f"this agent has no path for {tier}")
-            present, why = presence(mapped)
-            if not present:
-                raise executor.Released(f"the folder of {tier} is not there: {why}")
-            executor.check_marker(mapped.path, tier, desc.get("marker"))
-            found = scan_tier(mapped.path, set(desc.get("covered") or []), check)
+            loc = self.locate(tier, desc.get("folder"))
+            if loc is None:
+                raise executor.Released(f"this agent has no root for {tier}")
+            if not loc.present or loc.path is None:
+                raise executor.Released(f"the folder of {tier} is not there: {loc.why}")
+            executor.check_marker(loc.path, tier, desc.get("marker"))
+            found = scan_tier(loc.path, set(desc.get("covered") or []), check)
             check()
             # The bounds are spec.py's, shared with the service; it may ask for smaller.
             files = max(1, min(int(desc.get("page_files") or SCAN_PAGE_FILES),

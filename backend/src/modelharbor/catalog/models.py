@@ -110,9 +110,20 @@ class Tier(Base):
     level: Mapped[int] = mapped_column()
     role: Mapped[str] = mapped_column(String(20), default=TierRole.ready.value)
     host: Mapped[str] = mapped_column(String(100))
-    root: Mapped[str] = mapped_column(String(500))
-    # The service's built-in local agent does this tier's file work, reading `root` as a
-    # path on the service's own machine. Unset: the work waits for an agent on `host`.
+    # Before tier folders: the absolute model folder typed in the web UI. Read only by the
+    # upgrade (tiers/upgrade.tier_folders), which splits it into `local_root` and `folder`
+    # and clears it; nothing else reads or writes it.
+    root: Mapped[str] = mapped_column(String(500), default="")
+    # The folder that holds the tier's models, relative to each machine's root for the
+    # tier, `/` separators, the same on every host (default `models`; empty: the root
+    # itself). Each agent names the root (docs/host-agent.md, "Tier paths"). None only
+    # until the upgrade has run.
+    folder: Mapped[str | None] = mapped_column(String(200))
+    # The local agent's root for the tier, kept from the old absolute root at the upgrade.
+    # Read-only in the API; `local_roots` in harbor.yml overrides it (tiers/roots.py).
+    local_root: Mapped[str | None] = mapped_column(String(500))
+    # The service's built-in local agent does this tier's file work, opening its local root
+    # joined with `folder` on the service's own machine. Unset: the work waits for an agent.
     local_agent: Mapped[bool] = mapped_column(Boolean, default=False)
     # A host agent configured on the Agents page does this tier's file work. With
     # `local_agent` also set, the local agent is the fallback while that agent is not

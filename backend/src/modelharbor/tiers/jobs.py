@@ -38,7 +38,6 @@ from modelharbor.catalog.models import (
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves
-from modelharbor.tiers.paths import native_relative
 from modelharbor.tiers.policy import (
     OCCUPYING,
     REDOWNLOAD,
@@ -331,7 +330,7 @@ def queue_import(session: Session, artifact: Artifact, tier: Tier, found: FoundM
     _mark_transferring(session, artifact, tier, row)
     found.state, found.artifact = FoundState.importing.value, artifact
     found.import_error = None
-    where = native_relative(tier.root, found.path) or "the tier folder"
+    where = found.path or "the tier folder"
     job = TransferJob(op=IMPORT, artifact=artifact, tier=tier, rule="import",
                       reason=f"Import of the files found in {where}",
                       bytes_total=sum(f.size for f in artifact.files))

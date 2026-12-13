@@ -29,7 +29,34 @@ function StatusBadge({ status }: { status: HostAgent["status"] }) {
   );
 }
 
-// The read and write checks of one tier root (docs/host-agent.md, "Read and write checks").
+// Where an agent has one tier: the root it names, and the model folder it opens (the root plus
+// the tier's folder, as the service gave it). Paths wrap; the folder is in the title.
+function WhereCell({ t }: { t: AgentTierReport }) {
+  const title = t.folder !== null ? `Folder: ${t.folder || "(the root itself)"}` : undefined;
+  if (!t.root && !t.path) return <td className="small path"><span className="muted">—</span></td>;
+  return (
+    <td className="small path" title={title}>
+      <div className="mono">{t.root ?? "—"}</div>
+      {t.path && t.path !== t.root && (
+        <div className="muted">opens <span className="mono">{t.path}</span></div>
+      )}
+    </td>
+  );
+}
+
+// Whether the root is a mount point, reported only when its agent.yml sets mount: true.
+function Mount({ t }: { t: AgentTierReport }) {
+  if (t.mount === null) return <span className="muted" title="mount: true is not set for this tier in its agent.yml">not checked</span>;
+  if (!t.mount) return <span className="copy copy-missing">not a mount point</span>;
+  return (
+    <span title={t.mount_source ?? undefined}>
+      <span className="copy copy-verified">mounted</span>
+      {t.mount_source && <span className="mono muted"> {t.mount_source}</span>}
+    </span>
+  );
+}
+
+// The read and write checks of one tier's model folder (docs/host-agent.md, "Read and write checks").
 // A failed check is an error: jobs that need that access wait. Read-only is what the agent's
 // agent.yml or the tier's settings on the Tiers page ask for, so it is shown as expected.
 function Access({ t }: { t: AgentTierReport }) {
@@ -241,7 +268,8 @@ function AgentCard({
           <thead>
             <tr>
               <th>Tier</th>
-              <th>Path on its host</th>
+              <th>Root and model folder on its host</th>
+              <th>Mount</th>
               <th>Reached</th>
               <th>Access</th>
               <th className="num">Free</th>
@@ -251,7 +279,8 @@ function AgentCard({
             {a.tiers.map((t) => (
               <tr key={t.tier}>
                 <td>{t.tier}</td>
-                <td className="mono small path">{t.path ?? <span className="muted">—</span>}</td>
+                <WhereCell t={t} />
+                <td className="small"><Mount t={t} /></td>
                 <td className="small">
                   {t.reached ? (
                     <span className="copy copy-verified">reached</span>
@@ -375,7 +404,8 @@ export default function AgentsPage() {
             <span className="badge">built in</span>
           </span>
         </div>
-        <p className="small muted">Part of this service: no token, works on this machine's paths.</p>
+        <p className="small muted">Part of this service: no token. Its root for each tier is in local_roots in harbor.yml (or kept
+          from before the upgrade); it works in the tier's folder under that root.</p>
         <dl className="facts">
           <div>
             <dt>Last pass</dt>
@@ -397,7 +427,7 @@ export default function AgentsPage() {
               <thead>
                 <tr>
                   <th>Tier</th>
-                  <th>Path on this machine</th>
+                  <th>Root and model folder on this machine</th>
                   <th>Access</th>
                 </tr>
               </thead>
@@ -405,7 +435,7 @@ export default function AgentsPage() {
                 {local.tiers.map((t) => (
                   <tr key={t.tier}>
                     <td>{t.tier}</td>
-                    <td className="mono small path">{t.path || <span className="muted">—</span>}</td>
+                    <WhereCell t={t} />
                     <td className="small"><Access t={t} /></td>
                   </tr>
                 ))}

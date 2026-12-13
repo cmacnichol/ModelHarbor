@@ -59,7 +59,10 @@ def world(tmp_path):
     )
     s.llm.enabled = False
     client = TestClient(create_app(s))
-    roots = {"ssd": tmp_path / "host" / "ssd", "flash": tmp_path / "host" / "flash"}
+    # The model folders on the host: each tier's root there joined with its folder,
+    # `models` (split from the seeded roots, as at the upgrade).
+    roots = {"ssd": tmp_path / "host" / "ssd" / "models",
+             "flash": tmp_path / "host" / "flash" / "models"}
     for r in roots.values():
         r.mkdir(parents=True)
     return client, s, roots
@@ -108,11 +111,14 @@ def _ready_host(client, roots, **kw):
 
 
 def _local_tiers(client, tmp_path) -> dict[str, Path]:
-    roots = {"ssd": tmp_path / "svc" / "ssd", "flash": tmp_path / "svc" / "flash"}
+    """Tick Local agent on both tiers, with their roots on this machine in `local_roots`.
+    Returns the model folders (root joined with the folder `models`)."""
+    roots = {"ssd": tmp_path / "svc" / "ssd" / "models",
+             "flash": tmp_path / "svc" / "flash" / "models"}
     for name, root in roots.items():
         root.mkdir(parents=True)
-        r = client.patch(f"/api/tiers/{_tier_id(client, name)}",
-                         json={"root": str(root), "local_agent": True})
+        client.app.state.settings.local_roots[name] = str(root.parent)
+        r = client.patch(f"/api/tiers/{_tier_id(client, name)}", json={"local_agent": True})
         assert r.status_code == 200, r.text
     return roots
 
@@ -493,7 +499,8 @@ def test_the_local_agent_writes_no_probe_on_a_tier_it_has_read_only(world, tmp_p
     probed: list[str] = []
     real = runner.write_probe
     monkeypatch.setattr(runner, "write_probe",
-                        lambda root, probe: probed.append(Path(root).name) or real(root, probe))
+                        lambda root, probe: probed.append(Path(root).parent.name)
+                        or real(root, probe))
     with new_session() as session:
         assert agent.check_access(session) == ["flash"]
     assert probed == []
@@ -516,7 +523,8 @@ def test_a_host_agent_learns_the_setting_and_writes_nothing_there(world, monkeyp
     probed: list[str] = []
     real = runner.write_probe
     monkeypatch.setattr(runner, "write_probe",
-                        lambda root, probe: probed.append(Path(root).name) or real(root, probe))
+                        lambda root, probe: probed.append(Path(root).parent.name)
+                        or real(root, probe))
     agent = _host(client, token, roots)
     agent.hello()
     assert probed == ["ssd"]

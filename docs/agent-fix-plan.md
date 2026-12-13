@@ -69,7 +69,7 @@ Each phase ends with `uv run pytest`, `uv run ruff check` and, where the UI chan
 
 ### Phase 1: shared job and copy correctness (every OS, no protocol change)
 
-**Built 2026-12-13, uncommitted on branch `agent-fixes-phase-1`.** 945 tests pass on Windows with lint and the frontend build. Not yet run: the POSIX removal tests, PostgreSQL, a real case-insensitive volume, a real network share, the UI in a browser, a live `llama-server`. Beyond the items below: the lease-expiry path now also leaves a removal's copy `partial`; a failed import's job record goes with the entry it wrote, and its reason is kept on the found model (two new nullable columns); issue 98's cause was the import's own containment check, and Windows paths now always use the extended-length form.
+**Built 2026-12-13, merged (pull request 132).** 945 tests pass on Windows with lint and the frontend build. Not yet run: the POSIX removal tests, PostgreSQL, a real case-insensitive volume, a real network share, the UI in a browser, a live `llama-server`. Beyond the items below: the lease-expiry path now also leaves a removal's copy `partial`; a failed import's job record goes with the entry it wrote, and its reason is kept on the found model (two new nullable columns); issue 98's cause was the import's own containment check, and Windows paths now always use the extended-length form.
 
 1. **Issue 100.** `remove_files` reports which files it removed. A failed removal that removed nothing leaves the copy `verified`; one that removed some files marks it `partial`, never `missing` with files on disk. Retry runs the removal again. Tests: a file that cannot be deleted, on POSIX (a folder without write permission) and on Windows (an open file).
 2. **Issue 113** (and the leftover entry in issue 98). A refused or failed first import of a new artifact removes the artifact row it created, or marks it so the name can be used again.
@@ -82,6 +82,8 @@ Each phase ends with `uv run pytest`, `uv run ruff check` and, where the UI chan
 ### Phase 2: tier folders, the tier report and `check` (protocol 5)
 
 One protocol change carries the design and the two reporting bugs that touch the same report.
+
+**Built 2026-12-13 on branch `agent-fixes-phase-2`.** 1009 tests pass on Windows with lint and the frontend build; the Tiers and Agents pages were looked at in a browser on a scratch backend. Decided: the migrated root is kept in the database and `local_roots` overrides it; agents below protocol 5 are refused; `check` always runs the write probe (no `--write` option). The tier marker stays in the model folder, so no file moves. Issue 125 was not reproduced. Not yet run: macOS, Linux, PostgreSQL, the POSIX mount and permission tests, a real share or mapped drive. The deploy READMEs and `agent.example.yml` still describe model folders and say `check` changes nothing (phase 3).
 
 1. **Service model.** `Tier.folder` (default `models`); the absolute root leaves the web UI. Local roots come from the service's machine configuration (`local_roots` in `harbor.yml`, or the container's mount). Migration splits each existing root into root and folder; copy records do not change.
 2. **Agent config.** A tier's value in `agent.yml` is its root; the model folder is root plus the tier's folder, which the service sends. `mount: true` tests the root.

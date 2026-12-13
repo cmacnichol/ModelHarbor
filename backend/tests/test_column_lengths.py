@@ -52,7 +52,8 @@ def world(tmp_path):
                           root="/volume1/models", budget_gb=1)],
     )
     s.llm.enabled = False
-    roots = {"ssd": tmp_path / "host" / "ssd", "flash": tmp_path / "host" / "flash"}
+    roots = {"ssd": tmp_path / "host" / "ssd" / "models",
+             "flash": tmp_path / "host" / "flash" / "models"}
     for r in roots.values():
         r.mkdir(parents=True)
     return TestClient(create_app(s)), s, roots
@@ -79,7 +80,7 @@ def test_hello_display_text_is_cut(world, field, column):
     client, _, _ = world
     _, token = _add_agent(client, tiers=())
     r = client.post("/api/agent/hello", headers=_auth(token),
-                    json={"protocol": 3, field: over(column)})
+                    json={"protocol": 5, field: over(column)})
     assert r.status_code == 200, r.text
     with new_session() as session:
         assert getattr(session.scalars(select(Agent)).one(), field) == "x" * limits.size(column)
@@ -88,7 +89,7 @@ def test_hello_display_text_is_cut(world, field, column):
 def test_a_ping_state_is_cut(world):
     client, _, _ = world
     _, token = _add_agent(client, tiers=())
-    client.post("/api/agent/hello", headers=_auth(token), json={"protocol": 3})
+    client.post("/api/agent/hello", headers=_auth(token), json={"protocol": 5})
     r = client.post("/api/agent/ping", headers=_auth(token),
                     json={"state": over(Agent.ping_state)})
     assert r.status_code == 200, r.text
@@ -351,9 +352,9 @@ def test_a_local_import_whose_defaults_do_not_fit_is_refused(client, default):
     ("post", "/api/tiers", {"name": over(Tier.name), "level": 5}, "name", Tier.name),
     ("post", "/api/tiers", {"name": "t", "level": 5, "host": over(Tier.host)}, "host",
      Tier.host),
-    ("post", "/api/tiers", {"name": "t", "level": 5, "root": over(Tier.root)}, "root",
-     Tier.root),
-    ("patch", "/api/tiers/1", {"root": over(Tier.root)}, "root", Tier.root),
+    ("post", "/api/tiers", {"name": "t", "level": 5, "folder": over(Tier.folder)}, "folder",
+     Tier.folder),
+    ("patch", "/api/tiers/1", {"folder": over(Tier.folder)}, "folder", Tier.folder),
     ("post", "/api/agents", {"name": over(Agent.name)}, "name", Agent.name),
     ("post", "/api/moves", {"artifact": "m", "tier": "t", "note": over(MoveRequest.note)},
      "note", MoveRequest.note),

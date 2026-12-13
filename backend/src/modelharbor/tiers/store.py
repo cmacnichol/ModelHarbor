@@ -24,7 +24,7 @@ from modelharbor.catalog.models import (
     TransferJob,
 )
 from modelharbor.config import Settings
-from modelharbor.tiers.paths import native_root
+from modelharbor.tiers.paths import DEFAULT_FOLDER, FolderError, normal_folder, split_root
 
 
 class TierError(ValueError):
@@ -41,7 +41,7 @@ class TierChange:
     level: int | None = None
     role: str | None = None
     host: str | None = None
-    root: str | None = None
+    folder: str | None = None       # relative to each machine's root for the tier
     local_agent: bool | None = None
     agent_id: int | None = None     # the host agent that does the tier's file work
     clear_agent: bool = False       # back to the local agent alone, or nobody
@@ -77,8 +77,15 @@ def seed_from_config(session: Session, settings: Settings) -> int:
     for t in settings.tiers:
         # Without an explicit serving tier, the hottest one serves.
         role = t.role or ("serving" if not explicit and t.level == hottest else "ready")
-        session.add(Tier(name=t.name, level=t.level, role=role, host=t.host,
-                         root=native_root(t.root), local_agent=t.local_agent,
+        local_root: str | None = None
+        if t.folder is not None:
+            folder = normal_folder(t.folder)
+        elif t.root:
+            local_root, folder = split_root(t.root)   # an old-style root, as the upgrade
+        else:
+            folder = DEFAULT_FOLDER
+        session.add(Tier(name=t.name, level=t.level, role=role, host=t.host, root="",
+                         folder=folder, local_root=local_root, local_agent=t.local_agent,
                          budget_gb=t.budget_gb,
                          high_water=t.high_water, low_water=t.low_water))
     session.commit()
@@ -121,11 +128,19 @@ def _check(session: Session, tier: Tier) -> None:
                             "change its role first", conflict=True)
 
 
+def _folder(text: str) -> str:
+    try:
+        return normal_folder(text)
+    except FolderError as e:
+        raise TierError(str(e)) from e
+
+
 def create_tier(session: Session, change: TierChange) -> Tier:
     tier = Tier(
         name=(change.name or "").strip(), level=change.level or 0,
-        role=change.role or TierRole.ready.value, host=change.host or "",
-        root=native_root(change.root or ""), local_agent=bool(change.local_agent),
+        role=change.role or TierRole.ready.value, host=change.host or "", root="",
+        folder=_folder(DEFAULT_FOLDER if change.folder is None else change.folder),
+        local_agent=bool(change.local_agent),
         agent_id=change.agent_id, budget_gb=change.budget_gb,
         high_water=0.90 if change.high_water is None else change.high_water,
         low_water=0.80 if change.low_water is None else change.low_water,
@@ -137,19 +152,30 @@ def create_tier(session: Session, change: TierChange) -> Tier:
 
 
 def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
-    """Rename, re-level or re-budget a tier. Copies follow the tier, so renaming is safe."""
+    """Rename, re-level or re-budget a tier. Copies follow the tier, so renaming is safe.
+    The folder changes only while the tier holds no copies: every copy's path is relative to
+    it, and agents would look for the marker in the new folder."""
     with session.no_autoflush:
+        if change.folder is not None:
+            folder = _folder(change.folder)
+            if folder != tier.folder:
+                n = copy_count(session, tier)
+                if n:
+                    raise TierError(f"{tier.name} holds {n} copies; its folder changes only "
+                                    "while it holds none", conflict=True)
+                tier.folder = folder
+                tier.marker_written = None   # agents look for the marker in the new folder
+                tier.local_access = None
         old_level = tier.level
         if change.swap and change.level is not None and change.level != old_level:
             other = session.scalar(select(Tier).where(Tier.level == change.level))
             if other is not None and other.id != tier.id:
                 other.level = old_level
-        for field in ("name", "level", "role", "host", "root", "local_agent", "agent_id",
+        for field in ("name", "level", "role", "host", "local_agent", "agent_id",
                       "budget_gb", "high_water", "low_water", "local_read_only"):
             value = getattr(change, field)
             if value is not None:
                 setattr(tier, field, value.strip() if isinstance(value, str) else value)
-        tier.root = native_root(tier.root)
         if change.clear_agent:
             tier.agent_id = None
         if change.clear_budget:
