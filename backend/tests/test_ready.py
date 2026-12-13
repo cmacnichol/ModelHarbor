@@ -428,19 +428,21 @@ class Run:
     """Runs `ready` on a thread. `run` stands for the engine: it checks the port is free
     by binding it, then records the command."""
 
-    def __init__(self, daemon, port: int | None, **opts):
+    def __init__(self, daemon, port: int | None, parent: rd.Parent | None = None, **opts):
         self.port, self.ran, self.code = port, None, None
         self.port_free_at_start = None
+        self.parent = parent
         options = rd.Options(alias="m", command=["engine", "--port", str(port)], port=port,
-                             poll_s=0.01, **opts)
+                             **({"poll_s": 0.01} | opts))
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._go, args=(options, daemon), daemon=True)
         self.thread.start()
 
     def _go(self, options, daemon):
-        self.code = rd.ready(options, daemon, self.stop, run=self._engine)
+        self.code = rd.ready(options, daemon, self.stop, run=self._engine,
+                             parent=getattr(self, "parent", None))
 
-    def _engine(self, command):
+    def _engine(self, command, watch=None):
         if self.port is not None:
             self.port_free_at_start = rd.port_free("127.0.0.1", self.port)
         self.ran = command
@@ -799,3 +801,239 @@ def test_a_failed_dependency_ends_ready_with_its_reason(listener, capsys):
     assert run.join() == rd.EXIT_REFUSED and run.ran is None
     err = capsys.readouterr().err
     assert "dependency m-proj" in err and "disk full" in err
+
+
+# ------------------------------------------------------------------ the parent gone (issue 130)
+def test_a_parent_gone_while_waiting_ends_the_wait_with_its_code_and_frees_the_port(capsys):
+    """The watcher ends the wait at once: `poll_s` is long, so only the watcher can."""
+    port = _free_port()
+    gone = threading.Event()
+    run = Run(Scripted(_st("queued")), port, parent=rd.Parent("a stand-in", gone.is_set),
+              poll_s=30, parent_poll_s=0.01)
+    _until(lambda: _health(port), "the health answer")
+    started = time.monotonic()
+    gone.set()
+    assert run.join() == rd.EXIT_PARENT and run.ran is None
+    assert time.monotonic() - started < 5
+    assert rd.port_free("127.0.0.1", port)
+    assert "has gone; the move request stays" in capsys.readouterr().err
+
+
+def test_a_parent_that_stays_changes_nothing():
+    port = _free_port()
+    daemon = Scripted(_st("queued"))
+    run = Run(daemon, port, parent=rd.Parent("a stand-in", lambda: False), parent_poll_s=0.01)
+    _until(lambda: _health(port), "the health answer")
+    daemon.answers.put(_st("done", 1.0, ready=True))
+    assert run.join() == 0 and run.ran
+
+
+def test_the_watcher_calls_back_once_and_at_once_after_the_fact():
+    gone = threading.Event()
+    calls: list[str] = []
+    watch = rd.ParentWatch(rd.Parent("a stand-in", gone.is_set), every_s=0.01)
+    try:
+        watch.on_gone(lambda: calls.append("first"))
+        gone.set()
+        assert watch.gone.wait(DEADLINE)
+        _until(lambda: calls, "the callback")
+        watch.on_gone(lambda: calls.append("late"))
+        time.sleep(0.05)
+        assert calls == ["first", "late"]
+    finally:
+        watch.close()
+
+
+def test_the_real_parent_is_found_and_has_not_gone():
+    parent = rd.Parent.of_this_process()
+    assert parent is not None and not parent.gone()
+    parent.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows exit codes")
+def test_a_windows_status_code_is_passed_on_not_turned_into_minus_one():
+    assert rd.exit_code(0xC000013A) == -1073741510   # STATUS_CONTROL_C_EXIT
+    assert rd.exit_code(7) == 7
+
+
+PARENT = '''\
+import subprocess, sys
+log = open(sys.argv[1], "w")
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=log)
+print(child.pid, flush=True)
+sys.stdin.read()   # until the test closes stdin, or kills this process
+'''
+
+
+class Other:
+    """A process the test did not start itself, by pid. On Windows a handle is opened at
+    once, so the test reads its end and exit code and a reused pid cannot fool it."""
+
+    def __init__(self, pid: int):
+        self.pid, self.handle = pid, None
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            self._k32 = rd._kernel32()
+            self._k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE,
+                                                     ctypes.POINTER(wintypes.DWORD))
+            self._k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+            # SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE
+            self.handle = self._k32.OpenProcess(0x00100000 | 0x1000 | 0x0001, False, pid)
+            assert self.handle, f"cannot open pid {pid}"
+
+    def gone(self) -> bool:
+        if self.handle is not None:
+            return self._k32.WaitForSingleObject(self.handle, 0) == 0
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        try:   # a zombie nobody has reaped yet has ended too (Linux)
+            with open(f"/proc/{self.pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            return False
+
+    def exit_code(self) -> int | None:
+        if self.handle is None:
+            return None
+        import ctypes
+        from ctypes import wintypes
+        code = wintypes.DWORD()
+        assert self._k32.GetExitCodeProcess(self.handle, ctypes.byref(code))
+        return code.value
+
+    def stop(self) -> None:
+        """Clean-up: end it if it is still there."""
+        if self.gone():
+            pass
+        elif self.handle is not None:
+            self._k32.TerminateProcess(self.handle, 1)
+        else:
+            import contextlib
+            import signal
+            with contextlib.suppress(OSError):
+                os.kill(self.pid, signal.SIGKILL)
+        if self.handle is not None:
+            self._k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _parent_of_ready(procs, tmp_path, daemon_port: int, port: int | None, launcher: str,
+                     engine: list[str]) -> tuple[subprocess.Popen, Other, Path]:
+    """A stand-in llama-swap: a process that starts `ready` and then waits on its stdin.
+    It is run by the base interpreter, not a virtual environment's `python.exe` (on Windows
+    a launcher whose job object would kill everything below it when it is killed)."""
+    if launcher == "script":
+        script = Path(sys.executable).with_name(
+            "modelharbor-agent.exe" if os.name == "nt" else "modelharbor-agent")
+        if not script.exists():
+            pytest.skip(f"no console script at {script}")
+        command = [str(script)]
+    else:
+        command = [sys.executable, "-m", "modelharbor.agent.cli"]
+    command += ["ready", "m", "--daemon", f"127.0.0.1:{daemon_port}", "--poll", "0.05"]
+    if port is not None:
+        command += ["--port", str(port)]
+    command += ["--", *engine]
+    (tmp_path / "parent.py").write_text(PARENT, "utf-8")
+    log = tmp_path / "ready.log"
+    env = dict(os.environ, MODELHARBOR_AGENT_CONFIG=str(tmp_path / "no-such-agent.yml"))
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+        env.pop(k, None)
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    p = subprocess.Popen([base, str(tmp_path / "parent.py"), str(log), *command], env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    procs.append(p)
+    line = p.stdout.readline()
+    assert line.strip().isdigit(), f"the stand-in parent said {line!r}"
+    return p, Other(int(line)), log
+
+
+def _end_parent(p: subprocess.Popen, how: str) -> None:
+    if how == "killed":
+        p.kill()
+    else:
+        p.stdin.close()   # it reads to the end and exits on its own
+    p.wait(timeout=DEADLINE)
+
+
+@pytest.mark.parametrize("how", ["exits", "killed"])
+@pytest.mark.parametrize("launcher", ["module", "script"])
+def test_ready_ends_and_frees_the_port_when_its_parent_has_gone(procs, tmp_path, how,
+                                                                launcher):
+    port = _free_port()
+    daemon = FakeDaemon([_st("queued", None, "waiting")])
+    ready_proc = None
+    try:
+        p, ready_proc, log = _parent_of_ready(procs, tmp_path, daemon.port, port, launcher,
+                                              [sys.executable, "-c", "pass"])
+        _until(lambda: _health(port), "the health answer")
+        _end_parent(p, how)
+        _until(ready_proc.gone, "`ready` to end")
+        _until(lambda: rd.port_free("127.0.0.1", port), "the port to be free")
+        _until(lambda: "has gone; the move request stays" in log.read_text("utf-8"),
+               "the reason on standard error")
+        if os.name == "nt":   # what a parent would have read: only Windows can tell here
+            assert ready_proc.exit_code() == rd.EXIT_PARENT
+    finally:
+        if ready_proc is not None:
+            ready_proc.stop()
+        daemon.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="on POSIX the engine replaces `ready` (exec)")
+@pytest.mark.parametrize("launcher", ["module", "script"])
+def test_windows_the_engine_goes_with_ready_when_the_parent_has_gone(procs, tmp_path,
+                                                                     launcher):
+    pid_file = tmp_path / "engine.pid"
+    engine = [sys.executable, "-c",
+              "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); "
+              "time.sleep(60)", str(pid_file)]
+    daemon = FakeDaemon([_st("done", 1.0, ready=True)])
+    others: list[Other] = []
+    try:
+        p, ready_proc, log = _parent_of_ready(procs, tmp_path, daemon.port, None, launcher,
+                                              engine)
+        others.append(ready_proc)
+        text = _until(lambda: pid_file.exists() and pid_file.read_text().strip(),
+                      "the engine's pid")
+        engine_proc = Other(int(text))
+        others.append(engine_proc)
+        # The engine runs under the virtual environment's python.exe, a launcher: both go.
+        launcher_pid = rd.windows_processes()[engine_proc.pid][0]
+        others.append(Other(launcher_pid))
+        time.sleep(0.3)
+        assert not engine_proc.gone() and not ready_proc.gone()
+        _end_parent(p, "killed")
+        for other in others:
+            _until(other.gone, f"pid {other.pid} to end")
+        assert ready_proc.exit_code() == rd.EXIT_PARENT
+        assert "has gone" in log.read_text("utf-8")
+    finally:
+        for other in others:
+            other.stop()
+        daemon.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows exit codes")
+def test_windows_an_engine_status_code_reaches_the_caller_unchanged(procs, tmp_path):
+    """An engine ended by Ctrl+Break exits with STATUS_CONTROL_C_EXIT; `ready` used to turn
+    that into -1 (`sys.exit` cannot take 0xC000013A)."""
+    daemon = FakeDaemon([_st("done", 1.0, ready=True)])
+    try:
+        p = subprocess.Popen(
+            [sys.executable, "-m", "modelharbor.agent.cli", "ready", "m",
+             "--daemon", f"127.0.0.1:{daemon.port}", "--",
+             sys.executable, "-c", "import sys; sys.exit(-1073741510)"],
+            env=dict(os.environ, MODELHARBOR_AGENT_CONFIG=str(tmp_path / "none.yml")),
+            stderr=subprocess.PIPE, text=True)
+        procs.append(p)
+        p.wait(timeout=DEADLINE * 2)
+        assert p.returncode == 0xC000013A, p.stderr.read()
+    finally:
+        daemon.close()

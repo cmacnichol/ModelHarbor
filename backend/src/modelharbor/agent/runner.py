@@ -624,7 +624,7 @@ class Agent:
         reports = engine_io.read_all(self.cfg.engines, self.model_folders(self.job.folders),
                                      counters=False)
         return engine_io.loaded_under(reports, self.job.dest.tier,
-                                      self.job.dest.dir)
+                                      self.job.dest.dir, self.job.alias)
 
     # ------------------------------------------------------------ jobs
     def run_job(self, spec: JobSpec) -> JobResult:

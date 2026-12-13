@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -282,6 +282,21 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
                           "marker_written": tier.marker_written is not None,
                           "read_only": tier_access.set_read_only(tier, agent)}
     return {"agent": agent.name, "tiers": out}
+
+
+ALIASES_MAX = 500   # names one `GET /api/agent/aliases` may ask about
+
+
+@router.get("/aliases")
+def alias_info(agent: AgentDep, session: SessionDep,
+               name: Annotated[list[str], Query()] = []) -> dict:  # noqa: B006
+    """Read-only, for `modelharbor-agent check`: which of the named aliases the service
+    knows, meaning a current artifact that is not removed (what `ready` can make ready).
+    Changes nothing. `422` for more than ALIASES_MAX names."""
+    if len(name) > ALIASES_MAX:
+        raise HTTPException(422, f"at most {ALIASES_MAX} names")
+    known = engines.known_aliases(session, name)
+    return {"known": sorted(known), "unknown": sorted(set(name) - known)}
 
 
 @router.post("/ping")

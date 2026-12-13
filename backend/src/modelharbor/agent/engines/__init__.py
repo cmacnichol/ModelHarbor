@@ -10,8 +10,13 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
      "profile": "/path/to/profile.yml" | None,
      "models": [{"model": "<as the engine names it>", "tier": "mac-ssd" | None,
                  "dir": "hf/owner/repo" | None, "file": "model.gguf" | None,
+                 "alias": "coder-large" | None,
                  "loaded": true, "busy": false,
                  "requests": 3 | None, "tokens_in": 0, "tokens_out": 0}]}
+
+`alias` is optional (llama-swap only, no protocol bump): the alias a model's `cmd` makes
+ready with `modelharbor-agent ready <alias> -- <command>`. The service ties a model to an
+artifact by `tier` and `dir` first, and by `alias` only when they name no copy.
 
 `requests` and the token counts are differences since the previous read. `requests` is
 None when the engine has no request counter; the token counts are then still sent (0 when
@@ -41,6 +46,7 @@ class Engine:
     profile: str | None = None
     models: dict[str, str] = field(default_factory=dict)  # engine id -> tier-relative folder
     key_env: str | None = None  # the environment variable holding its admin key
+    config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Engine:
@@ -48,7 +54,8 @@ class Engine:
         return cls(name=str(data["name"]), type=kind, url=str(data["url"]).rstrip("/"),
                    loads=data.get("loads") or DEFAULT_LOADS.get(kind),
                    profile=data.get("profile"), models=dict(data.get("models") or {}),
-                   key_env=data.get("key_env"))
+                   key_env=data.get("key_env"),
+                   config=None if data.get("config") is None else str(data["config"]))
 
     @property
     def key(self) -> str | None:
@@ -137,15 +144,22 @@ def read_all(engines: list[dict], roots: Mapping[str, Path],
     return [read(Engine.from_dict(e), roots, http, counters) for e in engines]
 
 
-def loaded_under(reports: list[dict], tier: str, folder: str) -> bool:
-    """True when a fresh report has a model loaded whose files are in `folder` on `tier`.
-    An engine that could not be read adds nothing here: its last report, kept by the
-    service, already guarded the claim (fail safe)."""
+def loaded_under(reports: list[dict], tier: str, folder: str,
+                 alias: str | None = None) -> bool:
+    """True when a fresh report has a model loaded whose files are in `folder` on `tier`,
+    or, given the copy's `alias`, one an engine started through `modelharbor-agent ready`
+    for that alias (fail safe: either is enough, whichever revision of the alias the engine
+    loaded). An engine that could not be read adds nothing here: its last report, kept by
+    the service, already guarded the claim (fail safe)."""
     for r in reports:
         if not r.get("reachable", False):
             continue
         for m in r.get("models") or []:
-            if m.get("loaded") and m.get("tier") == tier and \
+            if not m.get("loaded"):
+                continue
+            if m.get("tier") == tier and \
                     (m.get("dir") or "").lower() == folder.strip("/").lower():
+                return True
+            if alias and m.get("alias") == alias:
                 return True
     return False

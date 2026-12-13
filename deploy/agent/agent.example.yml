@@ -26,7 +26,15 @@
 #                                  that writes there (it may still be the source of a copy)
 #               The agent's write probe is the file .modelharbor-probe-<name> in the model
 #               folder, created and deleted.
-#   engines     Inference engines on this machine to watch, over localhost (optional).
+#   engines     Inference engines on this machine to watch, over localhost (optional), so
+#               the models they have loaded are in use for the guard. An engine that names
+#               a model only by id needs `models:` (id -> tier:folder). A llama-swap model
+#               whose `cmd` starts through `modelharbor-agent ready <alias>` is tied to its
+#               artifact by that alias and needs no `models:` entry; `-m` in its command or
+#               a `models:` entry still wins where it gives a folder (docs/host-agent.md,
+#               step 10). For llama-swap, `config:` names its config file, read for each
+#               model's `cmd` (and by `check` to list unknown aliases), and `key_env` a key
+#               that needs to read only GET /running and GET /api/metrics/activity.
 #   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
 #               start command), as host:port. Off unless set; loopback only (127.0.0.1, ::1
 #               or localhost), since it takes no credential.
@@ -66,6 +74,12 @@ engines:
     url: http://127.0.0.1:8000
     loads: at-start
     profile: /Users/<service-user>/AI/profiles/splash.yml   # what the process was started with
+  - name: swap
+    type: llama-swap
+    url: http://127.0.0.1:8080
+    key_env: LLAMA_SWAP_KEY     # optional: a key that may read /running and the activity list
+    config: /opt/ai/llama-swap/config.yaml   # llama-swap's own config file (read only)
+    # No `models:` needed for a model started with `modelharbor-agent ready <alias> -- ...`.
 # For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
 # ready for llama-swap").
 ready_listen: 127.0.0.1:8770
