@@ -128,7 +128,7 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 |---|---|---|
 | The user | Library, "Move once" | `ui` |
 | A script or service | `POST /api/moves {artifact, tier, assign?, note?}` | `api` |
-| An agent | `LocalAgent.request_move(...)`; a host agent posts to `/api/moves` | `agent` |
+| An agent | `LocalAgent.request_move(...)`; a host agent posts to `/api/agent/ready` with its agent token, a one-time move to the serving tier only ([host-agent.md](host-agent.md), "Making a model ready for llama-swap") | `agent` |
 | An MCP client | `modelharbor-mcp`, tool `request_move` | `mcp` |
 
 - A **one-time move** (`assign: false`) copies the artifact to the tier. If the tier is colder than a tier that holds it, those hotter copies are removed after the new copy verifies. It applies only to automatic artifacts, and never targets the archive tier. Rules may move the artifact again later.

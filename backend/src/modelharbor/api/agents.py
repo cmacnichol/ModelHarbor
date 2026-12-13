@@ -21,6 +21,7 @@ from modelharbor.catalog.models import (
     Agent,
     EngineProfile,
     EngineState,
+    MoveRequest,
     Scan,
     ScanState,
     Tier,
@@ -275,6 +276,8 @@ def remove(agent_id: int, session: SessionDep) -> None:
         job.agent_id = None
     for scan in session.scalars(select(Scan).where(Scan.agent_id == agent.id)):
         scan.agent_id = None
+    for req in session.scalars(select(MoveRequest).where(MoveRequest.agent_id == agent.id)):
+        req.agent_id = None
     for row in session.scalars(select(EngineState).where(EngineState.agent_id == agent.id)):
         session.delete(row)
     for profile in session.scalars(select(EngineProfile).where(

@@ -233,10 +233,10 @@ def status(session: Session, req: MoveRequest, settings: Settings,
                            .order_by(TransferJob.id)).all()
     there = any(c.tier_id == req.tier_id and c.state == CopyState.verified for c in copies)
     if not there:
-        steps = [_step(session, req, req.tier, ("copy", "download"), jobs, settings,
+        steps = [_step(session, art.label, req.tier, ("copy", "download"), jobs, settings,
                        proposal, now)]
     elif req.remove_hotter:
-        steps = [_step(session, req, c.tier, ("remove",), jobs, settings, proposal, now)
+        steps = [_step(session, art.label, c.tier, ("remove",), jobs, settings, proposal, now)
                  for c in copies
                  if c.tier.level < req.tier.level and c.state.value in OCCUPYING]
     else:
@@ -244,7 +244,19 @@ def status(session: Session, req: MoveRequest, settings: Settings,
     return move_status(steps)
 
 
-def _step(session: Session, req: MoveRequest, tier: Tier, ops: tuple[str, ...],
+def copy_status(session: Session, art: Artifact, tier: Tier, settings: Settings,
+                proposal: Proposal | None, now: dt.datetime | None = None) -> MoveStatus:
+    """How the copy of `art` to `tier` is going when no move request asked for it (an
+    artifact assigned to the tier), in the phases of a move request. Changes nothing."""
+    if proposal is None:
+        return MoveStatus("blocked", "no serving tier: nothing is moved")
+    jobs = session.scalars(select(TransferJob).where(TransferJob.artifact_id == art.id)
+                           .order_by(TransferJob.id)).all()
+    return move_status([_step(session, art.label, tier, ("copy", "download"), jobs, settings,
+                              proposal, now or utcnow())])
+
+
+def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
           jobs: list[TransferJob], settings: Settings, proposal: Proposal,
           now: dt.datetime) -> MoveStatus:
     """One step of an approved move: its latest open, proposed or failed job, else what
@@ -260,7 +272,6 @@ def _step(session: Session, req: MoveRequest, tier: Tier, ops: tuple[str, ...],
             dispatch.hand_out_wait(session, job, now) if queued else None,
             dispatch.runner(job, settings, now)[1] if queued else None,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
-    label = req.artifact.label
     block = next((b for b in proposal.blocked
                   if b.alias == label and b.tier == tier.name and b.op in ops), None)
     if block is not None:

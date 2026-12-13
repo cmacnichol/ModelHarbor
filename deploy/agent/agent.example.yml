@@ -24,6 +24,10 @@
 #               The agent checks that it can read and write each tier root at start and
 #               every 30 minutes, with a probe file named .modelharbor-probe-<name>.
 #   engines     Inference engines on this machine to watch, over localhost (optional).
+#   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
+#               start command), as host:port. Off unless set; a loopback address only
+#               (127.0.0.1, ::1 or localhost), since it takes no credential. It only asks
+#               the service to make an alias ready on the serving tier.
 #
 # Never put a token here. The agent token, HF_TOKEN and engine admin keys go in the file
 # MODELHARBOR_AGENT_TOKEN_FILE names (agent.env, readable only by the service account).
@@ -56,6 +60,9 @@ engines:
     url: http://127.0.0.1:8000
     loads: at-start
     profile: /Users/<service-user>/AI/profiles/splash.yml   # what the process was started with
+# For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
+# ready for llama-swap"). Loopback only.
+ready_listen: 127.0.0.1:8770
 
 ---
 # --- Download host (Windows) ------------------------------------------------------------
