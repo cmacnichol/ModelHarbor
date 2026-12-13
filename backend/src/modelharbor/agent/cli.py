@@ -15,6 +15,7 @@ write check's probe file, and deletes it.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import os
 import re
@@ -22,6 +23,8 @@ import signal
 import sys
 import threading
 from pathlib import Path
+
+import httpx
 
 from modelharbor.agent import executor, runner
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
@@ -141,10 +144,86 @@ def check_tier(cfg, name: str, info: dict, known: dict | None,
     return lines, state == "reached" and read_ok is not False and write_ok is not False
 
 
-def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
+UNKNOWN_ALIAS = ("the service has no current model of that alias (never added, removed, or "
+                 "renamed): llama-swap's hand-written config has drifted from the registry. "
+                 "`ready` refuses to start it, and while it runs it is not in use for the "
+                 "guard unless its command names the model's folder")
+
+
+def check_swap(data: dict, client, answered: bool,
+               http: httpx.Client | None = None) -> tuple[list[str], bool]:
+    """One llama-swap engine's block of `check` (issue 97): whether it answers, the aliases
+    its models start through `modelharbor-agent ready`, and which of them the service does
+    not know. Passed unless an alias is unknown, or the config file or the service's answer
+    cannot be read; an engine that does not answer is reported, not a failure."""
+    from modelharbor.agent import engines as engine_io
+    from modelharbor.agent.engines.swap import SwapConfigError, config_commands, ready_alias
+
+    engine = engine_io.Engine.from_dict(data)
+    lines = [f"engine {engine.name}", "  type:          llama-swap",
+             f"  url:           {engine.url}"]
+    ok = True
+    # Reach: the adapter's own read (GET /running and the activity list), without the
+    # config file, which is read below on its own.
+    report = engine_io.read(dataclasses.replace(engine, config=None), {}, http,
+                            counters=False)
+    if report["reachable"]:
+        lines.append("  reached:       yes")
+    else:
+        lines.append(f"  reached:       no ({report.get('error') or 'no answer'})")
+    sources: dict[str, set[str]] = {}       # alias -> the llama-swap models that name it
+    if engine.config:
+        try:
+            cmds = config_commands(engine.config)
+            for model, cmd in cmds.items():
+                alias = ready_alias(cmd)
+                if alias:
+                    sources.setdefault(alias, set()).add(model)
+            through = sum(1 for c in cmds.values() if ready_alias(c))
+            lines.append(f"  config file:   {engine.config} ({len(cmds)} models, {through} "
+                         "through `ready`)")
+        except SwapConfigError as e:
+            ok = False
+            lines.append(f"  config file:   {e}")
+            lines.append("  warning:       the agent reports this engine as not reachable "
+                         "until its config file can be read")
+    else:
+        lines.append("  config file:   not set: llama-swap's API gives a model's command only "
+                     "while it runs (`cmd` in GET /running, where its build sends one), so "
+                     "only running models are checked; set `config:` to llama-swap's config "
+                     "file to check every model")
+    for m in report.get("models") or []:
+        if m.get("alias"):
+            sources.setdefault(m["alias"], set()).add(m["model"])
+    if not sources:
+        lines.append("  ready aliases: none found")
+        return lines, ok
+    names = sorted(sources)
+    if not answered:
+        lines.append(f"  ready aliases: {', '.join(names)} (not checked: the service did not "
+                     "answer)")
+        return lines, ok
+    try:
+        known = set(client.aliases(names).get("known") or [])
+    except (Unreachable, Refused) as e:
+        lines.append(f"  ready aliases: {', '.join(names)} (not checked: the service: {e})")
+        return lines, False
+    lines.append("  ready aliases: " + ", ".join(
+        f"{a} ({'known' if a in known else 'unknown'})" for a in names))
+    for a in names:
+        if a not in known:
+            ok = False
+            models = ", ".join(sorted(sources[a]))
+            lines.append(f"  warning:       {a} (llama-swap model {models}): {UNKNOWN_ALIAS}")
+    return lines, ok
+
+
+def cmd_check(cfg, secrets, client: ServiceClient | None = None,
+              engine_http: httpx.Client | None = None) -> int:
     """Exit 0 when the service answers and every tier is reached and passes its read check
-    and, unless read-only for this agent, its write check; 1 otherwise (2 for a config
-    error, from `main`)."""
+    and, unless read-only for this agent, its write check, and no llama-swap model starts
+    through `ready` with an alias the service does not know; 1 otherwise (2 for a config
+    error, from `main`). A llama-swap engine that does not answer is not a failure."""
     ok = True
     print(f"config: {cfg.source}")
     print(f"service: {cfg.service}")
@@ -168,6 +247,13 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
                                if (i or {}).get("folder") is not None})
     for name, info in report.items():
         lines, passed = check_tier(cfg, name, info, known.get(name), answered)
+        print()
+        print("\n".join(lines))
+        ok = ok and passed
+    for data in cfg.engines:
+        if data.get("type") != "llama-swap":
+            continue
+        lines, passed = check_swap(data, client, answered, engine_http)
         print()
         print("\n".join(lines))
         ok = ok and passed
@@ -297,7 +383,9 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
     return codes.get("signal", code)
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The command's grammar. `ready`'s options are read back out of a llama-swap `cmd` by
+    agent/engines/swap.py, whose option sets a test checks against this parser."""
     p = argparse.ArgumentParser(prog="modelharbor-agent",
                                 description="Run approved ModelHarbor transfer jobs here")
     p.add_argument("--config", help="agent.yml (default: MODELHARBOR_AGENT_CONFIG or the "
@@ -328,6 +416,11 @@ def main(argv: list[str] | None = None) -> int:
     rdy.add_argument("--poll", type=float, default=2.0, help="seconds between checks")
     rdy.add_argument("--daemon", help="the daemon's ready_listen address (default: read "
                                       "from agent.yml)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     command: list[str] = []
     if "ready" in argv and "--" in argv[argv.index("ready"):]:

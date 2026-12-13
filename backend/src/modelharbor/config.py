@@ -126,6 +126,7 @@ class EngineConfig(BaseModel):
     profile: str | None = None
     models: dict[str, str] = Field(default_factory=dict)  # engine id -> tier-relative folder
     key_env: str | None = None  # the environment variable holding its admin key
+    config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
 
 
 class Settings(BaseModel):

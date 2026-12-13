@@ -3,8 +3,10 @@ they are used (docs/host-agent.md, steps 10 and 11). The service side only: agen
 engines (modelharbor.agent.engines) and send what they found.
 
 A report names a model by where its files are, as a tier and a folder relative to the tier
-root. The copy that owns that folder gives the artifact. What matches nothing is kept and
-shown as an unknown loaded model; it guards nothing.
+root. The copy that owns that folder gives the artifact. Where that names no copy, a model
+llama-swap started through `modelharbor-agent ready <alias>` is tied by its `alias` to the
+alias's current artifact. What matches nothing is kept and shown as an unknown loaded
+model; it guards nothing.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ class ModelReport:
     tier: str | None = None         # where its files are, when the agent could tell
     dir: str | None = None
     file: str | None = None
+    alias: str | None = None        # the alias `ready` made ready for it (llama-swap)
     loaded: bool = True
     busy: bool = False
     requests: int | None = None     # since the last report; None: the engine has no counter
@@ -117,6 +120,28 @@ def match(session: Session, tier_name: str | None, folder: str | None,
     return (current or hits or [None])[0]
 
 
+def by_alias(session: Session, alias: object) -> Artifact | None:
+    """The current artifact of an alias an engine started through `ready`, removed or not
+    (fail safe: copies may remain while it is removed). Anything else, or an alias the
+    service does not know, is None: the model stays unknown and guards nothing."""
+    if not isinstance(alias, str) or not alias or \
+            len(alias) > limits.size(Artifact.alias):
+        return None
+    return session.scalars(select(Artifact).where(
+        Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).first()
+
+
+def known_aliases(session: Session, aliases: list[str]) -> set[str]:
+    """Which of `aliases` name a current artifact that is not removed: those a `ready`
+    command can make ready."""
+    wanted = {a for a in aliases if a and len(a) <= limits.size(Artifact.alias)}
+    if not wanted:
+        return set()
+    return {a.alias for a in session.scalars(select(Artifact).where(
+        Artifact.alias.in_(wanted), Artifact.superseded_by_id.is_(None),
+        Artifact.removed_at.is_(None)))}
+
+
 def _hour(now: dt.datetime) -> dt.datetime:
     return now.replace(minute=0, second=0, microsecond=0)
 
@@ -164,7 +189,8 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
             session.delete(row)
         served: Artifact | None = None
         for m in report.models:
-            artifact = match(session, m.tier, m.dir, m.file)
+            # The folder wins; the alias only where the folder names no copy.
+            artifact = match(session, m.tier, m.dir, m.file) or by_alias(session, m.alias)
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),

@@ -38,6 +38,10 @@ from modelharbor.agent.transfer import FileSpec
 # `mount_source`, and `path` is the resolved model folder. An older agent would read the
 # root as the model folder, so the service refuses every agent below MIN_PROTOCOL (`426`);
 # the protocol checks for scans (3) and `keep` (4) went with it.
+# A `remove` job's description may carry `alias`, the artifact's alias, and an engine report's
+# model may carry `alias`, the one `modelharbor-agent ready` made ready for it (llama-swap,
+# issue 97). No new version: an agent that sends or reads neither guards by folder as
+# before, and a service that does not know the fields ignores them.
 PROTOCOL = 5
 MIN_PROTOCOL = 5
 SCAN, IMPORT = "scan", "import"
@@ -97,6 +101,9 @@ class JobSpec:
     # An import: lock paths whose file another copy on the tier needs where it is. They
     # are copied into `dest`, never moved (protocol 4).
     keep: list[str] = field(default_factory=list)
+    # A removal: the artifact's alias, so the fresh engine read before it also finds a model
+    # an engine started through `modelharbor-agent ready <alias>` (no folder to match).
+    alias: str | None = None
     v: int = PROTOCOL
 
     @property
@@ -128,6 +135,7 @@ class JobSpec:
             folders={str(k): str(v) for k, v in (data.get("folders") or {}).items()},
             on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
             keep=[str(p) for p in data.get("keep") or []],
+            alias=None if data.get("alias") is None else str(data["alias"]),
             v=int(data.get("v", PROTOCOL)),
         )
 

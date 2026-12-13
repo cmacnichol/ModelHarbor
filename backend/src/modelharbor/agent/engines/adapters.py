@@ -22,6 +22,7 @@ import httpx
 import yaml
 
 from modelharbor.agent.engines import Engine, adapter, by_id, locate
+from modelharbor.agent.engines.swap import config_commands, ready_alias
 
 # ---------------------------------------------------------------- counters
 
@@ -456,11 +457,17 @@ def _cmd_model(cmd: Any) -> str | None:
     return None
 
 
+def _swap_headers(engine: Engine) -> dict[str, str]:
+    """The key named by `key_env`, as a bearer token (the OpenAI-style header llama-swap's
+    API keys are expected to use; unverified against a live llama-swap)."""
+    return {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
+
+
 def _swap_activity(engine: Engine, http: httpx.Client) -> dict[str, list[int]] | None:
     """Requests and tokens per model since the previous read, from llama-swap's in-memory
-    request list. None when the list cannot be read."""
+    request list. None when the list cannot be read (a key not allowed to read it too)."""
     try:
-        data = _get(http, f"{engine.url}/api/metrics/activity")
+        data = _get(http, f"{engine.url}/api/metrics/activity", _swap_headers(engine))
     except (httpx.HTTPStatusError, ValueError):
         return None
     rows = _items(data, "activity", "metrics", "data", "requests")
@@ -499,14 +506,22 @@ def llama_swap(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) ->
     engine on the inference host.
 
     GET /running: {"running": [{"model", "state": "ready" | "starting" | ..., "cmd"?}]};
-    a model is loaded while its state is ready, starting or stopping. The model path is
-    the -m/--model argument of `cmd` when given, else the name is mapped through
-    `models:`. GET /api/metrics/activity: a list of requests with `id`, `model`,
+    a model is loaded while its state is ready, starting or stopping. Its command is the
+    entry's `cmd` when /running gives one, else the model's `cmd` in llama-swap's config
+    file (`config` in agent.yml; whether /running carries `cmd` is not documented). The
+    model's folder is the -m/--model argument of the command, else the name mapped through
+    `models:`; and the alias, when the command starts through `modelharbor-agent ready
+    <alias>`, is reported beside it (the service uses it when no folder names a copy).
+    A config file that cannot be read fails the read (not reachable: the last report
+    stands). GET /api/metrics/activity: a list of requests with `id`, `model`,
     `input_tokens`, `output_tokens` (or nested under `tokens`); the agent counts the ones
     newer than the last id it saw. A model with activity but no longer running is reported
-    not loaded, so its counts are not lost.
+    not loaded, so its counts are not lost. With `key_env`, both calls carry the key as a
+    bearer token. No other endpoint is called, so a key that may read only these two is
+    enough.
     """
-    data = _get(http, f"{engine.url}/running")
+    configured = config_commands(engine.config) if engine.config else {}
+    data = _get(http, f"{engine.url}/running", _swap_headers(engine))
     running = _items(data, "running", "models", "data")
     activity = _swap_activity(engine, http)
     models, seen = [], set()
@@ -518,17 +533,20 @@ def llama_swap(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) ->
         state = str(m.get("state", "ready")).lower()
         loaded = state in {"ready", "starting", "stopping", "loading", "running"}
         counts = (activity or {}).get(name)
-        models.append(_swap_entry(engine, roots, name, _cmd_model(m.get("cmd")),
-                                  loaded, counts, activity is not None))
+        cmd = m.get("cmd") or configured.get(name)
+        models.append(_swap_entry(engine, roots, name, cmd, loaded, counts,
+                                  activity is not None))
     for name, counts in (activity or {}).items():
         if name not in seen and counts[0]:
-            models.append(_swap_entry(engine, roots, name, None, False, counts, True))
+            models.append(_swap_entry(engine, roots, name, configured.get(name), False,
+                                      counts, True))
     return {"models": models}
 
 
-def _swap_entry(engine: Engine, roots: Mapping[str, Path], name: str, path: str | None,
+def _swap_entry(engine: Engine, roots: Mapping[str, Path], name: str, cmd: Any,
                 loaded: bool, counts: list[int] | None, has_activity: bool) -> dict:
-    out = _entry(engine, roots, name, path, loaded, False)
+    out = _entry(engine, roots, name, _cmd_model(cmd), loaded, False)
+    out["alias"] = ready_alias(cmd)
     if has_activity:
         c = counts or [0, 0, 0]
         out.update(requests=c[0], tokens_in=c[1], tokens_out=c[2])

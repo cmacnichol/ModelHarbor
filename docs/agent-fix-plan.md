@@ -96,7 +96,7 @@ One protocol change carries the design and the two reporting bugs that touch the
 
 ### Phase 3: service templates and READMEs, per OS
 
-**Written 2026-12-13 on branch `agent-fixes-phase-3`.** Docs, templates and the Windows installer; no Python. The Windows installer was parsed, linted and run as a dry run only: nothing was run with `-Execute`, so the batch-right check against the real system, the grant and the one-off task are unverified. Nothing in the Linux README or unit has run (issue 95); on macOS the single log file and the one-account layout have not run. Decided on the way: one service account on the inference host, so issue 97 item 1 is dropped; issue 114 keeps today's behaviour.
+**Written 2026-12-13, merged (pull request 136).** Docs, templates and the Windows installer; no Python. The Windows installer was parsed, linted and run as a dry run only: nothing was run with `-Execute`, so the batch-right check against the real system, the grant and the one-off task are unverified. Nothing in the Linux README or unit has run (issue 95); on macOS the single log file and the one-account layout have not run. Decided on the way: one service account on the inference host, so issue 97 item 1 is dropped; issue 114 keeps today's behaviour.
 
 Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roots, not model folders; shares mounted by the administrator; NFS for the model shares; the test of a correct install is `check` run as a new standard service account.
 
@@ -105,6 +105,8 @@ Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roo
 - **Linux.** Replace the CIFS section with the same NFS and root rule; `RequiresMountsFor=` names the roots; add `UMask=`. Nothing here has run: mark each step as unverified until phase 5.
 
 ### Phase 4: engines and `ready`
+
+**Built 2026-12-13 on branch `agent-fixes-phase-4`.** 1076 tests pass on Windows with lint. Items 1 to 5 below are built; item 6 stays blocked. No live llama-swap or engine was used: whether llama-swap's `/running` gives each model's `cmd`, the bearer header for its key and its `auth` config format are unverified, and the parent watch on macOS and Linux has run nowhere but CI. Beyond the items: a `config:` key on a llama-swap engine entry (its config file, so `check` sees models that are not running), `GET /api/agent/aliases`, exit code 7 for a parent that has gone, and `ready` on Windows now passes an engine's exit code on unchanged (the -1 of issue 93 was an overflow).
 
 1. Issue 97.2: the in-use guard for engines started through a wrapper (read the alias from `ready`'s arguments, or document the `models:` entry).
 2. Issue 97.3: document and test a llama-swap key that only reads `/running` and the metrics.

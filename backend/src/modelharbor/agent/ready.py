@@ -6,6 +6,10 @@ on the serving tier, answers llama-swap's health check on the engine's port with
 status and the move's progress while it waits, then frees the port and runs the engine
 command in its place. It holds no token and sends none: the daemon talks to the service.
 It reads, copies and removes no model file.
+
+It also watches the process that started it (llama-swap): when that process has gone, a
+wait ends at once with EXIT_PARENT and frees the port, and on Windows an engine `ready`
+runs is stopped as well (see `Parent`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ EXIT_REFUSED = 3    # the request was refused, or the move blocked, failed or wa
 EXIT_TIMEOUT = 4    # --timeout passed before the copy was verified
 EXIT_DAEMON = 5     # the daemon is not reachable, or its listener is not configured
 EXIT_PORT = 6       # the health port could not be bound, or was not free again in time
+EXIT_PARENT = 7     # the process that started `ready` (llama-swap) has gone
+PARENT_POLL_S = 0.5  # how often the watcher looks at the parent
 # Kept out of the command's environment: the engine has no use for the agent's token.
 TOKEN_VARS = ("MODELHARBOR_AGENT_TOKEN", "MODELHARBOR_AGENT_TOKEN_FILE")
 WAITING = ("pending", "queued", "running", "waiting_room", "waiting_agent")
@@ -201,6 +207,226 @@ def wait_free(host: str, port: int, within_s: float = 10, step_s: float = 0.05) 
         time.sleep(step_s)
 
 
+# ------------------------------------------------------------------ the parent process
+class Parent:
+    """The process that started `ready` (llama-swap), as it was when `ready` started;
+    `gone()` turns true once it has ended.
+
+    POSIX: an orphan is given a new parent (init, launchd or a subreaper), so the parent
+    pid read now differs from the one read at start. Windows has no reparenting: a handle
+    to the parent is opened at start and tested with `WaitForSingleObject(handle, 0)`; the
+    handle names that one process object, so a reused pid cannot fool it, and a parent
+    created after `ready` (its pid already reused at start) is not taken for it. On Windows
+    `ready` is usually not llama-swap's child but its great-grandchild: llama-swap starts
+    the console-script launcher `modelharbor-agent.exe`, which starts the virtual
+    environment's `python.exe`, which starts the base interpreter. Each launcher waits on
+    its child and would outlive llama-swap, so the walk goes up through them and watches
+    each of them and the first process above them; any one gone counts.
+
+    A parent that has already gone when `ready` starts is not watched (POSIX cannot tell:
+    the pid read at start is already the new parent's), so a `ready` started on purpose
+    from a process that exits at once (`start`, a double fork) is left alone."""
+
+    def __init__(self, describe: str, gone: Callable[[], bool],
+                 close: Callable[[], None] = lambda: None):
+        self.describe, self._gone, self._close = describe, gone, close
+
+    def gone(self) -> bool:
+        return self._gone()
+
+    def close(self) -> None:
+        self._close()
+
+    @classmethod
+    def of_this_process(cls) -> Parent | None:
+        if os.name == "nt":
+            try:
+                return _windows_parent()
+            except (OSError, AttributeError, ValueError) as e:
+                log.warning("cannot watch the process that started `ready`: %s", e)
+                return None
+        start = os.getppid()
+        return cls(f"pid {start}", lambda: os.getppid() != start)
+
+
+class ParentWatch:
+    """Looks at `parent` every `every_s` seconds on its own thread. Once it has gone,
+    `gone` is set and each callback given to `on_gone` runs once (on that thread; a
+    callback given after that runs at once)."""
+
+    def __init__(self, parent: Parent, every_s: float = PARENT_POLL_S):
+        self.parent, self.every_s = parent, every_s
+        self.gone = threading.Event()
+        self._callbacks: list[Callable[[], None]] = []
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="modelharbor-ready-parent",
+                                        daemon=True)
+        self._thread.start()
+
+    def on_gone(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            if not self.gone.is_set():
+                self._callbacks.append(callback)
+                return
+        callback()
+
+    def _run(self) -> None:
+        while not self._done.wait(self.every_s):
+            try:
+                gone = self.parent.gone()
+            except OSError as e:
+                log.debug("parent check failed: %s", e)
+                continue
+            if gone:
+                with self._lock:
+                    self.gone.set()
+                    callbacks = list(self._callbacks)
+                for callback in callbacks:
+                    try:
+                        callback()
+                    except Exception:   # one failing callback must not keep the others
+                        log.exception("after the parent went")
+                return
+
+    def close(self) -> None:
+        self._done.set()
+        if self._thread is not threading.current_thread():
+            self._thread.join(timeout=5)
+        self.parent.close()
+
+
+# Windows. Access rights and constants from the Win32 documentation.
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPPROCESS = 0x2
+_WAIT_OBJECT_0 = 0
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    k32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+    k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+    k32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                               wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    return k32
+
+
+def windows_processes() -> dict[int, tuple[int, str]]:
+    """Windows: every process as pid -> (parent pid, executable name), from a Toolhelp
+    snapshot. A parent pid may name a process that has gone, or a later one with its pid."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):   # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32 = _kernel32()
+    snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    found: dict[int, tuple[int, str]] = {}
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            found[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
+            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snap)
+    return found
+
+
+def _created(k32, handle) -> int | None:
+    from ctypes import byref
+    from ctypes.wintypes import FILETIME
+
+    times = [FILETIME() for _ in range(4)]
+    if not k32.GetProcessTimes(handle, *(byref(t) for t in times)):
+        return None
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+
+def _image(k32, handle) -> str | None:
+    import ctypes
+    from ctypes import wintypes
+
+    size = wintypes.DWORD(32768)
+    buf = ctypes.create_unicode_buffer(size.value)
+    if not k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+        return None
+    return buf.value
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _is_launcher(image: str, own_image: str) -> bool:
+    """A process whose only job is to start the one below it and wait for it: the
+    console-script launcher (`modelharbor-agent.exe`, wherever it is installed), or a
+    virtual environment's `python.exe`, which on Windows starts the base interpreter as its
+    child (`sys.executable` names it, while this process runs another image)."""
+    if _same_file(image, own_image):
+        return False
+    if _same_file(image, sys.executable):
+        return True
+    return os.path.splitext(os.path.basename(image))[0].lower() == "modelharbor-agent"
+
+
+def _windows_parent() -> Parent | None:
+    k32 = _kernel32()
+    procs = windows_processes()
+    me = k32.GetCurrentProcess()
+    child_created, own_image = _created(k32, me), _image(k32, me) or sys.executable
+    pid = procs.get(os.getpid(), (0, ""))[0]
+    watched: list[tuple[int, str, int]] = []
+    while pid and pid in procs and len(watched) < 4:
+        handle = k32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            log.info("not watching pid %s, which started `ready`: it cannot be opened", pid)
+            break
+        created = _created(k32, handle)
+        if created is None or child_created is None or created > child_created:
+            k32.CloseHandle(handle)   # a later process with the pid: the parent has gone
+            break
+        image = _image(k32, handle) or procs[pid][1]
+        watched.append((pid, os.path.basename(image), handle))
+        if not _is_launcher(image, own_image):
+            break
+        child_created, pid = created, procs[pid][0]
+    if not watched:
+        return None
+
+    def gone() -> bool:
+        return any(k32.WaitForSingleObject(h, 0) == _WAIT_OBJECT_0 for _, _, h in watched)
+
+    def close() -> None:
+        for _, _, h in watched:
+            k32.CloseHandle(h)
+        watched.clear()
+
+    describe = ", started by ".join(f"pid {p} ({exe})" for p, exe, _ in watched)
+    return Parent(describe, gone, close)
+
+
 # ------------------------------------------------------------------ waiting
 @dataclass
 class Options:
@@ -212,6 +438,8 @@ class Options:
     timeout_s: float | None = None
     poll_s: float = 2.0
     grace_s: float = 30.0      # how long the daemon may be unreachable while waiting
+    watch_parent: bool = True  # end when the process that started `ready` has gone
+    parent_poll_s: float = PARENT_POLL_S
 
 
 def _message(alias: str, out: dict) -> str:
@@ -234,10 +462,15 @@ def ask(opts: Options, daemon: Daemon) -> dict:
         raise Stop(code, f"{opts.alias}: refused: {e.error}") from e
 
 
+PARENT_GONE = "the process that started `ready` has gone; the move request stays"
+
+
 def wait_ready(opts: Options, daemon: Daemon, stop: threading.Event, state: State,
-               out: dict, clock: Callable[[], float] = time.monotonic) -> None:
+               out: dict, clock: Callable[[], float] = time.monotonic,
+               parent_gone: threading.Event | None = None) -> None:
     """From the first answer `out`, return once a verified copy is on the serving tier;
-    raise Stop otherwise. `stop` set (a signal) ends the wait with Stop as well."""
+    raise Stop otherwise. `stop` set (a signal, or the parent gone: `parent_gone` set too)
+    ends the wait with Stop as well."""
     started = clock()
     move = out.get("move")
     last_phase, down_since = None, None
@@ -257,6 +490,8 @@ def wait_ready(opts: Options, daemon: Daemon, stop: threading.Event, state: Stat
             raise Stop(EXIT_TIMEOUT, f"{opts.alias}: not ready after {opts.timeout_s:g} s "
                                      f"({message}); the move request stays")
         if stop.wait(opts.poll_s):
+            if parent_gone is not None and parent_gone.is_set():
+                raise Stop(EXIT_PARENT, PARENT_GONE)
             raise Stop(EXIT_REFUSED, "stopped while waiting; the move request stays")
         try:
             out = daemon.follow(opts.alias, move)
@@ -323,9 +558,21 @@ def _kill_with_us(proc: subprocess.Popen):
     return job
 
 
-def spawn_and_wait(command: list[str], env: dict[str, str]) -> int:
+def exit_code(code: int) -> int:
+    """A child's code as this process can exit with it. Windows reports exit codes as
+    unsigned 32-bit numbers, and an NTSTATUS such as 0xC000013A (STATUS_CONTROL_C_EXIT, a
+    process ended by Ctrl+C or Ctrl+Break) does not fit the C long `sys.exit` takes, which
+    then exits with -1 (0xFFFFFFFF) instead. Passed as the signed number with the same
+    bits, it reaches the caller unchanged."""
+    if os.name == "nt" and code >= 1 << 31:
+        return code - (1 << 32)
+    return code
+
+
+def spawn_and_wait(command: list[str], env: dict[str, str],
+                   watch: ParentWatch | None = None) -> int:
     """Where exec does not replace the process cleanly (Windows): start the command, stop it
-    when `ready` is asked to stop, and exit with its code."""
+    when `ready` is asked to stop or its parent has gone, and exit with its code."""
     try:
         proc = subprocess.Popen(command, env=env)
     except OSError as e:
@@ -346,17 +593,34 @@ def spawn_and_wait(command: list[str], env: dict[str, str]) -> int:
     for name in ("SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), forward)
-    return proc.wait()
+
+    def end_command() -> None:   # on the watcher's thread; proc.wait() below then returns
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+
+    if watch is not None:
+        watch.on_gone(end_command)
+    code = proc.wait()
+    if watch is not None and watch.gone.is_set():
+        print(f"modelharbor-agent ready: the process that started `ready` has gone; "
+              f"{command[0]} was stopped", file=sys.stderr, flush=True)
+        return EXIT_PARENT
+    return exit_code(code)
 
 
-def run_command(command: list[str]) -> int:
+def run_command(command: list[str], watch: ParentWatch | None = None) -> int:
     """Run the engine command in `ready`'s place: exec on POSIX (the command keeps the
-    process id llama-swap knows), spawn-and-wait on Windows."""
+    process id llama-swap knows, and stopping it is llama-swap's job from then on; the
+    watcher goes with the exec), spawn-and-wait on Windows, where `watch` stops the command
+    when the parent has gone."""
     env = command_env()
     sys.stdout.flush()
     sys.stderr.flush()
     if os.name == "nt":
-        return spawn_and_wait(command, env)
+        return spawn_and_wait(command, env, watch)
     try:
         os.execvpe(command[0], command, env)
     except OSError as e:
@@ -366,13 +630,35 @@ def run_command(command: list[str]) -> int:
 
 
 def ready(opts: Options, daemon: Daemon, stop: threading.Event | None = None,
-          run: Callable[[list[str]], int] = run_command) -> int:
-    """The whole command. Returns `ready`'s exit code, or the command's."""
+          run: Callable[[list[str], ParentWatch | None], int] = run_command,
+          parent: Parent | None = None) -> int:
+    """The whole command. Returns `ready`'s exit code, or the command's. `parent` is the
+    process to watch (default: the one that started this process, unless
+    `opts.watch_parent` is off); once it has gone, `stop` is set."""
     stop = stop or threading.Event()
+    if parent is None and opts.watch_parent:
+        parent = Parent.of_this_process()
+    watch = ParentWatch(parent, opts.parent_poll_s) if parent is not None else None
+    if watch is not None:
+        log.debug("watching the process that started `ready`: %s", parent.describe)
+        watch.on_gone(stop.set)
+    try:
+        return _ready(opts, daemon, stop, run, watch)
+    finally:
+        if watch is not None:
+            watch.close()
+
+
+def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
+           run: Callable[[list[str], ParentWatch | None], int],
+           watch: ParentWatch | None) -> int:
+    gone = watch.gone if watch is not None else None
     state = State(message=f"{opts.alias}: asking ModelHarbor")
     health: Health | None = None
     try:
         first = ask(opts, daemon)
+        if gone is not None and gone.is_set():
+            raise Stop(EXIT_PARENT, PARENT_GONE)
         if not first.get("ready"):
             if opts.port is not None:
                 try:
@@ -380,7 +666,7 @@ def ready(opts: Options, daemon: Daemon, stop: threading.Event | None = None,
                 except OSError as e:
                     raise Stop(EXIT_PORT, f"cannot listen on {opts.host}:{opts.port}: "
                                           f"{e}") from e
-            wait_ready(opts, daemon, stop, state, first)
+            wait_ready(opts, daemon, stop, state, first, parent_gone=gone)
     except Stop as e:
         print(f"modelharbor-agent ready: {e}", file=sys.stderr, flush=True)
         return e.code
@@ -391,11 +677,14 @@ def ready(opts: Options, daemon: Daemon, stop: threading.Event | None = None,
         print(f"modelharbor-agent ready: {opts.host}:{opts.port} is not free; the command "
               "was not run", file=sys.stderr, flush=True)
         return EXIT_PORT
+    if gone is not None and gone.is_set():
+        print(f"modelharbor-agent ready: {PARENT_GONE}", file=sys.stderr, flush=True)
+        return EXIT_PARENT
     if stop.is_set():
         return EXIT_REFUSED
     print(f"modelharbor-agent ready: {opts.alias} is on the serving tier; running "
           f"{opts.command[0]}", file=sys.stderr, flush=True)
-    return run(opts.command)
+    return run(opts.command, watch)
 
 
 def install_stop(stop: threading.Event, codes: dict[str, int]) -> None:

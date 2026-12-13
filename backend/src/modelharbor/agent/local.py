@@ -283,7 +283,8 @@ class LocalAgent:
 
             reports = engine_io.read_all([e.model_dump() for e in self.settings.engines],
                                          folders, counters=False)
-            return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir)
+            return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir,
+                                          spec.alias)
         return check
 
     def run_claimed(self, session: Session, job: TransferJob, spec: JobSpec) -> TransferJob:

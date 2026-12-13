@@ -57,6 +57,10 @@ class ServiceClient:
     def tiers(self, names: list[str]) -> dict:
         return self._call("GET", "/api/agent/tiers", params={"names": ",".join(names)})[1]
 
+    def aliases(self, names: list[str]) -> dict:
+        """Which of these aliases the service knows (`check`)."""
+        return self._call("GET", "/api/agent/aliases", params={"name": names})[1]
+
     def ping(self, body: dict) -> dict:
         return self._call("POST", "/api/agent/ping", body)[1]
 

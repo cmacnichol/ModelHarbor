@@ -644,7 +644,7 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         own = [s for s in _specs(artifact) if _same(s.path) not in shared]
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
-                       markers=markers, folders=folders)
+                       markers=markers, folders=folders, alias=artifact.alias)
     if not artifact.files:
         raise _Fail("the artifact has no locked file list")
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
