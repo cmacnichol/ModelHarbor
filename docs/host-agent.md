@@ -76,8 +76,9 @@ A tier stores only the folder that holds its models, relative to a root and the 
 service: https://modelharbor.example.lan
 name: ai-01
 tiers:
-  mac-ssd: /Users/<service-user>/AI              # root; the tier's folder "models" is added
-  nas-flash: /System/Volumes/Data/mnt/models-flash   # root of the share, mounted by the administrator
+  mac-ssd: /opt/ai                               # root; the tier's folder "models" is added
+  nas-flash: /nas/models-flash                   # root of the share, mounted by the administrator
+  nas-archive: /nas/models-archive
 ```
 
 ```yaml
@@ -102,7 +103,9 @@ tiers:
 An agent never mounts a share. Mounting needs root, and the agent runs as an ordinary account, so it would need a privileged component to do it. The administrator makes each share's mount, and the agent reports what it finds.
 
 - **Where.** Each share is mounted at a path a daemon can see: an automount entry (run by root, so it works with nobody logged in) or a fixed mount. A mount made in a desktop login (for example under `/Volumes`, from Finder) belongs to that login and is not seen by a daemon.
-- **Protocol: NFS for the model shares.** NFS with system authentication carries no password. The NAS authenticates the host and the user ID, so nothing secret is written to the config or the map. Limit the export to the host's address, and make the service account's user ID match the one the NAS uses for that account. NFS trusts the user ID the client sends, so an administrator on the host can act as any user on the share.
+- **Local tiers are outside every home too (decided 2026-12-13).** The serving tier on the inference host is a system folder, for example root `/opt/ai` with the models in `/opt/ai/models`, not a folder in the engine account's home. The agent's account and the engines' account are different accounts and share it through a group: the root and everything in it are group-writable with the group kept on new files (setgid), and the agent must create files the group can read (umask 002), since an engine may stop at a folder it cannot read. The agent writes its probe file and tier marker in the root, so the root itself must be writable by it.
+- **Mount locations (decided 2026-12-13).** A share is mounted outside every user's home, under one system folder: on the macOS inference host `/nas/<share>` (for example `/nas/models-flash` and `/nas/models-archive`), on Linux `/mnt/<share>`. The mount point is the tier's root in `agent.yml`, with `mount: true`. On macOS the root volume is read-only, so `/nas` is made with an `/etc/synthetic.conf` entry that points to `/System/Volumes/Data/nas` (one restart). The steps are in `deploy/agent/macos/README.md`.
+- **Protocol: NFS for the model shares.** NFS with system authentication carries no password. The NAS authenticates the host and the user ID, so nothing secret is written to the config or the map. Limit the export to the host's address, and make the service account's user ID match the one the NAS uses for that account. On the inference host this was done by giving the agent's local account the user ID of its account on the NAS (2026-12-13): the NAS then lets that account in and refuses every other account on the host, the engines' included, with nothing changed on the NAS. NFS trusts the user ID the client sends, so an administrator on the host can act as any user on the share.
 - **Postponed: SMB with a user and password.** Two things were found. The login keychain holds the credential for a user's own mounts, but a root mount reads the System keychain, and the server rejected the login from there in testing. The mount tool also has no option to set the owner of a root mount, so a non-root account can write only if the mode is open to everyone. Revisit when needed. The secret would come from the agent's environment file (`agent.env`), never from the config or a command line.
 - **The agent does not install mounts.** An earlier design had an installer write automount entries from a `mounts` section in `agent.yml`. That is dropped for now. An installer may be added later as an optional step; if it is, it writes only entries it owns and never edits another entry.
 - **What the agent checks.** For each tier with `mount: true`, the agent checks that the root is a mount point and reports the mount's source. A root that is an empty local folder is reported as "not present", never as an empty tier.
@@ -139,7 +142,7 @@ Built (issue 31). Each agent checks, per tier in its map, whether its account ca
 
 A copy needs one agent that reads the source tier and writes the destination. In the planned layout the inference host's agent reads but does not write the NAS shares, and the download host's agent cannot see the inference host's SSD, so an artifact whose only verified copy is on the serving tier could not be copied colder (issue 33). Decided 2026-12-11: the download host reads the inference host's model folder.
 
-1. **Share the model folder read-only.** On the inference host, share the serving tier's root (for example `/Users/<service-user>/AI/models` on `ai-01.example.lan`) over SMB, read-only, to an account used only for this. On macOS: System Settings, Sharing, File Sharing, add the folder, and give that account Read Only.
+1. **Share the model folder read-only.** On the inference host, share the serving tier's root (for example `/opt/ai/models` on `ai-01.example.lan`) over SMB, read-only, to an account used only for this. On macOS: System Settings, Sharing, File Sharing, add the folder, and give that account Read Only.
 2. **Map it on the download host's agent** under the serving tier's name, with `read_only: true`:
 
    ```yaml

@@ -38,12 +38,18 @@
 service: https://modelharbor.example.lan
 name: ai-01
 tiers:
-  # The serving tier on the local SSD, under the service account's home.
-  mac-ssd: /Users/<service-user>/AI/models
+  # The serving tier on the local SSD: a system folder outside every user's home, which the
+  # agent's account and the engines' account share through a group. This is the root; the
+  # tier's folder (models) is added, so the models are in /opt/ai/models.
+  mac-ssd: /opt/ai
   # The NAS flash share, mounted for the daemon by autofs (deploy/agent/macos/README.md).
   # Never a /Volumes/... path from a desktop login: the daemon does not see it.
+  # Shares are mounted under /nas, outside every user's home.
   nas-flash:
-    path: /System/Volumes/Data/mnt/models-flash
+    path: /nas/models-flash
+    mount: true
+  nas-archive:
+    path: /nas/models-archive
     mount: true
 engines:
   - name: llama

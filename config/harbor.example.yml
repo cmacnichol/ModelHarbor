@@ -26,7 +26,7 @@ tiers:
     level: 1
     role: serving
     host: ai-01
-    root: /Users/<service-user>/AI/models
+    root: /opt/ai/models
     budget_gb: 300
     high_water: 0.90
     low_water: 0.75
