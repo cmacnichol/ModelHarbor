@@ -329,6 +329,30 @@ def test_the_listener_makes_only_a_one_time_move_to_the_serving_tier(listener):
     assert (st["alias"], st["ready"]) == ("m", False)
 
 
+@pytest.mark.parametrize("content_type", ["text/plain", "application/json"])
+def test_a_refused_body_is_read_so_the_answer_is_not_reset(listener, content_type):
+    """A refused request's body is read before the connection closes: a socket closed with
+    unread data sends a reset, which can reach the caller before the answer and lose it
+    (this test was flaky for that reason). A caller that reads late still gets it."""
+    _, port = listener
+    body = b"x" * 5000
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        # The headers first: the listener refuses on them and answers at once. The body
+        # follows after the answer, as from a client still sending, and before this side
+        # reads; on a connection already closed it would be met by a reset.
+        conn.sendall(f"POST /ready HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                     f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
+                     "\r\n".encode())
+        time.sleep(0.3)
+        conn.sendall(body)
+        time.sleep(0.3)
+        got = b""
+        while chunk := conn.recv(65536):
+            got += chunk
+    status = 415 if content_type == "text/plain" else 400
+    assert got.startswith(f"HTTP/1.1 {status}".encode()), got[:80]
+
+
 def _tier_id(name: str) -> int:
     with new_session() as session:
         return session.scalars(select(Tier.id).where(Tier.name == name)).one()
