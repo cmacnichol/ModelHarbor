@@ -104,9 +104,21 @@ function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: st
   if (job) return { label: job.state, reason: `${job.op} to ${job.tier}${job.detail ? `: ${job.detail}` : ""}` };
   const wait = (jobs?.waiting ?? []).find((w) => w.artifact === a.alias || w.artifact === a.label);
   if (wait) return { label: "waiting", reason: wait.reason };
+  // The rule leaves an update alone while another download of the model is open.
+  const busy = (jobs?.jobs ?? []).find(
+    (j) =>
+      j.op === "download" &&
+      (j.artifact_id === a.id || j.artifact === a.alias || j.artifact.startsWith(`${a.alias}@`)) &&
+      (j.state === "queued" || j.state === "running" || j.state === "cancelling"),
+  );
+  if (busy)
+    return {
+      label: "waiting",
+      reason: `its download to ${busy.tier} is ${busy.state}; the update starts once that download ends`,
+    };
   return {
-    label: "queued",
-    reason: "The update rule queues it at the next worker pass (inside the housekeeping window when one is set)",
+    label: "due",
+    reason: "the update rule starts it at the next worker pass (inside the housekeeping window when one is set)",
   };
 }
 
