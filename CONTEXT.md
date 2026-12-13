@@ -39,6 +39,10 @@ _Avoid_: "model" when the exact revision and variant matter
 **Superseded**:
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
+**Update**:
+A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. A newer commit with the same files is not an update. Applying one supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
+_Avoid_: "new version" for a commit whose files did not change
+
 **Held**:
 An artifact whose revision the user has fixed with the Hold revision checkbox. A download, import or registry import of another commit of it is refused. A download or import offers that commit as a new alias instead, with its files in a folder of its own; a registry import skips the alias and reports it.
 _Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
@@ -144,7 +148,7 @@ An event that makes the policy engine evaluate: a worker pass (every `jobs.inter
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user, and so does a download from the source in place of a copy no agent can make, whatever approved the copy it replaces.
 
 **Automation rule**:
-A rule the policy engine may act on without a tier assignment: demand, idle, pressure or archive (which copies any artifact without an archive copy to the archive tier). The user sets each to off, propose or automatic. Automatic is the user's approval for that rule's actions.
+A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions.
 
 **Move request**:
 A request, from the user, an API client, an agent or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.

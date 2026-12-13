@@ -36,7 +36,7 @@ One page per model family (usually one source repository), with a link that can 
 | Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector dependency. Lists of more than eight fold to the usual quantizations until "Show all". Selecting a row shows the download form and its files; **Ask the assistant** picks one. A variant in the Library is marked **note** when its artifact has one, and selecting it shows that note as plain text under the download form, where it is edited, saved and cleared as in the Library (same editor, same 4,000-character limit and errors). A variant not in the Library has no note control. The model page deals with the current artifact of the variant only; a superseded artifact's note is read in the Library |
 | Model card | The README, with **Summarize** |
 | Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
-| In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the source has a newer revision than the lock. A model removed from the library is listed with a **removed** (or **removing**) badge, and its variant in Download options carries the same badge instead of **in library**; the header's in-library badge and the Discover results leave it out |
+| In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the update check found an update ([tiering.md](tiering.md), "Updates"). A model removed from the library is listed with a **removed** (or **removing**) badge, and its variant in Download options carries the same badge instead of **in library**; the header's in-library badge and the Discover results leave it out |
 
 Capabilities are read from repo metadata (pipeline tag, tags, a projector file, and the chat template for tool calls and thinking), so they are hints, not guarantees.
 
@@ -73,6 +73,17 @@ Rules:
 | Token | The agent reads `HF_TOKEN` from its environment. A refusal fails the job with a message saying a token with access is needed |
 
 The model page and the Library's transfer list both show progress, Cancel and Retry.
+
+## Updates in the Library
+
+The update check and how an update is applied: [tiering.md](tiering.md), "Updates". In the Library:
+
+- A current artifact with an update shows an **update** badge (title: the latest commit and the files that changed) and an **Update** button in its row. Update approves that one update: the download to the tier "Applying an update" names, and the copies that replace the older revision on every other tier. With the `update` rule automatic, the badge says the update is queued or waiting, with the reason, and the button is not shown.
+- A held artifact with an update shows the badge as **update held** and no button; its detail row says to untick Hold revision or add the commit as a new alias on the model page. A retired one shows **Update** (to the archive tier); the rule leaves it.
+- A source error shows as a muted **not checked** badge with the reason.
+- **Check now** in the Library header checks every artifact at once; the detail row has one for that artifact. The header shows when the last check ran.
+
+On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
 ## Reaching the source
 

@@ -44,7 +44,7 @@ Assigning is the approval for moving that artifact. Every worker pass evaluates 
 
 ## Rules
 
-Each action carries the name of the rule that made it (in brackets). A worker pass evaluates them in this order: 10, 1, 8, 7, 5, 9, approved move requests ("Move requests"), then 2, 3 and 6 when they are not off, and 4 last when it is not off. Evaluate on the Tiers page runs one trigger: `schedule` runs 10, 1, 8, 7, 3, 5, 9, 6 and 4; `demand` and `idle` run that rule and then 4; `watermark` runs 4; `manual` promotes or demotes the artifacts it names and then runs 4 (with none named, it runs like `schedule`). Rules 6 and 9, and the archive parts of 3 and 4, apply only while an archive tier exists.
+Each action carries the name of the rule that made it (in brackets). A worker pass evaluates them in this order: 10, 1, 8, 7, 5, 9, approved move requests ("Move requests"), 12, then 2, 3, 6 and 11 when they are not off, and 4 last when it is not off. Evaluate on the Tiers page runs one trigger: `schedule` runs 10, 1, 8, 7, 3, 5, 9, 12, 6, 11 and 4; `demand` and `idle` run that rule and then 4; `watermark` runs 4; `manual` promotes or demotes the artifacts it names and then runs 4 (with none named, it runs like `schedule`). Rules 6 and 9, and the archive parts of 3 and 4, apply only while an archive tier exists.
 
 1. **Pinned present** (`pinned`): a `pinned` artifact without a verified `mac-ssd` copy → promote it (and its dependencies).
 2. **Demand** (`demand`): a `demand` trigger names artifacts (from a workload request or the UI) → promote each, with dependencies, unless `nas-only`. `archived` artifacts need an explicit `manual` trigger.
@@ -56,6 +56,8 @@ Each action carries the name of the rule that made it (in brackets). A worker pa
 8. **Assigned colder** (`policy`): an artifact assigned to a ready tier or the archive tier that still has a `mac-ssd` copy → remove that copy once the copy on its assigned tier is verified. Rules 5 and 7 make that copy.
 9. **Archive after download** (`download`): once a download to a tier other than the archive verifies, copy the artifact to the archive tier. Clicking Download approved it, so it is queued at once. The artifact is usable before the copy verifies. Cancelling the download or this copy withdraws the approval, and rule 6 proposes the copy by its own mode (a cancelled copy counts as dismissed).
 10. **Remove model** (`remove-model`): an artifact the user removed from the library loses every copy, on every tier; the archive copy goes last, once no other copy record is left. The user's confirmation approved it, so it is queued at once. See "Removing a model". No other rule copies, promotes, assigns or removes a removed artifact.
+11. **Update** (`update`): a current artifact whose update check found an update ("Updates") → download the newer commit, superseding it, to the tier "Updates" names. Not for a held, retired or removed artifact.
+12. **Update copies** (`update-copy`): a current artifact whose update was approved, and a tier where a superseded revision of its alias has a verified copy and it has none → copy it there from its nearest verified copy, replacing the older revision in place. The approval of the update approved these copies, so they are queued at once ("Updates").
 
 **Taking an artifact off the serving tier** (rules 3 and 4, and a promotion's evictions): with no archive tier, or for a superseded artifact, the serving copy is removed when a verified colder copy exists. With an archive tier, a current artifact never ends up on the archive alone (only a retired one does): when a ready tier holds a verified copy, the serving copy is removed; otherwise it is first copied to the hottest ready tier with room under its high-water mark, and the serving copy is removed by the same rule on a later pass, once that copy is verified. With no room on any ready tier, the removal waits with the reason and the serving tier stays over its mark. A promotion pushes out only artifacts that already have a verified ready-tier copy. Never a pinned or in-use artifact.
 
@@ -85,6 +87,33 @@ Nothing is removed from the archive tier to make room. A copy or a download that
 
 The Library shows each artifact's archive state (`archive` in `GET /api/catalog/artifacts`): **archived** (its archive copy is verified), **not archived yet** (a copy is proposed, queued or running, or nothing plans one, for example while the `archive` rule is off), or **waiting**, with the reason a guard or the job's agent gives.
 
+## Updates
+
+Decided 2026-12-13. An **update** is a newer commit of a current artifact's variant whose files differ from the lock. ModelHarbor looks for them on its own, and by default downloads them and replaces every copy of the older revision.
+
+### Update check
+
+- **When.** On a worker pass, once every `updates.check_hours` (default 24; `0` checks only when asked) for each artifact, and at once when the user clicks **Check now** in the Library (all artifacts, or one) or opens the model page of a repository in the library. One source request per repository, at the source's latest commit; a family's other repositories are not read.
+- **Which artifacts.** Every current artifact with a source: not superseded, not removed, not a local artifact. Held and retired artifacts are checked and shown, and never updated by the rule.
+- **What counts.** The variant's file list at the latest commit (the same include filters and projector as its lock) against the lock: a file added or gone, or a file whose size or content differs. Content is the sha256 for files the source hashes (LFS); for the small files it does not (configuration, tokenizer, chat template), it is the source's git blob id, which the lock records from now on. A lock written before that has its blob ids filled once, from the source at the lock's own commit. Every file in the variant counts, so a change to a tokenizer or configuration alone is an update and replaces that file everywhere.
+- **The same files at a newer commit** (a README edit, another variant added to the repository) are not an update: the lock keeps its commit, and nothing is proposed or shown.
+- **Result.** Stored on the artifact (`update` in `GET /api/catalog/artifacts`): `state` (`current`, `available`, `held`, `retired` or `error` with the source's reason), `latest_revision`, the files that changed, and `checked_at`. A source that cannot be reached, or refuses (gated, no token), leaves `error` and is tried again at the next check; the previous result stays readable.
+- **Who sees it.** The Library shows an **update** badge and an **Update** button ([model-browser.md](model-browser.md), "Updates in the Library"). The model page's "A newer revision is on the source" reads the same result instead of comparing the repository's commit. MCP's `list_models` shows `update` read-only; the assistant may mention it and approves nothing.
+
+### Applying an update
+
+- **Approval.** One of: the `update` rule set to automatic (the default), the user approving the rule's proposed download, or a click on **Update** (in the Library or on the model page). The same approval covers rule 12's copies. Superseding happens when the download is queued, not while it is only proposed: a proposed update moves no alias.
+- **Where it lands.** The hottest ready tier holding a verified copy of the older revision; else the default download tier ("Download", in [model-browser.md](model-browser.md)). Not the serving tier first: a serving copy in use would hold the whole update. A click on Update in the model page's form lands where the form says.
+- **Every tier.** Once the download verifies, rule 12 copies the new revision to every other tier with a verified copy of the older revision, the serving tier included, from the nearest verified copy, each replacing the older files in place; rule 9 does the archive tier. Files only the older revision had are deleted as part of each replacement. No tier is left at the older revision except one whose replacement a guard holds.
+- **In use.** The in-use guard holds each in-place replacement while an engine profile or workload points to the older artifact or an engine reports it loaded; the job waits with the reason and runs when it clears. An engine keeps reading the older files until then. A workload that names the alias follows the new artifact.
+- **Window and budget.** Automatic updates and their copies start only inside the housekeeping window when one is set. A new revision larger than the room on a tier waits there with the reason; copies it replaces count until they are replaced ("Archive space").
+- **Failure.** A failed download or copy is retried by the user, as any job. The update is not raised again for that commit while its job exists; a cancelled or dismissed update is not raised again for that commit for `dismiss_days`.
+- **Held, retired.** A held artifact is never updated: the Library shows the update and the hold, and the user unticks Hold revision or adds the commit as a new alias. A retired artifact is updated only by a click on Update, which downloads to the archive tier.
+
+### Later
+
+- **Reuse unchanged files.** A download of an update fetches every file again today. Files whose content is the same at both commits are already in the folder the update replaces in place; the job should keep them and fetch only the changed ones.
+
 ## Guards
 
 A guarded action is moved to `blocked` with a reason; it is never silently dropped.
@@ -101,7 +130,7 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 
 ## Automation
 
-Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rules always run. Four rules are the user's to switch, each **off**, **propose** (the default) or **automatic**, in Settings:
+Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rules always run. Five rules are the user's to switch, each **off**, **propose** or **automatic**, in Settings. Each starts in propose, except `update`, which starts automatic (decided 2026-12-13, "Updates"):
 
 | Rule | Does | Reads |
 |---|---|---|
@@ -109,10 +138,11 @@ Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rul
 | `idle` | Takes an automatic artifact unused for `idle_days` off the serving tier (rule 3) | `last_used`, or when the serving copy was verified |
 | `pressure` | Takes least-recently-used automatic artifacts off the serving tier when it would cross high water (rule 4) | Copy sizes against the tier budget, and the promotions planned |
 | `archive` | Copies every current artifact without an archive copy to the archive tier (rule 6) | Copies per tier; the archive tier's budget and reported free space |
+| `update` | Downloads the newer commit of a current artifact whose variant files changed on the source (rule 11); rule 12 then replaces the older revision on every other tier | The update check ("Updates") |
 
 - A download in place of a copy no agent can make is always proposed, in every mode ("Copy routing").
 - A rule in **propose** mode leaves a transfer job in state `proposed`. The user approves it (it becomes `queued`) or dismisses it; a dismissed proposal is not raised again for `dismiss_days`. A proposed job nobody wants any more is withdrawn.
-- A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure` and `archive` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
+- A rule in **automatic** mode queues its jobs: setting the mode is the approval. `idle`, `pressure`, `archive` and `update` are housekeeping and start jobs only inside the housekeeping window when one is set; `demand` runs at any time.
 - A promotion pushes other artifacts off the serving tier only when `pressure` is automatic and the window is open. Otherwise it waits for room. Those removals follow the promotion they make room for: proposed while it is proposed, queued once it is approved, withdrawn if it is dismissed. The copy then waits until they have run.
 - Guards apply to every rule in every mode, and are checked again when the job runs.
 
