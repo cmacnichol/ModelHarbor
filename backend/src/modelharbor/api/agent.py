@@ -60,6 +60,7 @@ class TierIn(BaseModel):
     mount_source: str | None = None
     present: bool = False
     marker: str | None = None   # the marker id the agent read in the model folder
+    storage: str | None = None  # the storage id in that marker (None: an older marker)
     why: str | None = None      # why it is not present
     free: int | None = None
     total: int | None = None
@@ -181,6 +182,7 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
         report[name] = {"root": info.root, "folder": info.folder, "path": info.path,
                         "mount": info.mount, "mount_source": info.mount_source,
                         "present": info.present, "reached": reached,
+                        "storage": info.storage[:64] if info.storage else None,
                         "why": why, "free": info.free, "total": info.total,
                         "read": info.read, "read_why": info.read_why,
                         "write": info.write, "write_why": info.write_why,

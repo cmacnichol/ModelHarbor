@@ -90,6 +90,13 @@ def tier_folders(session: Session) -> int:
     for tier in session.scalars(select(Tier).where(Tier.folder.is_(None))).all():
         local, folder = split_root(tier.root or "")
         tier.folder = folder
+        if tier.agent_id is not None and not tier.local_agent and local is not None:
+            # The old root was a path on the chosen agent's host, not on this machine: the
+            # local agent never opened it, so it is not kept as its root here.
+            log.info("tier %s: its host agent works it and Local agent is not ticked, so "
+                     "the root %s is not kept as a local root; the agent names its root in "
+                     "its agent.yml", tier.name, local)
+            local = None
         if tier.local_root is None:
             tier.local_root = local
         if tier.root:

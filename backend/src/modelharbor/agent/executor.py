@@ -12,6 +12,7 @@ import errno
 import os
 import shutil
 import threading
+import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
@@ -75,8 +76,27 @@ def read_marker(root: Path) -> str | None:
     return lines[0] if lines else None
 
 
+STORAGE = "storage "
+
+
+def read_storage(root: Path) -> str | None:
+    """The storage id in the tier marker: a random id made each time a marker is written,
+    so two folders that hold the same tier's marker can be told apart (a tier is one
+    storage location; docs/host-agent.md, "Tier marker"). None for a marker written before
+    storage ids, or when there is no marker."""
+    try:
+        text = (root / MARKER_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines()[1:]:
+        if line.strip().startswith(STORAGE):
+            return line.strip()[len(STORAGE):].strip()[:64] or None
+    return None
+
+
 def write_marker(root: Path, marker_id: str, tier: str) -> None:
-    (root / MARKER_FILE).write_text(f"{marker_id}\n{tier}\n", encoding="utf-8")
+    (root / MARKER_FILE).write_text(
+        f"{marker_id}\n{tier}\n{STORAGE}{uuid.uuid4()}\n", encoding="utf-8")
 
 
 def check_marker(root: Path, tier: str, expected: str | None) -> None:

@@ -175,7 +175,7 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
 
 
 def cmd_init_tier(cfg, secrets, name: str, execute: bool,
-                  client: ServiceClient | None = None) -> int:
+                  client: ServiceClient | None = None, replace: bool = False) -> int:
     tier = cfg.tiers.get(name)
     if tier is None:
         print(f"{name} is not in the tiers of {cfg.source}")
@@ -211,6 +211,14 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
         print(f"the service lists {len(folders)} verified copies on {name} and none of their "
               f"folders is under {path}: wrong root, or the share is not mounted. "
               "Nothing written")
+        return 1
+    if known.get("marker_written") and not folders and not replace:
+        # A tier is one storage location. Its marker is somewhere already and the catalog
+        # lists no copy that could show this folder is that place.
+        print(f"the marker of {name} was written before and is not in {path}: wrong root, "
+              "the share is not mounted, or this is other storage. A tier is one storage "
+              "location: give other storage its own tier. If this folder is the tier's "
+              "storage now, add --replace. Nothing written")
         return 1
     if not execute:
         what = f"make the folder {path} and " if make else ""
@@ -301,6 +309,9 @@ def main(argv: list[str] | None = None) -> int:
     init = sub.add_parser("init-tier", help="write a tier's marker")
     init.add_argument("name")
     init.add_argument("--execute", action="store_true")
+    init.add_argument("--replace", action="store_true",
+                      help="write the marker although the tier's marker was written "
+                           "elsewhere before: this folder is the tier's storage now")
     run = sub.add_parser("run", help="claim and run jobs")
     run.add_argument("--execute", action="store_true")
     rdy = sub.add_parser("ready", help="make an alias ready on the serving tier, then run "
@@ -333,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "check":
             return cmd_check(cfg, secrets)
         if a.cmd == "init-tier":
-            return cmd_init_tier(cfg, secrets, a.name, a.execute)
+            return cmd_init_tier(cfg, secrets, a.name, a.execute, replace=a.replace)
         return cmd_run(cfg, secrets, a.execute)
     except ConfigError as e:
         print(f"modelharbor-agent: {e}", file=sys.stderr)

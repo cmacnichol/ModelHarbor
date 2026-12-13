@@ -78,6 +78,9 @@ class TierOut(BaseModel):
     folder_warning: str | None = None
     # No agent reports a model folder for the tier, and the local agent has no root for it.
     folder_waiting: str | None = None
+    # Agents that reach the tier read different storage ids in its marker: the tier's name
+    # is on more than one storage location.
+    storage_warning: str | None = None
     budget_gb: float | None
     budget_bytes: int | None
     high_water: float
@@ -264,6 +267,28 @@ def _folder_notes(session: Session, tier: Tier, cfg: Settings) -> tuple[str | No
     return warning, None if found else WAITING_FOLDER
 
 
+def _storage_warning(session: Session, tier: Tier) -> str | None:
+    """A tier is one storage location. Each written marker holds a random storage id, so
+    agents that reach the tier and read different ids (a marker from before storage ids
+    counts as one value) are looking at different places under one tier's name."""
+    seen: dict[str, str | None] = {}
+    for agent in session.scalars(select(Agent).order_by(Agent.name)):
+        info = (agent.tiers or {}).get(tier.name)
+        if info and not agent.revoked and info.get("reached"):
+            seen[agent.name] = info.get("storage")
+    local = tier.local_access or {}
+    if tier.local_agent and local.get("reached") and "storage" in local:
+        seen["the local agent"] = local.get("storage")
+    if len(set(seen.values())) < 2:
+        return None
+    each = ", ".join(f"{name} ({sid[:8] if sid else 'no storage id'})"
+                     for name, sid in seen.items())
+    return (f"{tier.name} is on more than one storage location: {each} read different "
+            "tier markers. A tier is one storage location: several agents may map it only "
+            "when it is the same share. Give other storage its own tier, and remove the "
+            "marker from the folder that is not this tier's")
+
+
 @router.get("", response_model=list[TierOut])
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
@@ -290,6 +315,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             local_root_from=roots.local_root_from(t, cfg),  # type: ignore[arg-type]
             local_path=roots.local_path(t, cfg),
             folder_warning=folder_warning, folder_waiting=folder_waiting,
+            storage_warning=_storage_warning(session, t),
             budget_gb=t.budget_gb,
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,

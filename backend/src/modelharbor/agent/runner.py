@@ -141,10 +141,12 @@ def tier_report(cfg: AgentConfig, folders: dict[str, str] | None = None,
         info: dict = {"root": str(loc.root), "folder": loc.folder,
                       "path": str(loc.path) if loc.path is not None else None,
                       "mount": loc.mount, "mount_source": loc.mount_source,
-                      "present": loc.present, "marker": None, "why": loc.why,
+                      "present": loc.present, "marker": None, "storage": None,
+                      "why": loc.why,
                       "free": None, "total": None, "read_only": tier.read_only}
         if loc.present and loc.path is not None:
             info["marker"] = executor.read_marker(loc.path)
+            info["storage"] = executor.read_storage(loc.path)
             try:
                 usage = shutil.disk_usage(loc.path)
                 info["free"], info["total"] = usage.free, usage.total
@@ -160,8 +162,8 @@ def tier_report(cfg: AgentConfig, folders: dict[str, str] | None = None,
 def reach_key(info: dict) -> tuple:
     """What decides whether the service has a tier reached, from one tier report entry:
     a report is sent again only when this changes (issue 117). Free space is left out."""
-    return (info.get("present"), info.get("marker"), info.get("why"), info.get("folder"),
-            info.get("read"), info.get("write"))
+    return (info.get("present"), info.get("marker"), info.get("storage"), info.get("why"),
+            info.get("folder"), info.get("read"), info.get("write"))
 
 
 def reached(info: dict, marker_id: str | None) -> bool:

@@ -495,6 +495,7 @@ export default function Tiers() {
               {t.agent_warning && <div className="small warn-text">{t.agent_warning}</div>}
               <AgentList t={t} />
               {t.folder_warning && <div className="small warn-text">{t.folder_warning}</div>}
+              {t.storage_warning && <div className="small warn-text">{t.storage_warning}</div>}
               {t.folder_waiting && (
                 <div className="small muted" title="Scans and transfers on this tier wait until an agent reaches its model folder">
                   {t.folder_waiting}

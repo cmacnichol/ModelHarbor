@@ -94,7 +94,7 @@ _Avoid_: "alias" for this; alias names an artifact
 ## Storage
 
 **Tier**:
-A storage location with a name, a level, a role, a host, a folder and a byte budget. The folder is relative and the same on every machine; each machine names the tier's root, and the model folder is the root joined with the folder. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
+A storage location with a name, a level, a role, a host, a folder and a byte budget. The folder is relative and the same on every machine; each machine names the tier's root, and the model folder is the root joined with the folder. A tier is one storage location: several agents may map it only when it is the same share, and a disk of its own on another host is another tier. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
 
 **Serving tier**:
 The one tier whose role is serving. Inference reads from it and only from it. It must be the hottest tier.

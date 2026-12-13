@@ -210,6 +210,7 @@ class LocalAgent:
                 result = check_access(root, probe_name(dispatch.LOCAL),
                                       access.read_only(tier, None) is not None)
                 result["reached"], result["why"] = self._reach(tier, root, result)
+                result["storage"] = executor.read_storage(root)
             else:
                 result = {"read": None, "read_why": "not checked: the folder is not there",
                           "write": None, "write_why": None, "reached": False,

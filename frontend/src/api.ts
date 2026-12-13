@@ -393,6 +393,7 @@ export interface Tier {
   local_path: string | null; // the model folder the local agent opens: root + folder
   folder_warning: string | null; // agents report different folders for it
   folder_waiting: string | null; // no agent reports a model folder for it, and no local root
+  storage_warning: string | null; // agents that reach it read different storage ids
   budget_gb: number | null;
   budget_bytes: number | null;
   high_water: number;
