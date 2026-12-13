@@ -518,6 +518,35 @@ def test_the_short_commit_grows_while_it_names_another_commits_folder(tmp_path):
         assert new_alias_for(session, "x" * 100, second) == f"{'x' * 91}-abcdef01"
 
 
+@pytest.mark.parametrize("length", [95, 96, 97, 98, 99, 100])
+def test_a_new_alias_cut_for_its_counter_is_never_a_taken_alias(tmp_path, length):
+    """Issue 72: the name cut again to make room for -2, -3 ... no longer starts with the
+    first name, and may be another artifact's alias, current or superseded."""
+    init_db(database_url(tmp_path, f"n{length}"))
+    held, revision = "a" * length, "abcdef01" + "9" * 32
+    base = f"{'a' * 91}-abcdef01"   # cut to fit 100 characters
+    with new_session() as session:
+        def take(alias: str, newer: Artifact | None = None) -> Artifact:
+            n = session.query(Artifact).count()
+            art = Artifact(alias=alias, repo=f"other/r{n}", revision=f"{n:040d}", format="gguf",
+                           superseded_by_id=newer.id if newer else None)
+            session.add(art)
+            session.flush()
+            return art
+
+        current = take(held)
+        assert new_alias_for(session, held, revision) == base
+        take(base)
+        take(f"{base[:98]}-2", newer=current)   # superseded, and no prefix match on base
+        take(f"{base[:98]}-3")
+        name = new_alias_for(session, held, revision)
+        assert name == f"{base[:98]}-4" and len(name) == 100
+        for n in range(4, 10):
+            take(f"{base[:98]}-{n}")
+        name = new_alias_for(session, held, revision)
+        assert name == f"{base[:97]}-10" and len(name) == 100
+
+
 def test_an_existing_database_gets_the_columns_and_keeps_its_folders(tmp_path):
     client, worker, _, root = _make(tmp_path)
     _start(client)
