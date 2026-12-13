@@ -819,6 +819,54 @@ def test_a_parent_gone_while_waiting_ends_the_wait_with_its_code_and_frees_the_p
     assert "has gone; the move request stays" in capsys.readouterr().err
 
 
+def test_a_parent_gone_during_a_call_to_the_daemon_frees_the_port_and_leaves(monkeypatch,
+                                                                             capsys):
+    """A call to the daemon cannot be interrupted: past the grace, `ready` closes its
+    listener and leaves, without waiting for the call to return."""
+    port = _free_port()
+    gone, release, left = threading.Event(), threading.Event(), threading.Event()
+    seen: dict = {}
+
+    class Blocked(Scripted):
+        def follow(self, alias, move):
+            self.calls.append(("follow", alias, move))
+            release.wait(DEADLINE)
+            return self.last
+
+    def abandon(code: int) -> None:
+        seen.update(code=code, port_free=rd.port_free("127.0.0.1", port),
+                    in_call=not release.is_set())
+        left.set()
+
+    monkeypatch.setattr(rd, "abandon", abandon)
+    daemon = Blocked(_st("queued"))
+    run = Run(daemon, port, parent=rd.Parent("a stand-in", gone.is_set),
+              parent_poll_s=0.01, parent_grace_s=0.2)
+    try:
+        _until(lambda: any(c[0] == "follow" for c in daemon.calls), "the call to the daemon")
+        gone.set()
+        assert left.wait(DEADLINE)
+        assert seen == {"code": rd.EXIT_PARENT, "port_free": True, "in_call": True}
+        assert "has gone; the move request stays" in capsys.readouterr().err
+    finally:
+        release.set()
+    run.join()
+
+
+def test_a_wait_that_ends_in_time_is_not_abandoned(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(rd, "abandon", calls.append)
+    port = _free_port()
+    gone = threading.Event()
+    run = Run(Scripted(_st("queued")), port, parent=rd.Parent("a stand-in", gone.is_set),
+              poll_s=30, parent_poll_s=0.01, parent_grace_s=0.2)
+    _until(lambda: _health(port), "the health answer")
+    gone.set()
+    assert run.join() == rd.EXIT_PARENT
+    time.sleep(0.5)
+    assert calls == []
+
+
 def test_a_parent_that_stays_changes_nothing():
     port = _free_port()
     daemon = Scripted(_st("queued"))

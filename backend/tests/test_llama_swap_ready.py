@@ -407,6 +407,48 @@ def test_a_removed_artifact_is_still_guarded_by_its_alias(world):  # noqa: F811
         assert art in in_use_ids(session)
 
 
+def test_an_alias_guards_the_older_revision_it_may_have_loaded(world):  # noqa: F811
+    """An alias says nothing of the revision: an engine started before the alias moved
+    reads the older revision's files, which a newer copy would replace in place."""
+    from modelharbor.catalog.models import TransferJob
+    from modelharbor.tiers import jobs as jobq
+    from modelharbor.tiers.state import in_use_ids
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    old = _artifact(roots, on="ssd")
+    new = _artifact(roots, on="flash", alias="m2")
+    with new_session() as session:
+        # m2 is the newer revision of m: same alias and repo.
+        a_old, a_new = session.get(Artifact, old), session.get(Artifact, new)
+        a_old.superseded_by_id = a_new.id
+        session.flush()
+        a_new.alias, a_new.repo, a_new.revision = "m", "org/m", "b" * 40
+        session.commit()
+    r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": [
+        {"name": "swap", "type": "llama-swap",
+         "models": [{"model": "x", "alias": "m", "loaded": True, "requests": 3}]}]})
+    assert r.status_code == 204, r.text
+    with new_session() as session:
+        assert {old, new} <= in_use_ids(session)
+        job = TransferJob(artifact_id=new, tier_id=session.get(Artifact, old).copies[0].tier_id,
+                          op="copy", state="queued", rule="assign", reason="test")
+        session.add(job)
+        session.flush()
+        why = jobq.blocked(session, job)
+        assert why and "older revision" in why and "in use" in why
+        session.rollback()
+    # Usage is counted once, for the current revision.
+    assert _artifact_view(client, new)["requests_30d"] == 3
+    assert _artifact_view(client, old)["requests_30d"] == 0
+    # Unloaded: neither stays guarded.
+    r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": [
+        {"name": "swap", "type": "llama-swap", "models": []}]})
+    assert r.status_code == 204
+    with new_session() as session:
+        assert not {old, new} & in_use_ids(session)
+
+
 # ------------------------------------------------------------------ the aliases route
 def test_the_aliases_route(world):  # noqa: F811
     client, _, roots = world
