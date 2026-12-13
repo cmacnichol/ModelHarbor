@@ -648,10 +648,11 @@ def test_a_failed_removal_keeps_its_record_and_is_retried_by_the_user(env, monke
     worker.tick()
     worker.tick()
     art = _artifact(client, "m-gguf-q4")
-    # Not removed while a copy record is left: the flash record stays (unconfirmed), and the
-    # archive copy waits to go last. Nothing copies the model back meanwhile.
+    # Not removed while a copy record is left: the flash record stays (verified: no file was
+    # deleted, issue 100), and the archive copy waits to go last. Nothing copies the model
+    # back meanwhile.
     assert art["removed"] == "removing"
-    assert _copies(client, "m-gguf-q4") == {"flash": "missing", "archive": "verified"}
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
     jobs = [j for j in client.get("/api/jobs").json()["jobs"] if j["artifact"] == "m-gguf-q4"]
     assert [(j["op"], j["tier"], j["state"]) for j in jobs if j["rule"] == REMOVE_MODEL] == [
         ("remove", "flash", "failed")]

@@ -776,7 +776,10 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
             if row is not None and row.state != CopyState.verified:
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
         elif job.op == "remove" and result.touched and row is not None:
-            row.state = CopyState.missing
+            # Some files were deleted and some are still there: not a copy any more, but
+            # still files on the tier, so the removal stays wanted and Retry finishes it. A
+            # removal that deleted nothing leaves the copy as it was (issue 100).
+            row.state = CopyState.partial
         job.state, job.finished = JobState.failed, now
         job.detail = limits.cut(result.reason or "failed", TransferJob.detail)
     session.commit()
@@ -794,8 +797,9 @@ def _found_of(session: Session, job: TransferJob) -> FoundModel | None:
 def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: JobResult,
                   cancelling: bool, late: bool, now: dt.datetime) -> None:
     """The end of an import. Done: the files are in the library folder and verified.
-    Otherwise the found model waits for the user again; a copy record stays (as partial)
-    only when a file was moved."""
+    Otherwise the found model waits for the user again, with the reason it failed; a copy
+    record stays (as partial) only when a file was moved, and a registry entry the import
+    wrote goes with its job when nothing else uses it (jobs.drop_import_entry, issue 113)."""
     artifact, tier = job.artifact, job.tier
     found = _found_of(session, job)
     if result.status == "done":
@@ -834,7 +838,12 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
     else:
         job.state = JobState.failed
         job.detail = limits.cut(result.reason or "failed", TransferJob.detail)
+        if found is not None:
+            found.import_error = limits.cut(result.reason or "failed", FoundModel.import_error)
     job.finished = now
+    # The hashes a mismatch reported are on the found model, and the search for their
+    # commit needs no entry: an entry this import wrote goes, whatever the failure.
+    jobq.drop_import_entry(session, job)
 
 
 def expire(session: Session, settings: Settings, now: dt.datetime | None = None) -> list[int]:
@@ -880,8 +889,10 @@ def unconfirm(session: Session, job: TransferJob) -> None:
     count as verified any more."""
     row = _copy_row(session, job.artifact_id, job.tier_id)
     if job.op == "remove":
+        # Some or all of the files may still be there: `partial`, not `missing`, so the
+        # removal stays wanted and a retry finishes it (issue 100).
         if row is not None:
-            row.state = CopyState.missing
+            row.state = CopyState.partial
         return
     if row is not None and row.state != CopyState.verified:
         row.state = CopyState.partial

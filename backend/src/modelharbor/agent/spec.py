@@ -126,7 +126,10 @@ class JobResult:
     status: Status
     reason: str | None = None
     hashes: dict[str, str] = field(default_factory=dict)  # sha256 of fetched files
-    touched: bool = False   # a file was renamed into place or deleted
+    # A file was renamed into place or deleted. For a remove job: at least one of its files
+    # was deleted (an older agent sends it once the removal started; the service then
+    # treats the copy as partly removed, which a retry still finishes).
+    touched: bool = False
     bytes_done: int = 0
     # A failed import whose hashes disagree with the lock: path under the found model's
     # folder -> sha256 as read. Untrusted on the service side (catalog/found.keep_hashes).

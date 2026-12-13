@@ -18,10 +18,46 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 CHUNK = 8 * 1024 * 1024
+WINDOWS = os.name == "nt"
+EXTENDED, EXTENDED_UNC = "\\\\?\\", "\\\\?\\UNC\\"
 
 
 class TransferError(RuntimeError):
     pass
+
+
+def long_path(path: Path) -> Path:
+    """On Windows, `path` made absolute in extended-length form (`\\\\?\\`, `\\\\?\\UNC\\` for
+    a network path), so a file under it opens past 260 characters whether or not the
+    system allows long paths. Elsewhere, `path` as it is."""
+    text = str(path)
+    if not WINDOWS or text.startswith((EXTENDED, "\\\\.\\")):
+        return path
+    text = os.path.abspath(text)  # the prefixed form is taken literally: no `..`, no `/`
+    if text.startswith("\\\\"):
+        return Path(EXTENDED_UNC + text[2:])
+    return Path(EXTENDED + text)
+
+
+def plain_path(path: Path) -> Path:
+    """`path` without the extended-length prefix."""
+    text = str(path)
+    if text.startswith(EXTENDED_UNC):
+        return Path("\\\\" + text[len(EXTENDED_UNC):])
+    if text.startswith(EXTENDED):
+        return Path(text[len(EXTENDED):])
+    return path
+
+
+def real_path(path: Path) -> Path:
+    """Where `path` really is, links followed, in plain form: a long path and its tier root
+    compare like with like (resolving a prefixed path keeps the prefix, a plain one not)."""
+    return plain_path(long_path(path).resolve())
+
+
+def under(path: Path, root: Path) -> bool:
+    """True when real path `path` is `root` or lies below it (both from real_path)."""
+    return path == root or root in path.parents
 
 
 class HashMismatch(TransferError):
@@ -297,11 +333,10 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
     and HashMismatch carries the hashes of the files read where they were found."""
     if not files:
         raise TransferError("the artifact has no locked file list")
-    root = stop_at.resolve()
+    root = real_path(stop_at)
 
     def confined(path: Path, what: str) -> None:
-        real = path.resolve()
-        if real != root and root not in real.parents:
+        if not under(real_path(path), root):
             raise TransferError(f"{what} resolves outside the tier root")
 
     total = len(files)
@@ -400,18 +435,22 @@ def _clear_litter(folder: Path) -> None:
                 e.unlink()
 
 
-def remove_files(directory: Path, files: list[FileSpec], stop_at: Path) -> None:
+def remove_files(directory: Path, files: list[FileSpec], stop_at: Path,
+                 removed: Callable[[str], None] = lambda path: None) -> None:
     """Delete an artifact's files, then any folders left empty, up to but not including
-    `stop_at` (the tier root). Other artifacts sharing the folder keep their files."""
+    `stop_at` (the tier root). Other artifacts sharing the folder keep their files.
+    `removed` is called with each file's lock path once that file is deleted, so a caller
+    knows whether a failure part way left some of them gone (issue 100)."""
     for spec in files:
         target = directory / safe_relative(spec.path)
         if target.is_file():
             target.unlink()
-    stop = stop_at.resolve()
+            removed(spec.path)
+    stop = real_path(stop_at)
     folders = {directory / safe_relative(f.path).parent for f in files} | {directory}
     for folder in sorted(folders, key=lambda p: len(p.parts), reverse=True):
         current = folder
-        while current.exists() and current.resolve() != stop and stop in current.resolve().parents:
+        while current.exists() and (real := real_path(current)) != stop and under(real, stop):
             _clear_litter(current)
             try:
                 current.rmdir()  # only succeeds when empty

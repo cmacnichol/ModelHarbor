@@ -332,6 +332,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {m.alias && <span className="muted"> · in the registry as {m.alias}</span>}
                         </span>
                       )}
+                      {f.state === "new" && f.import_error && (
+                        <div className="error small">The last import failed: {f.import_error}</div>
+                      )}
                       {f.state === "new" && f.hash_check && (
                         <HashCheckNote
                           found={f}

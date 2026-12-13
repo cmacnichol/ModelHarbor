@@ -543,8 +543,8 @@ def test_a_download_over_the_archive_budget_waits_with_the_archive_reason(tmp_pa
     worker.tick()
     waiting = _job(client, job["id"])
     assert waiting["state"] == "queued" and hub.fetched == []
-    assert waiting["detail"] == (f"waiting: does not fit on archive, 0.0 GB left in its budget "
-                                 f"and {Q4_BYTES / 1e9:.1f} GB needed")
+    assert waiting["detail"] == (f"waiting: does not fit on archive, 0.0 MB left in its budget "
+                                 f"and {Q4_BYTES / 1e6:.1f} MB needed")
 
 
 def test_a_download_to_the_archive_leaves_an_existing_models_assignment_alone(env):

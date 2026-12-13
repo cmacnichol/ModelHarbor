@@ -308,6 +308,7 @@ export interface FoundModel {
   match: Candidate | null;
   candidates: Candidate[];
   hash_check: HashCheck | null; // null unless an import failed on a hash mismatch
+  import_error?: string | null; // why the last import failed or was refused
 }
 
 export interface ImportRequest {

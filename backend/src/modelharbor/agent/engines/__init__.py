@@ -13,8 +13,9 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
                  "loaded": true, "busy": false,
                  "requests": 3 | None, "tokens_in": 0, "tokens_out": 0}]}
 
-`requests` and the token counts are differences since the previous read; None when the
-engine has no counters.
+`requests` and the token counts are differences since the previous read. `requests` is
+None when the engine has no request counter; the token counts are then still sent (0 when
+the engine has no token counters either), and the service estimates use from them.
 """
 
 from __future__ import annotations

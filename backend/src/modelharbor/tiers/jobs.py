@@ -54,6 +54,7 @@ from modelharbor.tiers.policy import (
     archive_room,
     archive_wait,
     evaluate,
+    size_text,
 )
 from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
 
@@ -150,8 +151,8 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     kind: JobWait = "room" if making_room else "guard"
     if job.tier.role == TierRole.archive:
         return kind, archive_wait(job.tier.name, room, job.bytes_total)
-    return kind, (f"waiting: {job.tier.name} has {max(room[0], 0) / GB:.1f} GB free under "
-                  f"its budget and this needs {job.bytes_total / GB:.1f} GB")
+    return kind, (f"waiting: {job.tier.name} has {size_text(max(room[0], 0))} free under "
+                  f"its budget and this needs {size_text(job.bytes_total)}")
 
 
 def _copy_row(session: Session, job: TransferJob) -> Copy | None:
@@ -329,6 +330,7 @@ def queue_import(session: Session, artifact: Artifact, tier: Tier, found: FoundM
     caller has checked that the artifact has no verified copy there."""
     _mark_transferring(session, artifact, tier, row)
     found.state, found.artifact = FoundState.importing.value, artifact
+    found.import_error = None
     where = native_relative(tier.root, found.path) or "the tier folder"
     job = TransferJob(op=IMPORT, artifact=artifact, tier=tier, rule="import",
                       reason=f"Import of the files found in {where}",
@@ -345,15 +347,70 @@ def importing(session: Session, job: TransferJob) -> FoundModel | None:
         FoundModel.state == FoundState.importing.value)).first()
 
 
-def release_import(session: Session, job: TransferJob) -> None:
+def release_import(session: Session, job: TransferJob, error: str | None = None) -> None:
     """An import did not finish: nothing was moved, so no copy exists and the found model
-    waits for the user again."""
+    waits for the user again, with `error` as the reason when it failed."""
     row = _copy_row(session, job)
     if row is not None and row.state != CopyState.verified:
         session.delete(row)
     found = importing(session, job)
     if found is not None:
         found.state = FoundState.new.value
+        found.import_error = limits.cut(error, FoundModel.import_error)
+
+
+def _in_use_elsewhere(session: Session, artifact_id: int, job_id: int) -> bool:
+    """Anything but this one job refers to the artifact: a copy record, another job, a
+    newer or older revision, a dependency link to it, a workload, an engine profile or
+    report, a move request, or usage."""
+    from modelharbor.catalog.models import (
+        Dependency,
+        EngineProfile,
+        EngineState,
+        MoveRequest,
+        UsageEvent,
+        UsageHour,
+        Workload,
+    )
+
+    checks = [
+        select(Copy.id).where(Copy.artifact_id == artifact_id),
+        select(TransferJob.id).where(TransferJob.artifact_id == artifact_id,
+                                     TransferJob.id != job_id),
+        select(Artifact.id).where(Artifact.superseded_by_id == artifact_id,
+                                  Artifact.id != artifact_id),
+        select(Dependency.id).where(Dependency.requires_id == artifact_id),
+        select(Workload.id).where(Workload.artifact_id == artifact_id),
+        select(EngineProfile.id).where(EngineProfile.artifact_id == artifact_id),
+        select(EngineState.id).where(EngineState.artifact_id == artifact_id),
+        select(MoveRequest.id).where(MoveRequest.artifact_id == artifact_id),
+        select(UsageEvent.id).where(UsageEvent.artifact_id == artifact_id),
+        select(UsageHour.id).where(UsageHour.artifact_id == artifact_id),
+    ]
+    return any(session.scalars(q.limit(1)).first() is not None for q in checks)
+
+
+def drop_import_entry(session: Session, job: TransferJob) -> bool:
+    """An import that ended with no copy (failed, refused by the agent, or cancelled) takes
+    the registry entry it wrote with it, so a found model that was not imported leaves no
+    entry behind and its name stays free (issue 113). Only an entry this import wrote
+    (`wrote_entry`), and only while nothing else refers to it (`_in_use_elsewhere`); an
+    artifact that was in the registry before the import is never deleted, nor a removed
+    one. The job record goes too: it cannot outlive its artifact. The found model keeps
+    what a failed import read (`hashes`, `import_error`). True when the entry went."""
+    if job.op != IMPORT or not job.wrote_entry:
+        return False
+    art = job.artifact
+    session.flush()
+    if art.removed or _in_use_elsewhere(session, art.id, job.id):
+        return False
+    for found in session.scalars(select(FoundModel).where(FoundModel.artifact_id == art.id)):
+        found.artifact = None
+    session.expire(art, ["copies"])   # a copy record deleted above may still be listed
+    session.delete(job)
+    session.delete(art)
+    session.flush()
+    return True
 
 
 def _not_removed(job: TransferJob) -> None:
@@ -415,10 +472,12 @@ def cancel(session: Session, job: TransferJob) -> None:
     """Cancel a queued job. A copy, download or import may also be cancelled while
     running: it becomes cancelling, and the agent running it stops, cleans up and reports,
     which makes it cancelled. A failed download may be cancelled to give up its partial
-    copy."""
+    copy, and a failed import to dismiss it (issue 103): it is not retried, and while it
+    stands Remove model is refused. An import that ends here with no copy takes the
+    registry entry it wrote with it (`drop_import_entry`), its job record included."""
     allowed = {DOWNLOAD: (JobState.queued, JobState.proposed, JobState.running,
                           JobState.failed),
-               IMPORT: (JobState.queued, JobState.running),
+               IMPORT: (JobState.queued, JobState.running, JobState.failed),
                "copy": (JobState.queued, JobState.proposed, JobState.running)}.get(
                    job.op, (JobState.queued, JobState.proposed))
     if job.state == JobState.cancelling:
@@ -457,10 +516,13 @@ def cancel(session: Session, job: TransferJob) -> None:
             from modelharbor.catalog.models import StagingCleanup
 
             session.add(StagingCleanup(tier_id=job.tier_id, folder=job.staging))
-    if job.op == IMPORT and job.state != JobState.running:
+    if job.op == IMPORT and job.state == JobState.queued:
         release_import(session, job)
+    # A failed import already put its found model back and left a copy record only where
+    # files moved (partial): that record stays, for Remove model to clear.
     job.state, job.finished = JobState.cancelled, utcnow()
     job.detail = "dismissed by the user" if dismissed else "cancelled by the user"
+    drop_import_entry(session, job)
     session.commit()
 
 
@@ -468,7 +530,8 @@ def retry(session: Session, job: TransferJob) -> None:
     if job.state != JobState.failed:
         raise ValueError(f"a {job.state.value} job cannot be retried")
     if job.op == IMPORT:
-        raise ValueError("a failed import is started again from the found models list")
+        raise ValueError("a failed import is started again from the found models list; "
+                         "cancel it to dismiss it")
     _not_removed(job)
     if job.op == DOWNLOAD:
         row = _copy_row(session, job)
@@ -498,7 +561,8 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
         job.detail = ("cancelled by the user" if cancelling else
                       "interrupted: the service stopped while this job was running")
         if job.op == IMPORT:
-            release_import(session, job)
+            release_import(session, job, None if cancelling else job.detail)
+            drop_import_entry(session, job)
             continue
         row = _copy_row(session, job)
         if job.op == "copy" or (job.op == DOWNLOAD and cancelling):
