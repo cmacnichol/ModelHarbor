@@ -22,7 +22,7 @@ from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import scan_tier
 from modelharbor.agent.spec import ACCESS_INTERVAL_S, JobResult, JobSpec
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
-from modelharbor.catalog import found
+from modelharbor.catalog import found, limits
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     OPEN_JOB_STATES,
@@ -267,7 +267,8 @@ class LocalAgent:
                 readable = False
             if not readable:
                 scan.state = ScanState.failed.value
-                scan.detail = f"the folder of {tier.name} is not there: {tier.root}"[:500]
+                scan.detail = limits.cut(
+                    f"the folder of {tier.name} is not there: {tier.root}", Scan.detail)
                 scan.finished = utcnow()
                 session.commit()
                 continue
@@ -292,13 +293,13 @@ class LocalAgent:
         try:
             seen = scan_tier(root, found.covered_paths(session, scan.tier), check)
             check(now=True)
-            scan.found = found.record(session, scan.tier, seen)
-            scan.state, scan.detail = ScanState.done.value, None
+            scan.found, skipped = found.record(session, scan.tier, seen)
+            scan.state, scan.detail = ScanState.done.value, skipped
         except Cancelled:
             return False
         except OSError as e:
             session.rollback()
-            scan.state, scan.detail = ScanState.failed.value, str(e)[:500]
+            scan.state, scan.detail = ScanState.failed.value, limits.cut(str(e), Scan.detail)
         return True
 
 

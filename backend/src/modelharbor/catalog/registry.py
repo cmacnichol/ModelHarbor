@@ -16,12 +16,14 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.sources.base import VariantInfo
 from modelharbor.tiers.paths import commit_folder
 
-ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
+ALIAS_MAX = limits.size(Artifact.alias)
+ALIAS = re.compile(rf"^[a-z0-9][a-z0-9._-]{{0,{ALIAS_MAX - 1}}}$")
 SHORT = 8  # characters of a commit in a new alias's folder and name, as the UI shows one
 LONGER = (12, 16, 24, 40)  # tried in turn while a shorter folder is another commit's
 
@@ -57,7 +59,7 @@ class HeldError(EntryError):
 def suggest_alias(repo: str, quantization: str | None) -> str:
     name = re.sub(r"[^a-z0-9.-]+", "-", repo.split("/")[-1].lower()).strip("-.") or "model"
     quant = re.sub(r"[^a-z0-9.-]+", "-", (quantization or "").lower()).strip("-.")
-    return f"{name}-{quant}"[:100] if quant and quant not in name else name[:100]
+    return f"{name}-{quant}"[:ALIAS_MAX] if quant and quant not in name else name[:ALIAS_MAX]
 
 
 def check_alias(alias: str | None) -> None:
@@ -90,12 +92,12 @@ def new_alias_for(session: Session, alias: str, revision: str) -> str:
     characters of the commit>, then -2, -3 ... while that is taken. Every artifact keeps
     its alias taken, superseded ones too."""
     short = revision[:SHORT].lower()
-    base = f"{alias[:100 - len(short) - 1]}-{short}"
+    base = f"{alias[:ALIAS_MAX - len(short) - 1]}-{short}"
     taken = set(session.scalars(select(Artifact.alias).where(Artifact.alias.like(f"{base}%"))))
     name, n = base, 1
     while name in taken:
         n += 1
-        name = f"{base[:100 - len(str(n)) - 1]}-{n}"
+        name = f"{base[:ALIAS_MAX - len(str(n)) - 1]}-{n}"
     return name
 
 
@@ -160,8 +162,10 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
     entry is removed (it has no copies to protect: the alias moves, and the caller restores
     it). A commit the alias had before is that revision's row, current again. An entry
     held at another commit raises HeldError. `new_alias` adds the commit as a new entry
-    beside the variant's others (Add as a new alias), in a folder of its own."""
+    beside the variant's others (Add as a new alias), in a folder of its own. What the
+    source names is checked first (`check_source`), before anything is written."""
     check_alias(alias)
+    check_source(repo, v, revision)
     if new_alias:
         art = _new_alias_entry(session, repo, v, revision, alias)
         return _fill(session, art, repo, v, revision, license_, note)
@@ -190,6 +194,23 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
     return _fill(session, art, repo, v, revision, license_, note)
 
 
+def check_source(repo: str, v: VariantInfo, revision: str) -> None:
+    """Raise EntryError (422) when a name the source gives is longer than the column that
+    stores it. These name and find the artifact and its files, so they are refused, never
+    cut (catalog/limits.py); the licence, display text, is cut instead (`_fill`)."""
+    checks = [("the repository name", repo, Artifact.repo),
+              ("the commit", revision, Artifact.revision),
+              ("the format", v.format, Artifact.format),
+              ("the quantization", v.quantization, Artifact.quantization)]
+    for f in [*v.files, *v.dependencies]:
+        checks += [("a file name", f.path, ArtifactFile.path),
+                   (f"the sha256 of {f.path}", f.sha256, ArtifactFile.sha256)]
+    for what, value, column in checks:
+        err = limits.problem(what, value, column)
+        if err is not None:
+            raise EntryError(422, f"cannot add this variant: {err}")
+
+
 def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
                      alias: str | None) -> Artifact:
     entries = variant_entries(session, repo, v.format, v.quantization)
@@ -211,7 +232,8 @@ def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
 def _fill(session: Session, art: Artifact, repo: str, v: VariantInfo, revision: str,
           license_: str | None, note: str) -> Artifact:
     art.repo, art.revision, art.format = repo, revision, v.format
-    art.quantization, art.license, art.total_bytes = v.quantization, license_, v.total_bytes
+    art.quantization, art.total_bytes = v.quantization, v.total_bytes
+    art.license = limits.cut(license_, Artifact.license)   # as the source states it: shown
     art.include = v.include or None
     art.notes = art.notes or note
     art.files.clear()

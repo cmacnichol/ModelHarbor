@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.agent import executor
 from modelharbor.api import deps
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -89,11 +90,11 @@ class TierOut(BaseModel):
 
 
 class TierIn(BaseModel):
-    name: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=limits.size(Tier.name))
     level: int = Field(ge=1, le=10)
     role: Role = "ready"
-    host: str = ""
-    root: str = ""
+    host: str = Field(default="", max_length=limits.size(Tier.host))
+    root: str = Field(default="", max_length=limits.size(Tier.root))
     local_agent: bool = False
     budget_gb: float | None = Field(default=None, gt=0)
     high_water: float = Field(default=0.90, gt=0, le=1)
@@ -101,11 +102,11 @@ class TierIn(BaseModel):
 
 
 class TierPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=40)
+    name: str | None = Field(default=None, min_length=1, max_length=limits.size(Tier.name))
     level: int | None = Field(default=None, ge=1, le=10)
     role: Role | None = None
-    host: str | None = None
-    root: str | None = None
+    host: str | None = Field(default=None, max_length=limits.size(Tier.host))
+    root: str | None = Field(default=None, max_length=limits.size(Tier.root))
     local_agent: bool | None = None
     agent_id: int | None = None
     clear_agent: bool = False

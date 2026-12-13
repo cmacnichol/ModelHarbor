@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -296,7 +297,8 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         job = TransferJob(
             op=action.op, artifact_id=key[1], tier_id=key[2],
             source_tier_id=tiers.get(action.source_tier) if action.source_tier else None,
-            rule=action.rule, reason=action.reason[:300], bytes_total=action.bytes,
+            rule=action.rule, reason=limits.cut(action.reason, TransferJob.reason),
+            bytes_total=action.bytes,
             state=JobState.queued if decision == "queue" else JobState.proposed,
         )
         session.add(job)

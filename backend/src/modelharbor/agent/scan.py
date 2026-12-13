@@ -77,12 +77,14 @@ class Found:
         def files(rows: list) -> list[FoundFile]:
             return [FoundFile(str(p), int(s)) for p, s in rows]
 
-        return cls(path=str(d["path"]), key=str(d["key"])[:40], layout=str(d["layout"])[:20],
-                   format=str(d["format"])[:20],
+        # Nothing is cut here: the service refuses a found model whose names do not fit
+        # its columns, and drops a location hint that does not (catalog/found.record).
+        return cls(path=str(d["path"]), key=str(d["key"]), layout=str(d["layout"]),
+                   format=str(d["format"]),
                    quantization=None if d.get("quantization") is None
-                   else str(d["quantization"])[:40],
-                   repo=None if d.get("repo") is None else str(d["repo"])[:200],
-                   revision=None if d.get("revision") is None else str(d["revision"])[:64],
+                   else str(d["quantization"]),
+                   repo=None if d.get("repo") is None else str(d["repo"]),
+                   revision=None if d.get("revision") is None else str(d["revision"]),
                    files=files(d.get("files") or []), extras=files(d.get("extras") or []),
                    hint=gguf.checked(d.get("hint")))
 

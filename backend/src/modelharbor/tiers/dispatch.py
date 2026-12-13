@@ -32,6 +32,7 @@ from modelharbor.agent.spec import (
     Place,
 )
 from modelharbor.agent.transfer import FileSpec
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
@@ -555,7 +556,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
         except _Fail as e:
             if job.op == IMPORT:
                 jobq.release_import(session, job)  # nothing moved: it waits for the user
-            job.state, job.finished, job.detail = JobState.failed, now, str(e)[:500]
+            job.state, job.finished = JobState.failed, now
+            job.detail = limits.cut(str(e), TransferJob.detail)
             session.commit()
             continue
         session.commit()
@@ -662,7 +664,7 @@ def progress(session: Session, job: TransferJob, claim_id: str, settings: Settin
     if bytes_done is not None:
         job.bytes_done = min(max(bytes_done, 0), job.bytes_total or bytes_done)
     if step:
-        job.detail = step[:500]
+        job.detail = limits.cut(step, TransferJob.detail)
     extend(job, settings)
     session.commit()
     return job.state == JobState.cancelling
@@ -749,9 +751,10 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         job.claim_id = job.agent_id = job.lease_until = None
         job.started = job.finished = None
         job.releases = (job.releases or 0) + 1
-        job.wait_reason = (result.reason or "released by the agent")[:300]
+        job.wait_reason = limits.cut(result.reason or "released by the agent",
+                                     TransferJob.wait_reason)
         job.not_before = now + _backoff(job, settings)
-        job.detail = f"waiting: {job.wait_reason}"[:500]
+        job.detail = limits.cut(f"waiting: {job.wait_reason}", TransferJob.detail)
     else:  # failed, or lost reported on purpose
         if job.op == "copy":
             if row is not None and row.state == CopyState.transferring:
@@ -766,7 +769,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         elif job.op == "remove" and result.touched and row is not None:
             row.state = CopyState.missing
         job.state, job.finished = JobState.failed, now
-        job.detail = (result.reason or "failed")[:500]
+        job.detail = limits.cut(result.reason or "failed", TransferJob.detail)
     session.commit()
 
 
@@ -820,7 +823,8 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
     if result.status == "cancelled" or cancelling:
         job.state, job.detail = JobState.cancelled, "cancelled by the user"
     else:
-        job.state, job.detail = JobState.failed, (result.reason or "failed")[:500]
+        job.state = JobState.failed
+        job.detail = limits.cut(result.reason or "failed", TransferJob.detail)
     job.finished = now
 
 
@@ -980,7 +984,7 @@ def scan_progress(session: Session, scan: Scan, claim_id: str, settings: Setting
     if scan.state != ScanState.running.value:
         raise Stale(f"scan {scan.id} is {scan.state}")
     if step:
-        scan.detail = step[:500]
+        scan.detail = limits.cut(step, Scan.detail)
     extend_scan(scan, settings)
     session.commit()
     return False
@@ -1030,7 +1034,7 @@ def scan_report(session: Session, scan: Scan, claim_id: str, settings: Settings,
         raise Stale(f"scan {scan.id} is {scan.state}")
     now = utcnow()
     if error:
-        scan.state, scan.detail = ScanState.failed.value, error[:500]
+        scan.state, scan.detail = ScanState.failed.value, limits.cut(error, Scan.detail)
         scan.report, scan.finished = None, now
         session.commit()
         return False
@@ -1046,9 +1050,9 @@ def scan_report(session: Session, scan: Scan, claim_id: str, settings: Settings,
     scan.report = kept
     extend_scan(scan, settings, now)
     if final:
-        scan.found = store.record(session, scan.tier,
-                                  [Found.from_dict(d) for p in kept for d in p])
-        scan.state, scan.detail = ScanState.done.value, None
+        scan.found, skipped = store.record(session, scan.tier,
+                                           [Found.from_dict(d) for p in kept for d in p])
+        scan.state, scan.detail = ScanState.done.value, skipped
         scan.report, scan.finished = None, now
     session.commit()
     return False

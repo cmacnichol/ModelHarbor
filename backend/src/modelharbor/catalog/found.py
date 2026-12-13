@@ -13,10 +13,11 @@ from sqlalchemy import null, select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.scan import Found
-from modelharbor.catalog import match
+from modelharbor.catalog import limits, match
 from modelharbor.catalog.models import (
     OPEN_SCAN_STATES,
     Artifact,
+    ArtifactFile,
     Copy,
     CopyState,
     FoundModel,
@@ -60,7 +61,7 @@ def park_scans(session: Session, settings: Settings) -> None:
             (ScanState.queued.value, ScanState.waiting.value)))):
         why = scan_wait(scan, settings)
         if why is not None:
-            scan.state, scan.detail = ScanState.waiting.value, why[:500]
+            scan.state, scan.detail = ScanState.waiting.value, limits.cut(why, Scan.detail)
     session.commit()
 
 
@@ -89,14 +90,50 @@ def covered_paths(session: Session, tier: Tier) -> set[str]:
     return paths
 
 
-def record(session: Session, tier: Tier, found: list[Found]) -> int:
+def oversize(f: Found) -> limits.TooLong | None:
+    """Why this found model cannot be recorded, or None. Its folder, key, layout, format and
+    quantization, and each file's path (the path an import writes in the lock), are stored
+    as they are and used to find it again, so one longer than its column is refused, never
+    cut (catalog/limits.py)."""
+    err = limits.problem("the folder", f.path, FoundModel.path)
+    if err is not None:
+        return err
+    where = limits.shown(f.path) if f.path else "the tier root"
+    for what, value, column in (
+            ("key", f.key, FoundModel.key), ("layout", f.layout, FoundModel.layout),
+            ("format", f.format, FoundModel.format),
+            ("quantization", f.quantization, FoundModel.quantization)):
+        err = limits.problem(f"the {what} in {where}", value, column)
+        if err is not None:
+            return err
+    for x in (*f.files, *f.extras):
+        err = limits.problem(f"a file name in {where}", x.path, ArtifactFile.path)
+        if err is not None:
+            return err
+    return None
+
+
+def _hint_fits(value: str | None, column) -> str | None:
+    """A location hint (repository, commit) as found, or None when it does not fit its
+    column: a hint is optional, so a bad one is dropped and the found model kept."""
+    return None if limits.problem("hint", value, column) else value
+
+
+def record(session: Session, tier: Tier, found: list[Found]) -> tuple[int, str | None]:
     """Bring the tier's found models in line with a finished scan: add the new ones, refresh
     the ones seen before, and drop those whose files are gone. One being imported is left
-    alone. Returns how many wait for the user."""
+    alone. A found model whose names do not fit (`oversize`) is not recorded; the rest are.
+    Returns how many wait for the user, and what was not recorded and why (the scan's
+    detail), or None."""
     rows = {(r.path, r.key): r
             for r in session.scalars(select(FoundModel).where(FoundModel.tier_id == tier.id))}
     seen: set[tuple[str, str]] = set()
+    skipped: list[str] = []
     for f in found:
+        err = oversize(f)
+        if err is not None:
+            skipped.append(str(err))
+            continue
         seen.add((f.path, f.key))
         row = rows.get((f.path, f.key))
         files = [{"path": x.path, "size": x.size} for x in f.files]
@@ -118,15 +155,22 @@ def record(session: Session, tier: Tier, found: list[Found]) -> int:
             row.candidates = null()
         row.hint = f.hint
         row.layout, row.format, row.quantization = f.layout, f.format, f.quantization
-        row.repo, row.revision, row.total_bytes = f.repo, f.revision, f.total_bytes
+        row.repo = _hint_fits(f.repo, FoundModel.repo)
+        row.revision = _hint_fits(f.revision, FoundModel.revision)
+        row.total_bytes = f.total_bytes
         row.files = files
         row.extras = [{"path": x.path, "size": x.size} for x in f.extras]
     for key, row in rows.items():
         if key not in seen and row.state != FoundState.importing.value:
             session.delete(row)
     session.flush()
-    return sum(1 for (key, row) in rows.items() if key in seen
-               and row.state == FoundState.new.value) + len(seen - set(rows))
+    waiting = sum(1 for (key, row) in rows.items() if key in seen
+                  and row.state == FoundState.new.value) + len(seen - set(rows))
+    note = None
+    if skipped:
+        note = limits.cut(f"{len(skipped)} found model(s) not recorded: " + "; ".join(skipped),
+                          Scan.detail)
+    return waiting, note
 
 
 def _by_hand(row: FoundModel) -> bool:

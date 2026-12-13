@@ -10,11 +10,13 @@ shown as an unknown loaded model; it guards nothing.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     Agent,
     Artifact,
@@ -26,6 +28,12 @@ from modelharbor.catalog.models import (
     UsageHour,
     utcnow,
 )
+
+log = logging.getLogger("modelharbor.engines")
+# An engine's name is stored in three tables, a profile's name in one; both find rows again,
+# so a longer one is refused, never cut (catalog/limits.py).
+ENGINE_COLUMNS = (EngineState.engine, UsageHour.engine, EngineProfile.engine)
+PROFILE_COLUMNS = (EngineProfile.name,)
 
 
 @dataclass
@@ -55,10 +63,24 @@ class EngineReport:
         return cls(
             name=str(data["name"]), type=str(data.get("type") or "unknown"),
             reachable=bool(data.get("reachable", True)), loads=data.get("loads"),
-            profile=data.get("profile"),
+            profile=None if data.get("profile") is None else str(data["profile"]),
             models=[ModelReport(**{k: v for k, v in m.items()
                                    if k in ModelReport.__dataclass_fields__})
                     for m in data.get("models") or []])
+
+
+def problem(index: int, report: EngineReport) -> limits.TooLong | None:
+    """Why this engine's report cannot be stored, or None."""
+    return (limits.problem(f"engines[{index}].name", report.name, *ENGINE_COLUMNS)
+            or limits.problem(f"engines[{index}].profile", report.profile, *PROFILE_COLUMNS))
+
+
+def check(reports: list[EngineReport]) -> None:
+    """Raise TooLong for the first engine or profile name longer than its columns."""
+    for i, report in enumerate(reports):
+        err = problem(i, report)
+        if err is not None:
+            raise err
 
 
 def match(session: Session, tier_name: str | None, folder: str | None,
@@ -114,8 +136,12 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     now = now or utcnow()
     agent_id = agent.id if agent else None
     agent_name = agent.name if agent else "local"
-    for report in reports:
+    for i, report in enumerate(reports):
         if not report.reachable:
+            continue
+        err = problem(i, report)
+        if err is not None:   # the local agent's engines (harbor.yml); agents get a 422
+            log.warning("engine report not kept: %s", err)
             continue
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else
@@ -125,7 +151,9 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         served: Artifact | None = None
         for m in report.models:
             artifact = match(session, m.tier, m.dir, m.file)
-            session.add(EngineState(agent_id=agent_id, engine=report.name, model=m.model[:500],
+            # The model's name as the engine gave it is display text: cut to its column.
+            session.add(EngineState(agent_id=agent_id, engine=report.name,
+                                    model=limits.cut(m.model, EngineState.model),
                                     artifact=artifact, loaded=m.loaded, busy=m.busy, seen=now))
             if artifact is None:
                 continue
@@ -153,7 +181,7 @@ def _profile(session: Session, agent_id: int | None, host: str, report: EngineRe
         return
     rows = session.scalars(select(EngineProfile).where(
         EngineProfile.agent_id == agent_id, EngineProfile.engine == report.name)).all()
-    name = (report.profile or "reported")[:100]
+    name = report.profile or "reported"
     current = next((r for r in rows if r.name == name), None)
     if current is None and served is not None:
         current = EngineProfile(host=host, engine=report.name, name=name, agent_id=agent_id)

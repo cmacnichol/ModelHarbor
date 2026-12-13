@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.auth import token_sha256
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
@@ -97,7 +98,7 @@ class AgentsOut(BaseModel):
 
 
 class AgentIn(BaseModel):
-    name: str = Field(min_length=1, max_length=60)
+    name: str = Field(min_length=1, max_length=limits.size(Agent.name))
     token: str | None = Field(default=None, min_length=MIN_TOKEN, max_length=200)
 
 
