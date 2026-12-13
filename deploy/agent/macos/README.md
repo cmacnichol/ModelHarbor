@@ -67,29 +67,38 @@ Current decision (see `docs/host-agent.md`, "Network shares are mounted by the a
 
 A volume mounted in a desktop login (Finder, or `open smb://...`, under `/Volumes/...`) belongs to that login session: a LaunchDaemon does not see it, and it goes away at logout. The NAS tiers must be mounted for the system at boot, and the tier paths in `agent.yml` are those mount points, never `/Volumes/...`.
 
-One way is an `autofs` direct map. Since macOS 10.15 the root volume is read-only, so the mount point goes under `/System/Volumes/Data`.
+Mount the shares outside every user's home, under `/nas` (decided 2026-12-13): `/nas/models-flash` and `/nas/models-archive`. Since macOS 10.15 the root volume is read-only, so `/nas` is made by an `/etc/synthetic.conf` entry and an `autofs` map mounts each share below it on first access.
 
-`/etc/auto_master`, add a line:
+1. `/etc/synthetic.conf` (a tab between the two fields; restart once so `/nas` exists):
 
-```text
-/-    auto_modelharbor    -nosuid
-```
+   ```text
+   nas	System/Volumes/Data/nas
+   ```
 
-`/etc/auto_modelharbor` (root:wheel, mode 644). Mount the tier's own folder, so the tier path in `agent.yml` is itself the mount point and `mount: true` can check it:
+2. `/etc/auto_master`, add a line:
 
-```text
-/System/Volumes/Data/mnt/models-flash    -fstype=smbfs,soft,nobrowse    ://<nas-user>@nas.example.lan/models-flash/models
-```
+   ```text
+   /System/Volumes/Data/nas    auto_nas    -nosuid,nodev
+   ```
 
-Then `sudo automount -cv` and `ls /System/Volumes/Data/mnt/models-flash` to trigger the mount.
+3. `/etc/auto_nas` (root:wheel, mode 644; it holds no secret). One line per share, with the export path the NAS lists (`showmount -e nas.example.lan`):
 
-- **Credentials are never in the map file.** Leave the password out of the URL. Store it where the mount can find it: a System keychain entry for the server (`security add-internet-password` in `/Library/Keychains/System.keychain`, or Keychain Access), or Kerberos where the NAS supports it; `/etc/nsmb.conf` sets SMB options (signing, protocol version) for these mounts but is not a place for the password. Which of these `automountd` uses for an unattended mount differs between macOS releases: **verify on the host**, with a reboot and nobody logged in, that the share mounts.
-- **Permissions.** An `smbfs` mount shows every file as owned by the account that mounted it. Check that the service account can create, rename and delete files there (the `check` below, then `init-tier --execute`). If it cannot, adjust the mount's owner and mode options (see `man mount_smbfs`: `-u`, `-g`, `-f`, `-d`) and verify again.
+   ```text
+   models-flash      -fstype=nfs,rw,soft,resvport,vers=3,nobrowse    nas.example.lan:/volume1/models-flash
+   models-archive    -fstype=nfs,rw,soft,resvport,vers=3,nobrowse    nas.example.lan:/volume1/models-archive
+   ```
+
+4. `sudo automount -cv`, then `ls /nas/models-flash` to trigger the mount.
+
+- **Tier roots.** In `agent.yml` the roots are `/nas/models-flash` and `/nas/models-archive`, each with `mount: true`; the tier's folder (for example `models`) is added to the root.
+- **Access is decided on the NAS.** NFS with system authentication sends the user ID of the account, and the NAS decides by that ID and the export's squash setting. Export the shares to the host's address only, and give the service account's user ID write access. Check as the service account: `sudo -u <service-user> test -w /nas/models-flash`.
+- `resvport` is needed when the NAS accepts only reserved ports, which is why the mount is made by root. `vers=3` with `resvport` mounted on the inference host (2026-12-13); another NAS may need another version.
 - `soft` makes calls fail instead of hanging when the NAS is gone; the agent then sees the tier as not present or not reached and holds its job.
+- Not run yet on the inference host: a write by the service account through the mount. A NAS can show every file as open to all and still refuse an account whose user ID it does not know, so test as the service account, not as root.
 
 ## Full Disk Access
 
-Not needed for a tier under the service account's home (for example `/Users/<service-user>/AI/models`) or for network mounts. If a tier is placed under a protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`, removable volumes), grant Full Disk Access to the `modelharbor-agent` executable and the Python it runs (System Settings, Privacy & Security, Full Disk Access) or, better, move the tier.
+Not needed for a tier in a system folder (for example `/opt/ai/models`) or for network mounts. If a tier is placed under a protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`, removable volumes), grant Full Disk Access to the `modelharbor-agent` executable and the Python it runs (System Settings, Privacy & Security, Full Disk Access) or, better, move the tier.
 
 ## Check and write markers
 

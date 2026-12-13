@@ -57,7 +57,7 @@ tiers:
 # says so. A tier upgraded from an older version keeps its old root in the database (the
 # path without its last part, which became the folder); an entry here overrides it.
 local_roots:
-  mac-ssd: /Users/<service-user>/AI
+  mac-ssd: /opt/ai
   nas-flash: '\\nas.example.lan\models-flash'
   nas-archive: '\\nas.example.lan\models-archive'
 
