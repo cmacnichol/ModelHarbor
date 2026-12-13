@@ -15,6 +15,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
@@ -50,6 +51,14 @@ def _quant(entry: dict) -> str | None:
                 return q
         return None
     return mlx_quant(entry["repo"])
+
+
+def _blob_id(value: object) -> str | None:
+    """A lock's git blob id, when it records one that fits its column; else None (the
+    update check fills it from the source)."""
+    if isinstance(value, str) and value and len(value) <= limits.size(ArtifactFile.blob_id):
+        return value
+    return None
 
 
 def _current_of(session: Session, art: Artifact) -> Artifact:
@@ -107,6 +116,10 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
         # Starts as a new row would: an archive copy a Download click approved for it back
         # when it was current is not approved now (the caller approves its own).
         new.superseded_by_id, new.archive_approved = None, None
+    # Not the update state either: the new artifact starts unchecked at its own commit, and
+    # its update copies (rule 12) are approved by whoever moved the alias (the caller).
+    new.update_state = new.update_revision = new.update_error = None
+    new.update_files = new.update_checked_at = new.update_approved = None
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
     new.personal_use, new.user_note = old.personal_use, old.user_note
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
@@ -211,7 +224,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             session.flush()
             for f in lk.get("files", []):
                 art.files.append(ArtifactFile(path=f["path"], size=f.get("size") or 0,
-                                              sha256=f.get("sha256")))
+                                              sha256=f.get("sha256"),
+                                              blob_id=_blob_id(f.get("blob_id"))))
         else:
             report.unlocked.append(alias)
             art.total_bytes = int(entry["expected_gb"] * 1e9) if entry.get("expected_gb") else None

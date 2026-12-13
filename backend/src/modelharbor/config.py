@@ -59,6 +59,14 @@ class PolicyConfig(BaseModel):
     idle_days: int = 14
 
 
+class UpdatesConfig(BaseModel):
+    """The update check (docs/tiering.md, "Updates")."""
+
+    # Hours between checks of one artifact; the default for Settings' update interval.
+    # 0: only when asked.
+    check_hours: float = Field(default=24, ge=0, le=8760)
+
+
 class HuggingFaceConfig(BaseModel):
     endpoint: str = "https://huggingface.co"
 
@@ -120,6 +128,7 @@ class Settings(BaseModel):
     hardware: HardwareConfig = Field(default_factory=HardwareConfig)
     tiers: list[TierConfig] = Field(default_factory=list)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)

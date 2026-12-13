@@ -1,0 +1,295 @@
+"""The update check (docs/tiering.md, "Updates", "Update check").
+
+An update is a newer commit of a current artifact's variant whose files differ from the
+lock. This module only looks and records what it saw on the artifact (`update_*`); it
+queues nothing, moves no alias and changes no lock but for filling in blob ids a lock
+written before they were recorded lacks. Metadata calls only: one source request per
+repository at its latest commit, plus one at the lock's own commit when blob ids must be
+filled in.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import fnmatch
+import logging
+from collections.abc import Iterable, Sequence
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.catalog import limits
+from modelharbor.catalog.models import Artifact, ArtifactFile, TierRole
+from modelharbor.config import Settings
+from modelharbor.sources.base import (
+    ModelDetail,
+    Source,
+    SourceError,
+    SourceNotFound,
+    VariantInfo,
+)
+
+log = logging.getLogger("modelharbor.updates")
+
+State = Literal["current", "available", "held", "retired", "error"]
+_GLOB = set("*?[")
+
+
+# ------------------------------------------------------------------ comparing
+def compare(lock_files: Iterable[Any], variant_files: Iterable[Any]) -> list[str]:
+    """The paths that differ between a lock and a variant's files, sorted: a file added or
+    gone, a file whose size differs, or whose content differs. Content is the sha256 where
+    both sides have one; else the git blob id where both have one; else it is not compared.
+    Each file is anything with `path`, `size`, `sha256` and `blob_id` (a missing attribute
+    reads as None)."""
+    lock = {f.path: f for f in lock_files}
+    now = {f.path: f for f in variant_files}
+    changed = set(lock) ^ set(now)
+    for path in set(lock) & set(now):
+        if _differs(lock[path], now[path]):
+            changed.add(path)
+    return sorted(changed)
+
+
+def _differs(a: Any, b: Any) -> bool:
+    size_a, size_b = getattr(a, "size", None), getattr(b, "size", None)
+    if size_a is not None and size_b is not None and size_a != size_b:
+        return True
+    sha_a, sha_b = getattr(a, "sha256", None), getattr(b, "sha256", None)
+    if sha_a and sha_b:
+        return sha_a.lower() != sha_b.lower()
+    blob_a, blob_b = getattr(a, "blob_id", None), getattr(b, "blob_id", None)
+    if blob_a and blob_b:
+        return blob_a.lower() != blob_b.lower()
+    return False
+
+
+# ------------------------------------------------------------------ which artifacts
+def checkable(art: Artifact) -> bool:
+    """Whether the update check looks at this artifact: a current one with a source and a
+    commit. Superseded, removed and local artifacts are not checked."""
+    return (not art.superseded and not art.removed and art.source != "local"
+            and bool(art.repo) and bool(art.revision))
+
+
+def why_not(art: Artifact) -> str | None:
+    """Why the update check does not look at this artifact, or None when it does."""
+    if art.superseded:
+        return f"{art.label} is superseded: only the current artifact is checked"
+    if art.removed:
+        return f"{art.label} was removed from the library"
+    if art.source == "local" or not art.repo:
+        return f"{art.label} is a local artifact: it has no source to update from"
+    if not art.revision:
+        return f"{art.label} is not locked to a commit"
+    return None
+
+
+def retired(art: Artifact) -> bool:
+    """Assigned to the archive tier (storage policy archived)."""
+    return art.assigned_tier is not None and art.assigned_tier.role == TierRole.archive
+
+
+# ------------------------------------------------------------------ the source
+def repo_detail(source: Source, repo: str, revision: str | None) -> ModelDetail:
+    """One repository at `revision` (None: its latest commit), without the family's other
+    repositories. A source without `repo_detail` answers with `detail`; only the
+    repository's own variants are kept."""
+    read = getattr(source, "repo_detail", None)
+    detail = read(repo, revision, 0) if read is not None else source.detail(repo, revision, 0)
+    detail.variants = [v for v in detail.variants if v.repo in ("", repo)]
+    return detail
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    return (a or "").lower() == (b or "").lower()
+
+
+def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo | None:
+    """The variant of the artifact's own repository with its format and quantization, as a
+    download picks it: the one whose include is the artifact's when several are."""
+    own = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format
+           and _same(v.quantization, art.quantization)]
+    if not own:
+        return None
+    return next((v for v in own if sorted(v.include) == sorted(art.include or [])), own[0])
+
+
+def _selects(art: Artifact) -> list[str] | None:
+    """The artifact's include as a filter, or None. It filters when any entry is a pattern
+    (a registry import's `include`), and then every entry counts, literal paths included
+    (`['*.safetensors', 'config.json']`). A list of exact paths only (a download's) is not a
+    filter, so a file added at a newer commit counts."""
+    include = list(art.include or [])
+    return include if any(_GLOB & set(p) for p in include) else None
+
+
+def filtered_variant(art: Artifact, v: VariantInfo) -> VariantInfo:
+    """The variant as the artifact selects it: through its include filter when it has one,
+    keeping that include, so an update locks and downloads only the files the artifact had
+    chosen, not the whole variant."""
+    include = _selects(art)
+    if include is None:
+        return v
+
+    def keep(f: Any) -> bool:
+        return any(fnmatch.fnmatchcase(f.path, p) for p in include)
+
+    files = [f for f in v.files if keep(f)]
+    deps = [f for f in v.dependencies if keep(f)]
+    total = sum(f.size or 0 for f in [*files, *deps])
+    return v.model_copy(update={"files": files, "dependencies": deps, "include": include,
+                                "total_bytes": total})
+
+
+def variant_files(art: Artifact, v: VariantInfo) -> list[Any]:
+    """The variant's files and projector, as the artifact selects them (`filtered_variant`)."""
+    f = filtered_variant(art, v)
+    return [*f.files, *f.dependencies]
+
+
+def _commit(detail: ModelDetail, v: VariantInfo | None) -> str | None:
+    return (v.revision if v is not None else None) or detail.revision
+
+
+# ------------------------------------------------------------------ checking
+def _needs_blob_ids(art: Artifact) -> list[ArtifactFile]:
+    return [f for f in art.files if not f.blob_id and not f.sha256]
+
+
+def _backfill(art: Artifact, detail: ModelDetail) -> int:
+    """Fill in the blob ids the lock lacks from the variant at the lock's own commit.
+    Returns how many were filled."""
+    v = variant_for(art, detail.variants)
+    if v is None:
+        return 0
+    ids = {f.path: f.blob_id for f in [*v.files, *v.dependencies]}
+    n = 0
+    for f in _needs_blob_ids(art):
+        blob = ids.get(f.path)
+        if blob and limits.problem("a blob id", blob, ArtifactFile.blob_id) is None:
+            f.blob_id = blob
+            n += 1
+    return n
+
+
+def _record(art: Artifact, state: State, revision: str | None, files: list[str],
+            now: dt.datetime) -> None:
+    art.update_state, art.update_revision = state, revision
+    art.update_files, art.update_error, art.update_checked_at = files, None, now
+
+
+def _record_error(art: Artifact, reason: str, now: dt.datetime) -> None:
+    """The source could not answer: the previous revision and files stay readable."""
+    art.update_state = "error"
+    art.update_error = limits.cut(reason, Artifact.update_error)
+    art.update_checked_at = now
+
+
+def _check_one(art: Artifact, latest: ModelDetail, source: Source,
+               at_commit: dict[str, ModelDetail | None], now: dt.datetime) -> None:
+    v = variant_for(art, latest.variants)
+    commit = _commit(latest, v)
+    if v is None:
+        _record_error(art, f"{art.repo} has no {art.format} "
+                      f"{art.quantization or 'default'} variant at its latest commit "
+                      f"{(commit or '?')[:8]}", now)
+        return
+    if _needs_blob_ids(art):
+        if commit == art.revision:
+            _backfill(art, latest)
+        else:
+            if art.revision not in at_commit:
+                try:
+                    at_commit[art.revision] = repo_detail(source, art.repo, art.revision)
+                except SourceNotFound as e:
+                    if e.revision is None:
+                        raise   # the repository itself is gone
+                    # The lock's commit is gone from the source (history rewritten): the
+                    # small files are compared by size alone, rather than never checked.
+                    at_commit[art.revision] = None
+            if at_commit[art.revision] is not None:
+                _backfill(art, at_commit[art.revision])
+    if commit == art.revision:
+        _record(art, "current", commit, [], now)
+        return
+    changed = compare(art.files, variant_files(art, v))
+    if not changed:
+        state: State = "current"   # the same files at a newer commit: not an update
+    elif art.held:
+        state = "held"
+    elif retired(art):
+        state = "retired"
+    else:
+        state = "available"
+    _record(art, state, commit, changed, now)
+
+
+def check(session: Session, source: Source, artifacts: Iterable[Artifact],
+          now: dt.datetime) -> list[Artifact]:
+    """Check these artifacts (those `checkable`) now and record the result on each. One
+    source request per repository at its latest commit; a source error is recorded on
+    every artifact of that repository. Flushes; the caller commits. Returns the artifacts
+    checked."""
+    by_repo: dict[str, list[Artifact]] = {}
+    for art in artifacts:
+        if checkable(art):
+            by_repo.setdefault(art.repo, []).append(art)
+    done: list[Artifact] = []
+    for repo, arts in by_repo.items():
+        try:
+            latest = repo_detail(source, repo, None)
+        except SourceError as e:
+            for art in arts:
+                _record_error(art, str(e), now)
+            done += arts
+            continue
+        check_detail(source, arts, latest, now)
+        done += arts
+    session.flush()
+    return done
+
+
+def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
+                 now: dt.datetime) -> None:
+    """Check artifacts of one repository against its detail at the latest commit, already
+    read. A source request is made only to fill in blob ids at a lock's own commit."""
+    at_commit: dict[str, ModelDetail | None] = {}
+    for art in arts:
+        try:
+            _check_one(art, latest, source, at_commit, now)
+        except SourceError as e:
+            _record_error(art, str(e), now)
+
+
+def interval_hours(settings: Settings, automation: Any) -> float:
+    """The update interval: Settings' value, else the config default."""
+    hours = getattr(automation, "update_check_hours", None)
+    return settings.updates.check_hours if hours is None else hours
+
+
+def due(session: Session, settings: Settings, automation: Any,
+        now: dt.datetime) -> list[Artifact]:
+    """The checkable artifacts whose last check is older than the update interval, or that
+    were never checked. None with an interval of 0 (only when asked)."""
+    hours = interval_hours(settings, automation)
+    if hours <= 0:
+        return []
+    before = now - dt.timedelta(hours=hours)
+    rows = session.scalars(select(Artifact).where(
+        Artifact.superseded_by_id.is_(None), Artifact.removed_at.is_(None),
+        Artifact.revision.is_not(None)).order_by(Artifact.id)).all()
+    return [a for a in rows if checkable(a)
+            and (a.update_checked_at is None or a.update_checked_at <= before)]
+
+
+def check_due(session: Session, source: Source, settings: Settings, automation: Any,
+              now: dt.datetime) -> list[Artifact]:
+    """Check the artifacts that are due (a worker pass) and commit."""
+    rows = due(session, settings, automation, now)
+    if not rows:
+        return []
+    done = check(session, source, rows, now)
+    session.commit()
+    return done

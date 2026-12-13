@@ -9,11 +9,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
-from modelharbor.api.jobs import wake
+from modelharbor.api.jobs import JobOut, wake
+from modelharbor.api.jobs import _out as job_out
+from modelharbor.catalog import updates
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import (
@@ -30,6 +32,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.sources.base import Source
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import removal
 from modelharbor.tiers.jobs import reconcile
@@ -65,6 +68,16 @@ class InUseOut(BaseModel):
 
     kind: Literal["loaded", "profile", "workload", "dependency"]
     name: str  # the engine, "engine/profile", the workload, or the model that needs it
+
+
+class UpdateOut(BaseModel):
+    """The last update check (docs/tiering.md, "Updates")."""
+
+    state: Literal["current", "available", "held", "retired", "error"]
+    latest_revision: str | None  # the latest commit seen; kept from before on an error
+    files: list[str]             # the paths that differ from the lock
+    checked_at: str
+    error: str | None = None     # the source's reason, with state "error"
 
 
 class ArtifactOut(BaseModel):
@@ -104,6 +117,15 @@ class ArtifactOut(BaseModel):
     # running, waiting or failed), "removed" once none does; None while in the library.
     removed: Literal["removing", "removed"] | None = None
     removed_at: str | None = None
+    update: UpdateOut | None = None  # None until the update check has looked at it
+
+
+def update_out(a: Artifact) -> UpdateOut | None:
+    if a.update_checked_at is None or a.update_state is None:
+        return None
+    return UpdateOut(state=a.update_state, latest_revision=a.update_revision,
+                     files=list(a.update_files or []),
+                     checked_at=a.update_checked_at.isoformat(), error=a.update_error)
 
 
 @dataclass
@@ -221,6 +243,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         archive=(archive or {}).get(a.id),
         removed=("removing" if a.copies else "removed") if a.removed else None,
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
+        update=update_out(a),
     )
 
 
@@ -416,6 +439,104 @@ def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
     users = dependents(session)
     usage = Usage.read(session)
     return [_out(a, labels, users, usage) for a in rows]
+
+
+class UpdateCheckIn(BaseModel):
+    artifact_id: int | None = None  # one artifact; unset: every artifact with a source
+    # The current artifacts of these repositories (a model page's); with artifact_id unset
+    repos: list[str] | None = None
+
+
+class UpdateStatusOut(BaseModel):
+    last_check_at: str | None   # the most recent check of any artifact
+    check_hours: float          # the update interval in effect; 0: only when asked
+
+
+@router.post("/updates/check", response_model=list[ArtifactOut])
+def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.settings)],
+                  src: Annotated[Source, Depends(deps.hf_source)],
+                  body: UpdateCheckIn | None = None) -> list[ArtifactOut]:
+    """Check now (Check now in the Library): every current artifact with a source, or the
+    one named. Reads the source and records what it found; queues nothing. Returns the
+    artifacts checked."""
+    if body is not None and body.artifact_id is not None:
+        art = session.get(Artifact, body.artifact_id)
+        if art is None:
+            raise HTTPException(404, f"no artifact {body.artifact_id}")
+        reason = updates.why_not(art)
+        if reason is not None:
+            raise HTTPException(409, reason)
+        rows = [art]
+    else:
+        q = select(Artifact).where(
+            Artifact.superseded_by_id.is_(None), Artifact.removed_at.is_(None))
+        if body is not None and body.repos is not None:
+            q = q.where(Artifact.repo.in_(body.repos[:50]))
+        rows = [a for a in session.scalars(q.order_by(Artifact.id))
+                if body is None or body.repos is None or updates.checkable(a)]
+    done = updates.check(session, src, rows, utcnow())
+    session.commit()
+    if not done:
+        return []
+    ids = {a.id for a in done}
+    all_rows = session.scalars(
+        select(Artifact)
+        .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
+        .order_by(Artifact.alias, Artifact.id)).all()
+    labels = {a.id: a.label for a in all_rows}
+    checked = [a for a in all_rows if a.id in ids]
+    users = dependents(session)
+    usage = Usage.read(session)
+    archive = archive_states(session, checked, cfg.policy.idle_days, cfg)
+    return [_out(a, labels, users, usage, archive) for a in checked]
+
+
+@router.get("/updates/status", response_model=UpdateStatusOut)
+def update_status(session: SessionDep,
+                  cfg: Annotated[Settings, Depends(deps.settings)]) -> UpdateStatusOut:
+    """When the update check last ran, and the interval in effect."""
+    last = session.scalar(select(func.max(Artifact.update_checked_at)))
+    if last is not None and last.tzinfo is None:   # an aggregate skips the column's type
+        last = last.replace(tzinfo=dt.UTC)
+    return UpdateStatusOut(
+        last_check_at=last.isoformat() if last is not None else None,
+        check_hours=updates.interval_hours(cfg, auto.load(session)))
+
+
+class UpdateAppliedOut(BaseModel):
+    artifact: ArtifactOut  # the new current artifact the alias moved to
+    job: JobOut            # its download to the landing tier
+
+
+@router.post("/artifacts/{artifact_id}/update", response_model=UpdateAppliedOut,
+             status_code=201)
+def apply_update(artifact_id: int, request: Request, session: SessionDep,
+                 cfg: Annotated[Settings, Depends(deps.settings)],
+                 src: Annotated[Source, Depends(deps.hf_source)]) -> UpdateAppliedOut:
+    """Update (in the Library): approve the artifact's recorded update now. The alias moves
+    to the update's commit, as a Download of it would, and the download is queued to the
+    hottest ready tier holding the older revision (else the default download tier; a
+    retired artifact: the archive tier). The same click approves the copies that replace
+    the older revision on every other tier (rule 12) and the archive copy (rule 9). A held
+    artifact is refused with `detail.held`, as Download refuses it."""
+    from modelharbor.api.sources import reading_source
+    from modelharbor.tiers import apply_update as au
+
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    try:
+        with reading_source():
+            new, job = au.apply(session, src, art, "Update approved in the Library")
+    except au.UpdateError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
+    except HTTPException:
+        session.rollback()
+        raise
+    session.commit()
+    wake(request)
+    return UpdateAppliedOut(artifact=out_one(new), job=job_out(job, cfg))
 
 
 class LookupOut(BaseModel):

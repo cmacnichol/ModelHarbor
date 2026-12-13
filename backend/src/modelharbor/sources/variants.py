@@ -31,6 +31,7 @@ class RepoFile:
     path: str
     size: int | None = None
     sha256: str | None = None
+    blob_id: str | None = None  # the source's git blob id
 
 
 @dataclass

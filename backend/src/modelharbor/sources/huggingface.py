@@ -292,6 +292,14 @@ class HuggingFaceSource:
         own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
         return own
 
+    def repo_detail(
+        self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
+    ) -> ModelDetail:
+        """One repository on its own, without its family's other repositories: one request
+        (the update check, docs/tiering.md, "Updates")."""
+        with _reading(repo, revision):
+            return self._single(repo, revision, memory_budget_gb)
+
     def _single(
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
     ) -> ModelDetail:
@@ -301,6 +309,7 @@ class HuggingFaceSource:
                 path=s.rfilename,
                 size=s.size,
                 sha256=(s.lfs.sha256 if getattr(s, "lfs", None) else None),
+                blob_id=getattr(s, "blob_id", None),
             )
             for s in (info.siblings or [])
         ]

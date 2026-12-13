@@ -583,7 +583,12 @@ def test_a_superseded_revision_with_copies_can_be_removed(env):
     client, worker, hub, root = env
     _downloaded(env, "Q4")
     _newer(hub)
-    assert _start(client, tier_id=_tier_id(client, "ssd")).status_code == 201
+    r = _start(client, tier_id=_tier_id(client, "ssd"))
+    assert r.status_code == 201
+    # The click approved replacing the older revision on flash too (rule 12); the user
+    # withdrew that, so the older revision keeps its flash copy.
+    _db(lambda s: setattr(s.get(Artifact, r.json()["artifact"]["id"]), "update_approved",
+                          None))
     worker.tick()
     old = f"m-gguf-q4@{REV[:8]}"
     assert _copies(client, old) == {"flash": "verified"}   # the archive copy was replaced

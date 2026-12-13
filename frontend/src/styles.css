@@ -360,3 +360,4 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: flex; flex-directio
 .bars-col:hover .bars-bar { background: var(--text); }
 .bars-bar { width: 100%; min-height: 1px; background: var(--accent); border-radius: 2px 2px 0 0; }
 .bars-ticks { display: flex; justify-content: space-between; font-size: 11px; }
+.update-detail { margin: 8px 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }

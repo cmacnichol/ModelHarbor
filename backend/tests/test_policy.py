@@ -559,3 +559,53 @@ def test_only_queued_removals_make_a_wait_for_room():
     assert job_step("proposed", None, None, None, "download instead").phase == "pending"
     assert job_step("running", None, None, "copying", "r", 3, 4).progress == 0.75
     assert job_step("running", None, None, None, "r", 3, 0).progress is None
+
+
+# ------------------------------------------------------------------ rule 12: update copies
+def _updated(**kw):
+    """The new revision of `m`, verified on nas-flash; an older revision of its alias has
+    verified copies on mac-ssd and nas-archive."""
+    kw.setdefault("older_on", ["mac-ssd", "nas-archive"])
+    return art("m", 10, copies=kw.pop("copies", {"nas-flash": "verified"}),
+               update_approved=kw.pop("update_approved", True), **kw)
+
+
+def test_an_approved_update_is_copied_to_every_tier_with_the_older_revision():
+    for trigger in (Trigger("automation"), Trigger("schedule")):
+        p = evaluate(TIERS, [_updated()], trigger, NOW)
+        assert ops(p) == [("copy", "m", "mac-ssd"), ("copy", "m", "nas-archive")]
+        assert {a.rule for a in p.actions} == {"update-copy"}
+        assert all(a.source_tier == "nas-flash" for a in p.actions)
+
+
+def test_update_copies_need_the_approval_and_a_verified_copy():
+    assert ops(evaluate(TIERS, [_updated(update_approved=False)],
+                        Trigger("automation"), NOW)) == []
+    assert ops(evaluate(TIERS, [_updated(copies={"nas-flash": "transferring"})],
+                        Trigger("automation"), NOW)) == []
+    for kw in ({"removed": True}, {"superseded": True}, {"policy": "archived"}):
+        p = evaluate(TIERS, [_updated(**kw)], Trigger("automation"), NOW)
+        assert [a for a in p.actions if a.rule == "update-copy"] == [], kw
+
+
+def test_update_copies_skip_tiers_that_have_a_copy_or_one_on_its_way():
+    p = evaluate(TIERS, [_updated(copies={"nas-flash": "verified",
+                                          "nas-archive": "transferring"})],
+                 Trigger("automation"), NOW)
+    assert ops(p) == []   # the transfer to the archive must end first
+    p = evaluate(TIERS, [_updated(copies={"nas-flash": "verified", "mac-ssd": "verified"})],
+                 Trigger("automation"), NOW)
+    assert ops(p) == [("copy", "m", "nas-archive")]
+
+
+def test_an_update_copy_waits_for_room_like_any_copy():
+    p = evaluate(TIERS, [_updated(), art("big", 85, copies={"mac-ssd": "verified"})],
+                 Trigger("automation"), NOW)
+    assert ("copy", "m", "mac-ssd") not in ops(p)
+    assert "high-water" in blocked(p)[("copy", "m", "mac-ssd")]
+
+
+def test_an_update_assigned_to_a_ready_tier_is_not_copied_hotter():
+    p = evaluate(TIERS, [_updated(policy="nas-only", home="nas-flash")],
+                 Trigger("automation"), NOW)
+    assert ops(p) == [("copy", "m", "nas-archive")]

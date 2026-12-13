@@ -8,7 +8,7 @@ import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
-import { api, ago, compact, gb, since, type Artifact, type ModelDetail, type Usage, type Variant } from "../api";
+import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
   vision: { label: "Vision", hint: "Accepts images" },
@@ -37,6 +37,15 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The update rule's mode, for what "A newer revision is on the source" says (null: unknown).
+  const [updateMode, setUpdateMode] = useState<Mode | null>(null);
+
+  useEffect(() => {
+    api
+      .automation()
+      .then((s) => setUpdateMode(s.settings.update ?? null))
+      .catch(() => setUpdateMode(null));
+  }, []);
 
   useEffect(() => {
     setDetail(null);
@@ -52,6 +61,12 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
         setDetail(d);
         setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null));
         loadLibrary(d.repos);
+        // Opening the page refreshes the update check of its library models (docs/tiering.md,
+        // "Update check"); the page's own read changes nothing, so it asks for it.
+        api
+          .checkUpdatesFor(d.repos)
+          .then((checked) => checked.length > 0 && loadLibrary(d.repos))
+          .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     api.card(repo).then(setCard).catch(() => setCard(""));
@@ -326,11 +341,23 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 <div className="small muted">
                   {a.quantization ?? a.format} · {gb(a.total_bytes)} · {a.assigned_tier ?? "automatic"}
                 </div>
-                {!a.superseded && a.revision && detail.revision && a.revision !== detail.revision && (
-                  <div className="small warn-text" title={`Locked at ${a.revision.slice(0, 10)}`}>
+                {!a.superseded && !a.removed && a.update && ["available", "held", "retired"].includes(a.update.state) && (
+                  <div
+                    className="small warn-text"
+                    title={
+                      `Locked at ${(a.revision ?? "").slice(0, 10)}; newer commit ${(a.update.latest_revision ?? "").slice(0, 10)}` +
+                      (a.update.files.length ? `. Files changed: ${a.update.files.join(", ")}` : "")
+                    }
+                  >
                     A newer revision is on the source.
-                    {a.held &&
-                      ` Held at ${a.revision.slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
+                    {a.update.state === "available" &&
+                      (updateMode === "auto"
+                        ? ` The update rule applies it automatically: it downloads the newer commit, then replaces ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`
+                        : ` Update in the Library, or Download this variant, applies it: the new files replace ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`)}
+                    {a.update.state === "held" &&
+                      ` Held at ${(a.revision ?? "").slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
+                    {a.update.state === "retired" &&
+                      ` ${a.alias} is retired: the update rule leaves it. Update in the Library downloads the newer commit to the archive tier.`}
                   </div>
                 )}
                 <div className="small muted">

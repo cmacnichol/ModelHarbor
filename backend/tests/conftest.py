@@ -53,6 +53,9 @@ class FakeSource:
         return ModelDetail(summary=ModelSummary(repo=repo), revision="a" * 40, license="mit",
                            variants=[v])
 
+    def repo_detail(self, repo, revision, memory_budget_gb):
+        return self.detail(repo, revision, memory_budget_gb)
+
     def revisions(self, repo, limit=None):
         _read(repo)
         return ["a" * 40][:limit]

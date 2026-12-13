@@ -124,6 +124,10 @@ export default function DownloadPanel({
   // Add as a new alias offer.
   const sameCommit = !variant.revision || !existing?.revision || existing.revision === variant.revision;
   const heldElsewhere = !!existing?.held && !sameCommit;
+  // Another commit of an entry that is not held or removed supersedes it: the download is an
+  // update, and replaces the older revision in place on each tier it reaches.
+  const updating = !!existing && !sameCommit && !existing.held && !existing.removed;
+  const oldCopies = updating ? existing.copies.filter((c) => c.state === "verified").map((c) => c.tier) : [];
   const have = sameCommit
     ? existing?.copies.find((c) => c.tier === tier.name && c.state === "verified")
     : undefined;
@@ -139,6 +143,9 @@ export default function DownloadPanel({
     if (!chosen) setAssignment(next?.role === "archive" && isNew ? String(id) : current);
     setTierId(id);
   };
+  // Update approves the copies too: once the download verifies, the new revision replaces the
+  // older one on every other tier that holds it (docs/tiering.md, "Applying an update").
+  const replaced = oldCopies.filter((t) => t !== tier.name);
   const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
@@ -217,6 +224,24 @@ export default function DownloadPanel({
               add it as a new alias instead.
             </p>
           )}
+          {updating && existing?.revision && variant.revision && (
+            <p className="small muted wide">
+              This updates <span className="mono">{existing.alias}</span> from{" "}
+              <span className="mono">{existing.revision.slice(0, 8)}</span> to{" "}
+              <span className="mono">{variant.revision.slice(0, 8)}</span>: it downloads to{" "}
+              <span className="mono">{tier.name}</span>
+              {replaced.length > 0 ? (
+                <>
+                  , and once it verifies the new revision replaces the older one on every other tier that holds it (
+                  <span className="mono">{replaced.join(", ")}</span>), each waiting while the model is in use.
+                </>
+              ) : (
+                "; once it verifies it replaces the older revision there."
+              )}
+              {existing.in_use.length > 0 && " It is in use now, so the replacements wait until nothing points to it."}{" "}
+              To keep this revision, tick Hold revision in the Library first.
+            </p>
+          )}
           {!tier.has_agent && (
             <p className="small warn-text wide">
               No agent serves <span className="mono">{tier.host}</span> yet. The download will wait in the queue.
@@ -224,7 +249,7 @@ export default function DownloadPanel({
           )}
           <div className="row wide">
             <button type="submit" className="primary" disabled={busy || !!have}>
-              {have ? `Already on ${tier.name}` : busy ? "Starting…" : "Download"}
+              {have ? `Already on ${tier.name}` : busy ? "Starting…" : updating ? "Update" : "Download"}
             </button>
           </div>
         </form>

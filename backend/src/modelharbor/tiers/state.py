@@ -13,6 +13,7 @@ from modelharbor.catalog.models import (
     Agent,
     Artifact,
     Copy,
+    CopyState,
     EngineProfile,
     Tier,
     TierRole,
@@ -136,6 +137,13 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     ).all()
     labels = {a.id: a.label for a in rows}
     busy = in_use_ids(session, loaded_ids)
+    # Where an older revision of each alias has a verified copy: what a copy of the current
+    # artifact there replaces in place (jobs.replaced_copies; rule 12).
+    older: dict[tuple[str, str], set[str]] = {}
+    for a in rows:
+        if a.superseded:
+            older.setdefault((a.alias, a.repo), set()).update(
+                c.tier.name for c in a.copies if c.state == CopyState.verified)
     return [
         ArtifactView(
             alias=a.label,
@@ -156,6 +164,8 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             removed=a.removed,
             lock_complete=bool(a.revision) and bool(a.files)
             and all(f.sha256 for f in a.files),
+            update_approved=bool(a.update_approved) and not a.superseded,
+            older_on=sorted(older.get((a.alias, a.repo), ())) if not a.superseded else [],
         )
         for a in rows
     ]

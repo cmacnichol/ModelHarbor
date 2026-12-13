@@ -204,7 +204,8 @@ def check_source(repo: str, v: VariantInfo, revision: str) -> None:
               ("the quantization", v.quantization, Artifact.quantization)]
     for f in [*v.files, *v.dependencies]:
         checks += [("a file name", f.path, ArtifactFile.path),
-                   (f"the sha256 of {f.path}", f.sha256, ArtifactFile.sha256)]
+                   (f"the sha256 of {f.path}", f.sha256, ArtifactFile.sha256),
+                   (f"the blob id of {f.path}", f.blob_id, ArtifactFile.blob_id)]
     for what, value, column in checks:
         err = limits.problem(what, value, column)
         if err is not None:
@@ -240,5 +241,6 @@ def _fill(session: Session, art: Artifact, repo: str, v: VariantInfo, revision: 
     session.flush()
     # A projector in the same repo is part of this artifact, not an artifact of its own.
     for f in [*v.files, *v.dependencies]:
-        art.files.append(ArtifactFile(path=f.path, size=f.size or 0, sha256=f.sha256))
+        art.files.append(ArtifactFile(path=f.path, size=f.size or 0, sha256=f.sha256,
+                                      blob_id=f.blob_id))
     return art

@@ -99,6 +99,12 @@ def _make(tmp_path, tiers=None, enabled: bool = True):
     hub = Source()
     app = create_app(s)
     app.state.hf = hub
+    # These tests move aliases between commits on purpose: the update rule (automatic by
+    # default) would update them to the source's newest commit on a worker pass.
+    from modelharbor.tiers import automation as auto_settings
+
+    with new_session() as session:
+        auto_settings.save(session, auto_settings.Automation(update="off"))
     return TestClient(app), Worker(s, fetch=hub.fetch, source=hub), hub, tmp_path
 
 

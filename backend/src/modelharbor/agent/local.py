@@ -350,6 +350,8 @@ class Worker:
             if self.source is not None:
                 found.match_new(session, self.source)
                 found.check_hashes(session, self.source)  # after an import's hash mismatch
+                self.check_updates(session)
+                self.apply_updates(session)
             # Each job is chosen from the tiers as they are now, so clearing a tier's local
             # agent stops work there after the job that is running.
             while not self._stop.is_set():
@@ -358,6 +360,35 @@ class Worker:
                     break
                 self.agent.run_claimed(session, *claimed)
                 jobq.reconcile(session, idle_days)  # a finished copy may unblock a removal
+
+    def check_updates(self, session: Session) -> None:
+        """The update check of the artifacts that are due (docs/tiering.md, "Updates").
+        Metadata calls only; a failure is logged and leaves the rest of the pass alone."""
+        from modelharbor.catalog import updates
+        from modelharbor.tiers import automation as auto_settings
+
+        if self.source is None:
+            return
+        try:
+            updates.check_due(session, self.source, self.settings,
+                              auto_settings.load(session), utcnow())
+        except Exception:
+            session.rollback()
+            log.exception("update check failed")
+
+    def apply_updates(self, session: Session) -> None:
+        """Rule 11: apply or propose the updates the check found (tiers/apply_update.py).
+        Metadata calls only; a failure is logged and leaves the rest of the pass alone."""
+        from modelharbor.tiers import apply_update
+
+        if self.source is None:
+            return
+        try:
+            if apply_update.run(session, self.source):
+                jobq.reconcile(session, self.settings.policy.idle_days)
+        except Exception:
+            session.rollback()
+            log.exception("applying updates failed")
 
     def watch_engines(self, session: Session) -> None:
         """Read the engines on this machine (`engines` in harbor.yml) at most once per
