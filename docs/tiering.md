@@ -130,6 +130,8 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 
 The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, `request_move`, `list_moves`, `report_usage`. It runs over stdio by default (`modelharbor-mcp`), or `--transport streamable-http`; `MODELHARBOR_URL` says where the service is. When the service has an admin token, the MCP server sends `MODELHARBOR_ADMIN_TOKEN` from its own environment; without it `request_move` and `report_usage` are refused and the read tools still work ([plan](plan.md), "Known gaps", "Access control"). The token does not change the mode for `mcp` requests.
 
+Its own HTTP clients need a token of their own: over `--transport streamable-http`, with `MODELHARBOR_MCP_TOKEN` set (environment only; empty counts as not set), every request must carry `Authorization: Bearer <token>` and is refused with 401 otherwise, and a non-loopback `--host` is refused at start without it, as the service refuses one without its admin token. Over stdio the token is not used.
+
 Two switches in Settings, section "MCP clients and the assistant" (`setting` key `mcp_assistant`, `PUT /api/settings/mcp-assistant`), decide what the MCP server may do beyond moves:
 
 - **Notes in the MCP model list** (on by default): `list_models` includes a model's note when it has one. The MCP server reads the switch on every call. No tool takes a note or reaches the artifact update call, so an MCP client reads a note and never writes or clears it.
