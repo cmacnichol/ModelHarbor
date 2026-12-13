@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from modelharbor.agent import executor
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import scan_tier
-from modelharbor.agent.spec import ACCESS_INTERVAL_S, JobResult, JobSpec
+from modelharbor.agent.spec import ACCESS_INTERVAL_S, REACH_RECHECK_S, JobResult, JobSpec
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
 from modelharbor.catalog import found, limits
 from modelharbor.catalog.models import (
@@ -41,7 +41,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 from modelharbor.sources.base import Source
-from modelharbor.tiers import access, dispatch, moves
+from modelharbor.tiers import access, dispatch, moves, roots
 from modelharbor.tiers import jobs as jobq
 
 log = logging.getLogger("modelharbor.agent")
@@ -77,23 +77,29 @@ class LocalReport:
         return True  # the local agent's claim lives in this process
 
 
-def copy_dir(tier: Tier, artifact: Artifact) -> Path:
+def copy_dir(tier: Tier, artifact: Artifact, settings: Settings | None = None) -> Path:
     """Where an artifact lives on a tier, as a path on the service's own machine."""
-    return Path(tier.root).joinpath(*artifact.library_folder.split("/"))
+    folder = roots.local_folder(tier, settings)
+    if folder is None:
+        raise ValueError(f"the local agent {roots.no_root_text(tier)}")
+    return folder.joinpath(*artifact.library_folder.split("/"))
 
 
 class LocalAgent:
-    """The agent built into the service. It reads each tier's root as a path on this
-    machine and works only on the tiers dispatch.local_may allows."""
+    """The agent built into the service. It opens each tier's model folder on this machine
+    (its root from `local_roots` in harbor.yml, or the one kept at the upgrade, joined with
+    the tier's folder) and works only on the tiers dispatch.local_may allows."""
 
     def __init__(self, fetch: Fetch | None = None,
                  staging_dir: str = ".modelharbor-staging",
                  settings: Settings | None = None,
-                 access_s: float = ACCESS_INTERVAL_S):
+                 access_s: float = ACCESS_INTERVAL_S,
+                 reach_s: float = REACH_RECHECK_S):
         self.fetch = fetch
         self.staging_dir = staging_dir
         self.settings = settings or Settings()
         self.access_s = access_s  # how often the read and write checks run
+        self.reach_s = reach_s    # how often a tier not reached is checked again
         self.stop = threading.Event()
 
     def request_move(self, session: Session, artifact: str | int, tier: str | int,
@@ -107,36 +113,40 @@ class LocalAgent:
     def prepare_markers(self, session: Session, spec: JobSpec) -> str | None:
         """Write the marker of a tier the job touches that has none yet, when that is
         safe: the catalog has no verified copy on the tier, or the folder of one is under
-        the root. Returns why the job must wait otherwise."""
+        the model folder. Returns why the job must wait otherwise. The tier's root must be
+        there; its folder is made under it only for a tier with no verified copy."""
         for name, expected in list(spec.markers.items()):
             if expected is not None:
                 continue
             tier = session.scalar(select(Tier).where(Tier.name == name))
             if tier is None:
                 continue
+            root = roots.local_folder(tier, self.settings)
+            base = roots.local_root(tier, self.settings)
+            if root is None or base is None:
+                return f"the local agent {roots.no_root_text(tier)}"
             if access.read_only(tier, None) is not None:
-                if executor.read_marker(Path(tier.root)) == tier.marker_id:
+                if executor.read_marker(root) == tier.marker_id:
                     tier.marker_written = tier.marker_written or utcnow()
                     spec.markers[name] = tier.marker_id  # there already: only read it
                     continue
                 return (f"the tier marker of {tier.name} is not written, and the local agent "
                         f"has {tier.name} read-only ({access.TIERS_PAGE}): write it with the "
                         "agent that writes the tier")
-            root = Path(tier.root)
             verified = session.scalars(select(Copy).where(
                 Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
             try:
                 if not root.is_dir():
-                    if verified or not tier.root:
+                    if verified or not Path(base).is_dir():
                         continue  # the executor reports the missing folder
-                    root.mkdir(parents=True)  # a new, empty tier on this machine
+                    root.mkdir(parents=True)  # a new, empty tier: its folder under the root
             except OSError:
                 continue
             on_disk = executor.read_marker(root)
             if on_disk is not None:
                 if on_disk != tier.marker_id:
                     return (f"the folder of {tier.name} ({root}) holds another tier's marker; "
-                            "check the tier root")
+                            "check its root in local_roots")
             else:
                 folders = [dispatch.folder_of(c) for c in verified]
                 if verified and not any(f is not None and (root / f).is_dir() for f in folders):
@@ -150,11 +160,14 @@ class LocalAgent:
         return None
 
     # ------------------------------------------------------------ access checks
-    def check_access(self, session: Session, force: bool = False) -> list[str]:
+    def check_access(self, session: Session, force: bool = False,
+                     names: list[str] | None = None) -> list[str]:
         """The read and write checks of each tier this agent works (as its agent or as the
-        fallback), the same as a host agent's: when a tier first has it, then every
-        `access_s`. A tier with a job of this agent's claimed is skipped until the job
-        ends. Results go to `Tier.local_access`. Returns the tiers checked."""
+        fallback; only `names` when given), the same as a host agent's: when a tier first
+        has it, then every `access_s`, and every `reach_s` while it is not reached. A tier
+        with a job of this agent's claimed is skipped until the job ends. Results go to
+        `Tier.local_access`, with whether the tier is reached (its folder there, and its
+        marker once written) and why not. Returns the tiers checked."""
         from modelharbor.agent.runner import check_access, probe_name
 
         now = utcnow()
@@ -166,7 +179,15 @@ class LocalAgent:
                 busy.add(job.source_tier_id)
         ran = []
         for tier in session.scalars(select(Tier).where(Tier.local_agent.is_(True))):
-            if tier.id in busy or not tier.root:
+            root = roots.local_folder(tier, self.settings)
+            if tier.id in busy or (names is not None and tier.name not in names):
+                continue
+            if root is None:
+                # No root on this machine: no file work, and the pages say why.
+                if (tier.local_access or {}).get("read_why") != self._no_root(tier):
+                    tier.local_access = {"read": None, "read_why": self._no_root(tier),
+                                         "write": None, "write_why": None,
+                                         "checked": now.isoformat()}
                 continue
             last = (tier.local_access or {}).get("checked")
             if not force and last is not None:
@@ -174,9 +195,12 @@ class LocalAgent:
                     age = (now - dt.datetime.fromisoformat(last)).total_seconds()
                 except (TypeError, ValueError):
                     age = None
-                if age is not None and age < self.access_s:
+                # Between the scheduled checks, the folder and marker are looked at every
+                # `reach_s` (no file written), so a share that goes or comes back is seen
+                # soon; the checks run again only when that changed.
+                if age is not None and (age < self.reach_s or (
+                        age < self.access_s and self._unchanged(tier, root))):
                     continue
-            root = Path(tier.root)
             try:
                 present = root.is_dir()
             except OSError:
@@ -185,19 +209,71 @@ class LocalAgent:
                 # No write probe on a tier set read-only for the local agent (issue 32).
                 result = check_access(root, probe_name(dispatch.LOCAL),
                                       access.read_only(tier, None) is not None)
+                result["reached"], result["why"] = self._reach(tier, root, result)
+                result["storage"] = executor.read_storage(root)
             else:
                 result = {"read": None, "read_why": "not checked: the folder is not there",
-                          "write": None, "write_why": None}
+                          "write": None, "write_why": None, "reached": False,
+                          "why": f"the folder of {tier.name} is not there: {root}"}
             tier.local_access = {**result, "checked": now.isoformat()}
             ran.append(tier.name)
         session.commit()
         return ran
 
+    @staticmethod
+    def _reach(tier: Tier, root: Path, result: dict) -> tuple[bool, str | None]:
+        """Whether the local agent reaches a tier whose model folder is there: it can read
+        it and, once the tier's marker was written, the marker is there and is this tier's.
+        A tier whose marker is not written yet is reached: the local agent writes it before
+        its first job there (prepare_markers)."""
+        if result.get("read") is False:
+            return False, f"cannot read the tier root: {result.get('read_why')}"
+        if tier.marker_written is None:
+            return True, None
+        try:
+            executor.check_marker(root, tier.name, tier.marker_id)
+        except executor.Released as e:
+            return False, str(e)
+        return True, None
+
+    @staticmethod
+    def _unchanged(tier: Tier, root: Path) -> bool:
+        """The tier's folder and marker are as its last check found them. A failed read
+        check is left to the scheduled checks."""
+        info = tier.local_access or {}
+        try:
+            present = root.is_dir()
+        except OSError:
+            present = False
+        if not present:
+            return info.get("read") is None and info.get("reached") is False
+        if info.get("read") is None:
+            return False  # it was not there and is now
+        if info.get("read") is False:
+            return True
+        was = info.get("reached") is not False
+        if tier.marker_written is None:
+            return was
+        return was == (executor.read_marker(root) == tier.marker_id)
+
+    @staticmethod
+    def _no_root(tier: Tier) -> str:
+        return f"not checked: the local agent {roots.no_root_text(tier)}"
+
+    def model_folders(self, session: Session, names: list[str]) -> dict[str, Path]:
+        """The model folder of each named tier on this machine, where it has a root."""
+        out = {}
+        for t in session.scalars(select(Tier).where(Tier.name.in_(names))):
+            folder = roots.local_folder(t, self.settings)
+            if folder is not None:
+                out[t.name] = folder
+        return out
+
     # ------------------------------------------------------------ jobs
     def next_job(self, session: Session) -> tuple[TransferJob, JobSpec] | None:
         return dispatch.claim(session, self.settings, None)
 
-    def _in_use(self, spec: JobSpec, roots: dict[str, Path]):
+    def _in_use(self, spec: JobSpec, folders: dict[str, Path]):
         """A fresh read of this machine's engines just before a removal (step 10)."""
         if not self.settings.engines:
             return None
@@ -206,7 +282,7 @@ class LocalAgent:
             from modelharbor.agent import engines as engine_io
 
             reports = engine_io.read_all([e.model_dump() for e in self.settings.engines],
-                                         roots, counters=False)
+                                         folders, counters=False)
             return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir)
         return check
 
@@ -216,14 +292,17 @@ class LocalAgent:
         if wait is not None:
             result = JobResult("released", wait)
         else:
-            roots = {t.name: Path(t.root) for t in session.scalars(
-                select(Tier).where(Tier.name.in_(spec.tiers)))}
-            result = executor.run(spec, roots, LocalReport(session, job), self.fetch,
-                                  in_use=self._in_use(spec, roots), stop=self.stop)
+            folders = self.model_folders(session, spec.tiers)
+            result = executor.run(spec, folders, LocalReport(session, job), self.fetch,
+                                  in_use=self._in_use(spec, folders), stop=self.stop)
             session.refresh(job)
         if result.status == "failed":
             log.warning("job %s failed: %s", job.id, result.reason)
         dispatch.apply(session, job, spec.claim, result, self.settings)
+        if result.status in ("released", "failed"):
+            # A folder or marker that went away shows on the Tiers and Agents pages now,
+            # not at the next scheduled check (issue 117).
+            self.check_access(session, force=True, names=spec.tiers)
         return job
 
     def sweep(self, session: Session) -> None:
@@ -236,7 +315,9 @@ class LocalAgent:
             tier = row.tier
             if not dispatch.local_can(tier, dispatch.WRITE, self.settings):
                 continue  # kept until this agent may write the tier (read-only, a failed check)
-            root = Path(tier.root)
+            root = roots.local_folder(tier, self.settings)
+            if root is None:
+                continue
             try:
                 if root.is_dir():
                     remove_staging(executor.inside(root, row.folder))
@@ -260,17 +341,20 @@ class LocalAgent:
         tier's folder is expected here, so a missing one fails the scan."""
         while (scan := dispatch.claim_scan(session, self.settings, None)) is not None:
             tier = scan.tier
-            root = Path(tier.root)
+            root = roots.local_folder(tier, self.settings)
             try:
-                readable = root.is_dir()
+                readable = root is not None and root.is_dir()
             except OSError:
                 readable = False
-            if not readable:
+            if root is None or not readable:
                 scan.state = ScanState.failed.value
                 scan.detail = limits.cut(
-                    f"the folder of {tier.name} is not there: {tier.root}", Scan.detail)
+                    f"the local agent {roots.no_root_text(tier)}" if root is None else
+                    f"the folder of {tier.name} is not there: {root}", Scan.detail)
                 scan.finished = utcnow()
                 session.commit()
+                if root is not None:
+                    self.check_access(session, force=True, names=[tier.name])  # issue 117
                 continue
             if self._scan_one(session, scan, root):
                 scan.finished = utcnow()
@@ -403,9 +487,9 @@ class Worker:
         if self._engines_read is not None and now - self._engines_read < interval:
             return
         self._engines_read = now
-        roots = {t.name: Path(t.root) for t in session.scalars(select(Tier))
-                 if t.local_agent and t.root}
-        reports = engine_io.read_all([e.model_dump() for e in self.settings.engines], roots)
+        folders = {t.name: f for t in session.scalars(select(Tier)) if t.local_agent
+                   and (f := roots.local_folder(t, self.settings)) is not None}
+        reports = engine_io.read_all([e.model_dump() for e in self.settings.engines], folders)
         record(session, None, "local", [EngineReport.from_dict(r) for r in reports], interval)
 
     def _loop(self) -> None:

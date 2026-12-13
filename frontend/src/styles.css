@@ -195,6 +195,7 @@ table.variants tr.selected { background: var(--panel-2); }
 .tier-form fieldset.tier-agents label.check { flex-wrap: wrap; color: var(--text); }
 .tier-agent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .tier-agent-list li { overflow-wrap: anywhere; }
+.tier-agent-list .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar { position: relative; height: 8px; background: var(--panel-2); border-radius: 99px; overflow: visible; }
 .bar .fill { height: 100%; background: var(--accent); border-radius: 99px; }
 .bar .mark { position: absolute; top: -3px; width: 2px; height: 14px; }
@@ -342,7 +343,8 @@ th button.sort { color: inherit; font: inherit; padding: 0; }
 .agents .created p { margin: 0; }
 .agents .yaml pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agents table.agent-tiers { width: auto; min-width: 60%; }
-.agents table.agent-tiers td.path { overflow-wrap: anywhere; max-width: 420px; }
+.agents table.agent-tiers td.path { overflow-wrap: anywhere; max-width: 420px; min-width: 22ch; }
+.agents table.agent-tiers .copy-missing { white-space: normal; overflow-wrap: anywhere; }
 .agents .replace { margin-top: 10px; border-top: 1px solid var(--line); }
 ul.plain { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .badge.agent-active { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }

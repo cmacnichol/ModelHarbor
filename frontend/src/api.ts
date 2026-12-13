@@ -96,7 +96,7 @@ export interface Artifact {
   superseded_by: string | null;
   protected: boolean;
   held: boolean; // Hold revision: another commit is refused and offered as a new alias
-  folder: string; // its folder on every tier, relative to the tier root
+  folder: string; // its folder on every tier, relative to the tier's model folder
   repo: string;
   revision: string | null;
   format: string;
@@ -387,7 +387,13 @@ export interface Tier {
   name: string;
   level: number; // Tier 1 (hottest) .. Tier 10 (coldest)
   host: string;
-  root: string;
+  folder: string; // the folder that holds its models under each machine's root ("" = the root)
+  local_root: string | null; // the local agent's root for it on the service's machine
+  local_root_from: "harbor.yml" | "database" | null; // local_roots, or kept from the old root
+  local_path: string | null; // the model folder the local agent opens: root + folder
+  folder_warning: string | null; // agents report different folders for it
+  folder_waiting: string | null; // no agent reports a model folder for it, and no local root
+  storage_warning: string | null; // agents that reach it read different storage ids
   budget_gb: number | null;
   budget_bytes: number | null;
   high_water: number;
@@ -399,7 +405,7 @@ export interface Tier {
   agent_id: number | null; // the host agent that does this tier's file work
   agent: string | null; // its name
   agent_warning: string | null; // it does not reach the tier, or is not connected
-  marker_written: boolean; // the tier marker is in the tier root
+  marker_written: boolean; // the tier marker is in the tier's model folder
   access_error: string | null; // a failed read or write check of the agent doing its file work
   has_agent: boolean; // an agent may write this tier now: imports and downloads run
   can_scan: boolean; // an agent may read this tier now: a scan runs (read-only is enough)
@@ -420,6 +426,12 @@ export interface TierAgent {
   read_only: boolean; // set read-only for it here, on the Tiers page
   access: string; // as shown: "reads and writes", "read-only (agent.yml)", a failed check
   error: boolean; // `access` is a failed check or a missing map; read-only never is
+  // Where it has the tier, as last reported (the local agent: its local root).
+  root?: string | null;
+  folder?: string | null;
+  path?: string | null; // the model folder: root + folder
+  mount?: boolean | null; // the root is a mount point; null: not asked (mount: true not set)
+  mount_source?: string | null;
 }
 
 export interface Engine {
@@ -434,7 +446,11 @@ export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 
 export interface AgentTierReport {
   tier: string;
-  path: string | null;
+  root: string | null; // the tier's root on that host (agent.yml, local_roots)
+  folder: string | null; // the tier's folder it used under the root
+  path: string | null; // the model folder: root + folder
+  mount: boolean | null; // the root is a mount point; null: not asked (mount: true not set)
+  mount_source: string | null; // what is mounted there
   present: boolean;
   reached: boolean;
   why: string | null;
@@ -473,7 +489,7 @@ export interface Agents {
     last_pass: string | null;
     works: string[];
     fallback_for: string[];
-    tiers: AgentTierReport[]; // its read and write checks of those tiers' roots
+    tiers: AgentTierReport[]; // its read and write checks of those tiers' model folders
     engines: Engine[];
   };
   agents: HostAgent[];
@@ -502,7 +518,7 @@ export interface TierInput {
   level: number;
   role: TierRole;
   host: string;
-  root: string;
+  folder: string; // relative, the same on every machine; each machine names the root
   local_agent: boolean;
   budget_gb: number | null;
   high_water: number;

@@ -94,7 +94,7 @@ _Avoid_: "alias" for this; alias names an artifact
 ## Storage
 
 **Tier**:
-A storage location with a name, a level, a role, a host, a path and a byte budget. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
+A storage location with a name, a level, a role, a host, a folder and a byte budget. The folder is relative and the same on every machine; each machine names the tier's root, and the model folder is the root joined with the folder. A tier is one storage location: several agents may map it only when it is the same share, and a disk of its own on another host is another tier. The user adds, removes, renames and re-levels tiers. Levels run from Tier 1 (hottest) to Tier 10 (coldest), one tier per level; gaps are allowed.
 
 **Serving tier**:
 The one tier whose role is serving. Inference reads from it and only from it. It must be the hottest tier.
@@ -169,7 +169,7 @@ A rule no proposal may break: never remove an in-use, transferring or pinned cop
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.
 
 **Local agent**:
-The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. The user enables it per tier, with the Local agent checkbox on the Tiers page: the service then does that tier's file work itself and opens the tier's path on its own machine, whatever host the tier names. It runs a scan or a transfer job only when every tier it touches has it enabled, which is what lets a standalone install scan, download and transfer files. A tier without it waits for an agent on its host, and with no tier enabled the service reads and writes no tier folder.
+The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. The user enables it per tier, with the Local agent checkbox on the Tiers page: the service then does that tier's file work itself and opens the tier's model folder on its own machine (its root from `local_roots` in `harbor.yml`), whatever host the tier names. It runs a scan or a transfer job only when every tier it touches has it enabled, which is what lets a standalone install scan, download and transfer files. A tier without it waits for an agent on its host, and with no tier enabled the service reads and writes no tier folder.
 
 **Engine endpoint**:
 How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; the local agent watches those of the service's own machine. The service itself never polls an engine endpoint.

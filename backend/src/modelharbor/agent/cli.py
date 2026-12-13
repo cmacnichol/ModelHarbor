@@ -1,7 +1,10 @@
 """`modelharbor-agent`: run approved transfer jobs on this machine (docs/host-agent.md,
-step 5). Every command that changes a file is a dry run unless given --execute.
+step 5). `init-tier` and `run` are dry runs unless given --execute; `check` writes only the
+write check's probe file, and deletes it.
 
-    modelharbor-agent check                     read the config, tiers and service; change nothing
+    modelharbor-agent check                     read the config, tiers and service, and run
+                                                the read and write checks (the write probe is
+                                                the one file it writes, and deletes)
     modelharbor-agent init-tier <name> [--execute]   write a tier's marker
     modelharbor-agent run [--execute]           the job loop (and the ready listener)
     modelharbor-agent ready <alias> --port <port> -- <command...>
@@ -14,14 +17,16 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import signal
 import sys
 import threading
+from pathlib import Path
 
-from modelharbor.agent import executor
+from modelharbor.agent import executor, runner
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import ConfigError, load_config, load_secrets
-from modelharbor.agent.runner import Agent, tier_report
+from modelharbor.agent.runner import Agent, locate, tier_report
 
 log = logging.getLogger("modelharbor.agent")
 
@@ -33,7 +38,113 @@ def _client(cfg, secrets) -> ServiceClient:
     return ServiceClient(cfg.service, secrets.token)
 
 
+SERVICE_READ_ONLY = "the tier's settings on the Tiers page"
+_DRIVE = re.compile(r"^(?:\\\\\?\\)?([A-Za-z]):")
+
+
+def drive_letter_hint(root: str, root_there: bool, windows: bool) -> str | None:
+    """Issue 126: a hint for a Windows root on a drive letter that is not there. A mapped
+    drive belongs to the logon session that mapped it, so a service account (or a scheduled
+    task) does not see a drive mapped in a desktop login. Pure, so it is tested everywhere."""
+    if not windows or root_there:
+        return None
+    m = _DRIVE.match(root.replace("/", "\\"))
+    if m is None:
+        return None
+    drive = m.group(1).upper() + ":"
+    return (f"{drive} is not there in this logon session. A mapped drive belongs to the "
+            "logon session that mapped it, so a service account does not see a drive mapped "
+            r"in your desktop login: give the network path (\\host\share) as the root")
+
+
+def _size(n: int) -> str:
+    return f"{n / 1e9:.0f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _root_there(root: str) -> bool:
+    try:
+        return Path(root).is_dir()
+    except OSError:
+        return False
+
+
+def check_tier(cfg, name: str, info: dict, known: dict | None,
+               answered: bool) -> tuple[list[str], bool]:
+    """One tier's block of `check`, and whether it passed. The read check runs on a model
+    folder that is there; the write probe (the running agent's own, `runner.write_probe`)
+    only on a tier that is reached and not read-only for this agent. A read-only tier is not
+    a failure."""
+    tier = cfg.tiers[name]
+    lines = [f"tier {name}",
+             f"  root:          {info['root']}",
+             f"  folder:        {info['folder'] if info['folder'] is not None else '(not known)'}",
+             f"  model folder:  {info['path'] or '(not known: the service gave no folder)'}"]
+    if info["mount"] is None:
+        lines.append("  mount:         not checked (`mount: true` not set)")
+    elif info["mount"]:
+        lines.append(f"  mount:         mounted from {info['mount_source'] or '(source unknown)'}")
+    else:
+        lines.append("  mount:         not a mount point")
+
+    present, path = info["present"], info["path"]
+    read_ok: bool | None = None
+    read_line = "not checked: the model folder is not there"
+    if present and path is not None:
+        try:
+            runner.read_root(Path(path))
+            read_ok, read_line = True, "ok"
+        except OSError as e:
+            read_ok, read_line = False, f"failed: {runner._reason(e)}"
+
+    expected = (known or {}).get("marker_id")
+    if answered and known is None:
+        state = "not reached: no tier of that name on the service"
+    elif not present:
+        state = f"not there: {info['why']}"
+    elif read_ok is False:
+        state = "not reached: the read check failed"
+    elif info["marker"] is None:
+        state = f"no marker: run `modelharbor-agent init-tier {name} --execute`"
+    elif expected and info["marker"] != expected:
+        state = "not reached: the folder holds another tier's marker"
+    else:
+        state = "reached"
+    lines.append(f"  state:         {state}")
+    if not present:
+        hint = drive_letter_hint(info["root"], _root_there(info["root"]), _on_windows())
+        if hint:
+            lines.append(f"  hint:          {hint}")
+    if info.get("free") is not None:
+        lines.append(f"  free:          {_size(info['free'])}")
+    lines.append(f"  read:          {read_line}")
+
+    where = [w for w, on in (("agent.yml", tier.read_only),
+                             (SERVICE_READ_ONLY, bool((known or {}).get("read_only")))) if on]
+    lines.append("  read-only:     " + (f"yes ({' and '.join(where)})" if where else "no"))
+
+    write_ok: bool | None = None
+    if where:
+        write_line = "skipped: the tier is read-only for this agent"
+    elif state != "reached":
+        write_line = "skipped: the tier is not reached"
+    else:
+        try:
+            runner.write_probe(Path(path), runner.probe_name(cfg.name))
+            write_ok, write_line = True, "ok (a probe file was created, read back and deleted)"
+        except OSError as e:
+            write_ok, write_line = False, f"failed: {runner._reason(e)}"
+    lines.append(f"  write:         {write_line}")
+    return lines, state == "reached" and read_ok is not False and write_ok is not False
+
+
 def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
+    """Exit 0 when the service answers and every tier is reached and passes its read check
+    and, unless read-only for this agent, its write check; 1 otherwise (2 for a config
+    error, from `main`)."""
     ok = True
     print(f"config: {cfg.source}")
     print(f"service: {cfg.service}")
@@ -44,42 +155,31 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
     for w in secrets.warnings:
         print(f"  warning: {w}")
         ok = False
-    report = tier_report(cfg)
     try:
         client = client or _client(cfg, secrets)
         known = client.tiers(list(cfg.tiers))["tiers"]
+        answered = True
         print("service: answers")
     except (Unreachable, Refused, ConfigError) as e:
         print(f"service: {e}")
-        known, ok = {}, False
+        known, ok, answered = {}, False, False
+    # The model folder is the root joined with the tier's folder, which the service gives.
+    report = tier_report(cfg, {n: i["folder"] for n, i in known.items()
+                               if (i or {}).get("folder") is not None})
     for name, info in report.items():
-        expected = (known.get(name) or {}).get("marker_id")
-        if name not in known and known:
-            state = "no tier of that name on the service"
-        elif not info["present"]:
-            state = f"not there ({info['why']})"
-        elif info["marker"] is None:
-            state = f"no marker: run `modelharbor-agent init-tier {name} --execute`"
-        elif expected and info["marker"] != expected:
-            state = "holds another tier's marker"
-        else:
-            state = "reached"
-        free = f", {info['free'] / 1e9:.0f} GB free" if info.get("free") is not None else ""
-        print(f"tier {name}: {info['path']}: {state}{free}")
-        ok = ok and state == "reached"
+        lines, passed = check_tier(cfg, name, info, known.get(name), answered)
+        print()
+        print("\n".join(lines))
+        ok = ok and passed
     return 0 if ok else 1
 
 
 def cmd_init_tier(cfg, secrets, name: str, execute: bool,
-                  client: ServiceClient | None = None) -> int:
+                  client: ServiceClient | None = None, replace: bool = False) -> int:
     tier = cfg.tiers.get(name)
     if tier is None:
         print(f"{name} is not in the tiers of {cfg.source}")
         return 2
-    info = tier_report(cfg)[name]
-    if not info["present"]:
-        print(f"{tier.path} is not there or not mounted ({info['why']}); nothing written")
-        return 1
     client = client or _client(cfg, secrets)
     known = client.tiers([name])["tiers"].get(name)
     if not known:
@@ -91,22 +191,43 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
               "marker with the agent that writes the tier")
         return 1
     marker_id, folders = known["marker_id"], known["folders"]
-    if info["marker"] == marker_id:
-        print(f"{tier.path} already holds the marker of {name}")
-        return 0
-    if info["marker"] is not None:
-        print(f"{tier.path} holds another tier's marker; nothing written")
+    # The root must be there (and mounted where agent.yml says so). The tier's folder under
+    # it is made only for a tier the catalog lists no verified copy on; nothing is ever
+    # made outside the model folder.
+    loc = locate(name, tier, known.get("folder"))
+    path = loc.path
+    if path is None or not (loc.present or (loc.folder_missing and not folders)):
+        print(f"{name}: {loc.why}; nothing written")
         return 1
-    if folders and not any((tier.path / f).is_dir() for f in folders):
+    make = not loc.present
+    found = None if make else executor.read_marker(path)
+    if found == marker_id:
+        print(f"{path} already holds the marker of {name}")
+        return 0
+    if found is not None:
+        print(f"{path} holds another tier's marker; nothing written")
+        return 1
+    if folders and not any((path / f).is_dir() for f in folders):
         print(f"the service lists {len(folders)} verified copies on {name} and none of their "
-              f"folders is under {tier.path}: wrong path, or the share is not mounted. "
+              f"folders is under {path}: wrong root, or the share is not mounted. "
               "Nothing written")
         return 1
+    if known.get("marker_written") and not folders and not replace:
+        # A tier is one storage location. Its marker is somewhere already and the catalog
+        # lists no copy that could show this folder is that place.
+        print(f"the marker of {name} was written before and is not in {path}: wrong root, "
+              "the share is not mounted, or this is other storage. A tier is one storage "
+              "location: give other storage its own tier. If this folder is the tier's "
+              "storage now, add --replace. Nothing written")
+        return 1
     if not execute:
-        print(f"dry run: would write the marker of {name} in {tier.path}; add --execute")
+        what = f"make the folder {path} and " if make else ""
+        print(f"dry run: would {what}write the marker of {name} in {path}; add --execute")
         return 0
-    executor.write_marker(tier.path, marker_id, name)
-    print(f"wrote the marker of {name} in {tier.path}")
+    if make:
+        path.mkdir(parents=True)
+    executor.write_marker(path, marker_id, name)
+    print(f"wrote the marker of {name} in {path}")
     return 0
 
 
@@ -146,8 +267,6 @@ def cmd_run(cfg, secrets, execute: bool) -> int:
 def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
     """No token is read here: `ready` runs as the engine's account and only talks to the
     agent daemon on loopback."""
-    from pathlib import Path
-
     from modelharbor.agent import ready as rd
     from modelharbor.agent.config import parse_listen
 
@@ -185,10 +304,14 @@ def main(argv: list[str] | None = None) -> int:
                                     "system location)")
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("check", help="check the config, tiers and service; change nothing")
+    sub.add_parser("check", help="check the config, the service and each tier: reach, read "
+                                 "and write (a probe file is created and deleted)")
     init = sub.add_parser("init-tier", help="write a tier's marker")
     init.add_argument("name")
     init.add_argument("--execute", action="store_true")
+    init.add_argument("--replace", action="store_true",
+                      help="write the marker although the tier's marker was written "
+                           "elsewhere before: this folder is the tier's storage now")
     run = sub.add_parser("run", help="claim and run jobs")
     run.add_argument("--execute", action="store_true")
     rdy = sub.add_parser("ready", help="make an alias ready on the serving tier, then run "
@@ -213,8 +336,6 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
-    from pathlib import Path
-
     if a.cmd == "ready":
         return cmd_ready(a, command)
     try:
@@ -223,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "check":
             return cmd_check(cfg, secrets)
         if a.cmd == "init-tier":
-            return cmd_init_tier(cfg, secrets, a.name, a.execute)
+            return cmd_init_tier(cfg, secrets, a.name, a.execute, replace=a.replace)
         return cmd_run(cfg, secrets, a.execute)
     except ConfigError as e:
         print(f"modelharbor-agent: {e}", file=sys.stderr)

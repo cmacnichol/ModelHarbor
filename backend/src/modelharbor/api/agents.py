@@ -30,7 +30,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import access, dispatch
+from modelharbor.tiers import access, dispatch, roots
 from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -42,7 +42,11 @@ MIN_TOKEN = 24
 
 class TierReport(BaseModel):
     tier: str
-    path: str | None = None
+    root: str | None = None        # the tier's root on that host (agent.yml, local_roots)
+    folder: str | None = None      # the tier's folder it used under the root
+    path: str | None = None        # the model folder: root joined with folder
+    mount: bool | None = None      # the root is a mount point; None: not asked (mount: true)
+    mount_source: str | None = None  # what is mounted there (host:/export, \\host\share)
     present: bool = False
     reached: bool = False
     why: str | None = None
@@ -145,11 +149,24 @@ def _report(name: str, info: dict | None, set_here: bool) -> TierReport:
     return TierReport(tier=name, error=error, read_only_set=set_here, **fields)
 
 
-def _local_report(tier: Tier) -> TierReport:
+def _local_report(tier: Tier, cfg: Settings) -> TierReport:
+    """The local agent's checks of one tier it works. Without a root for the tier on this
+    machine it does no file work there, and says so."""
     info = tier.local_access or {}
-    return TierReport(tier=tier.name, path=tier.root, present=info.get("read") is not None,
-                      reached=info.get("read") is True,
-                      why=info.get("read_why") if info.get("read") is None else None,
+    root = roots.local_root(tier, cfg)
+    if root is None:
+        return TierReport(tier=tier.name, folder=roots.folder(tier),
+                          why=f"the local agent {roots.no_root_text(tier)}",
+                          read_only_set=bool(tier.local_read_only),
+                          error=f"the local agent {roots.no_root_text(tier)}")
+    # `reached` and `why` are the local agent's own (its folder, and the marker once
+    # written; issue 117); a check stored before them counts a readable folder as reached.
+    reached = info.get("reached")
+    return TierReport(tier=tier.name, root=root, folder=roots.folder(tier),
+                      path=roots.local_path(tier, cfg), present=info.get("read") is not None,
+                      reached=info.get("read") is True if reached is None else bool(reached),
+                      why=info.get("why") or (
+                          info.get("read_why") if info.get("read") is None else None),
                       read=info.get("read"), read_why=info.get("read_why"),
                       write=info.get("write"), write_why=info.get("write_why"),
                       checked=info.get("checked"), read_only_set=bool(tier.local_read_only),
@@ -168,7 +185,7 @@ def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
         id=agent.id, name=agent.name, status=status_of(agent, cfg),
         last_ping=_iso(agent.last_ping), changed=_iso(agent.changed), doing=doing,
         version=agent.version, protocol=agent.protocol,
-        needs_upgrade=agent.protocol is not None and agent.protocol < cfg.agents.min_protocol,
+        needs_upgrade=dispatch.too_old(agent, cfg),
         os=agent.os,
         tiers=[_report(name, info, name in set_here)
                for name, info in sorted((agent.tiers or {}).items())],
@@ -193,7 +210,7 @@ def _created(session: Session, agent: Agent, token: str, cfg: Settings,
              request: Request) -> Created:
     service = str(request.base_url).rstrip("/")
     config = (f"service: {service}\nname: {agent.name}\ntiers:\n"
-              "  # <tier name>: <the tier's path on this host>\n")
+              "  # <tier name>: <the tier's root on this host; the tier's folder is added>\n")
     return Created(
         agent=agent_out(session, agent, cfg), token=token,
         env=("Put the token in a file only the service account can read, and point "
@@ -212,7 +229,7 @@ def agents(request: Request, session: SessionDep, cfg: SettingsDep) -> AgentsOut
         last_pass=_iso(last),
         works=[t.name for t in tiers if t.local_agent and t.agent_id is None],
         fallback_for=[t.name for t in tiers if t.local_agent and t.agent_id is not None],
-        tiers=[_local_report(t) for t in tiers if t.local_agent],
+        tiers=[_local_report(t, cfg) for t in tiers if t.local_agent],
         engines=_engines(session, None),
     )
     rows = session.scalars(select(Agent).order_by(Agent.name))

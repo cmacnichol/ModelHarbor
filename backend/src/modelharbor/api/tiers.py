@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -19,8 +19,7 @@ from modelharbor.catalog import limits
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import access, dispatch
-from modelharbor.tiers.paths import native_root
+from modelharbor.tiers import access, dispatch, roots
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
 from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
 from modelharbor.tiers.store import (
@@ -51,6 +50,14 @@ class TierAgentOut(BaseModel):
     read_only: bool               # the user set the tier read-only for it, here
     access: str                   # its access as shown: "reads and writes", "read-only (...)"
     error: bool                   # `access` is a failed check or a missing map, not expected
+    # Where it has the tier, as it last reported (the local agent: its local root): the
+    # root, the folder it used, the model folder they make, and whether the root is a
+    # mount point with the mount's source (None: not asked).
+    root: str | None = None
+    folder: str | None = None
+    path: str | None = None
+    mount: bool | None = None
+    mount_source: str | None = None
 
 
 class TierOut(BaseModel):
@@ -58,7 +65,22 @@ class TierOut(BaseModel):
     name: str
     level: int
     host: str
-    root: str
+    # The folder holding the tier's models under each machine's root (the same on every
+    # host); each agent names the root. Set on the Tiers page; no absolute path is.
+    folder: str
+    # The local agent's root for the tier on the service's machine and where it comes from
+    # ("harbor.yml": `local_roots`; "database": kept from the old root at the upgrade), and
+    # the model folder it opens. Read-only here.
+    local_root: str | None = None
+    local_root_from: Literal["harbor.yml", "database"] | None = None
+    local_path: str | None = None
+    # Agents report different folders for the tier (different roots are fine).
+    folder_warning: str | None = None
+    # No agent reports a model folder for the tier, and the local agent has no root for it.
+    folder_waiting: str | None = None
+    # Agents that reach the tier read different storage ids in its marker: the tier's name
+    # is on more than one storage location.
+    storage_warning: str | None = None
     budget_gb: float | None
     budget_bytes: int | None
     high_water: float
@@ -89,16 +111,29 @@ class TierOut(BaseModel):
     water_warning: str | None = None
 
 
+NO_ROOT_FIELD = ("a tier has no absolute path any more: give its `folder` (relative, the "
+                 "same on every host); each agent names the root in its agent.yml, and the "
+                 "local agent in `local_roots` in harbor.yml")
+
+
+def _no_root(data: Any) -> Any:
+    if isinstance(data, dict) and "root" in data:
+        raise ValueError(NO_ROOT_FIELD)
+    return data
+
+
 class TierIn(BaseModel):
     name: str = Field(min_length=1, max_length=limits.size(Tier.name))
     level: int = Field(ge=1, le=10)
     role: Role = "ready"
     host: str = Field(default="", max_length=limits.size(Tier.host))
-    root: str = Field(default="", max_length=limits.size(Tier.root))
+    folder: str = Field(default="models", max_length=limits.size(Tier.folder))
     local_agent: bool = False
     budget_gb: float | None = Field(default=None, gt=0)
     high_water: float = Field(default=0.90, gt=0, le=1)
     low_water: float = Field(default=0.80, gt=0, le=1)
+
+    _refuse_root = model_validator(mode="before")(_no_root)
 
 
 class TierPatch(BaseModel):
@@ -106,7 +141,8 @@ class TierPatch(BaseModel):
     level: int | None = Field(default=None, ge=1, le=10)
     role: Role | None = None
     host: str | None = Field(default=None, max_length=limits.size(Tier.host))
-    root: str | None = Field(default=None, max_length=limits.size(Tier.root))
+    # Changes only while the tier holds no copies.
+    folder: str | None = Field(default=None, max_length=limits.size(Tier.folder))
     local_agent: bool | None = None
     agent_id: int | None = None
     clear_agent: bool = False
@@ -117,6 +153,8 @@ class TierPatch(BaseModel):
     high_water: float | None = Field(default=None, gt=0, le=1)
     low_water: float | None = Field(default=None, gt=0, le=1)
     swap: bool = False
+
+    _refuse_root = model_validator(mode="before")(_no_root)
 
 
 class EvaluateIn(BaseModel):
@@ -137,17 +175,24 @@ def _get(session: Session, tier_id: int) -> Tier:
     return tier
 
 
-def _pair(tier: Tier, agent: Agent | None) -> tuple[str, bool]:
+def _pair(tier: Tier, agent: Agent | None, cfg: Settings) -> tuple[str, bool]:
     """One agent's access to one tier as the agent list shows it, and whether it is an
     error. Read-only is expected, never an error."""
     ro = access.read_only(tier, agent)
     if agent is None:
+        if roots.local_root(tier, cfg) is None:
+            return roots.no_root_text(tier), True
         info = tier.local_access
+        if info and info.get("reached") is False and info.get("read") is not False:
+            why = info.get("why")  # its folder or marker went away (issue 117)
+            return f"does not reach {tier.name}" + (f" ({why})" if why else ""), True
         if not info or (info.get("read") is None and info.get("write") is None):
             return (f"read-only ({ro})" if ro else "not checked yet"), False
     else:
         if agent.revoked:
             return "revoked", True
+        if dispatch.too_old(agent, cfg):
+            return dispatch.not_connected(agent, cfg), True
         if tier.name not in (agent.tiers or {}):
             if agent.last_hello is None:
                 return "has not said hello yet", False
@@ -165,18 +210,25 @@ def _pair(tier: Tier, agent: Agent | None) -> tuple[str, bool]:
     return dispatch.failure_text(info, dispatch.WRITE, ro) or "", f[0] != "read-only"
 
 
-def _agent_rows(session: Session, tier: Tier) -> list[TierAgentOut]:
+def _agent_rows(session: Session, tier: Tier, cfg: Settings) -> list[TierAgentOut]:
     """The tier's agent list: its chosen agent, the local agent where ticked, then every
     other agent that has the tier in its agent.yml or is set read-only for it, by name."""
     set_ids = {r.agent_id for r in tier.read_only_rows}
     rows: list[TierAgentOut] = []
 
     def add(agent: Agent | None, part: str) -> None:
-        text, error = _pair(tier, agent)
+        text, error = _pair(tier, agent, cfg)
+        if agent is None:
+            where = {"root": roots.local_root(tier, cfg), "path": roots.local_path(tier, cfg),
+                     "folder": roots.folder(tier)}
+        else:
+            info = (agent.tiers or {}).get(tier.name) or {}
+            where = {k: info.get(k) for k in ("root", "folder", "path", "mount",
+                                               "mount_source")}
         rows.append(TierAgentOut(
             agent_id=agent.id if agent else None,
             name=agent.name if agent else "local agent", part=part,  # type: ignore[arg-type]
-            read_only=access.set_read_only(tier, agent), access=text, error=error))
+            read_only=access.set_read_only(tier, agent), access=text, error=error, **where))
 
     if tier.agent is not None:
         add(tier.agent, "file work")
@@ -187,6 +239,54 @@ def _agent_rows(session: Session, tier: Tier) -> list[TierAgentOut]:
                 tier.name in (agent.tiers or {}) or agent.id in set_ids):
             add(agent, "mapped")
     return rows
+
+
+WAITING_FOLDER = "waiting for an agent that reports a folder"
+
+
+def _folder_notes(session: Session, tier: Tier, cfg: Settings) -> tuple[str | None, str | None]:
+    """(folder_warning, folder_waiting): agents that report different folders for the tier
+    (different roots are fine), and whether no agent reports a model folder for it and the
+    local agent has no root for it."""
+    used: dict[str, str] = {}
+    found = tier.local_agent and roots.local_root(tier, cfg) is not None
+    for agent in session.scalars(select(Agent).order_by(Agent.name)):
+        info = (agent.tiers or {}).get(tier.name)
+        if not info or agent.revoked:
+            continue
+        if info.get("folder") is not None:
+            used[agent.name] = info["folder"]
+        if info.get("present") and info.get("path"):
+            found = True
+    expected = roots.folder(tier)
+    warning = None
+    if len(set(used.values())) > 1 or any(f != expected for f in used.values()):
+        each = ", ".join(f"{name} {folder!r}" for name, folder in used.items())
+        warning = (f"agents report different folders for {tier.name}: {each}; the tier's "
+                   f"folder is {expected!r}")
+    return warning, None if found else WAITING_FOLDER
+
+
+def _storage_warning(session: Session, tier: Tier) -> str | None:
+    """A tier is one storage location. Each written marker holds a random storage id, so
+    agents that reach the tier and read different ids (a marker from before storage ids
+    counts as one value) are looking at different places under one tier's name."""
+    seen: dict[str, str | None] = {}
+    for agent in session.scalars(select(Agent).order_by(Agent.name)):
+        info = (agent.tiers or {}).get(tier.name)
+        if info and not agent.revoked and info.get("reached"):
+            seen[agent.name] = info.get("storage")
+    local = tier.local_access or {}
+    if tier.local_agent and local.get("reached") and "storage" in local:
+        seen["the local agent"] = local.get("storage")
+    if len(set(seen.values())) < 2:
+        return None
+    each = ", ".join(f"{name} ({sid[:8] if sid else 'no storage id'})"
+                     for name, sid in seen.items())
+    return (f"{tier.name} is on more than one storage location: {each} read different "
+            "tier markers. A tier is one storage location: several agents may map it only "
+            "when it is the same share. Give other storage its own tier, and remove the "
+            "marker from the folder that is not this tier's")
 
 
 @router.get("", response_model=list[TierOut])
@@ -204,13 +304,18 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             if t.agent.revoked:
                 warning = f"{t.agent.name} is revoked"
             elif not dispatch.connected(t.agent, cfg):
-                warning = f"{t.agent.name} is not connected"
+                warning = f"{t.agent.name} {dispatch.not_connected(t.agent, cfg)}"
             elif not dispatch.reaches(t.agent, t):
                 why = ((t.agent.tiers or {}).get(t.name) or {}).get("why")
                 warning = f"{t.agent.name} does not reach {t.name}" + (f": {why}" if why else "")
+        folder_warning, folder_waiting = _folder_notes(session, t, cfg)
         out.append(TierOut(
-            id=t.id, name=t.name, level=t.level, host=t.host,
-            root=native_root(t.root),
+            id=t.id, name=t.name, level=t.level, host=t.host, folder=roots.folder(t),
+            local_root=roots.local_root(t, cfg),
+            local_root_from=roots.local_root_from(t, cfg),  # type: ignore[arg-type]
+            local_path=roots.local_path(t, cfg),
+            folder_warning=folder_warning, folder_waiting=folder_waiting,
+            storage_warning=_storage_warning(session, t),
             budget_gb=t.budget_gb,
             budget_bytes=int(t.budget_gb * 1e9) if t.budget_gb is not None else None,
             high_water=t.high_water, low_water=t.low_water, used_bytes=used,
@@ -224,7 +329,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             read_only_note=dispatch.read_only_note(t, cfg),
             local_read_only=bool(t.local_read_only),
             read_only_agents=[r.agent_id for r in t.read_only_rows],
-            agents=_agent_rows(session, t),
+            agents=_agent_rows(session, t, cfg),
             reported_free=spec.free_bytes, reported_total=spec.total_bytes,
             water_warning=water,
         ))
@@ -246,12 +351,12 @@ def change_tier(tier_id: int, body: TierPatch, session: SessionDep, cfg: Setting
     for agent_id in [body.agent_id, *(body.read_only_agents or [])]:
         if agent_id is not None and session.get(Agent, agent_id) is None:
             raise HTTPException(422, f"no agent {agent_id}")
-    before = (tier.root, tier.local_agent, tier.local_read_only)
+    before = (tier.folder, tier.local_agent, tier.local_read_only)
     try:
         update_tier(session, tier, TierChange(**body.model_dump()))
     except TierError as e:
         raise _error(e) from e
-    if (tier.root, tier.local_agent, tier.local_read_only) != before \
+    if (tier.folder, tier.local_agent, tier.local_read_only) != before \
             and tier.local_access is not None:
         tier.local_access = None  # the local agent checks the new folder on its next pass
         session.commit()
@@ -271,14 +376,24 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
         raise HTTPException(409, f"the local agent has {tier.name} read-only "
                                  f"({access.TIERS_PAGE}); write the marker with the agent "
                                  "that writes the tier, or clear the setting")
-    root = Path(tier.root)
-    if not tier.root or not root.is_dir():
-        raise HTTPException(409, f"the folder of {tier.name} is not there: {tier.root}")
+    base, root = roots.local_root(tier, cfg), roots.local_folder(tier, cfg)
+    if base is None or root is None:
+        raise HTTPException(409, f"the local agent {roots.no_root_text(tier)}")
+    if not _is_dir(base):
+        raise HTTPException(409, f"the root of {tier.name} is not there: {base}")
+    verified = session.scalars(select(Copy).where(
+        Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
+    if not _is_dir(root):
+        if verified:
+            raise HTTPException(409, f"the folder of {tier.name} is not there: {root}; the "
+                                     "catalog lists copies on it, so check the root")
+        try:
+            root.mkdir(parents=True)  # a new, empty tier: its folder under the root
+        except OSError as e:
+            raise HTTPException(409, f"the folder {root} could not be made: {e}") from e
     found = executor.read_marker(root)
     if found is not None and found != tier.marker_id:
         raise HTTPException(409, f"{root} holds another tier's marker")
-    verified = session.scalars(select(Copy).where(
-        Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
     folders = [dispatch.folder_of(c) for c in verified]
     if verified and not any(f is not None and (root / f).is_dir() for f in folders):
         raise HTTPException(409, f"none of the copies on {tier.name} is under {root}: check "
@@ -290,6 +405,13 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
     tier.marker_written = utcnow()
     session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
+
+
+def _is_dir(path: str | Path) -> bool:
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
 
 
 @router.delete("/{tier_id}", status_code=204)

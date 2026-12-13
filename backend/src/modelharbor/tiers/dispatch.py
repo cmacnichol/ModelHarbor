@@ -18,14 +18,13 @@ from sqlalchemy.orm import Session, object_session
 from modelharbor.agent.scan import Found
 from modelharbor.agent.spec import (
     IMPORT,
-    KEEP_PROTOCOL,
+    MIN_PROTOCOL,
     OPS_V2,
     PROTOCOL,
     SCAN,
     SCAN_PAGE_FILES,
     SCAN_PAGE_MAX,
     SCAN_PAGE_MODELS,
-    SCAN_PROTOCOL,
     FetchFrom,
     JobResult,
     JobSpec,
@@ -50,9 +49,9 @@ from modelharbor.catalog.models import (
     utcnow,
 )
 from modelharbor.config import Settings
-from modelharbor.tiers import access
+from modelharbor.tiers import access, roots
 from modelharbor.tiers import jobs as jobq
-from modelharbor.tiers.paths import relative_under
+from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
 
 log = logging.getLogger("modelharbor.dispatch")
@@ -69,9 +68,30 @@ class Stale(Exception):
 
 
 # ------------------------------------------------------------------ who runs a job
+def min_protocol(settings: Settings) -> int:
+    """The oldest protocol the service accepts: `agents.min_protocol`, never below
+    MIN_PROTOCOL (an older agent reads a tier's path as the model folder itself)."""
+    return max(settings.agents.min_protocol, MIN_PROTOCOL)
+
+
+def too_old(agent: Agent | None, settings: Settings) -> bool:
+    """The agent's last hello gave a protocol the service refuses."""
+    return agent is not None and agent.protocol is not None and (
+        agent.protocol < min_protocol(settings))
+
+
+def not_connected(agent: Agent, settings: Settings) -> str:
+    """Why a configured agent is not connected, in words (after "which" or its name)."""
+    if too_old(agent, settings):
+        return (f"speaks protocol {agent.protocol}; the service needs "
+                f"{min_protocol(settings)} or later: upgrade it")
+    return "is not connected"
+
+
 def connected(agent: Agent | None, settings: Settings, now: dt.datetime | None = None) -> bool:
-    """An agent is connected while it is active by its health ping and not revoked."""
-    if agent is None or agent.revoked:
+    """An agent is connected while it is active by its health ping, not revoked, and of a
+    protocol the service accepts (an older one is refused every claim)."""
+    if agent is None or agent.revoked or too_old(agent, settings):
         return False
     now = now or utcnow()
     window = dt.timedelta(seconds=3 * settings.agents.ping_interval_s)
@@ -150,9 +170,20 @@ def can(agent: Agent, tier: Tier, need: str) -> bool:
     return reaches(agent, tier) and denied(tier, agent, need) is None
 
 
+NO_ROOT = "no root"
+
+
+def local_denied(tier: Tier, need: str, settings: Settings) -> tuple[str, str] | None:
+    """denied() for the local agent, which also needs a root for the tier on this machine
+    (`local_roots` in harbor.yml, or the one kept at the upgrade): (NO_ROOT, why) without."""
+    if roots.local_root(tier, settings) is None:
+        return NO_ROOT, roots.no_root_text(tier)
+    return denied(tier, None, need)
+
+
 def local_can(tier: Tier, need: str, settings: Settings,
               now: dt.datetime | None = None) -> bool:
-    return local_may(tier, settings, now) and denied(tier, None, need) is None
+    return local_may(tier, settings, now) and local_denied(tier, need, settings) is None
 
 
 def writable(session: Session, agent: Agent) -> set[str]:
@@ -181,9 +212,11 @@ def _said(f: tuple[str, str] | None, tier: Tier, need: str) -> str | None:
     return f"cannot {f[0]} {tier.name} ({f[1]})"
 
 
-def local_lack(tier: Tier, need: str) -> str | None:
+def local_lack(tier: Tier, need: str, settings: Settings) -> str | None:
     """What keeps the local agent from `need` on a tier it works, in words, or None."""
-    f = denied(tier, None, need)
+    f = local_denied(tier, need, settings)
+    if f is not None and f[0] == NO_ROOT:
+        return f[1]
     if f is not None and f[0] != "read-only":
         return f"cannot {need} {tier.name} ({failure_text(tier.local_access, need)})"
     return _said(f, tier, need)
@@ -197,7 +230,14 @@ def access_error(tier: Tier, settings: Settings) -> str | None:
     if agent is not None and connected(agent, settings) and reaches(agent, tier):
         return check_error(_info(agent, tier), access.read_only(tier, agent))
     if local_may(tier, settings):
+        if roots.local_root(tier, settings) is None:
+            return f"the local agent {roots.no_root_text(tier)}"
         text = check_error(tier.local_access, access.read_only(tier, None))
+        if text is None and (tier.local_access or {}).get("reached") is False:
+            # Its folder or marker went away (issue 117): jobs there are released until
+            # it is back, and the local agent looks again every REACH_RECHECK_S.
+            why = (tier.local_access or {}).get("why")
+            text = f"does not reach {tier.name}" + (f" ({why})" if why else "")
         return f"local agent: {text}" if text else None
     return None
 
@@ -231,14 +271,12 @@ IMPORT_KEEP = "import+keep"  # an import that must leave files another copy need
 
 
 def supports(agent: Agent, op: str) -> bool:
-    """The agent said in its hello that it runs `op`. Scans and imports also need protocol
-    3, and an import that leaves files in place (`keep`) protocol 4, so an older agent is
-    never given one (docs/host-agent.md, "Versions")."""
+    """The agent said in its hello that it runs `op`. Every connected agent speaks protocol
+    5 or later, which runs scans and imports that leave files in place (`keep`), so only the
+    list it gave counts (docs/host-agent.md, "Versions")."""
     if op == IMPORT_KEEP:
-        return supports(agent, IMPORT) and (agent.protocol or 0) >= KEEP_PROTOCOL
-    if op not in (agent.ops or OPS_V2):
-        return False
-    return op not in (SCAN, IMPORT) or (agent.protocol or 0) >= SCAN_PROTOCOL
+        op = IMPORT
+    return op in (agent.ops or OPS_V2)
 
 
 def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
@@ -251,19 +289,16 @@ def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
     if agent is not None and connected(agent, settings, now) and supports(agent, op) \
             and can(agent, tier, need):
         return Runner(agent.id), None
-    if tier.local_agent and denied(tier, None, need) is None:
+    if tier.local_agent and local_denied(tier, need, settings) is None:
         return Runner(None), None
-    local = f"the local agent {local_lack(tier, need)}" if tier.local_agent else None
+    local = (f"the local agent {local_lack(tier, need, settings)}" if tier.local_agent
+             else None)
     if agent is not None:
         if not connected(agent, settings, now):
-            why = "is not connected"
-        elif op == IMPORT_KEEP and supports(agent, IMPORT):
-            why = (f"speaks protocol {agent.protocol or 1}, and this import leaves files "
-                   f"another copy needs, which needs {KEEP_PROTOCOL}: upgrade it")
+            why = not_connected(agent, settings)
         elif not supports(agent, op):
-            what = "scan" if op == SCAN else "import"
-            why = (f"cannot {what} (it speaks protocol {agent.protocol or 1}; scans and "
-                   f"imports need {SCAN_PROTOCOL}): upgrade it")
+            what = "scans" if op == SCAN else "imports"
+            why = f"does not run {what} (its hello did not list them)"
         else:
             why = _lack(agent, tier, need) or "cannot run it"
         return None, f"waiting for agent {agent.name}, which {why}" + (
@@ -305,11 +340,11 @@ def runner(job: TransferJob, settings: Settings,
     if local_can(tier, WRITE, settings, now):
         return Runner(None), None
     if agent is not None:
-        why = "is not connected" if not connected(agent, settings, now) else \
+        why = not_connected(agent, settings) if not connected(agent, settings, now) else \
               _lack(agent, tier, WRITE)
         return None, f"waiting for agent {agent.name}, which {why}"
     if local_may(tier, settings, now):
-        return None, f"waiting: the local agent {local_lack(tier, WRITE)}"
+        return None, f"waiting: the local agent {local_lack(tier, WRITE, settings)}"
     return None, f"waiting: no agent works on {tier.name}"
 
 
@@ -324,7 +359,7 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
             continue
         seen.add(agent.id)
         if not connected(agent, settings, now):
-            notes.append(f"{agent.name} is not connected")
+            notes.append(f"{agent.name} {not_connected(agent, settings)}")
             continue
         lacks = [x for x in (_lack(agent, source, READ), _lack(agent, tier, WRITE)) if x]
         if lacks:
@@ -334,7 +369,7 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
         for t, need in ((source, READ), (tier, WRITE)):
             if not local_may(t, settings, now):
                 lacks.append(f"does not work {t.name}")
-            elif (lack := local_lack(t, need)) is not None:
+            elif (lack := local_lack(t, need, settings)) is not None:
                 lacks.append(lack)
         if lacks:
             notes.append("the local agent " + " and ".join(lacks))
@@ -375,7 +410,11 @@ def folder_of(row: Copy) -> str | None:
         return None
     if not row.path:
         return row.artifact.library_folder
-    return relative_under(row.tier.root, row.path)
+    if not is_absolute(row.path):
+        return row.path.replace("\\", "/").strip("/")
+    # Only a record from before step 1 that the upgrade did not rewrite is absolute.
+    base = row.tier.root or roots.local_path(row.tier, None)
+    return None if base is None else relative_under(base, row.path)
 
 
 def _copy_row(session: Session, artifact_id: int, tier_id: int) -> Copy | None:
@@ -589,8 +628,10 @@ def describe(session: Session, job: TransferJob, settings: Settings,
     """The job description for a claimed job. Marks the destination copy transferring."""
     artifact, tier = job.artifact, job.tier
     folder = artifact.library_folder
+    touched = [tier] + ([job.source_tier] if job.source_tier else [])
     markers = {t.name: t.marker_id if (t.marker_written or job.agent_id) else None
-               for t in [tier] + ([job.source_tier] if job.source_tier else [])}
+               for t in touched}
+    folders = {t.name: roots.folder(t) for t in touched}
     if job.op == "remove":
         row = _copy_row(session, artifact.id, tier.id)
         where = folder_of(row) if row is not None else folder
@@ -603,12 +644,12 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         own = [s for s in _specs(artifact) if _same(s.path) not in shared]
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
-                       markers=markers)
+                       markers=markers, folders=folders)
     if not artifact.files:
         raise _Fail("the artifact has no locked file list")
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
                    dest=Place(tier.name, folder), files=_specs(artifact),
-                   staging=job.staging, markers=markers,
+                   staging=job.staging, markers=markers, folders=folders,
                    delete_after=[] if job.op == IMPORT and artifact.superseded
                    else stale_after(session, artifact, tier, folder))
     if job.op == IMPORT:
@@ -623,10 +664,6 @@ def describe(session: Session, job: TransferJob, settings: Settings,
             raise _Fail(f"{e.args[0]} is not among the files found") from e
         spec.source = Place(tier.name, found.path)
         spec.keep = import_keep(session, job, found, spec.on_disk)
-        if spec.keep and job.agent is not None and (job.agent.protocol or 0) < KEEP_PROTOCOL:
-            # runner() never hands such an import to an older agent; never let one move.
-            raise _Fail("this import must leave files another copy needs: it needs an agent "
-                        f"of protocol {KEEP_PROTOCOL} or the local agent")
     elif job.op == "copy":
         source = job.source_tier
         if source is None:
@@ -980,7 +1017,8 @@ def describe_scan(session: Session, scan: Scan) -> dict:
     from modelharbor.catalog.found import covered_paths
 
     return {"v": PROTOCOL, "scan": scan.id, "claim": scan.claim_id, "tier": scan.tier.name,
-            "marker": scan.tier.marker_id, "covered": sorted(covered_paths(session, scan.tier)),
+            "folder": roots.folder(scan.tier), "marker": scan.tier.marker_id,
+            "covered": sorted(covered_paths(session, scan.tier)),
             "page_files": SCAN_PAGE_FILES, "page_models": SCAN_PAGE_MODELS}
 
 

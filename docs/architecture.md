@@ -62,7 +62,7 @@ One Python package, `modelharbor`, with the service (`modelharbor`), the host ag
 
 The service reads `MODELHARBOR_CONFIG`, else `config/harbor.yml` under its home folder: `MODELHARBOR_HOME`, the repository root in a checkout, or `~/.modelharbor` when installed. A relative SQLite path resolves against the same folder.
 
-The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes tier folders as further volumes, and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
+The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control").
 

@@ -116,7 +116,7 @@ def _agent(client, name: str, reach: bool = True) -> str:
     sc = ServiceClient("http://testserver", token, http=client)
     marker = sc.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
     tiers = {"ssd": {"path": "/x/ssd", "present": True, "marker": marker}} if reach else {}
-    sc.hello({"protocol": 3, "tiers": tiers})
+    sc.hello({"protocol": 5, "tiers": tiers})
     return token
 
 
@@ -253,7 +253,7 @@ def test_the_ready_routes_take_the_agent_token_and_it_is_no_admin_token(tmp_path
     del client.headers["X-Admin-Token"]
     sc = ServiceClient("http://testserver", token, http=client)
     marker = sc.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
-    sc.hello({"protocol": 3, "tiers": {"ssd": {"present": True, "marker": marker}}})
+    sc.hello({"protocol": 5, "tiers": {"ssd": {"present": True, "marker": marker}}})
     _add("m")
     assert sc.ready("m")["phase"] == "queued"
     r = client.post("/api/moves", json={"artifact": "m", "tier": "ssd", "source": "agent"},

@@ -40,9 +40,14 @@ class TierConfig(BaseModel):
     # serving | ready | archive. Unset: the hottest tier serves, the rest are ready.
     role: Literal["serving", "ready", "archive"] | None = None
     host: str
-    root: str
-    # The built-in local agent does this tier's file work (`root` is then a path on the
-    # service's own machine). Changed afterwards with the checkbox on the Tiers page.
+    # The folder that holds the tier's models, relative to each machine's root for the
+    # tier (default `models`); the same on every host (docs/host-agent.md, "Tier paths").
+    folder: str | None = None
+    # Before tier folders: the absolute model folder. Seeding splits it (last part -> the
+    # folder, the rest -> the local root kept in the database), as the upgrade does.
+    root: str | None = None
+    # The built-in local agent does this tier's file work, opening its local root (see
+    # `local_roots`) joined with the folder. Changed afterwards on the Tiers page.
     local_agent: bool = False
     budget_gb: float | None = None
     high_water: float = 0.90
@@ -106,7 +111,9 @@ class AgentsConfig(BaseModel):
     lease_s: float = 600            # a claim without ping or progress for this long expires
     engine_interval_s: float = 15   # how often an agent reads its engines
     max_backoff_s: float = 900      # longest wait before a released job is handed out again
-    min_protocol: int = 1           # agents below this are refused jobs
+    # Agents below this are refused (`426`). Never below spec.MIN_PROTOCOL (5): an older
+    # agent reads a tier's path as the model folder itself.
+    min_protocol: int = 5
 
 
 class EngineConfig(BaseModel):
@@ -134,6 +141,10 @@ class Settings(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     engines: list[EngineConfig] = Field(default_factory=list)
+    # The local agent's root per tier name on this machine (a local folder or a mount
+    # point); the model folder it opens is the root joined with the tier's folder. Overrides
+    # the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths").
+    local_roots: dict[str, str] = Field(default_factory=dict)
 
     # Secrets: environment only, never config files or CLI arguments.
     @property

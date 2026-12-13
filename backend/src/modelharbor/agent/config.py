@@ -1,5 +1,5 @@
-"""`agent.yml` and the agent's secrets (docs/host-agent.md, "Tier paths belong to the
-agent" and "Connection"). No database or web imports."""
+"""`agent.yml` and the agent's secrets (docs/host-agent.md, "Tier paths: the tier names a
+folder, each agent names its root" and "Connection"). No database or web imports."""
 
 from __future__ import annotations
 
@@ -37,8 +37,10 @@ def default_config_path() -> Path:
 
 @dataclass
 class TierPath:
-    path: Path
-    mount: bool = False   # the path must be a mount point (a network share)
+    # The tier's root on this host: a local folder or the mount point of a share. The model
+    # folder is the root joined with the tier's folder, which the service sends.
+    root: Path
+    mount: bool = False   # the root must be a mount point (a network share)
     # This agent only reads the tier: no write check, and the service never gives it a job
     # that writes there (docs/host-agent.md, "Read and write checks").
     read_only: bool = False
@@ -58,7 +60,8 @@ class AgentConfig:
 
     @property
     def roots(self) -> dict[str, Path]:
-        return {name: t.path for name, t in self.tiers.items()}
+        """Each tier's root on this host (not its model folder)."""
+        return {name: t.root for name, t in self.tiers.items()}
 
 
 def _loopback(host: str | None) -> bool:
@@ -105,7 +108,12 @@ def load_config(path: Path | None = None) -> AgentConfig:
     tiers: dict[str, TierPath] = {}
     for name, value in (data.get("tiers") or {}).items():
         if isinstance(value, dict):
-            tiers[str(name)] = TierPath(Path(str(value["path"])), bool(value.get("mount")),
+            # `root:`, or `path:` as before protocol 5 (the value is the root either way).
+            given = value.get("root", value.get("path"))
+            if not given:
+                raise ConfigError(f"tier {name} in {path} needs `root`: the tier's root on "
+                                  "this host")
+            tiers[str(name)] = TierPath(Path(str(given)), bool(value.get("mount")),
                                         bool(value.get("read_only")))
         else:
             tiers[str(name)] = TierPath(Path(str(value)))

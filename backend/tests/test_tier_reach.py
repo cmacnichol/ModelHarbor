@@ -1,0 +1,356 @@
+"""A tier whose share goes away while an agent runs (issue 117), and the free space in an
+agent's tier report (issue 125). Over the test client, with the real agent loop, as in
+test_host_agent.py."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import select
+from test_host_agent import (  # noqa: F401  (world is a fixture)
+    _add_agent,
+    _artifact,
+    _assign,
+    _auth,
+    _copies,
+    _host,
+    _jobs,
+    _markers,
+    _reported,
+    _scan,
+    _scan_now,
+    _tier_id,
+    _tiers,
+    _wait,
+    world,
+)
+
+from modelharbor.agent import executor
+from modelharbor.agent.spec import MARKER_FILE
+from modelharbor.catalog.models import TransferJob, utcnow
+from modelharbor.db import new_session
+
+
+def _counted(agent) -> list[dict]:
+    """The tier reports the agent sends with POST /api/agent/access, as they go."""
+    sent: list[dict] = []
+    real = agent.client.access
+
+    def access(tiers):
+        sent.append(tiers)
+        return real(tiers)
+    agent.client.access = access
+    return sent
+
+
+def _no_back_off() -> None:
+    with new_session() as session:
+        for job in session.scalars(select(TransferJob)):
+            job.not_before = utcnow() - dt.timedelta(seconds=1)
+        session.commit()
+
+
+# ------------------------------------------------------------------ issue 117, host agent
+def test_a_job_released_because_the_folder_went_reports_the_tier_once(world):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    sent = _counted(agent)
+    _assign(client, _artifact(roots), "ssd")
+
+    gone = roots["ssd"].with_name("unmounted")
+    roots["ssd"].rename(gone)  # the share went away while the agent runs
+    assert agent.once() is True
+    assert _jobs(client) == [("copy", "ssd", "queued", None)]
+    assert len(sent) == 1 and sent[0]["ssd"]["present"] is False
+    t = _reported(client)
+    assert t["ssd"]["reached"] is False and "is not there under the root" in t["ssd"]["why"]
+    assert t["flash"]["reached"] is True
+    tiers = _tiers(client)
+    assert tiers["ssd"]["agent_warning"].startswith("ai-01 does not reach ssd: the folder")
+    # The job waits with the reason, and is not handed to the agent meanwhile.
+    assert "ai-01 does not reach ssd (the folder 'models' is not there" in _wait(client)
+    _no_back_off()
+    assert agent.once() is False
+
+    # Nothing changed: no more reports, however often the agent looks.
+    agent.recheck(["ssd", "flash"])
+    assert agent.access_pass() is False and agent.access_pass() is False
+    assert len(sent) == 1
+
+    gone.rename(roots["ssd"])  # back: the next look reports it, and the job runs
+    assert agent.access_pass() is True and len(sent) == 2
+    assert _reported(client)["ssd"]["reached"] is True
+    assert _tiers(client)["ssd"]["agent_warning"] is None
+    assert _wait(client) is None
+    assert agent.access_pass() is False and len(sent) == 2
+    assert agent.once() is True
+    assert _jobs(client) == [("copy", "ssd", "done", "ai-01")]
+    assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+
+
+def test_a_removed_marker_is_reported_after_a_look_with_no_job(world):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    sent = _counted(agent)
+    assert agent.access_pass() is False and sent == []
+
+    marker = roots["flash"] / MARKER_FILE
+    kept = marker.read_bytes()
+    marker.unlink()
+    assert agent.access_pass() is True and len(sent) == 1
+    t = _reported(client)
+    assert t["flash"]["reached"] is False
+    assert t["flash"]["why"].startswith("the tier marker is missing in ")
+    assert "the share may not be mounted there" in t["flash"]["why"]
+    assert _tiers(client)["flash"]["agent_warning"].startswith("ai-01 does not reach flash")
+    assert agent.access_pass() is False and len(sent) == 1
+
+    marker.write_bytes(kept)
+    assert agent.access_pass() is True and len(sent) == 2
+    assert _reported(client)["flash"]["reached"] is True
+    assert _tiers(client)["flash"]["agent_warning"] is None
+
+
+def test_a_job_released_for_a_missing_marker_reports_the_tier(world):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    sent = _counted(agent)
+    _assign(client, _artifact(roots), "ssd")
+    (roots["ssd"] / MARKER_FILE).unlink()
+    assert agent.once() is True
+    job = client.get("/api/jobs").json()["jobs"][0]
+    assert job["state"] == "queued" and "tier marker of ssd is missing" in job["detail"]
+    assert len(sent) == 1
+    assert _reported(client)["ssd"]["reached"] is False
+    assert "ai-01 does not reach ssd (the tier marker is missing" in _wait(client)
+
+
+def test_a_scan_failed_because_the_folder_went_reports_the_tier(world):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    sent = _counted(agent)
+    scan = _scan(client, "flash")
+    roots["flash"].rename(roots["flash"].with_name("unmounted"))
+    assert agent.once() is True
+    assert _scan_now(client, scan["id"])["state"] == "failed"
+    assert len(sent) == 1 and _reported(client)["flash"]["reached"] is False
+
+
+def test_a_report_the_service_did_not_take_is_sent_at_the_next_look(world):  # noqa: F811
+    from modelharbor.agent.client import Unreachable
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    real = agent.client.access
+
+    def down(_tiers):
+        raise Unreachable("the service does not answer")
+    agent.client.access = down
+    (roots["ssd"] / MARKER_FILE).unlink()
+    agent.recheck(["ssd"])  # not sent, and not taken as sent
+    assert _reported(client)["ssd"]["reached"] is True
+    agent.client.access = real
+    assert agent.access_pass() is True
+    assert _reported(client)["ssd"]["reached"] is False
+
+
+# ------------------------------------------------------------------ issue 117, local agent
+def _local_world(client, settings, tmp_path):
+    from modelharbor.agent.local import LocalAgent
+
+    local = {"ssd": tmp_path / "svc" / "ssd" / "models",
+             "flash": tmp_path / "svc" / "flash" / "models"}
+    for name, root in local.items():
+        root.mkdir(parents=True)
+        settings.local_roots[name] = str(root.parent)
+        r = client.patch(f"/api/tiers/{_tier_id(client, name)}", json={"local_agent": True})
+        assert r.status_code == 200, r.text
+    return local, LocalAgent(settings=settings, access_s=1800, reach_s=1800)
+
+
+def _local_pass(agent) -> bool:
+    with new_session() as session:
+        claimed = agent.next_job(session)
+        if claimed is None:
+            return False
+        agent.run_claimed(session, *claimed)
+        return True
+
+
+def _local_rows(client) -> dict[str, dict]:
+    return {t["tier"]: t for t in client.get("/api/agents").json()["local"]["tiers"]}
+
+
+def _local_access_text(client, tier) -> str:
+    row = next(t for t in client.get("/api/tiers").json() if t["name"] == tier)
+    return next(a for a in row["agents"] if a["agent_id"] is None)["access"]
+
+
+def test_the_local_agent_records_a_tier_it_no_longer_reaches(world, tmp_path):  # noqa: F811
+    client, settings, _ = world
+    local, agent = _local_world(client, settings, tmp_path)
+    _assign(client, _artifact({"flash": local["flash"]}), "ssd")
+    assert _local_pass(agent) is True  # writes both markers, then copies
+    assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+    with new_session() as session:
+        agent.check_access(session, force=True)
+    assert _local_rows(client)["ssd"]["reached"] is True
+
+    marker = local["ssd"] / MARKER_FILE
+    kept = marker.read_bytes()
+    marker.unlink()  # the share went: an empty folder is where it was mounted
+    _assign(client, _artifact({"flash": local["flash"]}, alias="n"), "ssd")
+    assert _local_pass(agent) is True
+    job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["artifact"] == "n")
+    assert job["state"] == "queued" and "tier marker of ssd is missing" in job["detail"]
+    row = _local_rows(client)["ssd"]
+    assert row["reached"] is False and "tier marker of ssd is missing" in row["why"]
+    assert _tiers(client)["ssd"]["access_error"].startswith(
+        "local agent: does not reach ssd (the tier marker of ssd is missing")
+    assert _local_access_text(client, "ssd").startswith("does not reach ssd")
+    assert not marker.exists()  # the local agent never rewrites a marker it wrote before
+
+    agent.reach_s = 0  # the short look is due
+    with new_session() as session:
+        assert agent.check_access(session) == []  # nothing changed: no check runs
+    marker.write_bytes(kept)
+    with new_session() as session:
+        assert agent.check_access(session) == ["ssd"]
+    assert _local_rows(client)["ssd"]["reached"] is True
+    assert _tiers(client)["ssd"]["access_error"] is None
+    _no_back_off()
+    assert _local_pass(agent) is True
+    assert _copies(client, "n") == {"flash": "verified", "ssd": "verified"}
+
+
+def test_the_local_agent_sees_a_folder_go_and_return_with_no_job(world, tmp_path):  # noqa: F811
+    client, settings, _ = world
+    local, agent = _local_world(client, settings, tmp_path)
+    with new_session() as session:
+        agent.check_access(session)
+    assert _local_rows(client)["flash"]["reached"] is True
+    agent.reach_s = 0
+    gone = local["flash"].with_name("unmounted")
+    local["flash"].rename(gone)
+    with new_session() as session:
+        assert agent.check_access(session) == ["flash"]
+    row = _local_rows(client)["flash"]
+    assert row["reached"] is False and row["why"].startswith("the folder of flash is not there")
+    assert _tiers(client)["flash"]["access_error"].startswith(
+        "local agent: does not reach flash (the folder of flash is not there")
+    with new_session() as session:
+        assert agent.check_access(session) == []
+    gone.rename(local["flash"])
+    with new_session() as session:
+        assert agent.check_access(session) == ["flash"]
+    assert _local_rows(client)["flash"]["reached"] is True
+
+
+# ------------------------------------------------------------------ issue 125
+def test_free_space_is_reported_for_a_read_only_tier_and_a_writable_one(world):  # noqa: F811
+    """The macOS run (7.4) saw free space for one of an agent's two tiers, the other
+    `read_only: true` in its agent.yml. Not reproduced: both are reported, in hello and in
+    the scheduled report, and with the Tiers page's read-only setting too."""
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots, read_only=("ssd",))
+    agent.hello()
+    for name, t in _reported(client).items():
+        assert t["reached"] is True, name
+        assert t["free"] is not None and t["free"] > 0, name
+        assert t["total"] is not None and t["total"] >= t["free"], name
+    assert _reported(client)["ssd"]["read_only"] is True
+
+    # Set read-only for it on the Tiers page as well, then the scheduled report.
+    r = client.patch(f"/api/tiers/{_tier_id(client, 'flash')}",
+                     json={"read_only_agents": [agent_id]})
+    assert r.status_code == 200, r.text
+    agent.fetch_tiers()
+    agent.access_s = 0
+    assert agent.report_access() is True
+    for name, t in _reported(client).items():
+        assert t["free"] is not None and t["total"] is not None, name
+    assert _reported(client)["flash"]["read_only_set"] is True
+
+
+def test_free_space_follows_a_folder_that_was_not_there(world):  # noqa: F811
+    """A tier whose folder was not there at a report has no free space in it (the Agents
+    page shows a dash, beside "not reached" and why); the next report after it is back has
+    it again."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    gone = roots["ssd"].with_name("unmounted")
+    roots["ssd"].rename(gone)
+    agent = _host(client, token, roots, read_only=("ssd",))
+    agent.hello()
+    t = _reported(client)
+    assert (t["ssd"]["free"], t["ssd"]["total"], t["ssd"]["reached"]) == (None, None, False)
+    assert t["flash"]["free"] is not None
+    gone.rename(roots["ssd"])
+    assert agent.access_pass() is True
+    t = _reported(client)["ssd"]
+    assert t["reached"] is True and t["free"] is not None and t["total"] is not None
+
+
+def test_zero_free_space_is_kept_as_zero(world):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    tiers = {n: {**i, "free": 0} for n, i in _reported_body(agent).items()}
+    r = client.post("/api/agent/access", json={"tiers": tiers}, headers=_auth(token))
+    assert r.status_code == 200
+    assert {n: t["free"] for n, t in _reported(client).items()} == {"flash": 0, "ssd": 0}
+
+
+def _reported_body(agent) -> dict[str, dict]:
+    from modelharbor.agent.runner import tier_report
+
+    return tier_report(agent.cfg, agent.folders, agent.access)
+
+
+def test_marker_helpers_agree_with_the_service(world):  # noqa: F811
+    """`reached` on the agent judges a report as the service does, for the log."""
+    from modelharbor.agent.runner import reached
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    body = _reported_body(agent)
+    service = _reported(client)
+    for name, info in body.items():
+        assert reached(info, agent.markers.get(name)) is service[name]["reached"], name
+    executor.write_marker(roots["ssd"], "not-the-id", "ssd")
+    info = _reported_body(agent)["ssd"]
+    assert reached(info, agent.markers["ssd"]) is False
+
+
+def test_an_access_report_from_an_agent_below_protocol_5_is_refused(world):  # noqa: F811
+    client, _, _ = world
+    _, token = _add_agent(client)
+    r = client.post("/api/agent/hello", json={"protocol": 4}, headers=_auth(token))
+    assert r.status_code == 426
+    tiers = {"ssd": {"present": True, "marker": "x", "free": 1, "total": 2}}
+    r = client.post("/api/agent/access", json={"tiers": tiers}, headers=_auth(token))
+    assert r.status_code == 426 and r.json()["min_protocol"] == 5
+    assert client.get("/api/agents").json()["agents"][0]["tiers"] == []

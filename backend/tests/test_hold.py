@@ -159,7 +159,7 @@ def test_add_as_a_new_alias_from_a_download_lands_in_its_own_folder(tmp_path):
     assert (held["revision"], held["held"], held["copies"]) == (
         REV, True, held_before["copies"])
     paths = {c["tier"]: c["path"] for c in _artifact(client, suggested)["copies"]}
-    assert paths["flash"] == str(root / "flash" / "hf" / "org" / f"m-GGUF@{REV2[:8]}")
+    assert paths["flash"] == f"flash/hf/org/m-GGUF@{REV2[:8]}"   # under the tier's folder
     assert _labels(client) == ["m-gguf-q4", suggested]
     # A scan finds nothing: each folder is the copy of its own artifact.
     for tier in ("flash", "archive"):
@@ -439,16 +439,17 @@ def test_a_kept_copy_that_comes_out_different_fails_the_import_and_moves_nothing
     assert list(dst.iterdir()) == []                   # nothing placed, no temporary file
 
 
-def test_an_import_that_keeps_files_is_never_given_to_an_agent_below_protocol_4():
+def test_an_import_that_keeps_files_goes_to_an_agent_that_lists_imports():
+    """Every connected agent speaks protocol 5, which runs `keep`: only its ops count. An
+    agent below 5 is never connected (test_host_agent)."""
     from modelharbor.agent.spec import IMPORT, JobSpec, Place
     from modelharbor.catalog.models import Agent
     from modelharbor.tiers.dispatch import IMPORT_KEEP, supports
 
     ops = ["copy", "remove", "download", "scan", "import"]
-    assert supports(Agent(ops=ops, protocol=3), IMPORT)
-    assert not supports(Agent(ops=ops, protocol=3), IMPORT_KEEP)
-    assert supports(Agent(ops=ops, protocol=4), IMPORT_KEEP)
-    assert not supports(Agent(ops=ops[:3], protocol=4), IMPORT_KEEP)
+    assert supports(Agent(ops=ops, protocol=5), IMPORT)
+    assert supports(Agent(ops=ops, protocol=5), IMPORT_KEEP)
+    assert not supports(Agent(ops=ops[:3], protocol=5), IMPORT_KEEP)
     spec = JobSpec(job=1, claim="c", op="import", dest=Place("flash", NEW_FOLDER), files=[],
                    keep=["mmproj.gguf"])
     assert JobSpec.from_dict(spec.to_dict()).keep == ["mmproj.gguf"]

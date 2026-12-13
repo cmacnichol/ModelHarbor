@@ -16,7 +16,7 @@ const ROLE_HINT: Record<TierRole, string> = {
 function blankTier(tiers: Tier[]): TierInput {
   const free = TIER_LEVELS.find((l) => !tiers.some((t) => t.level === l)) ?? 10;
   const role: TierRole = tiers.some((t) => t.role === "serving") ? "ready" : "serving";
-  return { name: "", level: free, role, host: "", root: "", local_agent: false, budget_gb: null,
+  return { name: "", level: free, role, host: "", folder: "models", local_agent: false, budget_gb: null,
            high_water: 0.9, low_water: 0.8 };
 }
 
@@ -105,8 +105,15 @@ function TierForm({
         <input value={v.host} placeholder="ai-01" onChange={(e) => set("host", e.target.value)} />
       </label>
       <label className="wide">
-        Path
-        <input value={v.root} placeholder="/models or \\nas.example.lan\share" onChange={(e) => set("root", e.target.value)} />
+        Folder
+        <input value={v.folder} placeholder="models" spellCheck={false}
+               onChange={(e) => set("folder", e.target.value)} />
+        <span className="small muted">
+          The folder that holds the tier's models, relative and the same on every machine; empty means
+          the root itself. Each machine names its own root: a host agent in its agent.yml, the local
+          agent in local_roots in harbor.yml.
+          {self && self.copies > 0 && " The folder changes only while the tier holds no copies."}
+        </span>
       </label>
       <WorkBySelect
         value={{ agentId, local: v.local_agent }}
@@ -186,7 +193,7 @@ function WorkBySelect({
           {choice === "none"
             ? "no agent does this tier's file work; scans and transfers on it wait"
             : choice === "local"
-              ? "this service does the tier's file work itself and opens the path on its own machine"
+              ? "this service does the tier's file work itself, in the tier's folder under its root on this machine (local_roots in harbor.yml)"
               : `${chosen?.name ?? "the agent"} does the tier's file work on ${host || "its host"}`}
         </span>
       </label>
@@ -273,9 +280,51 @@ function AgentList({ t }: { t: Tier }) {
           ) : (
             <span className={r.error ? "warn-text" : "muted"}>{r.access}</span>
           )}
+          <Where t={t} r={r} />
         </li>
       ))}
     </ul>
+  );
+}
+
+const ROOT_FROM: Record<"harbor.yml" | "database", string> = {
+  "harbor.yml": "from local_roots in harbor.yml",
+  database: "kept from before the upgrade; set it in local_roots in harbor.yml to change it",
+};
+
+// Where one agent has the tier, read-only: its root, the model folder it opens (root plus the
+// tier's folder) and, when the agent was asked to check it, whether the root is a mount point.
+// The local agent's root comes from the tier (local_root), with where it comes from.
+function Where({ t, r }: { t: Tier; r: TierAgent }) {
+  const local = r.agent_id === null;
+  const root = local ? t.local_root : r.root;
+  const path = local ? t.local_path : r.path;
+  if (!root && !path) return null; // the local agent without a root: its access says why
+  const from = local && t.local_root_from ? ROOT_FROM[t.local_root_from] : null;
+  const folder = r.folder ?? t.folder;
+  const title = [
+    root && `Root: ${root}${from ? ` (${from})` : ""}`,
+    `Folder: ${folder || "(the root itself)"}`,
+    path && `Model folder: ${path}`,
+  ].filter(Boolean).join("\n");
+  return (
+    <>
+      <div className="where muted" title={title}>
+        root{from && <> ({t.local_root_from === "database" ? "kept from before the upgrade" : "harbor.yml"})</>}{" "}
+        <span className="mono">{root ?? "—"}</span>
+      </div>
+      {path && (
+        <div className="where muted" title={title}>
+          opens <span className="mono">{path}</span>
+        </div>
+      )}
+      {r.mount === true && (
+        <div className="where muted" title={r.mount_source ?? undefined}>
+          {r.mount_source ? <>mounted from <span className="mono">{r.mount_source}</span></> : "a mount point"}
+        </div>
+      )}
+      {r.mount === false && !r.error && <div className="warn-text">The root is not a mount point.</div>}
+    </>
   );
 }
 
@@ -306,15 +355,19 @@ export default function Tiers() {
   async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null,
                       readOnly?: ReadOnly) {
     if (t) {
+      // The folder is sent only when it changes: the server refuses a new folder while the tier
+      // holds copies (409), and its text is shown in the form.
+      const { folder, ...rest } = v;
+      const body = folder.trim() === t.folder ? rest : { ...rest, folder: folder.trim() };
       // The agent is sent only when it changes. Every tier change may need the admin
       // token: api.ts asks for it once and sends it from then on.
       const agent =
         agentId === t.agent_id ? {} : agentId === null ? { clear_agent: true } : { agent_id: agentId };
       const ro = readOnly ? { local_read_only: readOnly.local, read_only_agents: readOnly.agents } : {};
-      await api.updateTier(t.id, { ...v, ...agent, ...ro, clear_budget: v.budget_gb === null, swap });
+      await api.updateTier(t.id, { ...body, ...agent, ...ro, clear_budget: v.budget_gb === null, swap });
     } else {
       // A new tier takes its agent in a second call: adding a tier does not accept one.
-      const added = await api.addTier(v);
+      const added = await api.addTier({ ...v, folder: v.folder.trim() });
       if (agentId !== null) {
         try {
           await api.updateTier(added.id, { agent_id: agentId });
@@ -415,7 +468,7 @@ export default function Tiers() {
             return (
               <div key={t.id} className="tier editing">
                 <TierForm
-                  initial={{ name: t.name, level: t.level, role: t.role, host: t.host, root: t.root,
+                  initial={{ name: t.name, level: t.level, role: t.role, host: t.host, folder: t.folder,
                              local_agent: t.local_agent, budget_gb: t.budget_gb,
                              high_water: t.high_water, low_water: t.low_water }}
                   tiers={tiers} agents={agents} self={t} submitLabel="Save"
@@ -432,21 +485,31 @@ export default function Tiers() {
                 </span>
                 <span className="badge" title={ROLE_HINT[t.role]}>{t.role}</span>
               </div>
-              <div className="small muted mono" title={t.root}>
-                {t.host || "—"}: {t.root || "no path"}
+              <div className="small muted">
+                {t.host || "no host"} · folder{" "}
+                <span className="mono" title="The same on every machine; each agent adds it to its own root">
+                  {t.folder || "(the root itself)"}
+                </span>
               </div>
               <div className="small muted">File work by {workLabel(t)}</div>
               {t.agent_warning && <div className="small warn-text">{t.agent_warning}</div>}
               <AgentList t={t} />
+              {t.folder_warning && <div className="small warn-text">{t.folder_warning}</div>}
+              {t.storage_warning && <div className="small warn-text">{t.storage_warning}</div>}
+              {t.folder_waiting && (
+                <div className="small muted" title="Scans and transfers on this tier wait until an agent reaches its model folder">
+                  {t.folder_waiting}
+                </div>
+              )}
               {t.read_only_note && <div className="small muted">{t.read_only_note}</div>}
               {t.access_error && (
                 <div className="small warn-text" title="Jobs that need this access wait until the next check passes">
                   {t.access_error}
                 </div>
               )}
-              {t.local_agent && !t.marker_written && (
+              {t.local_agent && t.local_root && !t.marker_written && (
                 <div className="small row">
-                  <span className="warn-text">No tier marker in the tier root.</span>
+                  <span className="warn-text">No tier marker in the model folder.</span>
                   <button onClick={() => marker(t)} disabled={editing !== null}
                           title="Write the marker that tells agents this folder is this tier">
                     Write marker

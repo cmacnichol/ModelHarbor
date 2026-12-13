@@ -6,9 +6,13 @@
 # `serving` tier (the hottest; inference reads it), `ready` tiers, and at most one `archive`
 # tier (the coldest).
 #
+# A tier names only its `folder` (default `models`): the folder that holds its models,
+# the same on every machine. Each machine names the tier's root: a host agent in its
+# agent.yml, and this service in `local_roots` below. The model folder is root + folder.
+#
 # `local_agent: true` on a tier (the Local agent checkbox on the Tiers page) has this
-# service do that tier's file work itself, opening `root` on its own machine. Without it
-# the tier's file work waits for an agent on `host`.
+# service do that tier's file work itself, opening its `local_roots` entry joined with the
+# tier's folder. Without it the tier's file work waits for an agent on `host`.
 
 # SQLite by default. PostgreSQL needs the `postgres` extra (psycopg 3), for example
 #   database_url: postgresql://modelharbor@db.example.lan:5432/modelharbor
@@ -26,7 +30,7 @@ tiers:
     level: 1
     role: serving
     host: ai-01
-    root: /Users/<service-user>/AI/models
+    folder: models
     budget_gb: 300
     high_water: 0.90
     low_water: 0.75
@@ -34,7 +38,7 @@ tiers:
     level: 2
     role: ready
     host: nas
-    root: '\\nas.example.lan\models-flash\models'
+    folder: models
     budget_gb: 800
     high_water: 0.90
     low_water: 0.80
@@ -42,10 +46,20 @@ tiers:
     level: 3
     role: archive
     host: nas
-    root: '\\nas.example.lan\models-archive\models\retired'
+    folder: models
     budget_gb: null              # unset until capacity is measured
     high_water: 0.90
     low_water: 0.80
+
+# The local agent's root for each tier on this service's machine: a local folder or the
+# mount point of a share (in a container, the path the volume is mounted at). Needed only
+# for tiers with the Local agent box ticked; one without a root here does no file work and
+# says so. A tier upgraded from an older version keeps its old root in the database (the
+# path without its last part, which became the folder); an entry here overrides it.
+local_roots:
+  mac-ssd: /Users/<service-user>/AI
+  nas-flash: '\\nas.example.lan\models-flash'
+  nas-archive: '\\nas.example.lan\models-archive'
 
 policy:
   idle_days: 14                  # default; the user changes it in Settings, Automation
@@ -61,7 +75,7 @@ sources:
     # token: from HF_TOKEN env only
 
 downloads:
-  staging_dir: .modelharbor-staging   # download staging, relative to the destination tier's root
+  staging_dir: .modelharbor-staging   # download staging, inside the destination tier's model folder
 
 jobs:
   interval_s: 30                 # how often assignments are re-checked

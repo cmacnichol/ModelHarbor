@@ -1,0 +1,290 @@
+"""`modelharbor-agent check` (issues 118 and 126; docs/host-agent.md, step 5): per tier the
+root, folder, model folder, mount, state, free space, read, read-only and where it is set,
+and the write probe, which is skipped on a read-only tier and on a tier not reached; the
+drive-letter hint; the exit code."""
+
+from __future__ import annotations
+
+import errno
+import os
+import string
+from pathlib import Path
+
+import pytest
+from test_read_only import (  # noqa: F401  (world is a fixture)
+    _add_agent,
+    _host,
+    _markers,
+    _set,
+    world,
+)
+
+from modelharbor.agent import cli, runner
+from modelharbor.agent.cli import cmd_check, drive_letter_hint
+from modelharbor.agent.client import ServiceClient, Unreachable
+from modelharbor.agent.config import AgentConfig, Secrets, TierPath
+from modelharbor.agent.executor import write_marker
+from modelharbor.agent.spec import MARKER_FILE
+
+MARKER = "11111111-2222-3333-4444-555555555555"
+SECRETS = Secrets(token="t", origin="MODELHARBOR_AGENT_TOKEN")
+
+
+class FakeService:
+    """`GET /api/agent/tiers` as the service answers it."""
+
+    def __init__(self, tiers: dict | None = None, down: bool = False):
+        self.info, self.down = tiers or {}, down
+
+    def tiers(self, names):
+        if self.down:
+            raise Unreachable("connection refused")
+        return {"tiers": {n: self.info[n] for n in names if n in self.info}}
+
+
+def _tier(tmp_path: Path, marker: bool = True) -> Path:
+    folder = tmp_path / "root" / "models"
+    folder.mkdir(parents=True)
+    if marker:
+        write_marker(folder, MARKER, "flash")
+    return folder
+
+
+def _cfg(tmp_path: Path, **tier) -> AgentConfig:
+    return AgentConfig(service="http://testserver", name="ai-01",
+                       tiers={"flash": TierPath(tmp_path / "root", **tier)})
+
+
+def _service(**extra) -> FakeService:
+    return FakeService({"flash": {"folder": "models", "marker_id": MARKER, "folders": [],
+                                  "read_only": False, **extra}})
+
+
+def _check(capsys, cfg, service) -> tuple[int, str]:
+    code = cmd_check(cfg, SECRETS, client=service)
+    return code, capsys.readouterr().out
+
+
+def _line(out: str, key: str) -> str:
+    """The value of `key:` in the tier block."""
+    for line in out.splitlines():
+        if line.strip().startswith(key + ":"):
+            return line.split(":", 1)[1].strip()
+    raise AssertionError(f"no {key!r} line in:\n{out}")
+
+
+def _no_probe(monkeypatch) -> None:
+    def fail(*a, **k):
+        raise AssertionError("the write probe ran")
+    monkeypatch.setattr(runner, "write_probe", fail)
+
+
+# ------------------------------------------------------------------ a reached tier
+def test_a_reached_tier_prints_its_block_and_the_probe_leaves_nothing(tmp_path, capsys):
+    folder = _tier(tmp_path)
+    code, out = _check(capsys, _cfg(tmp_path), _service())
+    assert code == 0
+    assert "tier flash" in out
+    assert _line(out, "root") == str(tmp_path / "root")
+    assert _line(out, "folder") == "models"
+    assert _line(out, "model folder") == str(folder)
+    assert _line(out, "mount") == "not checked (`mount: true` not set)"
+    assert _line(out, "state") == "reached"
+    assert _line(out, "free").endswith(("GB", "MB"))
+    assert _line(out, "read") == "ok"
+    assert _line(out, "read-only") == "no"
+    assert _line(out, "write").startswith("ok")
+    assert sorted(p.name for p in folder.iterdir()) == [MARKER_FILE]   # the probe is gone
+
+
+def test_a_refused_write_is_a_failure_with_the_os_reason(tmp_path, capsys, monkeypatch):
+    """Runs everywhere: creating the probe is refused as the OS would refuse it, and the
+    real probe code words the reason."""
+    folder = _tier(tmp_path)
+    code, granted = _check(capsys, _cfg(tmp_path), _service())
+
+    def refuse(path, mode=0o644):
+        raise PermissionError(errno.EACCES, "Permission denied")
+    monkeypatch.setattr(runner, "open_new", refuse)
+    code_refused, refused = _check(capsys, _cfg(tmp_path), _service())
+    assert (code, code_refused) == (0, 1)
+    assert _line(refused, "write") == "failed: Permission denied (create the probe file)"
+    assert _line(refused, "write") != _line(granted, "write")
+    assert _line(refused, "state") == "reached" and _line(refused, "read") == "ok"
+    assert sorted(p.name for p in folder.iterdir()) == [MARKER_FILE]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_a_folder_without_write_permission_fails_the_write_check(tmp_path, capsys):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes anywhere")
+    folder = _tier(tmp_path)
+    folder.chmod(0o555)
+    try:
+        code, out = _check(capsys, _cfg(tmp_path), _service())
+    finally:
+        folder.chmod(0o755)
+    assert code == 1
+    assert _line(out, "read") == "ok"
+    assert _line(out, "write").startswith("failed: Permission denied")
+    assert sorted(p.name for p in folder.iterdir()) == [MARKER_FILE]
+
+
+def test_a_failed_read_is_a_failure_and_skips_the_write(tmp_path, capsys, monkeypatch):
+    _tier(tmp_path)
+
+    def refuse(root):
+        raise PermissionError(errno.EACCES, "Permission denied")
+    monkeypatch.setattr(runner, "read_root", refuse)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), _service())
+    assert code == 1
+    assert _line(out, "read") == "failed: Permission denied"
+    assert _line(out, "state") == "not reached: the read check failed"
+    assert _line(out, "write") == "skipped: the tier is not reached"
+
+
+# ------------------------------------------------------------------ read-only
+def test_read_only_in_agent_yml_skips_the_probe_and_is_not_a_failure(tmp_path, capsys,
+                                                                     monkeypatch):
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path, read_only=True), _service())
+    assert code == 0
+    assert _line(out, "read") == "ok"
+    assert _line(out, "read-only") == "yes (agent.yml)"
+    assert _line(out, "write") == "skipped: the tier is read-only for this agent"
+
+
+def test_read_only_from_the_service_skips_the_probe(tmp_path, capsys, monkeypatch):
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), _service(read_only=True))
+    assert code == 0
+    assert _line(out, "read-only") == "yes (the tier's settings on the Tiers page)"
+    code, out = _check(capsys, _cfg(tmp_path, read_only=True), _service(read_only=True))
+    assert _line(out, "read-only") == \
+        "yes (agent.yml and the tier's settings on the Tiers page)"
+
+
+def test_read_only_set_on_the_tiers_page_reaches_check(world, capsys):  # noqa: F811
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    _markers(client, token, roots)
+    cfg = _host(client, token, roots).cfg
+    service = ServiceClient("http://testserver", token, http=client)
+    code, out = _check(capsys, cfg, service)
+    assert code == 0 and out.count("write:         ok") == 2
+
+    _set(client, "flash", agents=[agent_id])
+    code, out = _check(capsys, cfg, service)
+    assert code == 0
+    flash = out[out.index("tier flash"):]
+    flash = flash[:flash.index("tier ssd")] if "tier ssd" in flash else flash
+    assert _line(flash, "read-only") == "yes (the tier's settings on the Tiers page)"
+    assert _line(flash, "write") == "skipped: the tier is read-only for this agent"
+    for folder in roots.values():
+        assert not any(p.name.startswith(".modelharbor-probe") for p in folder.iterdir())
+
+
+# ------------------------------------------------------------------ not reached
+def test_a_tier_without_its_marker_is_not_reached_and_writes_nothing(tmp_path, capsys,
+                                                                     monkeypatch):
+    _tier(tmp_path, marker=False)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), _service())
+    assert code == 1
+    assert _line(out, "state").startswith("no marker: run `modelharbor-agent init-tier flash")
+    assert _line(out, "read") == "ok"
+    assert _line(out, "write") == "skipped: the tier is not reached"
+
+
+def test_another_tiers_marker_is_not_reached(tmp_path, capsys, monkeypatch):
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), _service(marker_id="another"))
+    assert code == 1
+    assert _line(out, "state") == "not reached: the folder holds another tier's marker"
+
+
+def test_a_missing_folder_is_not_there_and_not_read(tmp_path, capsys, monkeypatch):
+    (tmp_path / "root").mkdir()
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), _service())
+    assert code == 1
+    assert _line(out, "state").startswith("not there: the folder 'models' is not there")
+    assert _line(out, "read") == "not checked: the model folder is not there"
+    assert _line(out, "write") == "skipped: the tier is not reached"
+
+
+def test_a_tier_the_service_does_not_know(tmp_path, capsys):
+    _tier(tmp_path)
+    code, out = _check(capsys, _cfg(tmp_path), FakeService({"other": {"folder": "models"}}))
+    assert code == 1
+    assert _line(out, "state") == "not reached: no tier of that name on the service"
+
+
+def test_the_service_down_fails_the_check(tmp_path, capsys, monkeypatch):
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    code, out = _check(capsys, _cfg(tmp_path), FakeService(down=True))
+    assert code == 1
+    assert "service: connection refused" in out
+    assert _line(out, "model folder").startswith("(not known")
+    assert _line(out, "write") == "skipped: the tier is not reached"
+
+
+def test_one_failing_tier_fails_the_check(tmp_path, capsys):
+    _tier(tmp_path)
+    cfg = _cfg(tmp_path)
+    cfg.tiers["gone"] = TierPath(tmp_path / "nowhere")
+    service = _service()
+    service.info["gone"] = {"folder": "models", "marker_id": "x", "folders": []}
+    code, out = _check(capsys, cfg, service)
+    assert code == 1 and out.count("state:         reached") == 1
+
+
+def test_main_exits_2_on_a_config_error(tmp_path, capsys):
+    assert cli.main(["--config", str(tmp_path / "missing.yml"), "check"]) == 2
+
+
+# ------------------------------------------------------------------ the drive-letter hint
+@pytest.mark.parametrize("root,there,windows,hinted", [
+    ("M:\\", False, True, True),
+    ("m:/models", False, True, True),
+    ("\\\\?\\M:\\", False, True, True),
+    ("M:\\", True, True, False),                    # the drive is there in this session
+    ("M:\\", False, False, False),                  # not Windows
+    ("\\\\nas.example.lan\\models-flash", False, True, False),   # a network path
+    ("/Volumes/models", False, True, False),
+])
+def test_the_drive_letter_hint(root, there, windows, hinted):
+    hint = drive_letter_hint(root, there, windows)
+    assert (hint is not None) == hinted
+    if hinted:
+        assert hint.startswith("M: is not there in this logon session")
+        assert "logon session that mapped it" in hint and "\\\\host\\share" in hint
+
+
+def _free_letter() -> str | None:
+    for letter in reversed(string.ascii_uppercase):
+        if not Path(f"{letter}:\\").exists():
+            return letter
+    return None
+
+
+def test_check_gives_the_hint_for_a_drive_letter_root_that_is_not_there(tmp_path, capsys,
+                                                                       monkeypatch):
+    letter = _free_letter() if os.name == "nt" else "M"
+    if letter is None:
+        pytest.skip("every drive letter is in use")
+    monkeypatch.setattr(cli, "_on_windows", lambda: True)
+    cfg = AgentConfig(service="http://testserver", name="ai-01",
+                      tiers={"flash": TierPath(Path(f"{letter}:\\"))})
+    code, out = _check(capsys, cfg, _service())
+    assert code == 1
+    assert _line(out, "state").startswith("not there")
+    assert _line(out, "hint").startswith(f"{letter}: is not there in this logon session")
+    monkeypatch.setattr(cli, "_on_windows", lambda: False)
+    _, out = _check(capsys, cfg, _service())
+    assert "hint:" not in out
