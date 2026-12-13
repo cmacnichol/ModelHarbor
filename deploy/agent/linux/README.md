@@ -1,8 +1,18 @@
 # Host agent on Linux (systemd)
 
+> **Not run yet.** Nothing on this page has been run on a Linux host (issue 95). Every step is written from the design and from the macOS steps that passed, and stays unverified until that run.
+
 Runs `modelharbor-agent run --execute` at boot as the service account and restarts it on failure. Design: [docs/host-agent.md](../../../docs/host-agent.md), step 13. Common steps for every OS: [../README.md](../README.md).
 
-Placeholders: `<service-user>` and `<service-group>` are the service account; `nas.example.lan` is the NAS; `<nas-user>` is the NAS account.
+Placeholders: `<service-user>` is the service account and `<service-group>` its own group (`useradd --system` normally makes one of the same name); `nas.example.lan` is the NAS; `192.0.2.30` is this host's address.
+
+## Roots, not model folders
+
+Each tier's value in `agent.yml` is the tier's **root** on this machine: a local folder, or the mount point of a share. The service adds the tier's folder (`models` by default, shown on the Tiers page), so the **model folder** is, for example, `/mnt/models-flash/models`. The agent writes only below the model folder: the tier marker, the write probe, download staging and the library folders. The root need only exist; the model folder is what the service account must be able to write.
+
+## One account
+
+One service account runs the agent (and the engines, if this host has any) and owns the local tier folders, so what the agent writes the engines can read, and no shared group is needed. For engines under another account, see "Engines under another account" below.
 
 ## Install
 
@@ -12,18 +22,28 @@ Placeholders: `<service-user>` and `<service-group>` are the service account; `n
    sudo useradd --system --create-home --shell /usr/sbin/nologin <service-user>
    ```
 
-   It must be able to read and write every tier path in `agent.yml`; ModelHarbor sets no permissions.
+   For NFS, its numeric user ID must be the one the NAS gives write access to (see "NAS shares"): add `--uid <uid>` here if needed.
 
-2. **Install the command** as the service account (it lands in `~/.local/bin` of that account):
+2. **Install the command** as the service account. It lands in that account's `~/.local/bin`:
 
    ```sh
    sudo -u <service-user> -H uv tool install <path-to-checkout>/backend
    # or: ... uv tool install "git+https://github.com/<owner>/ModelHarbor#subdirectory=backend"
+   sudo -u <service-user> -H /home/<service-user>/.local/bin/modelharbor-agent --help
    ```
 
-   If the home is not `/home/<service-user>`, change `ExecStart=` in the unit. Upgrade later with `sudo -u <service-user> -H uv tool upgrade modelharbor` and `sudo systemctl restart modelharbor-agent`.
+   The command lives in the service account's own home, so that account can change its own executable. That is accepted: the same account already holds the agent token and writes the models. If the home is not `/home/<service-user>`, change `ExecStart=` in the unit and the paths below.
 
-3. **Write `agent.env`**, owned by the service account, mode 600. Create it empty first, then fill it in with an editor, so the token is never on a command line:
+3. **Local tier folder**, if this host has a local tier. A system folder outside every home, for example root `/opt/ai` with the models in `/opt/ai/models`:
+
+   ```sh
+   sudo install -d -m 755 /opt/ai
+   sudo install -d -m 755 -o <service-user> -g <service-group> /opt/ai/models
+   ```
+
+4. **Mount the NAS shares** (next section), and test access as the service account.
+
+5. **Write `agent.env`**, owned by the service account, mode 600. Create it empty first, then fill it in with an editor, so the token is never on a command line:
 
    ```sh
    sudo install -d -m 755 /etc/modelharbor
@@ -38,13 +58,11 @@ Placeholders: `<service-user>` and `<service-group>` are the service account; `n
 
    (`sudoedit` would leave the file owned by root; the agent then cannot read it.)
 
-4. **Write `/etc/modelharbor/agent.yml`** from the Linux example in [`../agent.example.yml`](../agent.example.yml).
+6. **Write `/etc/modelharbor/agent.yml`** from the Linux example in [`../agent.example.yml`](../agent.example.yml): each tier's root, with `mount: true` for a share.
 
-5. **Mount the NAS shares** (next section).
+7. **Check, then write markers** (section "Check").
 
-6. **Check and write markers** (section after that).
-
-7. **Install and start the unit**:
+8. **Install and start the unit.** Edit [`modelharbor-agent.service`](modelharbor-agent.service) first: the account, the group and `RequiresMountsFor=` (the share roots).
 
    ```sh
    sudo cp modelharbor-agent.service /etc/systemd/system/
@@ -57,49 +75,78 @@ Placeholders: `<service-user>` and `<service-group>` are the service account; `n
 
    `sudo systemctl stop modelharbor-agent` sends SIGTERM; the agent releases its job between chunks, and systemd sends SIGKILL after `TimeoutStopSec` (60 s).
 
-## NAS shares (`/etc/fstab`, CIFS)
+## NAS shares (NFS, mounted by the administrator)
 
-Mount each tier's own folder, so the tier path in `agent.yml` is itself the mount point (`mount: true` checks it), and list each mount point in the unit's `RequiresMountsFor=`.
+The agent never mounts a share ([docs/host-agent.md](../../../docs/host-agent.md), "Network shares are mounted by the administrator, not by the agent"). The administrator mounts each share for the whole system under `/mnt/<share>`, and that mount point is the tier's root.
 
-Credentials file, root only (`sudo install -m 600 /dev/null /etc/modelharbor/nas.cred`, then edit):
+The model shares are NFS with system authentication: no password on the host. SMB/CIFS with a user and password is postponed for every host: it puts a NAS password on the host, and on macOS a root mount could neither use the credential nor give the mount to the service account ([docs/host-agent.md](../../../docs/host-agent.md), "Postponed: SMB with a user and password").
 
-```text
-username=<nas-user>
-password=<nas-password>
-```
+1. Install the NFS client (`nfs-common` on Debian and Ubuntu, `nfs-utils` on Fedora and RHEL) and list the exports: `showmount -e nas.example.lan`.
 
-`/etc/fstab` (needs `cifs-utils`):
+2. On the NAS: export each share to this host's address only (`192.0.2.30`), and give the service account's user ID write access. NFS sends the account's numeric user ID, and the NAS decides by that ID and the export's squash setting.
 
-```text
-//nas.example.lan/models-flash/models    /mnt/models-flash    cifs  credentials=/etc/modelharbor/nas.cred,uid=<service-user>,gid=<service-group>,file_mode=0640,dir_mode=0750,vers=3.1.1,_netdev,nofail  0  0
-//nas.example.lan/models-archive/models/retired  /mnt/models-archive  cifs  credentials=/etc/modelharbor/nas.cred,uid=<service-user>,gid=<service-group>,file_mode=0640,dir_mode=0750,vers=3.1.1,_netdev,nofail  0  0
-```
+3. `/etc/fstab`, one line per share, with the export path the NAS lists:
 
-```sh
-sudo mkdir -p /mnt/models-flash /mnt/models-archive
-sudo systemctl daemon-reload && sudo mount -a
-findmnt /mnt/models-flash
-```
+   ```text
+   nas.example.lan:/volume1/models-flash    /mnt/models-flash    nfs  rw,soft,vers=3,_netdev,nofail  0  0
+   nas.example.lan:/volume1/models-archive  /mnt/models-archive  nfs  rw,soft,vers=3,_netdev,nofail  0  0
+   ```
 
-`uid`/`gid` make the files appear owned by the service account, which is what lets it write. `nofail` lets the host boot without the NAS; the agent unit then does not start (its `RequiresMountsFor=` fails) until the share is mounted and the unit is started again. systemd mount units work as well as fstab.
+   ```sh
+   sudo mkdir -p /mnt/models-flash /mnt/models-archive
+   sudo systemctl daemon-reload && sudo mount -a
+   findmnt /mnt/models-flash
+   ```
 
-## Check and write markers
+   - `soft` makes calls fail instead of hanging when the NAS is gone; the agent then sees the tier as not present or not reached and holds its job. `vers=3` is what passed on macOS; use what the NAS offers.
+   - `nofail` lets the host boot without the NAS. The unit's `RequiresMountsFor=` then fails, so the agent does not start; once the share is back, `sudo systemctl start modelharbor-agent`. A mount the administrator stops while the unit runs stops the agent too.
+   - `x-systemd.automount` is not used: the automount point counts as a mount point before the share is mounted, which weakens the `mount: true` check. systemd mount units instead of fstab lines are fine.
 
-Run as the service account, with the unit's environment:
+4. **Model folder.** Make `models` on each share, owned on the NAS by the service account's user ID, or let `init-tier --execute` make it on a tier with no copies (that needs write access to the share root).
+
+5. **Test access as the service account**, not as root (a NAS can refuse an account whose user ID it does not know while root's tests pass):
+
+   ```sh
+   sudo -u <service-user> test -w /mnt/models-flash/models && echo writable
+   ```
+
+In `agent.yml` the roots are `/mnt/models-flash` and `/mnt/models-archive`, each with `mount: true`. With `mount: true`, a root that is not a mount point is reported as not there ("the root /mnt/models-flash is not a mount point: the share is not mounted there"), never as an empty tier.
+
+## Check
+
+The test of a correct install is `check` run as the service account, with the unit's environment, exiting 0. The account has no login shell, so run it through `sudo -u` (or `runuser -u <service-user> --` as root):
 
 ```sh
 sudo -u <service-user> -H env \
   MODELHARBOR_AGENT_CONFIG=/etc/modelharbor/agent.yml \
   MODELHARBOR_AGENT_TOKEN_FILE=/etc/modelharbor/agent.env \
-  /home/<service-user>/.local/bin/modelharbor-agent check
+  /home/<service-user>/.local/bin/modelharbor-agent check; echo "exit $?"
 ```
 
-`check` changes nothing. It reports each tier as present or not and reached or not, free space, where the token came from and whether `agent.env` is too open, and whether the service answers.
+`check` prints the config, the token's source, whether the service answers, then one block per tier: root, folder, model folder, mount, state, free, read, read-only and write ([docs/host-agent.md](../../../docs/host-agent.md), step 5, has the exact output). It **writes**: on each reached tier that is not read-only it creates and deletes one file, `.modelharbor-probe-<agent name>`, in the model folder. It exits 1 on any failure (a tier not reached, a failed read or write, no answer from the service, a token file that is too open).
 
-Write the marker of each tier that is present but not yet reached, dry-run first:
+For each tier whose state is `no marker`, write its marker, dry run first:
 
 ```sh
-sudo -u <service-user> -H env MODELHARBOR_AGENT_TOKEN_FILE=/etc/modelharbor/agent.env \
+sudo -u <service-user> -H env \
+  MODELHARBOR_AGENT_CONFIG=/etc/modelharbor/agent.yml \
+  MODELHARBOR_AGENT_TOKEN_FILE=/etc/modelharbor/agent.env \
   /home/<service-user>/.local/bin/modelharbor-agent init-tier nas-flash
-# then the same with --execute
+# then the same with --execute, and run check again until it exits 0
 ```
+
+`init-tier` refuses to write a second marker for a tier whose marker the service already has (a wrong root, an unmounted share, or other storage, which needs its own tier); `--replace` writes it anyway, for storage that was replaced.
+
+## Engines under another account
+
+Only if an engine runs under another account than the agent: that account must read what the agent writes. Then give both accounts a shared group, make the model folders that group's with the setgid bit (`chmod g+s`), uncomment `UMask=0002` in the unit, and install the command for the engine account too if it runs `modelharbor-agent ready`. Not needed with one account.
+
+## Upgrading
+
+The service refuses agents below protocol 5, so upgrade the service and its agents together:
+
+```sh
+sudo -u <service-user> -H uv tool upgrade modelharbor
+```
+
+Then change each tier's value in `agent.yml` to its root (drop the trailing `/models`; until then the agent reports the tier not there and says why), mount each share's root rather than its `models` folder at `/mnt/<share>`, set `RequiresMountsFor=` to those roots, and `sudo systemctl daemon-reload && sudo systemctl restart modelharbor-agent`. Run `check` again.

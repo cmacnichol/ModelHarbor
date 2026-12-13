@@ -83,7 +83,7 @@ Each phase ends with `uv run pytest`, `uv run ruff check` and, where the UI chan
 
 One protocol change carries the design and the two reporting bugs that touch the same report.
 
-**Built 2026-12-13 on branch `agent-fixes-phase-2`.** 1009 tests pass on Windows with lint and the frontend build; the Tiers and Agents pages were looked at in a browser on a scratch backend. Decided: the migrated root is kept in the database and `local_roots` overrides it; agents below protocol 5 are refused; `check` always runs the write probe (no `--write` option). The tier marker stays in the model folder, so no file moves. Issue 125 was not reproduced. Not yet run: macOS, Linux, PostgreSQL, the POSIX mount and permission tests, a real share or mapped drive. The deploy READMEs and `agent.example.yml` still describe model folders and say `check` changes nothing (phase 3).
+**Built 2026-12-13, merged (pull request 133).** 1009 tests pass on Windows with lint and the frontend build; the Tiers and Agents pages were looked at in a browser on a scratch backend. Decided: the migrated root is kept in the database and `local_roots` overrides it; agents below protocol 5 are refused; `check` always runs the write probe (no `--write` option). The tier marker stays in the model folder, so no file moves. Issue 125 was not reproduced. Not yet run: macOS, Linux, PostgreSQL, the POSIX mount and permission tests, a real share or mapped drive. The deploy READMEs and `agent.example.yml` still describe model folders and say `check` changes nothing (phase 3).
 
 1. **Service model.** `Tier.folder` (default `models`); the absolute root leaves the web UI. Local roots come from the service's machine configuration (`local_roots` in `harbor.yml`, or the container's mount). Migration splits each existing root into root and folder; copy records do not change.
 2. **Agent config.** A tier's value in `agent.yml` is its root; the model folder is root plus the tier's folder, which the service sends. `mount: true` tests the root.
@@ -96,10 +96,12 @@ One protocol change carries the design and the two reporting bugs that touch the
 
 ### Phase 3: service templates and READMEs, per OS
 
+**Written 2026-12-13 on branch `agent-fixes-phase-3`.** Docs, templates and the Windows installer; no Python. The Windows installer was parsed, linted and run as a dry run only: nothing was run with `-Execute`, so the batch-right check against the real system, the grant and the one-off task are unverified. Nothing in the Linux README or unit has run (issue 95); on macOS the single log file and the one-account layout have not run. Decided on the way: one service account on the inference host, so issue 97 item 1 is dropped; issue 114 keeps today's behaviour.
+
 Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roots, not model folders; shares mounted by the administrator; NFS for the model shares; the test of a correct install is `check` run as a new standard service account.
 
 - **Windows.** Issue 116: `UV_LINK_MODE=copy` in the install block. Issue 115: the installer checks the batch logon right for the account and stops with the reason, or grants it when asked; the README names result `0x41303` and event 4625. Issue 129: replace `runas` (needs a console) with a one-off task for `check` and `init-tier`. State what Task Scheduler's End does once verified.
-- **macOS.** Issue 97.1: the agent's account may differ from the engine's; `Umask` in the plist; install `ready` for the engine account. Issue 128: say that output is in the stderr log, or send both streams to one file. Replace the SMB `autofs` section with the NFS steps that passed; keep SMB as postponed.
+- **macOS.** Issue 97.1 is dropped: one service account runs the engines and the agent (decided 2026-12-13, [plan.md](plan.md), "Accounts on the inference host"), so no `Umask`, shared group or second install of `ready` is needed. Issue 128: say that output is in the stderr log, or send both streams to one file. Replace the SMB `autofs` section with the NFS steps that passed; keep SMB as postponed.
 - **Linux.** Replace the CIFS section with the same NFS and root rule; `RequiresMountsFor=` names the roots; add `UMask=`. Nothing here has run: mark each step as unverified until phase 5.
 
 ### Phase 4: engines and `ready`

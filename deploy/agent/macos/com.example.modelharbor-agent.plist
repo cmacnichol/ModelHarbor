@@ -3,9 +3,10 @@
 <!--
   ModelHarbor host agent: LaunchDaemon template (docs/host-agent.md, step 8).
 
-  Replace <service-user> and the label's com.example prefix. The real plist lives in the
-  provisioning repo and is written from this template. It holds no secret: the agent
-  token, HF_TOKEN and engine keys are in the file MODELHARBOR_AGENT_TOKEN_FILE names.
+  Replace <service-user> (the one service account, which runs the engines and the agent)
+  and the label's com.example prefix. The real plist lives in the provisioning repo and is
+  written from this template. It holds no secret: the agent token, HF_TOKEN and engine
+  keys are in the file MODELHARBOR_AGENT_TOKEN_FILE names.
 
   Install: /Library/LaunchDaemons/com.example.modelharbor-agent.plist, owned by
   root:wheel, mode 644. See README.md beside this file.
@@ -51,9 +52,10 @@
     <key>ExitTimeOut</key>
     <integer>60</integer>
 
+    <!-- The agent logs to standard error; both streams go to one file. -->
     <key>StandardOutPath</key>
     <string>/Library/Logs/ModelHarbor/agent.log</string>
     <key>StandardErrorPath</key>
-    <string>/Library/Logs/ModelHarbor/agent.err.log</string>
+    <string>/Library/Logs/ModelHarbor/agent.log</string>
 </dict>
 </plist>
