@@ -386,10 +386,15 @@ class _Planner:
                 if tier == self.hot:
                     self.wanted_room += a.bytes
                 return False
+        # The hottest verified colder copy an agent copies from to this tier: with several
+        # ready tiers, the hottest one that holds a copy, unless no configured agent reads it
+        # and writes `tier`, when the next one is used. With none, the hottest; the job waits
+        # and says why (docs/tiering.md, "Several ready tiers").
+        routed = [s for s in sources if (s, tier) not in self.no_copy]
         self.present[tier].add(alias)
         self.adding.add((alias, tier))
         self.p.actions.append(
-            Action("copy", alias, tier, a.bytes, rule, reason, source_tier=sources[0])
+            Action("copy", alias, tier, a.bytes, rule, reason, source_tier=(routed or sources)[0])
         )
         return True
 
