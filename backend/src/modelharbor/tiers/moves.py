@@ -9,6 +9,9 @@ Nothing here touches a file.
 
 from __future__ import annotations
 
+import datetime as dt
+from typing import TYPE_CHECKING
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -18,14 +21,27 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    JobState,
     MoveRequest,
     MoveState,
     Tier,
     TierRole,
+    TransferJob,
     utcnow,
 )
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers.policy import OCCUPYING, Move
+from modelharbor.tiers.policy import (
+    OCCUPYING,
+    Move,
+    MoveStatus,
+    blocked_step,
+    job_step,
+    move_status,
+)
+
+if TYPE_CHECKING:
+    from modelharbor.config import Settings
+    from modelharbor.tiers.policy import Proposal
 
 OPEN = (MoveState.pending.value, MoveState.approved.value)
 
@@ -187,3 +203,69 @@ def list_moves(session: Session, limit: int = 30) -> list[MoveRequest]:
         .options(selectinload(MoveRequest.artifact), selectinload(MoveRequest.tier))
         .order_by(MoveRequest.id.desc()).limit(limit)
     ))
+
+
+# ------------------------------------------------------------------ following a request
+def status(session: Session, req: MoveRequest, settings: Settings,
+           proposal: Proposal | None, now: dt.datetime | None = None) -> MoveStatus:
+    """What a move request is doing now (docs/tiering.md, "Following a request"), computed
+    from the request, its transfer jobs and `proposal` (jobs.current_proposal, read once
+    for a list). Changes nothing."""
+    if req.state == MoveState.pending.value:
+        return MoveStatus("pending", "waits for the user's approval")
+    if req.state == MoveState.done.value:
+        return MoveStatus("done", req.detail)
+    if req.state == MoveState.cancelled.value:
+        return MoveStatus("cancelled", req.detail)
+    art = req.artifact
+    gone = ("was removed from the library" if art.removed else
+            "is superseded by a newer revision" if art.superseded else
+            f"was assigned to {art.assigned_tier.name}" if art.assigned_tier else None)
+    if gone:   # settle cancels it at the next worker pass
+        return MoveStatus("blocked", f"{art.label} {gone}: this request is cancelled at the "
+                                     "next worker pass")
+    if proposal is None:
+        return MoveStatus("blocked", "no serving tier: nothing is moved")
+    now = now or utcnow()
+    copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
+                             .options(selectinload(Copy.tier))).all()
+    jobs = session.scalars(select(TransferJob).where(TransferJob.artifact_id == art.id)
+                           .order_by(TransferJob.id)).all()
+    there = any(c.tier_id == req.tier_id and c.state == CopyState.verified for c in copies)
+    if not there:
+        steps = [_step(session, req, req.tier, ("copy", "download"), jobs, settings,
+                       proposal, now)]
+    elif req.remove_hotter:
+        steps = [_step(session, req, c.tier, ("remove",), jobs, settings, proposal, now)
+                 for c in copies
+                 if c.tier.level < req.tier.level and c.state.value in OCCUPYING]
+    else:
+        steps = []
+    return move_status(steps)
+
+
+def _step(session: Session, req: MoveRequest, tier: Tier, ops: tuple[str, ...],
+          jobs: list[TransferJob], settings: Settings, proposal: Proposal,
+          now: dt.datetime) -> MoveStatus:
+    """One step of an approved move: its latest open, proposed or failed job, else what
+    the policy engine says of the action (blocked, or wanted and queued at the next worker
+    pass). A failed job stays the step's state: the user retries it, nothing else does."""
+    from modelharbor.tiers import dispatch
+
+    job = next((j for j in reversed(jobs) if j.tier_id == tier.id and j.op in ops), None)
+    if job is not None and job.state not in (JobState.done, JobState.cancelled):
+        queued = job.state == JobState.queued
+        return job_step(
+            job.state.value,
+            dispatch.hand_out_wait(session, job, now) if queued else None,
+            dispatch.runner(job, settings, now)[1] if queued else None,
+            job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
+    label = req.artifact.label
+    block = next((b for b in proposal.blocked
+                  if b.alias == label and b.tier == tier.name and b.op in ops), None)
+    if block is not None:
+        return blocked_step(block.reason)
+    if any(a.alias == label and a.tier == tier.name and a.op in ops
+           for a in proposal.actions):
+        return MoveStatus("queued", "waiting: the next worker pass queues its job")
+    return MoveStatus("queued", None)

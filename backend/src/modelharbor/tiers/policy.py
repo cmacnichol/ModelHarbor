@@ -28,6 +28,9 @@ REMOVED = "removed from the library"
 # copy that no configured agent can make (issue 33). Only ever proposed: nothing but the
 # user approves it, whatever approved the action it replaces (docs/tiering.md, "Copy routing").
 REDOWNLOAD = "redownload"
+# The transferring guard's reason. Another transfer of the artifact is open, so it clears
+# when that one ends: the move state reads it as a wait, not a block.
+TRANSFERRING = "a copy is transferring"
 
 
 @dataclass(frozen=True)
@@ -269,7 +272,7 @@ class _Planner:
         if a.removed:
             return "removed from the library: its copies go by Remove model only"
         if self._transferring(alias):
-            return "a copy is transferring"
+            return TRANSFERRING
         if tier == self.hot and alias in self.in_use:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
@@ -364,7 +367,7 @@ class _Planner:
         if (alias, tier) in self.adding:
             return True
         if self._transferring(alias):
-            self._block("copy", alias, tier, rule, "a copy is transferring")
+            self._block("copy", alias, tier, rule, TRANSFERRING)
             return False
         sources = self._verified_colder(alias, tier)
         if not sources:
@@ -382,7 +385,8 @@ class _Planner:
                 fits = self._usage(tier) + a.bytes <= high
             if not fits:
                 self._block("copy", alias, tier, rule,
-                            f"not enough room on {tier} below the high-water mark")
+                            f"not enough room on {tier} below the high-water mark; "
+                            + self._no_room(tier, keep))
                 if tier == self.hot:
                     self.wanted_room += a.bytes
                 return False
@@ -392,6 +396,37 @@ class _Planner:
             Action("copy", alias, tier, a.bytes, rule, reason, source_tier=sources[0])
         )
         return True
+
+    def _kept(self, alias: str, tier: str) -> str | None:
+        """Why a promotion may not push `alias` off `tier` to make room (`_evictable`'s
+        conditions), or None when it may."""
+        a = self.arts[alias]
+        why = self.removal_guard(alias, tier)
+        if why:
+            return why
+        if (alias, tier) in self.adding:
+            return "being copied there in this evaluation"
+        if a.policy != "cached" and not a.superseded:
+            return f"policy is {a.policy}"
+        if tier == self.hot and self.archive is not None and not a.superseded \
+                and self._ready_copy(a) is None:
+            return "no verified copy on a ready tier"
+        return None
+
+    def _no_room(self, tier: str, keep: set[str]) -> str:
+        """What keeps a promotion from making room on `tier`: the user's settings, or the
+        copies there that may not be removed and why."""
+        if not self.may_evict:
+            if self.p.trigger.kind == "assignment":
+                return "an assignment removes no other model to make room"
+            return ("a promotion removes other models to make room only while the pressure "
+                    "rule is automatic and its time window is open")
+        held = [f"{x} ({why})" for x in sorted(self.present[tier] - keep)
+                if (why := self._kept(x, tier)) is not None]
+        if not held:
+            return "it does not fit even with every removable model taken off"
+        more = f" and {len(held) - 5} more" if len(held) > 5 else ""
+        return "nothing more can be removed: " + ", ".join(held[:5]) + more
 
     # ------------------------------------------------------------ rules
     def rule_pinned(self) -> None:
@@ -647,7 +682,7 @@ class _Planner:
             self._block("copy", a.alias, tier, rule, REMOVED)
             return
         if self._transferring(a.alias):
-            self._block("copy", a.alias, tier, rule, "a copy is transferring")
+            self._block("copy", a.alias, tier, rule, TRANSFERRING)
             return
         level = self.tier[tier].level
         src = sorted(
@@ -727,7 +762,7 @@ class _Planner:
         if a.protected:
             return "protected: clear Protected first"
         if self._transferring(a.alias):
-            return "a copy is transferring"
+            return TRANSFERRING
         if a.alias in self.in_use:
             return "in use" if a.in_use else "in use as a dependency"
         staying = [x for x in self._dependents_staying(a.alias, tier)
@@ -816,3 +851,72 @@ def evaluate(
         pl.rule_pressure()
     pl.p.usage_after = pl._usage_all()
     return pl.p
+
+
+# ------------------------------------------------------------------ move state
+# What one move request is doing, for a client that follows it (docs/tiering.md, "Move
+# requests", "Following a request"). Computed on read; nothing here is stored.
+MovePhase = Literal["pending", "queued", "running", "waiting_room", "waiting_agent",
+                    "blocked", "failed", "done", "cancelled"]
+# Why a queued job is not handed out (dispatch.hand_out_wait): a guard that nothing queued
+# clears, removals queued or running on the tier that make room, or its turn (a back-off
+# after an agent released it).
+JobWait = Literal["guard", "room", "turn"]
+
+
+@dataclass(frozen=True)
+class MoveStatus:
+    phase: MovePhase
+    reason: str | None = None
+    progress: float | None = None  # bytes done / total of a running copy or download
+
+
+# A move is shown by the step of it that most needs attention, in this order: a failure or
+# a block stops it, the user's approval or an agent is needed, then it only waits.
+ATTENTION: tuple[MovePhase, ...] = ("failed", "blocked", "pending", "waiting_agent",
+                                    "waiting_room", "running", "queued")
+
+
+def move_status(steps: list[MoveStatus]) -> MoveStatus:
+    """One approved move from its steps (the copy to its tier, then the removals of hotter
+    copies): the step that most needs attention. No step left: it closes at the next
+    worker pass."""
+    for phase in ATTENTION:
+        for step in steps:
+            if step.phase == phase:
+                return step
+    return MoveStatus("queued", "in place: the request closes at the next worker pass")
+
+
+def blocked_step(reason: str) -> MoveStatus:
+    """A step the policy engine reported blocked and that has no job. The transferring
+    guard waits for a transfer that is open; every other block lasts until something
+    outside the queue changes (an engine unloads, the user changes a setting)."""
+    if reason == TRANSFERRING:
+        return MoveStatus("queued", "waiting: another transfer of this model must end first")
+    return MoveStatus("blocked", reason)
+
+
+def job_step(state: str, wait: tuple[JobWait, str] | None, no_runner: str | None,
+             detail: str | None, reason: str, bytes_done: int = 0,
+             bytes_total: int = 0) -> MoveStatus:
+    """One step that has a transfer job. `wait` is why a queued job is not handed out and
+    `no_runner` why no agent can run it (each None when nothing stops it); a guard wins
+    over a missing agent, which wins over waiting for room or for its turn."""
+    if state == "proposed":
+        return MoveStatus("pending", f"a job waits for the user's approval: {reason}")
+    if state == "running":
+        progress = min(bytes_done / bytes_total, 1.0) if bytes_total > 0 else None
+        return MoveStatus("running", detail, progress)
+    if state == "cancelling":
+        return MoveStatus("queued", "waiting: a cancelled job is stopping")
+    if state == "failed":
+        return MoveStatus("failed", f"a job failed: {detail or 'no reason given'}; "
+                                    "the user retries it")
+    if wait is not None and wait[0] == "guard":
+        return MoveStatus("blocked", wait[1])
+    if no_runner is not None:
+        return MoveStatus("waiting_agent", no_runner)
+    if wait is not None:
+        return MoveStatus("waiting_room" if wait[0] == "room" else "queued", wait[1])
+    return MoveStatus("queued", None)

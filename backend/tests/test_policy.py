@@ -2,7 +2,17 @@
 
 import datetime as dt
 
-from modelharbor.tiers.policy import ArtifactView, TierSpec, Trigger, evaluate
+from modelharbor.tiers.policy import (
+    TRANSFERRING,
+    ArtifactView,
+    MoveStatus,
+    TierSpec,
+    Trigger,
+    blocked_step,
+    evaluate,
+    job_step,
+    move_status,
+)
 
 GB = 1_000_000_000
 NOW = dt.datetime(2026, 12, 10, tzinfo=dt.UTC)
@@ -510,3 +520,42 @@ def test_the_archive_takes_the_free_space_an_agent_reports_into_account():
     p = evaluate(full, [], Trigger("watermark"), NOW)
     assert p.warnings == ["nas-archive is past its high-water mark: its disk is 95% full, as "
                           "an agent reports; nothing is removed from the archive to make room"]
+
+
+# ------------------------------------------------------------------ move state
+def test_a_promotion_with_no_room_says_what_holds_the_tier():
+    hot = {"mac-ssd": "verified", "nas-flash": "verified"}
+    arts = [art("serving", 45, copies=hot, in_use=True),
+            art("pin", 40, "pinned", copies=hot), art("big", 30)]
+    p = evaluate(TIERS, arts, Trigger("demand", ("big",)), NOW)
+    assert blocked(p)[("copy", "big", "mac-ssd")] == (
+        "not enough room on mac-ssd below the high-water mark; nothing more can be removed: "
+        "pin (pinned), serving (in use)")
+    p = evaluate(TIERS, arts, Trigger("automation", ("big",), rules=frozenset({"demand"}),
+                                      evict=False), NOW)
+    assert "pressure rule is automatic" in blocked(p)[("copy", "big", "mac-ssd")]
+
+
+def test_a_move_shows_the_step_that_most_needs_attention():
+    room = MoveStatus("waiting_room", "waiting: making room on mac-ssd")
+    agent = MoveStatus("waiting_agent", "waiting: no agent works on mac-ssd")
+    stop = MoveStatus("blocked", "in use")
+    assert move_status([room, agent]) == agent
+    assert move_status([room, MoveStatus("running", None, 0.5)]) == room
+    assert move_status([room, stop, MoveStatus("failed", "x")]).phase == "failed"
+    assert move_status([]).phase == "queued"
+
+
+def test_only_queued_removals_make_a_wait_for_room():
+    assert blocked_step(TRANSFERRING).phase == "queued"   # an open transfer ends it
+    assert blocked_step("not enough room on mac-ssd").phase == "blocked"
+    guard = ("guard", "waiting: the older revision on mac-ssd is in use")
+    room = ("room", "waiting: making room on mac-ssd")
+    assert job_step("queued", guard, "no agent", None, "r") == MoveStatus("blocked", guard[1])
+    assert job_step("queued", room, "no agent", None, "r").phase == "waiting_agent"
+    assert job_step("queued", room, None, None, "r") == MoveStatus("waiting_room", room[1])
+    assert job_step("queued", ("turn", "released"), None, None, "r").phase == "queued"
+    assert job_step("queued", None, None, None, "r") == MoveStatus("queued")
+    assert job_step("proposed", None, None, None, "download instead").phase == "pending"
+    assert job_step("running", None, None, "copying", "r", 3, 4).progress == 0.75
+    assert job_step("running", None, None, None, "r", 3, 0).progress is None
