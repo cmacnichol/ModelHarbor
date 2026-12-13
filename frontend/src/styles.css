@@ -65,7 +65,12 @@ main { overflow: hidden; }
 .ask input { flex: 1; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .segmented button { border: none; border-radius: 0; background: none; padding: 5px 10px; }
-.segmented button.on { background: var(--panel-2); color: var(--accent); }
+.segmented button.on {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel-2));
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
 .size-limit { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
 .size-limit input { width: 72px; padding: 5px 8px; }
 .draft { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
