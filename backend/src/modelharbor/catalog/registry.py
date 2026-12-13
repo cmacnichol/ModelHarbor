@@ -88,12 +88,12 @@ def current_entry(session: Session, repo: str, format_: str,
 def new_alias_for(session: Session, alias: str, revision: str) -> str:
     """The alias proposed for adding `revision` beside the held `alias`: <alias>-<first 8
     characters of the commit>, then -2, -3 ... while that is taken. Every artifact keeps
-    its alias taken, superseded ones too."""
+    its alias taken, superseded ones too. Each name is cut to fit 100 characters and looked
+    up exactly, as the duplicate check on create compares aliases."""
     short = revision[:SHORT].lower()
     base = f"{alias[:100 - len(short) - 1]}-{short}"
-    taken = set(session.scalars(select(Artifact.alias).where(Artifact.alias.like(f"{base}%"))))
     name, n = base, 1
-    while name in taken:
+    while session.scalars(select(Artifact.id).where(Artifact.alias == name)).first() is not None:
         n += 1
         name = f"{base[:100 - len(str(n)) - 1]}-{n}"
     return name
