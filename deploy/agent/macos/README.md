@@ -63,6 +63,8 @@ Placeholders: `<service-user>` is the account the engines run under; `nas.exampl
 
 ## NAS shares for the daemon
 
+Current decision (see `docs/host-agent.md`, "Network shares are mounted by the administrator, not by the agent"): model shares are NFS, which needs no password on the Mac. SMB with a user and password is postponed. The agent never mounts a share; the steps below are done by the administrator. The tier's `root` in `agent.yml` is the mount point, and the model folder is that root plus the tier's folder (for example `models`).
+
 A volume mounted in a desktop login (Finder, or `open smb://...`, under `/Volumes/...`) belongs to that login session: a LaunchDaemon does not see it, and it goes away at logout. The NAS tiers must be mounted for the system at boot, and the tier paths in `agent.yml` are those mount points, never `/Volumes/...`.
 
 One way is an `autofs` direct map. Since macOS 10.15 the root volume is read-only, so the mount point goes under `/System/Volumes/Data`.

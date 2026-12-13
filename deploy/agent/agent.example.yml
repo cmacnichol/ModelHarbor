@@ -14,7 +14,9 @@
 #               is a loopback address or `allow_http: true` is set (logged as a warning at
 #               every start, since the agent token would travel unencrypted).
 #   name        The agent's name, as added on the Agents page.
-#   tiers       Tier name (as on the Tiers page) -> the tier root on this machine. Either a
+#   tiers       Tier name (as on the Tiers page) -> the root of that tier on this machine. The
+#               tier folder (for example `models`) is added to the root, and the service sets that
+#               folder, not the path. Either a
 #               path, or {path: ..., mount: true} to require that the path is a mount point
 #               (a network share): an unmounted share then counts as "not present" instead
 #               of an empty local folder. `mount` is checked on macOS and Linux only.

@@ -67,17 +67,17 @@ Which agent runs a job:
 
 A job that has started stays with the agent that claimed it; the fallback applies only to jobs not yet claimed.
 
-### Tier paths belong to the agent
+### Tier paths: the tier names a folder, each agent names its root
 
-Each host agent has a config file that names the service's address and maps tier names to the path of that tier on its own machine:
+A tier stores only the folder that holds its models, relative to a root and the same on every machine (for example `models`). Each host agent's config names, for each tier, the root of that tier on its own machine: a local folder, or the mount point of a share. The model folder on that host is the root joined with the tier's folder.
 
 ```yaml
 # agent.yml on the inference host (macOS)
 service: https://modelharbor.example.lan
 name: ai-01
 tiers:
-  mac-ssd: /Users/<service-user>/AI/models        # local path
-  nas-flash: /Volumes/models-flash/models         # mounted volume
+  mac-ssd: /Users/<service-user>/AI              # root; the tier's folder "models" is added
+  nas-flash: /System/Volumes/Data/mnt/models-flash   # root of the share, mounted by the administrator
 ```
 
 ```yaml
@@ -85,13 +85,27 @@ tiers:
 service: https://modelharbor.example.lan
 name: workstation
 tiers:
-  nas-flash: 'M:\models'                                        # mapped drive
-  nas-archive: '\\nas.example.lan\models-archive\models\retired' # or a network path
+  nas-flash: 'M:\'                                # mapped drive; the folder "models" is added
+  nas-archive: '\\nas.example.lan\models-archive' # network path; the folder "models" is added
 ```
 
-- An agent **reaches** a tier when the tier is in its map and the path passes the marker check below. Choosing an agent for a tier it does not reach is allowed and shown as a warning; the tier's jobs wait.
-- The service sends tier names and paths relative to the tier root, never an absolute path. The agent joins them to its own roots and refuses any path that resolves outside them.
-- The local agent has no map: it opens `Tier.root` on the service's machine, as today. A tier that falls back to the local agent therefore needs a root that is valid there.
+- The service stores, for each tier, its name, level, role, budget and **folder** (for example `models`). It stores no absolute path for a host tier, and nobody types a path for a host tier into the web UI.
+- An agent **reaches** a tier when the tier is in its map, the root exists, the folder exists under it, and the marker check below passes. Choosing an agent for a tier it does not reach is allowed and shown as a warning; the tier's jobs wait.
+- At `hello`, and in each tier report, the agent reports the resolved model folder, whether the root is a mount point and the mount's source (when `mount: true` is set for the tier), free space, and the read and write results. The Tiers page shows these as read-only. A tier with no agent reporting a folder shows "waiting for an agent that reports a folder".
+- If two agents report different folder names for the same tier, the service flags the tier. Different roots are fine.
+- The service sends tier names and paths relative to the tier folder, never an absolute path. The agent joins them to its own folder and refuses any path that resolves outside it.
+- **The local agent** runs on the service's own machine and has no agent config. Its root for a tier is set in the service's machine configuration (for example a `local_roots` entry in `harbor.yml`, or the path a container mounts), never in the web UI. It follows the same root-plus-folder rule.
+- **Migration.** Existing tiers keep their models. Their absolute root is split: the last part becomes the tier's folder, and the root moves to the local machine configuration or to the host agent's `tiers` map. Copy records already store paths relative to the models folder, so they do not change.
+
+### Network shares are mounted by the administrator, not by the agent
+
+An agent never mounts a share. Mounting needs root, and the agent runs as an ordinary account, so it would need a privileged component to do it. The administrator makes each share's mount, and the agent reports what it finds.
+
+- **Where.** Each share is mounted at a path a daemon can see: an automount entry (run by root, so it works with nobody logged in) or a fixed mount. A mount made in a desktop login (for example under `/Volumes`, from Finder) belongs to that login and is not seen by a daemon.
+- **Protocol: NFS for the model shares.** NFS with system authentication carries no password. The NAS authenticates the host and the user ID, so nothing secret is written to the config or the map. Limit the export to the host's address, and make the service account's user ID match the one the NAS uses for that account. NFS trusts the user ID the client sends, so an administrator on the host can act as any user on the share.
+- **Postponed: SMB with a user and password.** Two things were found. The login keychain holds the credential for a user's own mounts, but a root mount reads the System keychain, and the server rejected the login from there in testing. The mount tool also has no option to set the owner of a root mount, so a non-root account can write only if the mode is open to everyone. Revisit when needed. The secret would come from the agent's environment file (`agent.env`), never from the config or a command line.
+- **The agent does not install mounts.** An earlier design had an installer write automount entries from a `mounts` section in `agent.yml`. That is dropped for now. An installer may be added later as an optional step; if it is, it writes only entries it owns and never edits another entry.
+- **What the agent checks.** For each tier with `mount: true`, the agent checks that the root is a mount point and reports the mount's source. A root that is an empty local folder is reported as "not present", never as an empty tier.
 
 ### Tier marker
 
@@ -357,7 +371,7 @@ Every OS's service template lives in `deploy/agent/<os>/`, with placeholders, ru
 
 - `deploy/agent/macos/`: a LaunchDaemon template with `UserName`, `KeepAlive` and `RunAtLoad`, logs to files under `/Library/Logs/ModelHarbor/`. The real plist lives in the provisioning repo, as decided; the template is what it is written from.
 - The plist holds no secret: it sets only `MODELHARBOR_AGENT_TOKEN_FILE` to `/Library/Application Support/ModelHarbor/agent.env` (owned by the service account, mode 600), which holds the agent token, `HF_TOKEN` and engine admin keys. That file is written at install, by hand or from the secret manager, and is never in the provisioning repo; the plist kept there stays free of secrets.
-- **Shares for the service account.** A volume mounted in a desktop login belongs to that login and is not seen by a daemon. The NAS shares must be mounted for the service account at boot, for example by an `autofs` entry (`/etc/auto_master` with a map file); the README in `deploy/agent/macos/` shows one with placeholders. The tier paths in `agent.yml` are those mount points, never `/Volumes/...` of a desktop login.
+- **Shares for the service account.** A volume mounted in a desktop login belongs to that login and is not seen by a daemon. The administrator mounts the network shares at a path a daemon can see, as described in "Network shares are mounted by the administrator, not by the agent" above. The tier root in `agent.yml` is that mount point.
 - **No sleep, no App Nap**: the plist sets `ProcessType` to `Standard`; a headless inference host already has sleep off.
 - **Full Disk Access** is not needed for the serving tier under the service account's home or for network mounts; the README says what to grant if a tier is placed under a protected folder.
 
