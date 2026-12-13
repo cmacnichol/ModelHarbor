@@ -124,6 +124,10 @@ export default function DownloadPanel({
   // Add as a new alias offer.
   const sameCommit = !variant.revision || !existing?.revision || existing.revision === variant.revision;
   const heldElsewhere = !!existing?.held && !sameCommit;
+  // Another commit of an entry that is not held or removed supersedes it: the download is an
+  // update, and replaces the older revision in place on each tier it reaches.
+  const updating = !!existing && !sameCommit && !existing.held && !existing.removed;
+  const oldCopies = updating ? existing.copies.filter((c) => c.state === "verified").map((c) => c.tier) : [];
   const have = sameCommit
     ? existing?.copies.find((c) => c.tier === tier.name && c.state === "verified")
     : undefined;
@@ -139,6 +143,13 @@ export default function DownloadPanel({
     if (!chosen) setAssignment(next?.role === "archive" && isNew ? String(id) : current);
     setTierId(id);
   };
+  // The tiers an update reaches: where it lands, the assigned tier (copied there once verified)
+  // and the archive tier (its copy). The older revision's copies anywhere else stay as they are.
+  const assigned = assignment === "automatic" ? undefined : options.tiers.find((t) => t.id === Number(assignment));
+  const reached = [tier.name, assigned?.name, archive?.name].filter(
+    (t, i, all): t is string => !!t && all.indexOf(t) === i,
+  );
+  const stale = oldCopies.filter((t) => !reached.includes(t));
   const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
@@ -217,6 +228,23 @@ export default function DownloadPanel({
               add it as a new alias instead.
             </p>
           )}
+          {updating && existing?.revision && variant.revision && (
+            <p className="small muted wide">
+              This updates <span className="mono">{existing.alias}</span> from{" "}
+              <span className="mono">{existing.revision.slice(0, 8)}</span> to{" "}
+              <span className="mono">{variant.revision.slice(0, 8)}</span>. The new files replace the old ones on{" "}
+              <span className="mono">{reached.join(", ")}</span> once they verify.
+              {stale.length > 0 && (
+                <>
+                  {" "}
+                  The copies on <span className="mono">{stale.join(", ")}</span> stay at the older revision until the
+                  new one is copied there or a rule removes them.
+                </>
+              )}
+              {existing.in_use.length > 0 && " It is in use, so each replacement waits until nothing points to it."}{" "}
+              To keep this revision, tick Hold revision in the Library first.
+            </p>
+          )}
           {!tier.has_agent && (
             <p className="small warn-text wide">
               No agent serves <span className="mono">{tier.host}</span> yet. The download will wait in the queue.
@@ -224,7 +252,7 @@ export default function DownloadPanel({
           )}
           <div className="row wide">
             <button type="submit" className="primary" disabled={busy || !!have}>
-              {have ? `Already on ${tier.name}` : busy ? "Starting…" : "Download"}
+              {have ? `Already on ${tier.name}` : busy ? "Starting…" : updating ? "Update" : "Download"}
             </button>
           </div>
         </form>

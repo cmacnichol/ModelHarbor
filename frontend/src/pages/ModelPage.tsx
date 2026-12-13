@@ -329,6 +329,9 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 {!a.superseded && a.revision && detail.revision && a.revision !== detail.revision && (
                   <div className="small warn-text" title={`Locked at ${a.revision.slice(0, 10)}`}>
                     A newer revision is on the source.
+                    {!a.held &&
+                      !a.removed &&
+                      ` Download this variant to update ${a.alias} in place: the new files replace the old ones on each tier they reach, once they verify. Tick Hold revision in the Library to keep this revision instead.`}
                     {a.held &&
                       ` Held at ${a.revision.slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
                   </div>
