@@ -134,7 +134,32 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 - A **one-time move** (`assign: false`) copies the artifact to the tier. If the tier is colder than a tier that holds it, those hotter copies are removed after the new copy verifies. It applies only to automatic artifacts, and never targets the archive tier. Rules may move the artifact again later.
 - With `assign: true` the request assigns the artifact to the tier, which lasts.
 - Each source has a mode: **automatic** (approved at once), **propose** (waits as `pending` for the user) or **off** (refused). `mcp` defaults to propose because the client is usually a model, and a model does not approve a transfer. The others default to automatic.
-- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved.
+- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved. A request that cannot work (turned off, unknown, superseded, removed, retired or otherwise assigned, a dependency, already there) is refused with the reason and not stored.
+
+### Following a request
+
+`GET /api/moves/{id}` (a read, open under the admin rule) returns one request; `GET /api/moves`, the answers of `POST /api/moves` and of approve and cancel, and the MCP tools carry the same fields. Besides `state`, each has `phase`, `reason` (text or null) and `progress` (0 to 1 while its copy runs and its size is known, else null), computed on read from the request, its transfer jobs and the policy engine's current proposal; nothing of it is stored.
+
+| `phase` | Means | `reason` |
+|---|---|---|
+| `pending` | Waits for the user: the request itself, or a proposed job it needs (a download in place of a copy) | What needs approval |
+| `queued` | Approved and waiting its turn: the next worker pass, an agent to claim the job, a back-off after a release, another open transfer of the same model | What it waits for, when known |
+| `running` | Its copy or a removal is running | The job's current step |
+| `waiting_room` | Its copy waits only for removals on the destination tier that are queued or running | `waiting: making room on <tier>` |
+| `waiting_agent` | No agent can run its job now (none chosen, not connected, lacks the tier) | Which agent lacks what |
+| `blocked` | A guard stops it and nothing queued clears it | The guard's reason |
+| `failed` | One of its jobs failed; only the user's retry runs it again | The error |
+| `done`, `cancelled` | How it ended | `detail` |
+
+An approved request is shown by the step that most needs attention: its copy to the tier until that is verified, then the removals of hotter copies (a move to a colder tier). The order is failed, blocked, pending, waiting for an agent, waiting for room, running, queued. A job's guard wins over a missing agent.
+
+**Blocked or waiting for room.** A move waits for room only while its copy job is queued and removals of other models on the destination tier are queued or running: the job waits for exactly those (`jobs.wait`, kind `room`). Everything else that keeps it is blocked, because nothing queued will clear it:
+
+- The policy engine found no room and made no removals: every model on the tier is in use, pinned, not automatic or without a ready-tier copy (the reason names them, for example `nothing more can be removed: chat-small (in use)`), or the `pressure` rule is not automatic or outside its window, so a promotion removes nothing. With room made, the copy and its removals are queued instead, and the move waits for room.
+- The in-use guard on an older revision the copy replaces in place, a copy recorded outside the tier root, no source copy, a dependency that cannot be promoted, and a model since removed, superseded or assigned (the next worker pass cancels the request).
+- A download that does not fit with no removal queued on its tier. With removals queued it waits for room, though they may free less than it needs.
+
+The limits, each leaning toward the answer that does not promise progress: a blocked move clears when its cause does (an engine unloads, a workload moves, the user changes a setting), so a client that follows it decides itself whether to keep waiting. `waiting_room` counts every queued removal on the tier, not only those made for this copy, as the copy waits for all of them. A dependency's own jobs are not followed; its block shows as the model's `dependency … cannot be promoted`. The transferring guard (another open transfer of the model) is read as `queued`, since that transfer ends either way.
 
 The MCP server is a client of the HTTP API. Tools: `list_tiers`, `list_models`, `request_move`, `list_moves`, `report_usage`. It runs over stdio by default (`modelharbor-mcp`), or `--transport streamable-http`; `MODELHARBOR_URL` says where the service is. When the service has an admin token, the MCP server sends `MODELHARBOR_ADMIN_TOKEN` from its own environment; without it `request_move` and `report_usage` are refused and the read tools still work ([plan](plan.md), "Known gaps", "Access control"). The token does not change the mode for `mcp` requests.
 

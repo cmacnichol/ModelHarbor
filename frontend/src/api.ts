@@ -339,7 +339,22 @@ export interface Move {
   state: "pending" | "approved" | "done" | "cancelled";
   note: string | null;
   detail: string | null;
+  // What it is doing now, computed on read (docs/tiering.md, "Following a request").
+  phase: MovePhase;
+  reason: string | null;
+  progress: number | null;
 }
+
+export type MovePhase =
+  | "pending"
+  | "queued"
+  | "running"
+  | "waiting_room"
+  | "waiting_agent"
+  | "blocked"
+  | "failed"
+  | "done"
+  | "cancelled";
 
 export interface Jobs {
   jobs: Job[];

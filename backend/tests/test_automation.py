@@ -513,6 +513,119 @@ def test_the_local_agent_can_ask_for_a_move(env):
     assert _copies(client, "m") == {"ssd": "verified", "flash": "verified"}
 
 
+# ------------------------------------------------------------------ following a request
+def _status(client, move_id: int) -> dict:
+    r = client.get(f"/api/moves/{move_id}")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_move_the_in_use_guard_stops_is_blocked_with_the_reason(env):
+    client, worker, _ = env
+    _set(client, idle="off")
+    busy = _add("busy", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
+    with new_session() as session:
+        session.add(Workload(name="chat", artifact_id=busy, engine="omlx"))
+        session.commit()
+    _add("new", size=6000)
+    move = _move(client, "new", "ssd").json()["id"]
+    worker.tick()
+    st = _status(client, move)   # pressure proposes (the default): nothing is pushed out
+    assert (st["state"], st["phase"], st["progress"]) == ("approved", "blocked", None)
+    assert "not enough room on ssd" in st["reason"] and "pressure rule" in st["reason"]
+
+    _set(client, pressure="auto")   # now a promotion may push out, but busy is in use
+    worker.tick()
+    st = _status(client, move)
+    assert st["phase"] == "blocked" and "busy (in use)" in st["reason"]
+    assert _jobs(client) == []   # nothing queued that could clear it
+    assert client.get("/api/moves").json()[0]["phase"] == "blocked"   # the list says so too
+
+
+def test_a_move_that_waits_only_for_a_queued_removal_waits_for_room(env):
+    client, worker, _ = env
+    _set(client, idle="off", pressure="auto")
+    _add("old", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
+    _add("new", size=6000)
+    r = _move(client, "new", "ssd").json()
+    assert (r["phase"], r["reason"]) == ("queued", "waiting: the next worker pass queues its job")
+    with new_session() as session:   # one pass queues the jobs; no agent has run them yet
+        jobq.reconcile(session)
+    assert sorted(_jobs(client)) == [("copy", "new", "ssd", "request", "queued"),
+                                     ("remove", "old", "ssd", "pressure", "queued")]
+    st = _status(client, r["id"])
+    assert (st["phase"], st["reason"]) == ("waiting_room", "waiting: making room on ssd")
+    worker.tick()
+    st = _status(client, r["id"])
+    assert (st["state"], st["phase"], st["reason"]) == ("done", "done", "on ssd")
+    assert _copies(client, "old") == {"flash": "verified"}
+
+
+def test_a_move_no_agent_can_run_waits_for_an_agent(tmp_path):
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="other",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="flash", level=2, host="local",
+                                   root=str(tmp_path / "flash"))])
+    s.llm.enabled = False
+    s.tiers[1].local_agent = True   # flash only: nothing works on ssd
+    client, worker = TestClient(create_app(s)), Worker(s)
+    _add("m")
+    move = _move(client, "m", "ssd").json()["id"]
+    worker.tick()
+    st = _status(client, move)
+    assert st["phase"] == "waiting_agent" and "no agent reads flash and writes ssd" in st["reason"]
+
+
+def test_a_request_waiting_for_the_user_then_approved(env):
+    client, worker, _ = env
+    _add("m")
+    move = _move(client, "m", "ssd", source="mcp").json()["id"]
+    assert (_status(client, move)["phase"], _status(client, move)["reason"]) == (
+        "pending", "waits for the user's approval")
+    assert client.post(f"/api/moves/{move}/approve").json()["phase"] == "queued"
+    worker.tick()
+    assert _status(client, move)["phase"] == "done"
+    assert client.get("/api/moves/999").status_code == 404
+
+
+def test_a_running_copy_reports_its_progress_and_a_failed_one_the_error(env):
+    client, _, _ = env
+    _add("m", size=2048)
+    move = _move(client, "m", "ssd").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+        job = session.scalars(select(TransferJob)).one()
+        job.state, job.bytes_done, job.detail = JobState.running, 512, "copying"
+        session.commit()
+    st = _status(client, move)
+    assert (st["phase"], st["progress"], st["reason"]) == ("running", 0.25, "copying")
+    with new_session() as session:
+        job = session.scalars(select(TransferJob)).one()
+        job.state, job.detail = JobState.failed, "disk full"
+        session.commit()
+    st = _status(client, move)
+    assert st["phase"] == "failed" and "disk full" in st["reason"] and st["progress"] is None
+
+
+def test_a_retired_artifact_is_refused_and_an_approved_move_of_one_ends(env):
+    client, worker, _ = env
+    art = _add("m")
+    move = _move(client, "m", "ssd", source="mcp").json()["id"]
+    assert client.post(f"/api/moves/{move}/approve").status_code == 200
+    with new_session() as session:   # retired behind the request's back, before a pass
+        session.get(Artifact, art).assigned_tier = session.scalars(
+            select(Tier).where(Tier.name == "archive")).one()
+        session.commit()
+    st = _status(client, move)
+    assert st["phase"] == "blocked" and "was assigned to archive" in st["reason"]
+    worker.tick()
+    st = _status(client, move)
+    assert (st["state"], st["phase"]) == ("cancelled", "cancelled") and st["reason"]
+    r = _move(client, "m", "ssd")
+    assert r.status_code == 409 and "assigned to archive" in r.json()["detail"]
+
+
 # ------------------------------------------------------------------ MCP server
 def _call(server, name: str, **args):
     result = asyncio.run(server.call_tool(name, args))
@@ -539,6 +652,7 @@ def test_mcp_tools_list_and_request_moves_that_wait_for_approval(env):
     worker.tick()
     assert _copies(client, "m") == {"flash": "verified"}   # a model cannot approve it
     assert _call(server, "list_moves")["requests"][0]["state"] == "pending"
+    assert _call(server, "list_moves")["requests"][0]["phase"] == "pending"
 
     with pytest.raises(ToolError, match="404.*no artifact"):
         asyncio.run(server.call_tool("request_move", {"model": "nope", "tier": "ssd"}))

@@ -45,6 +45,7 @@ from modelharbor.tiers.policy import (
     REMOVE_MODEL,
     Action,
     Blocked,
+    JobWait,
     Proposal,
     TierSpec,
     Trigger,
@@ -118,26 +119,37 @@ def replaced_copies(session: Session, artifact: Artifact, tier: Tier) -> list[Co
 
 def blocked(session: Session, job: TransferJob) -> str | None:
     """Why a queued download or copy must wait, or None when it may start."""
+    w = wait(session, job)
+    return w[1] if w is not None else None
+
+
+def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
+    """`blocked` with what kind of wait it is (policy.JobWait): "room" only while removals
+    on the tier are queued or running, which is what the job then waits for; "guard" when
+    nothing queued clears it."""
     from modelharbor.tiers.state import in_use_ids
 
     busy = in_use_ids(session)
     if any(c.artifact_id in busy for c in replaced_copies(session, job.artifact, job.tier)):
-        return (f"waiting: the older revision on {job.tier.name} is in use, and this "
-                f"{job.op} replaces it in place")
+        return "guard", (f"waiting: the older revision on {job.tier.name} is in use, and "
+                         f"this {job.op} replaces it in place")
+    making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
+        TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
+        TransferJob.artifact_id != job.artifact_id,
+        TransferJob.state.in_(OPEN_JOB_STATES)))
     if job.op != DOWNLOAD:
         # A copy that needed room waits for the removals that make it.
-        making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
-            TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
-            TransferJob.artifact_id != job.artifact_id,
-            TransferJob.state.in_(OPEN_JOB_STATES)))
-        return f"waiting: making room on {job.tier.name}" if making_room else None
+        return ("room", f"waiting: making room on {job.tier.name}") if making_room else None
     room = _room(session, job.tier, excluding=job.artifact_id)
     if room is None or job.bytes_total <= room[0]:
         return None
+    # A download does not wait for removals; it starts once there is room. Removals queued
+    # on the tier may make it, so it is a wait for room; with none, nothing queued will.
+    kind: JobWait = "room" if making_room else "guard"
     if job.tier.role == TierRole.archive:
-        return archive_wait(job.tier.name, room, job.bytes_total)
-    return (f"waiting: {job.tier.name} has {max(room[0], 0) / GB:.1f} GB free under its "
-            f"budget and this needs {job.bytes_total / GB:.1f} GB")
+        return kind, archive_wait(job.tier.name, room, job.bytes_total)
+    return kind, (f"waiting: {job.tier.name} has {max(room[0], 0) / GB:.1f} GB free under "
+                  f"its budget and this needs {job.bytes_total / GB:.1f} GB")
 
 
 def _copy_row(session: Session, job: TransferJob) -> Copy | None:

@@ -122,7 +122,9 @@ def build(client: httpx.Client) -> MCPServer:
         reason: one sentence the user will read when deciding.
 
         Returns the request with its state: "pending" (waits for the user's approval),
-        "approved" (transfers are running or waiting on a guard) or "done".
+        "approved" (transfers are running or waiting on a guard) or "done", and `phase`,
+        `reason` and `progress`: what it is doing now (list_moves shows them too). A
+        "blocked" phase does not clear by waiting; tell the user the reason.
         """
         return _check(client.post("/api/moves", json={
             "artifact": model, "tier": tier, "assign": keep, "source": "mcp",

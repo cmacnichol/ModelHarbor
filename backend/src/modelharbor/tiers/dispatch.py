@@ -53,6 +53,7 @@ from modelharbor.config import Settings
 from modelharbor.tiers import access
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import relative_under
+from modelharbor.tiers.policy import JobWait
 
 log = logging.getLogger("modelharbor.dispatch")
 
@@ -479,17 +480,25 @@ def held_folders(session: Session) -> tuple[set[tuple[int, str]], set[int]]:
 # ------------------------------------------------------------------ claim
 def _ok_to_hand_out(session: Session, job: TransferJob, now: dt.datetime) -> str | None:
     """Why a queued job is not handed out now, or None. Updates the shown wait reason."""
+    w = hand_out_wait(session, job, now)
+    return w[1] if w is not None else None
+
+
+def hand_out_wait(session: Session, job: TransferJob,
+                  now: dt.datetime) -> tuple[JobWait, str] | None:
+    """Why a queued job is not handed out now and what kind of wait that is
+    (policy.JobWait), or None. The move state reads the kind (moves.status)."""
     if job.not_before is not None and job.not_before > now:
-        return job.detail or "waiting after a release"
+        return "turn", job.detail or "waiting after a release"
     if job.op not in ("remove", jobq.IMPORT):
-        reason = jobq.blocked(session, job)
-        if reason:
-            return reason
+        w = jobq.wait(session, job)
+        if w:
+            return w
     for t in [job.tier] + ([job.source_tier] if job.source_tier else []):
         row = _copy_row(session, job.artifact_id, t.id)
         if row is not None and row.path_mismatch:
-            return (f"waiting: the copy on {t.name} is recorded at a path outside the tier "
-                    "root; fix the tier root or remove the record")
+            return "guard", (f"waiting: the copy on {t.name} is recorded at a path outside "
+                             "the tier root; fix the tier root or remove the record")
     return None
 
 

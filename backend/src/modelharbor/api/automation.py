@@ -19,7 +19,9 @@ from modelharbor.catalog.models import MoveRequest, UsageEvent, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import automation as auto
+from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import moves
+from modelharbor.tiers.policy import MovePhase, Proposal
 
 router = APIRouter(prefix="/api", tags=["automation"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -71,12 +73,28 @@ class MoveOut(BaseModel):
     state: str  # pending (needs approval) | approved (in progress) | done | cancelled
     note: str | None
     detail: str | None
+    # What it is doing now, computed on read (docs/tiering.md, "Following a request").
+    phase: MovePhase
+    reason: str | None   # why it waits, is blocked or failed, or how it ended
+    progress: float | None  # 0..1 while its copy runs and the size is known
 
 
-def _move_out(r: MoveRequest) -> MoveOut:
+def _proposal(session: Session, cfg: Settings, rows: list[MoveRequest]) -> Proposal | None:
+    """The policy engine's proposal, evaluated once, only when a request is in progress."""
+    if not any(r.state == "approved" for r in rows):
+        return None
+    return jobq.current_proposal(session, cfg.policy.idle_days)
+
+
+def _move_out(session: Session, cfg: Settings, r: MoveRequest,
+              proposal: Proposal | None = None) -> MoveOut:
+    if proposal is None:
+        proposal = _proposal(session, cfg, [r])
+    st = moves.status(session, r, cfg, proposal)
     return MoveOut(id=r.id, artifact=r.artifact.label, artifact_id=r.artifact_id,
                    tier=r.tier.name, source=r.source, assign=r.assign,
-                   remove_hotter=r.remove_hotter, state=r.state, note=r.note, detail=r.detail)
+                   remove_hotter=r.remove_hotter, state=r.state, note=r.note, detail=r.detail,
+                   phase=st.phase, reason=st.reason, progress=st.progress)
 
 
 def _move(session: Session, move_id: int) -> MoveRequest:
@@ -87,7 +105,8 @@ def _move(session: Session, move_id: int) -> MoveRequest:
 
 
 @router.post("/moves", response_model=MoveOut, status_code=201)
-def request_move(body: MoveIn, request: Request, session: SessionDep) -> MoveOut:
+def request_move(body: MoveIn, request: Request, session: SessionDep,
+                 cfg: SettingsDep) -> MoveOut:
     """Ask for an artifact to be moved to a tier. Depending on the mode the user gave this
     kind of requester, the request is approved at once or waits as `pending`."""
     try:
@@ -96,34 +115,45 @@ def request_move(body: MoveIn, request: Request, session: SessionDep) -> MoveOut
     except moves.MoveError as e:
         raise HTTPException(e.status, str(e)) from e
     wake(request)
-    return _move_out(req)
+    return _move_out(session, cfg, req)
 
 
 @router.get("/moves", response_model=list[MoveOut])
-def list_moves(session: SessionDep, limit: int = 30) -> list[MoveOut]:
-    return [_move_out(r) for r in moves.list_moves(session, limit)]
+def list_moves(session: SessionDep, cfg: SettingsDep, limit: int = 30) -> list[MoveOut]:
+    rows = moves.list_moves(session, limit)
+    proposal = _proposal(session, cfg, rows)
+    return [_move_out(session, cfg, r, proposal) for r in rows]
+
+
+@router.get("/moves/{move_id}", response_model=MoveOut)
+def get_move(move_id: int, session: SessionDep, cfg: SettingsDep) -> MoveOut:
+    """One move request and what it is doing now: `phase`, `reason` and `progress`. A
+    client that asked for a move follows it here."""
+    return _move_out(session, cfg, _move(session, move_id))
 
 
 @router.post("/moves/{move_id}/approve", response_model=MoveOut)
-def approve_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
+def approve_move(move_id: int, request: Request, session: SessionDep,
+                 cfg: SettingsDep) -> MoveOut:
     req = _move(session, move_id)
     try:
         moves.approve(session, req)
     except moves.MoveError as e:
         raise HTTPException(e.status, str(e)) from e
     wake(request)
-    return _move_out(req)
+    return _move_out(session, cfg, req)
 
 
 @router.post("/moves/{move_id}/cancel", response_model=MoveOut)
-def cancel_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
+def cancel_move(move_id: int, request: Request, session: SessionDep,
+                cfg: SettingsDep) -> MoveOut:
     req = _move(session, move_id)
     try:
         moves.cancel(session, req)
     except moves.MoveError as e:
         raise HTTPException(e.status, str(e)) from e
     wake(request)
-    return _move_out(req)
+    return _move_out(session, cfg, req)
 
 
 # ------------------------------------------------------------------ usage

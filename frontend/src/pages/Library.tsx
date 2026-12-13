@@ -1,10 +1,34 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { Fragment, useEffect, useState } from "react";
-import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type Tier } from "../api";
+import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type MovePhase, type Tier } from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
 import FoundPanel from "./FoundPanel";
+
+// What an open move request is doing now (GET /api/moves, `phase`).
+const MOVE_PHASE_LABEL: Record<MovePhase, string> = {
+  pending: "needs approval",
+  queued: "in progress",
+  running: "copying",
+  waiting_room: "waiting for room",
+  waiting_agent: "waiting for an agent",
+  blocked: "blocked",
+  failed: "failed",
+  done: "done",
+  cancelled: "cancelled",
+};
+const MOVE_PHASE_CLASS: Record<MovePhase, string> = {
+  pending: "job-proposed",
+  queued: "job-queued",
+  running: "job-running",
+  waiting_room: "job-queued",
+  waiting_agent: "job-proposed",
+  blocked: "op-blocked",
+  failed: "job-failed",
+  done: "job-queued",
+  cancelled: "job-queued",
+};
 
 // Alias, Repository, Format, Size, Tier, Last used, Requests, Depends on: what an expanded row spans.
 const COLS = 8;
@@ -529,14 +553,16 @@ export default function Library() {
           <ul className="jobs">
             {openMoves.map((m) => (
               <li key={m.id}>
-                <span className={`op ${m.state === "pending" ? "job-proposed" : "job-queued"}`}>
-                  {m.state === "pending" ? "needs approval" : "in progress"}
+                <span className={`op ${MOVE_PHASE_CLASS[m.phase]}`}>
+                  {MOVE_PHASE_LABEL[m.phase]}
+                  {m.progress !== null && ` ${Math.round(m.progress * 100)}%`}
                 </span>{" "}
                 {m.assign ? "assign" : "move"} <span className="mono">{m.artifact}</span> to {m.tier} ·{" "}
                 <span className="muted">
                   asked by {m.source}
                   {m.remove_hotter && " · removes hotter copies"}
                   {m.note && ` · ${m.note}`}
+                  {m.reason && m.state === "approved" && ` · ${m.reason}`}
                 </span>{" "}
                 {m.state === "pending" && (
                   <button className="primary" onClick={() => jobAction(api.approveMove(m.id))}>Approve</button>
