@@ -202,7 +202,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         if not spec.staging:
             raise TransferError("the job has no staging folder")
         staging = inside(dest_root, spec.staging)
-        need = int(spec.bytes * (1 + margin))
+        reused = sum(f.size for f in spec.files if f.path in spec.reuse)
+        need = int((spec.bytes - reused) * (1 + margin))
         free = shutil.disk_usage(dest_root).free
         if free < need:
             raise Released(f"{spec.dest.tier} has {free / 1e9:.1f} GB free and this needs "
@@ -215,8 +216,9 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             src_root = _root(roots, spec.source.tier)
             check_marker(src_root, spec.source.tier, spec.markers.get(spec.source.tier))
             src_dir = inside(src_root, spec.source.dir)
-            copy_verified(src_dir, staging, dst_dir, spec.files, progress, report.status,
-                          before_place=irreversible)
+            hashes = copy_verified(src_dir, staging, dst_dir, spec.files, progress,
+                                   report.status, before_place=irreversible,
+                                   reuse=spec.reuse, stop_at=dest_root)
         else:
             if fetch is None:
                 raise TransferError("this agent has no source to download from")
@@ -234,7 +236,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             hashes = download_verified(
                 lambda path, directory, rep: fetch(src.repo, src.revision, path, directory, rep),
                 staging, dst_dir, spec.files, progress, checkpoint, report.status,
-                before_place=irreversible)
+                before_place=irreversible, reuse=spec.reuse, stop_at=dest_root)
         if spec.delete_after:
             irreversible()
             try:

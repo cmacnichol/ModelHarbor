@@ -87,6 +87,11 @@ class JobSpec:
     # An import: lock paths whose file another copy on the tier needs where it is. They
     # are copied into `dest`, never moved (protocol 4).
     keep: list[str] = field(default_factory=list)
+    # A copy or download that replaces an older revision in place: lock path -> the sha256
+    # the file already in `dest` must have to be kept rather than transferred again
+    # (docs/tiering.md, "Applying an update"). An agent that does not know the field
+    # transfers every file, which is also correct.
+    reuse: dict[str, str] = field(default_factory=dict)
     v: int = PROTOCOL
 
     @property
@@ -117,6 +122,7 @@ class JobSpec:
             markers=dict(data.get("markers") or {}),
             on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
             keep=[str(p) for p in data.get("keep") or []],
+            reuse={str(k): str(v) for k, v in (data.get("reuse") or {}).items()},
             v=int(data.get("v", PROTOCOL)),
         )
 

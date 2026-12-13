@@ -37,6 +37,7 @@ from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
     Artifact,
+    ArtifactFile,
     Copy,
     CopyState,
     FoundModel,
@@ -416,6 +417,31 @@ def stale_after(session: Session, artifact: Artifact, tier: Tier, folder: str) -
     return sorted({f.path for old in replaced for f in old.artifact.files} - keep)
 
 
+def reusable(session: Session, artifact: Artifact, tier: Tier, folder: str) -> dict[str, str]:
+    """Files a copy or download of `artifact` into `folder` on `tier` need not transfer: the
+    verified copy there of an older revision it replaces in place has them unchanged (same
+    path and size, and the same sha256, or the same source blob id with a sha256 the older
+    lock knows). Lock path -> the sha256 the agent checks the file against where it is
+    before keeping it (docs/tiering.md, "Applying an update")."""
+    older: dict[str, ArtifactFile] = {}
+    for row in jobq.replaced_copies(session, artifact, tier):
+        if row.state != CopyState.verified or folder_of(row) != folder:
+            continue
+        for f in row.artifact.files:
+            older.setdefault(_same(f.path), f)
+    out: dict[str, str] = {}
+    for f in artifact.files:
+        o = older.get(_same(f.path))
+        if o is None or o.size != f.size:
+            continue
+        if f.sha256 and o.sha256:
+            if f.sha256.lower() == o.sha256.lower():
+                out[f.path] = f.sha256.lower()
+        elif not f.sha256 and o.sha256 and f.blob_id and f.blob_id == o.blob_id:
+            out[f.path] = o.sha256.lower()
+    return out
+
+
 def job_folders(job: TransferJob) -> list[tuple[int, str]]:
     folders = [(job.tier_id, job.artifact.library_folder.lower())]
     if job.source_tier_id is not None:
@@ -644,6 +670,8 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         spec.fetch = FetchFrom(artifact.repo, artifact.revision,
                                settings.sources.huggingface.endpoint)
         spec.resume_from = previous_staging
+    if job.op in ("copy", "download"):
+        spec.reuse = reusable(session, artifact, tier, folder)
     row = _copy_row(session, artifact.id, tier.id)
     if row is None:
         session.add(Copy(artifact_id=artifact.id, tier_id=tier.id, path=folder,

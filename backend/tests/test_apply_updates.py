@@ -591,3 +591,61 @@ def test_an_update_keeps_an_imported_include_filter(env):
         new = session.get(Artifact, r.json()["artifact"]["id"])
         assert ([f.path for f in new.files], new.include) == (["m-Q4.gguf"], ["*.gguf"])
         assert new.total_bytes == len(NEW)
+
+
+# ------------------------------------------------------------------ reusing unchanged files
+def _fetched(worker: Worker) -> list[tuple[str, str]]:
+    """Record every file the worker's local agent fetches, as (revision, path)."""
+    got: list[tuple[str, str]] = []
+    serve = worker.agent.fetch
+
+    def fetch(repo, revision, path, directory, progress):
+        got.append((revision, path))
+        serve(repo, revision, path, directory, progress)
+
+    worker.agent.fetch = fetch
+    return got
+
+
+def test_an_update_fetches_only_the_files_that_changed(env):
+    client, worker, hub, root = env
+    old = _install(hub, ("ssd", "flash"))
+    hub.commit(REV2)                      # the weights change; config.json does not
+    got = _fetched(worker)
+    _check(client)
+    assert client.post(f"/api/catalog/artifacts/{old}/update").status_code == 201
+    _run(worker)
+    assert got == [(REV2, "m-Q4.gguf")]   # config.json stayed where it was
+    for tier in ("ssd", "flash"):
+        folder = root / tier / "hf" / "org" / "m-GGUF"
+        assert (folder / "m-Q4.gguf").read_bytes() == NEW
+        assert (folder / "config.json").read_bytes() == CONFIG
+    assert _copies(client)["m"] == {"ssd": "verified", "flash": "verified",
+                                    "archive": "verified"}
+    with new_session() as session:   # the kept file's sha256 is in the new lock
+        new = session.scalars(select(Artifact).where(Artifact.revision == REV2)).one()
+        assert {f.path: f.sha256 for f in new.files}["config.json"] == sha(CONFIG)
+
+
+def test_a_file_changed_where_it_is_is_fetched_again(env):
+    client, worker, hub, root = env
+    old = _install(hub, ("flash",))
+    (root / "flash" / "hf" / "org" / "m-GGUF" / "config.json").write_bytes(b'{"a": 2}')
+    hub.commit(REV2)
+    got = _fetched(worker)
+    _check(client)
+    assert client.post(f"/api/catalog/artifacts/{old}/update").status_code == 201
+    _run(worker)
+    assert sorted(p for _, p in got) == ["config.json", "m-Q4.gguf"]
+    assert (root / "flash" / "hf" / "org" / "m-GGUF" / "config.json").read_bytes() == CONFIG
+
+
+def test_the_job_description_carries_the_files_to_keep():
+    from modelharbor.agent.spec import JobSpec, Place
+
+    spec = JobSpec(job=1, claim="c", op="download", dest=Place("flash", "hf/org/m"), files=[],
+                   reuse={"config.json": "a" * 64})
+    assert JobSpec.from_dict(spec.to_dict()).reuse == {"config.json": "a" * 64}
+    old = spec.to_dict()
+    del old["reuse"]   # a service that does not send it: every file is transferred
+    assert JobSpec.from_dict(old).reuse == {}

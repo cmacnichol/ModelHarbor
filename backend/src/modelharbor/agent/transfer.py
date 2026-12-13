@@ -140,6 +140,35 @@ def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], No
         raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
 
 
+def in_place(dst_dir: Path, rel: Path, size: int, sha256: str, stop_at: Path | None,
+             progress: Callable[[int], None] = lambda n: None) -> str | None:
+    """The sha256 of a file the destination folder already holds, when it is a regular file
+    (not a link) inside the tier root `stop_at`, of the locked size, and its bytes hash to
+    `sha256`: an unchanged file of the older revision this job replaces in place, kept
+    where it is rather than transferred again (docs/tiering.md, "Applying an update").
+    None otherwise; the caller then transfers it as usual. Reads, never writes."""
+    path = dst_dir / rel
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size != size:
+        return None
+    if stop_at is not None:
+        try:
+            path.resolve().relative_to(stop_at.resolve())
+        except (OSError, ValueError):
+            return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK):
+            digest.update(chunk)
+    if digest.hexdigest() != sha256.lower():
+        return None
+    progress(size)
+    return digest.hexdigest()
+
+
 PLACING = ".modelharbor-place"
 
 
@@ -173,24 +202,41 @@ def place(staging: Path, dst_dir: Path, rels: list[Path]) -> None:
 def copy_verified(src_dir: Path, staging: Path, dst_dir: Path, files: list[FileSpec],
                   progress: Callable[[int], None] = lambda n: None,
                   status: Callable[[str], None] = lambda text: None,
-                  before_place: Callable[[], None] = lambda: None) -> None:
+                  before_place: Callable[[], None] = lambda: None,
+                  reuse: dict[str, str] | None = None,
+                  stop_at: Path | None = None) -> dict[str, str]:
     """Copy `files` from src_dir into `staging`, check each against the lock, then place
     them in dst_dir. Staging is deleted whether or not the copy succeeds: a copy does not
     resume. `status` receives a short line saying what is being done now. `before_place`
-    runs just before the first file is renamed into place and may raise to stop."""
+    runs just before the first file is renamed into place and may raise to stop.
+
+    `reuse` maps lock paths to the sha256 the file already in dst_dir must have to be kept
+    there (`in_place`) instead of copied. Returns the sha256 of the files kept."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]
+    reuse = reuse or {}
+    kept: dict[str, str] = {}
     remove_staging(staging)
     try:
+        moved = []
         for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
+            if spec.path in reuse:
+                status(f"checking file {i} of {len(files)} already in place: {rel.name}")
+                digest = in_place(dst_dir, rel, spec.size, reuse[spec.path], stop_at,
+                                  progress)
+                if digest is not None:
+                    kept[spec.path] = digest
+                    continue
             status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
             _copy_one(src_dir / rel, staging / rel, spec, progress)
+            moved.append(rel)
         status("moving the files into place")
         before_place()
-        place(staging, dst_dir, rels)
+        place(staging, dst_dir, moved)
     finally:
         remove_staging(staging)
+    return kept
 
 
 def sha256_of(path: Path) -> str:
@@ -214,9 +260,13 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
                       progress: Callable[[int], None] = lambda n: None,
                       checkpoint: Callable[[], None] = lambda: None,
                       status: Callable[[str], None] = lambda text: None,
-                      before_place: Callable[[], None] = lambda: None) -> dict[str, str]:
+                      before_place: Callable[[], None] = lambda: None,
+                      reuse: dict[str, str] | None = None,
+                      stop_at: Path | None = None) -> dict[str, str]:
     """Fetch `files` into `staging`, check each against the lock, then place them in
-    dst_dir. Files a previous attempt left complete in staging are not fetched again.
+    dst_dir. Files a previous attempt left complete in staging are not fetched again, and
+    neither are files `reuse` names that dst_dir already holds with the sha256 it gives
+    (`in_place`): those stay where they are.
     Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
     stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir.
 
@@ -231,8 +281,20 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
         drop_links(staging)  # the source's own partial files there are resumed, so no link
     hashes: dict[str, str] = {}
     total = len(files)
+    reuse = reuse or {}
+    moved = []
     for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
         target = staging / rel
+        if spec.path in reuse:
+            status(f"checking file {i} of {total} already in place: {rel.name}")
+            checkpoint()
+            digest = in_place(dst_dir, rel, spec.size, reuse[spec.path], stop_at, progress)
+            if digest is not None:
+                hashes[spec.path] = digest
+                if target.is_file() or target.is_symlink():
+                    target.unlink()   # an earlier attempt's copy of it is not needed
+                continue
+        moved.append(rel)
         if target.is_file():
             status(f"checking file {i} of {total} from an earlier attempt: {rel.name}")
         checkpoint()
@@ -269,7 +331,7 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
     status("moving the files into place")
     checkpoint()
     before_place()
-    place(staging, dst_dir, rels)
+    place(staging, dst_dir, moved)
     return hashes
 
 
