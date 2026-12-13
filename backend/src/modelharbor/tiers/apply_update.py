@@ -119,6 +119,9 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
         raise UpdateError(409, f"{art.repo} has no {art.format} {art.quantization or 'default'}"
                                f" variant at {_short(commit)}")
     revision = v.revision or detail.revision or commit
+    # An imported entry's include filter carries over: the update locks and downloads only
+    # the files the artifact had selected, not every file of the variant.
+    v = updates.filtered_variant(art, v)
     checked_at = art.update_checked_at
     try:
         new = resolve_entry(session, art.repo, v, revision, detail.license, art.alias)

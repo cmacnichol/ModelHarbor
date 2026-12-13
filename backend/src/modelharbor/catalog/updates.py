@@ -116,15 +116,37 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
     return next((v for v in own if sorted(v.include) == sorted(art.include or [])), own[0])
 
 
+def _selects(art: Artifact) -> list[str] | None:
+    """The artifact's include as a filter, or None. It filters when any entry is a pattern
+    (a registry import's `include`), and then every entry counts, literal paths included
+    (`['*.safetensors', 'config.json']`). A list of exact paths only (a download's) is not a
+    filter, so a file added at a newer commit counts."""
+    include = list(art.include or [])
+    return include if any(_GLOB & set(p) for p in include) else None
+
+
+def filtered_variant(art: Artifact, v: VariantInfo) -> VariantInfo:
+    """The variant as the artifact selects it: through its include filter when it has one,
+    keeping that include, so an update locks and downloads only the files the artifact had
+    chosen, not the whole variant."""
+    include = _selects(art)
+    if include is None:
+        return v
+
+    def keep(f: Any) -> bool:
+        return any(fnmatch.fnmatchcase(f.path, p) for p in include)
+
+    files = [f for f in v.files if keep(f)]
+    deps = [f for f in v.dependencies if keep(f)]
+    total = sum(f.size or 0 for f in [*files, *deps])
+    return v.model_copy(update={"files": files, "dependencies": deps, "include": include,
+                                "total_bytes": total})
+
+
 def variant_files(art: Artifact, v: VariantInfo) -> list[Any]:
-    """The variant's files and projector, through the artifact's include filters when they
-    are patterns (a registry import's `include`); a list of exact paths (a download's) is
-    not a filter, so a file added at a newer commit counts."""
-    files = [*v.files, *v.dependencies]
-    patterns = [p for p in (art.include or []) if _GLOB & set(p)]
-    if not patterns:
-        return files
-    return [f for f in files if any(fnmatch.fnmatchcase(f.path, p) for p in patterns)]
+    """The variant's files and projector, as the artifact selects them (`filtered_variant`)."""
+    f = filtered_variant(art, v)
+    return [*f.files, *f.dependencies]
 
 
 def _commit(detail: ModelDetail, v: VariantInfo | None) -> str | None:

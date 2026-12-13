@@ -571,3 +571,23 @@ def test_an_older_database_gets_the_job_revision_column(env, tmp_path):
     with new_session() as session:
         have = {c["name"] for c in inspect(session.get_bind()).get_columns("transfer_job")}
         assert "revision" in have
+
+
+def test_an_update_keeps_an_imported_include_filter(env):
+    client, _, hub, _ = env
+    old = _install(hub, ("flash",))
+    with new_session() as session:   # as a registry import with a pattern include leaves it
+        art = session.get(Artifact, old)
+        art.include = ["*.gguf"]
+        for f in [f for f in art.files if f.path == "config.json"]:
+            art.files.remove(f)
+        art.total_bytes = len(OLD)
+        session.commit()
+    hub.commit(REV2)
+    _check(client)
+    r = client.post(f"/api/catalog/artifacts/{old}/update")
+    assert r.status_code == 201, r.text
+    with new_session() as session:
+        new = session.get(Artifact, r.json()["artifact"]["id"])
+        assert ([f.path for f in new.files], new.include) == (["m-Q4.gguf"], ["*.gguf"])
+        assert new.total_bytes == len(NEW)

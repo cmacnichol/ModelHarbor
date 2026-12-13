@@ -537,3 +537,29 @@ def test_list_models_shows_the_update_read_only(env):
     client.post("/api/catalog/updates/check")
     [m] = _call(server, "list_models")
     assert m["update"] == {"state": "available", "latest_revision": REV2}
+
+
+def _select(art_id: int, include: list[str]) -> None:
+    """The artifact as a registry import with this include leaves it: the lock holds only
+    the files the include selects."""
+    import fnmatch
+
+    with new_session() as session:
+        art = session.get(Artifact, art_id)
+        art.include = include
+        for f in list(art.files):
+            if not any(fnmatch.fnmatchcase(f.path, p) for p in include):
+                art.files.remove(f)
+        session.commit()
+
+
+def test_a_mixed_include_keeps_its_literal_paths(env):
+    _, hub, _ = env
+    a = _add(hub, "m")
+    _select(a, ["*.safetensors", "config.json"])
+    hub.commit(MLX, REV2, README__md=(12, None, _blob(40)))
+    _check(hub, a)
+    assert (_art(a).update_state, _art(a).update_files) == ("current", [])
+    hub.commit(MLX, REV3, config__json=(51, None, _blob(41)))
+    _check(hub, a)
+    assert (_art(a).update_state, _art(a).update_files) == ("available", ["config.json"])
