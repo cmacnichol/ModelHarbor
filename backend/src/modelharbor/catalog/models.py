@@ -489,6 +489,9 @@ class MoveRequest(Base):
     detail: Mapped[str | None] = mapped_column(String(300))  # how it ended
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
     finished: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # The host agent that asked, for a request made through `POST /api/agent/ready`: only
+    # that agent reads it back there. Unset for every other requester.
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
 
     artifact: Mapped[Artifact] = relationship()
     tier: Mapped[Tier] = relationship()

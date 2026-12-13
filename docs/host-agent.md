@@ -14,7 +14,7 @@ Not in the steps below:
 |---|---|
 | Scan, import on a host agent | Built after these steps (issue 24); see "Scans and imports" |
 | Answering a request for a model: moving it to the serving tier and starting its engine | A long-term goal, sketched at the end; not scheduled |
-| Move requests from an agent | Not built; unchanged in the plan |
+| Move requests from an agent | Built for one case (issue 75): `modelharbor-agent ready`, llama-swap's start command, asks for a one-time move to the serving tier through the agent daemon; see "Making a model ready for llama-swap" |
 
 ## Where the code stands
 
@@ -548,15 +548,15 @@ The LLM gateway in the homelab is not LiteLLM, and no hook was found in its docu
 healthCheckTimeout: 1800          # long enough for a copy to the serving tier
 models:
   coder-large:
-    cmd: modelharbor-agent ready coder-large -- llama-server --port ${PORT} -m <serving tier>/hf/owner/repo/model.gguf
+    cmd: modelharbor-agent ready coder-large --port ${PORT} -- llama-server --port ${PORT} -m <serving tier>/hf/owner/repo/model.gguf
     ttl: 600
 ```
 
-`modelharbor-agent ready <alias> -- <command>` sends the move request to the service (source `agent`, so the user's mode for agent requests applies), waits until the serving tier has a verified copy, then runs the command in its place. A model already there starts at once. A request for a retired artifact, or one the service refuses, makes the command exit and llama-swap reports the start failed.
+`modelharbor-agent ready <alias> --port ${PORT} -- <command>` has the move requested (source `agent`, so the user's mode for agent requests applies), waits until the serving tier has a verified copy, then runs the command in its place. A model already there starts at once. A request for a retired artifact, or one the service refuses, makes the command exit and llama-swap reports the start failed. Built: see "Making a model ready for llama-swap" below.
 
 What ModelHarbor then builds instead of a proxy:
 
-- The `ready` command.
+- The `ready` command (built 2026-12-12, issue 75).
 - Writing llama-swap's config from the catalog: one entry per artifact that has a verified copy on any tier the agent reaches and an engine that can serve it.
 - An engine type `llama-swap` for step 10, reading `/running`.
 
@@ -581,6 +581,52 @@ What this means:
 - Both failures reach the caller as a plain `500`, with no `Retry-After`. A gateway cannot tell "being made ready" from "broken" except by the message text.
 - The config must not be rewritten on every catalog change, since a reload unloads what is running. Write it only when the set of servable models changes, and prefer a time when nothing is in flight (`/api/inflight` exists; not tried).
 - For LM Studio and other engines that run on their own, llama-swap cannot make a request wait for a copy. There a request for a model that is not on the serving tier fails until the model is moved, unless our own proxy is built for that case.
+
+### Making a model ready for llama-swap (built 2026-12-12, issue 75)
+
+`modelharbor-agent ready` is the `cmd` llama-swap runs to start a model. It is a thin client of the agent daemon (`modelharbor-agent run --execute`) on loopback: it runs as the engine's account, never reads or sends the agent's token, and leaves the engine command's environment without `MODELHARBOR_AGENT_TOKEN` and `MODELHARBOR_AGENT_TOKEN_FILE`. The daemon holds the token and talks to the service. Neither `ready` nor the listener reads, copies or removes a model file: the copy is an ordinary transfer job, run by whichever agent the copy routes choose.
+
+The llama-swap entry is the example in "Existing products as the man in the middle" above.
+
+**The daemon's listener.** Off unless `ready_listen: 127.0.0.1:<port>` is set in `agent.yml` (`deploy/agent/agent.example.yml`). Any address that is not loopback (`127.0.0.1`, `::1`, `localhost`) is refused when the config is loaded, since the listener takes no credential. Only `run --execute` starts it; a dry run does not, because it creates move requests. It serves two calls and answers `404` or `405` to anything else:
+
+| Call | Body or query | Answer |
+|---|---|---|
+| `POST /ready` | `{"alias": "<alias>"}` and nothing else (`400` for any other field, such as a tier, `assign` or `source`; at most 1 kB) | `{"alias", "ready", "move", "phase", "reason", "progress"}` |
+| `GET /ready` | `alias`, and `move` from the `POST` answer | the same |
+
+A `POST` must be `application/json` (`415` otherwise), so a web page in a browser on the host cannot send one without a preflight the listener never answers, and a request whose `Host` header is not a loopback address is refused (`403`, against DNS rebinding). A refusal from the service (`403`, `404`, `409`, `422`) is passed on as `{"error": "<reason>"}` with its status; any other failure of the service, the token refused among them, is `502` with no detail of the service's.
+
+**The service's routes** (agent token, like every `/api/agent/` route; no admin token):
+
+| Call | Does |
+|---|---|
+| `POST /api/agent/ready` `{"artifact": "<alias>"}` | The alias's current artifact. First refused, even with its copy on the serving tier, when it is removed or being removed (its copies stay verified until the removal jobs run), assigned to another tier (retired included) or a dependency of other models (`409`). Ready, meaning a verified copy on the serving tier of the artifact and of every dependency it needs ([tiering.md](tiering.md), "Following a request"): `ready: true`, nothing created. Assigned to the serving tier: the assignment makes the copy, so its progress is reported and nothing is created. Assigned to another tier: `409` (a retired artifact says so; only the user changes an assignment). Otherwise a **one-time move request to the serving tier with source `agent`**, through the same `request_move` as `POST /api/moves`, so the user's mode for agent requests approves it at once or leaves it pending, and its refusals apply (requests turned off `403`, unknown alias `404`, superseded, removed or a dependency `409`). The request records the agent; that agent's open request for the same artifact is reused instead of a new one. The caller names no tier, no source and no assignment (`422` for any other field) |
+| `GET /api/agent/ready?artifact=<alias>&move=<id>` | The same answer, read again, with the same refusals checked again (a model removed while `ready` waits ends the wait); changes nothing. Only the agent that made the request reads it (`404` otherwise) |
+
+Both answer `403` when the calling agent does not reach the serving tier (the tier chose it, or its last tier report has it reached), and `409` when there is no serving tier. `phase` and `reason` are those of `GET /api/moves/{id}` ([tiering.md](tiering.md), "Following a request"), so a missing dependency is a step whose reason names it, and its failure or block ends the wait. `progress` counts bytes across the artifact and its dependencies (verified copies whole, running copies by bytes done) and stays below 1 while any is missing; `ready` is true only when all are verified there.
+
+**`ready <alias> [--port PORT] [--host 127.0.0.1] [--health-path /health] [--timeout S] [--poll 2] [--daemon HOST:PORT] -- <command...>`**
+
+- **The daemon's address**: `--daemon`, else `ready_listen` from `agent.yml` (`--config`, `MODELHARBOR_AGENT_CONFIG` or the system location; the file holds no token).
+- **The port.** llama-swap's configuration documents `${PORT}` as a macro it replaces in `cmd` before running it; `ready` relies on nothing else (no environment variable). It does not look for the port inside the engine command (every engine spells it differently), so the port is given to `ready` as well, with `--port ${PORT}`. Without `--port`, `ready` waits without answering health checks, and llama-swap's `healthCheckTimeout` is never extended.
+- **Already ready**: the command runs at once; the port is never bound.
+- **Waiting**: `ready` answers every request to `--health-path` (default `/health`, llama-swap's `checkEndpoint`) on `--host`:`--port` with `503` and `{"progress": <0..1>, "message": "<alias>: <phase>: <reason>"}`, and `404` on other paths; never `200`. `progress` is the move's own progress (the running copy's bytes), kept at its last value while the move reports none, so it changes only when the copy moves: llama-swap restarts `healthCheckTimeout` when it changes. `pending` keeps waiting, its message saying it waits for the user's approval; `queued`, `running`, `waiting_room` and `waiting_agent` keep waiting.
+- **Verified**: it stops listening, closes the port, checks that the port can be bound again (up to 10 s, as a server binds it), then runs the command in its place. On macOS and Linux it is `exec`: the command takes over `ready`'s process, so llama-swap's signals reach the engine directly. On Windows, where exec does not replace the process, it starts the command, ties it to a job object that kills it when `ready` ends however it ends, passes Ctrl+C, Ctrl+Break and termination signals on to it, and exits with its code.
+- **Stopped while waiting** (llama-swap gave up, or a signal): it closes the port and exits at once. The move request is **not** cancelled: the copy is still wanted by policy, and the next start of the model finds it there or under way.
+- **The daemon unreachable while waiting** for more than 30 s: exits as below.
+
+| Exit code | When |
+|---|---|
+| the command's | it ran the command |
+| 2 | bad arguments: no command after `--`, an unreadable `agent.yml`, a bad `--daemon` or `--health-path` |
+| 3 | the request was refused (unknown alias, retired, removed, superseded, a dependency, requests from agents turned off, the serving tier not reached) or the move ended `blocked`, `failed` or `cancelled`; the reason is on standard error |
+| 4 | `--timeout` passed first |
+| 5 | the daemon is not reachable, or `ready_listen` is not set in `agent.yml` |
+| 6 | `--port` could not be bound, or was not free again in time |
+| 128 + signal | stopped by a signal while waiting (POSIX) |
+
+Tested on Windows, macOS and Linux CI against a stand-in engine (a small HTTP server run as the command) with the test polling the health path as llama-swap would: `backend/tests/test_ready.py`. Not run: llama-swap itself, a real `llama-server`, the daemon as a LaunchDaemon. Stays with the maintainer on the real hosts: registering the second ready tier, setting the `pressure` rule to automatic so a promotion can make room, and a run under llama-swap on macOS.
 
 ### LM Studio on macOS (researched 2026-12-11)
 
@@ -607,12 +653,12 @@ Plan for the Mac, to check when the inference host is commissioned:
    ```yaml
    models:
      writer-large:
-       cmd: modelharbor-agent ready writer-large --hold -- lms-serve owner/repo ${PORT}
+       cmd: modelharbor-agent ready writer-large --hold --port ${PORT} -- lms-serve owner/repo ${PORT}
        cmdStop: lms server stop
        useModelName: owner/repo        # the name LM Studio knows the model by
    ```
 
-   `lms-serve` stands for `lms server start --port`, then `lms load -y`; `--hold` keeps the command running after them, since llama-swap treats the command's exit as the model stopping. The LM Studio models share one group, so one is served at a time and a change of model restarts LM Studio's server.
+   `lms-serve` stands for `lms server start --port`, then `lms load -y`; `--hold` (issue 84, not built) keeps the command running after them, since llama-swap treats the command's exit as the model stopping. The LM Studio models share one group, so one is served at a time and a change of model restarts LM Studio's server.
 3. **Monitoring** (step 10) reads `GET /api/v1/models` as planned, and llama-swap's `/running`.
 
 What this costs: LM Studio's own loading by itself and its keeping of several models are not used; llama-swap decides what runs. If that is not wanted, the simpler arrangement is item 1 alone, with LM Studio left running: everything on the serving tier is served, and a request for a model that is not there fails with the `400` above until it is moved.

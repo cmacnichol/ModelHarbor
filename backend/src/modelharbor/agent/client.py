@@ -87,6 +87,16 @@ class ServiceClient:
                           {"claim": claim, "page": page, "found": found, "final": final,
                            "error": error})[1]
 
+    def ready(self, alias: str) -> dict:
+        """Make `alias` ready on the serving tier (a one-time move request, source agent)."""
+        return self._call("POST", "/api/agent/ready", {"artifact": alias})[1]
+
+    def ready_status(self, alias: str, move: int | None) -> dict:
+        params: dict = {"artifact": alias}
+        if move is not None:
+            params["move"] = move
+        return self._call("GET", "/api/agent/ready", params=params)[1]
+
     def engines(self, reports: list[dict], interval_s: float) -> None:
         self._call("POST", "/api/agent/engines",
                    {"engines": reports, "interval_s": interval_s})

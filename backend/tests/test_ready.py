@@ -1,0 +1,756 @@
+"""`modelharbor-agent ready` (issue 75): the service's `/api/agent/ready` routes, the agent
+daemon's loopback listener, and the `ready` command against a stand-in engine, with the test
+standing in for llama-swap's health polling. Everything runs on loopback with ports the OS
+chooses; databases, configs and tier folders are under pytest's temp folders. llama-swap
+itself is not run."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+from databases import database_url
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from modelharbor.agent import executor
+from modelharbor.agent import ready as rd
+from modelharbor.agent.client import ServiceClient
+from modelharbor.agent.config import ConfigError, load_config, parse_listen
+from modelharbor.agent.listener import ReadyListener
+from modelharbor.agent.local import Worker, copy_dir
+from modelharbor.app import create_app
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    MoveRequest,
+    Tier,
+)
+from modelharbor.config import Settings, TierConfig
+from modelharbor.db import new_session
+from modelharbor.tiers import jobs as jobq
+
+FAKE_TOKEN_ENV = "an-obviously-fake-agent-token"   # put in ready's environment, never sent
+DEADLINE = 20.0   # generous: CI machines are slow; each wait polls every 20 ms
+
+
+def _until(check, what: str, within: float = DEADLINE, proc: subprocess.Popen | None = None):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        value = check()
+        if value:
+            return value
+        if proc is not None and proc.poll() is not None:
+            break   # `ready` ended: say how, rather than wait out the deadline
+        time.sleep(0.02)
+    detail = ""
+    if proc is not None:
+        if proc.poll() is None:
+            proc.kill()
+        _, err = proc.communicate(timeout=10)
+        detail = f"; ready exited {proc.returncode}, stderr: {err!r}"
+    raise AssertionError(f"timed out waiting for {what}{detail}")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _health(port: int, path: str = "/health") -> tuple[int, dict] | None:
+    """One poll as llama-swap makes it: None while nothing answers."""
+    try:
+        r = httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2, trust_env=False)
+    except httpx.HTTPError:
+        return None
+    try:
+        return r.status_code, r.json()
+    except ValueError:
+        return r.status_code, {}
+
+
+# ------------------------------------------------------------------ the service
+@pytest.fixture
+def env(tmp_path):
+    """Three tiers in temp folders, the local agent doing their file work, and a host agent
+    `ai-01` that reports reaching the serving tier: it asks, the local agent copies."""
+    s = Settings(
+        database_url=database_url(tmp_path),
+        tiers=[TierConfig(name=n, level=i, role=r, host="local", root=str(tmp_path / n),
+                          budget_gb=0.00001)
+               for i, (n, r) in enumerate(
+                   (("ssd", "serving"), ("flash", "ready"), ("archive", "archive")), start=1)],
+    )
+    s.llm.enabled = False
+    for t in s.tiers:
+        t.local_agent = True
+        Path(t.root).mkdir()
+    client = TestClient(create_app(s))
+    _set(client, archive="off")
+    token = _agent(client, "ai-01")
+    sc = ServiceClient("http://testserver", token, http=client)
+    # The agent's report marks the marker written; the local agent then expects it there.
+    marker = sc.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
+    executor.write_marker(tmp_path / "ssd", marker, "ssd")
+    yield client, Worker(s), token, sc
+
+
+def _agent(client, name: str, reach: bool = True) -> str:
+    r = client.post("/api/agents", json={"name": name})
+    assert r.status_code == 201, r.text
+    token = r.json()["token"]
+    sc = ServiceClient("http://testserver", token, http=client)
+    marker = sc.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
+    tiers = {"ssd": {"path": "/x/ssd", "present": True, "marker": marker}} if reach else {}
+    sc.hello({"protocol": 3, "tiers": tiers})
+    return token
+
+
+def _set(client, **changes):
+    body = client.get("/api/automation").json()["settings"] | changes
+    assert client.put("/api/automation", json=body).status_code == 200
+
+
+def _add(alias: str, on: tuple[str, ...] = ("flash",), size: int = 2048) -> int:
+    data = (alias.encode() * size)[:size]
+    with new_session() as session:
+        art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision="a" * 40,
+                       total_bytes=size)
+        art.files.append(ArtifactFile(path="model.safetensors", size=size,
+                                      sha256=hashlib.sha256(data).hexdigest()))
+        for name in on:
+            tier = session.scalars(select(Tier).where(Tier.name == name)).one()
+            target = copy_dir(tier, art) / "model.safetensors"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            session.add(Copy(artifact=art, tier=tier, path=str(copy_dir(tier, art)),
+                             state=CopyState.verified))
+        session.commit()
+        return art.id
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _moves() -> list[MoveRequest]:
+    with new_session() as session:
+        rows = session.scalars(select(MoveRequest).order_by(MoveRequest.id)).all()
+        session.expunge_all()
+        return list(rows)
+
+
+def test_a_verified_copy_on_the_serving_tier_is_ready_without_a_request(env):
+    client, _, token, _ = env
+    _add("m", on=("ssd", "flash"))
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token))
+    assert r.status_code == 200, r.text
+    assert r.json() | {"reason": None} == {"artifact": "m", "tier": "ssd", "ready": True,
+                                          "move": None, "phase": "done", "reason": None,
+                                          "progress": 1.0}
+    assert _moves() == []
+
+
+def test_ready_asks_for_a_one_time_move_from_agent_and_follows_it(env):
+    client, worker, token, _ = env
+    _add("m")
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token)).json()
+    assert (r["ready"], r["tier"], r["phase"]) == (False, "ssd", "queued")
+    move = client.get(f"/api/moves/{r['move']}").json()
+    assert (move["source"], move["tier"], move["assign"], move["state"]) == (
+        "agent", "ssd", False, "approved")
+    again = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token))
+    assert again.json()["move"] == r["move"] and len(_moves()) == 1   # asked once
+    worker.tick()
+    st = client.get("/api/agent/ready", params={"artifact": "m", "move": r["move"]},
+                    headers=_auth(token)).json()
+    assert (st["ready"], st["phase"], st["progress"]) == (True, "done", 1.0)
+    arts = client.get("/api/catalog/artifacts").json()
+    assert next(a for a in arts if a["label"] == "m")["assigned_tier"] is None  # no assign
+
+
+def test_a_request_waiting_for_the_user_is_pending_until_approved(env):
+    client, worker, token, _ = env
+    _set(client, requests={"ui": "auto", "api": "auto", "agent": "propose", "mcp": "propose"})
+    _add("m")
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token)).json()
+    assert (r["ready"], r["phase"]) == (False, "pending")
+    worker.tick()
+    assert not (Path(worker.settings.tiers[0].root) / "hf").exists()  # nothing copied
+    assert client.post(f"/api/moves/{r['move']}/approve").status_code == 200
+    worker.tick()
+    st = client.get("/api/agent/ready", params={"artifact": "m", "move": r["move"]},
+                    headers=_auth(token)).json()
+    assert st["ready"] is True
+
+
+def test_refused_requests_say_why(env):
+    client, _, token, _ = env
+
+    def ask(body):
+        return client.post("/api/agent/ready", json=body, headers=_auth(token))
+
+    assert ask({"artifact": "nope"}).status_code == 404
+    art = _add("old")
+    with new_session() as session:   # retired: assigned to the archive tier
+        session.get(Artifact, art).assigned_tier = session.scalars(
+            select(Tier).where(Tier.name == "archive")).one()
+        session.commit()
+    r = ask({"artifact": "old"})
+    assert r.status_code == 409 and "retired" in r.json()["detail"]
+    _add("m")
+    # Only an alias: no tier, assignment or source can be named.
+    for extra in ({"tier": "flash"}, {"assign": True}, {"source": "api"}):
+        assert ask({"artifact": "m"} | extra).status_code == 422
+    _set(client, requests={"ui": "auto", "api": "auto", "agent": "off", "mcp": "off"})
+    r = ask({"artifact": "m"})
+    assert r.status_code == 403 and "turned off" in r.json()["detail"]
+    assert _moves() == []
+
+
+def test_an_agent_must_reach_the_serving_tier_and_reads_only_its_own_requests(env):
+    client, _, token, _ = env
+    _add("m")
+    other = _agent(client, "other", reach=False)
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(other))
+    assert r.status_code == 403 and "does not reach the serving tier" in r.json()["detail"]
+    move = client.post("/api/agent/ready", json={"artifact": "m"},
+                       headers=_auth(token)).json()["move"]
+    third = _agent(client, "third")
+    r = client.get("/api/agent/ready", params={"artifact": "m", "move": move},
+                   headers=_auth(third))
+    assert r.status_code == 404
+    assert client.post("/api/agent/ready", json={"artifact": "m"}).status_code == 401
+
+
+def test_the_ready_routes_take_the_agent_token_and_it_is_no_admin_token(tmp_path,
+                                                                        monkeypatch):
+    monkeypatch.setenv("MODELHARBOR_ADMIN_TOKEN", "not-a-real-admin-token")
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="local",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="flash", level=2, host="local",
+                                   root=str(tmp_path / "flash"))])
+    s.llm.enabled = False
+    client = TestClient(create_app(s))
+    client.headers["X-Admin-Token"] = "not-a-real-admin-token"
+    r = client.post("/api/agents", json={"name": "ai-01"})
+    token = r.json()["token"]
+    del client.headers["X-Admin-Token"]
+    sc = ServiceClient("http://testserver", token, http=client)
+    marker = sc.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
+    sc.hello({"protocol": 3, "tiers": {"ssd": {"present": True, "marker": marker}}})
+    _add("m")
+    assert sc.ready("m")["phase"] == "queued"
+    r = client.post("/api/moves", json={"artifact": "m", "tier": "ssd", "source": "agent"},
+                    headers=_auth(token))
+    assert r.status_code == 401
+
+
+# ------------------------------------------------------------------ the daemon's listener
+def test_ready_listen_must_be_a_loopback_address(tmp_path):
+    for good, expected in (("127.0.0.1:8770", ("127.0.0.1", 8770)),
+                           ("localhost:8770", ("localhost", 8770)),
+                           ("[::1]:8770", ("::1", 8770))):
+        assert parse_listen(good) == expected
+    for bad in ("0.0.0.0:8770", "192.0.2.10:8770", "ai-01.example.lan:8770", "[::]:8770",
+                "8770", "127.0.0.1:x", "127.0.0.1:70000"):
+        with pytest.raises(ConfigError):
+            parse_listen(bad)
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\nready_listen: 0.0.0.0:8770\n", "utf-8")
+    with pytest.raises(ConfigError, match="loopback"):
+        load_config(cfg)
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    assert load_config(cfg).ready_listen is None   # off unless set
+
+
+@pytest.fixture
+def listener(env):
+    client, worker, token, sc = env
+    lst = ReadyListener(("127.0.0.1", 0), sc).start()
+    yield env, lst.port
+    lst.stop()
+
+
+def _post(port: int, body, raw: bytes | None = None) -> httpx.Response:
+    url = f"http://127.0.0.1:{port}/ready"
+    if raw is not None:
+        return httpx.post(url, content=raw, trust_env=False, timeout=10)
+    return httpx.post(url, json=body, trust_env=False, timeout=10)
+
+
+def test_the_listener_makes_only_a_one_time_move_to_the_serving_tier(listener):
+    (client, _, _, _), port = listener
+    _add("m")
+    for body in ({"alias": "m", "tier": "flash"}, {"alias": "m", "assign": True},
+                 {"alias": "m", "source": "api"}, {"artifact": "m"}, {"alias": 3}, ["m"]):
+        r = _post(port, body)
+        assert r.status_code == 400, body
+    assert _post(port, None, raw=b"x" * 5000).status_code == 415   # not JSON
+    big = httpx.post(f"http://127.0.0.1:{port}/ready", content=b"x" * 5000, trust_env=False,
+                     headers={"Content-Type": "application/json"})
+    assert big.status_code == 400
+    # A browser's simple request (text/plain), or a name rebound to loopback: refused.
+    plain = httpx.post(f"http://127.0.0.1:{port}/ready", content=b'{"alias": "m"}',
+                       headers={"Content-Type": "text/plain"}, trust_env=False)
+    assert plain.status_code == 415
+    rebound = httpx.post(f"http://127.0.0.1:{port}/ready", json={"alias": "m"},
+                         headers={"Host": f"evil.example.com:{port}"}, trust_env=False)
+    assert rebound.status_code == 403
+    base = f"http://127.0.0.1:{port}"
+    assert httpx.get(base + "/api/moves", trust_env=False).status_code == 404
+    assert httpx.put(base + "/ready", json={"alias": "m"}, trust_env=False).status_code == 405
+    r = httpx.get(base + "/ready", params={"alias": "m", "tier": "flash"}, trust_env=False)
+    assert r.status_code == 400
+    assert _moves() == []
+
+    r = _post(port, {"alias": "m"})
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"alias", "ready", "move", "phase", "reason", "progress"}
+    (req,) = _moves()
+    assert (req.source, req.assign, req.tier_id) == ("agent", False, _tier_id("ssd"))
+    st = httpx.get(base + "/ready", params={"alias": "m", "move": r.json()["move"]},
+                   trust_env=False).json()
+    assert (st["alias"], st["ready"]) == ("m", False)
+
+
+def _tier_id(name: str) -> int:
+    with new_session() as session:
+        return session.scalars(select(Tier.id).where(Tier.name == name)).one()
+
+
+def test_the_listener_passes_refusals_on_and_hides_the_services_token_errors(listener):
+    (client, _, _, _), port = listener
+    r = _post(port, {"alias": "nope"})
+    assert r.status_code == 404 and "nope" in r.json()["error"]
+    agent_id = next(a["id"] for a in client.get("/api/agents").json()["agents"]
+                    if a["name"] == "ai-01")
+    assert client.post(f"/api/agents/{agent_id}/revoke").status_code == 200
+    r = _post(port, {"alias": "nope"})
+    assert (r.status_code, r.json()) == (502, {"error": "the service answered 401"})
+
+
+# ------------------------------------------------------------------ `ready`, in process
+class Scripted:
+    """A stand-in daemon: `make` answers `first`; each `follow` takes the next answer the
+    test puts in `answers`, so the test decides when the state changes."""
+
+    def __init__(self, first: dict):
+        self.first, self.answers = first, queue.Queue()
+        self.last = first
+        self.calls: list[tuple] = []
+
+    def make(self, alias):
+        self.calls.append(("make", alias))
+        if isinstance(self.first, Exception):
+            raise self.first
+        return self.first
+
+    def follow(self, alias, move):
+        self.calls.append(("follow", alias, move))
+        try:
+            answer = self.answers.get(timeout=0.05)
+        except queue.Empty:
+            return self.last
+        if isinstance(answer, Exception):
+            raise answer
+        self.last = answer
+        return answer
+
+
+def _st(phase: str, progress: float | None = None, reason: str | None = None,
+        ready: bool = False) -> dict:
+    return {"alias": "m", "ready": ready, "move": 7, "phase": phase, "reason": reason,
+            "progress": progress}
+
+
+class Run:
+    """Runs `ready` on a thread. `run` stands for the engine: it checks the port is free
+    by binding it, then records the command."""
+
+    def __init__(self, daemon, port: int | None, **opts):
+        self.port, self.ran, self.code = port, None, None
+        self.port_free_at_start = None
+        options = rd.Options(alias="m", command=["engine", "--port", str(port)], port=port,
+                             poll_s=0.01, **opts)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._go, args=(options, daemon), daemon=True)
+        self.thread.start()
+
+    def _go(self, options, daemon):
+        self.code = rd.ready(options, daemon, self.stop, run=self._engine)
+
+    def _engine(self, command):
+        if self.port is not None:
+            self.port_free_at_start = rd.port_free("127.0.0.1", self.port)
+        self.ran = command
+        return 0
+
+    def join(self) -> int | None:
+        self.thread.join(DEADLINE)
+        assert not self.thread.is_alive()
+        return self.code
+
+
+def test_already_ready_runs_the_command_at_once_without_listening():
+    port = _free_port()
+    daemon = Scripted(_st("done", 1.0, ready=True))
+    run = Run(daemon, port)
+    assert run.join() == 0
+    assert run.ran == ["engine", "--port", str(port)] and run.port_free_at_start
+    assert daemon.calls == [("make", "m")]
+
+
+def test_not_ready_answers_health_with_rising_progress_then_runs_the_command():
+    port = _free_port()
+    daemon = Scripted(_st("queued", None, "waiting: the next worker pass queues its job"))
+    run = Run(daemon, port)
+    first = _until(lambda: _health(port), "the health answer")
+    assert first == (503, {"progress": 0.0, "message": "m: queued: waiting: the next worker "
+                                                        "pass queues its job"})
+    assert _health(port, "/other")[0] == 404
+    seen = []
+    for p in (0.25, 0.5, 0.75):
+        daemon.answers.put(_st("running", p, "copying"))
+        status, body = _until(lambda p=p: (h := _health(port)) and h[1]["progress"] == p and h,
+                              f"progress {p}")
+        assert status == 503
+        seen.append(body["progress"])
+    assert seen == [0.25, 0.5, 0.75]
+    daemon.answers.put(_st("queued", None, "in place"))   # no progress: the last one stays
+    _until(lambda: (h := _health(port)) and "in place" in h[1]["message"], "no progress")
+    assert _health(port)[1]["progress"] == 0.75
+    assert run.ran is None
+    daemon.answers.put(_st("done", 1.0, ready=True))
+    assert run.join() == 0
+    assert run.ran and run.port_free_at_start
+
+
+@pytest.mark.parametrize("phase", ["blocked", "failed", "cancelled"])
+def test_a_move_that_cannot_finish_exits_with_the_reason(phase, capsys):
+    port = _free_port()
+    daemon = Scripted(_st(phase, None, f"why it is {phase}"))
+    run = Run(daemon, port)
+    assert run.join() == rd.EXIT_REFUSED
+    assert run.ran is None and rd.port_free("127.0.0.1", port)
+    assert f"why it is {phase}" in capsys.readouterr().err
+
+
+def test_a_refused_request_exits_with_the_reason(capsys):
+    daemon = Scripted(rd.DaemonRefused(409, "m is assigned to archive (retired)"))
+    run = Run(daemon, _free_port())
+    assert run.join() == rd.EXIT_REFUSED and run.ran is None
+    assert "retired" in capsys.readouterr().err
+
+
+def test_pending_keeps_waiting_and_says_so_until_approved():
+    port = _free_port()
+    daemon = Scripted(_st("pending", None, "waits for the user's approval"))
+    run = Run(daemon, port)
+    status, body = _until(lambda: _health(port), "the health answer")
+    assert status == 503 and "approval" in body["message"] and body["progress"] == 0.0
+    time.sleep(0.2)
+    assert run.ran is None and run.thread.is_alive()
+    daemon.answers.put(_st("queued"))
+    daemon.answers.put(_st("done", 1.0, ready=True))
+    assert run.join() == 0 and run.ran
+
+
+def test_the_timeout_exits_non_zero_and_leaves_the_request(capsys):
+    port = _free_port()
+    daemon = Scripted(_st("pending", None, "waits for the user's approval"))
+    run = Run(daemon, port, timeout_s=0.3)
+    assert run.join() == rd.EXIT_TIMEOUT and run.ran is None
+    assert "the move request stays" in capsys.readouterr().err
+    assert rd.port_free("127.0.0.1", port)
+
+
+def test_an_unreachable_daemon_exits_without_running_the_command(capsys):
+    daemon = rd.Daemon(("127.0.0.1", _free_port()), timeout=2)
+    run = Run(daemon, _free_port())
+    assert run.join() == rd.EXIT_DAEMON and run.ran is None
+    assert "ready_listen" in capsys.readouterr().err
+
+
+def test_a_daemon_lost_while_waiting_ends_the_wait_after_the_grace():
+    port = _free_port()
+    daemon = Scripted(_st("queued"))
+    run = Run(daemon, port, grace_s=0.2)
+    _until(lambda: _health(port), "the health answer")
+    for _ in range(200):
+        daemon.answers.put(rd.DaemonDown("the agent daemon did not answer"))
+    assert run.join() == rd.EXIT_DAEMON and run.ran is None
+
+
+def test_a_stop_while_waiting_ends_promptly_and_frees_the_port():
+    port = _free_port()
+    daemon = Scripted(_st("queued"))
+    run = Run(daemon, port)
+    _until(lambda: _health(port), "the health answer")
+    run.stop.set()
+    assert run.join() is not None and run.ran is None
+    assert rd.port_free("127.0.0.1", port)
+
+
+# ------------------------------------------------------------------ `ready`, as a process
+ENGINE = '''\
+import http.server, json, os, socketserver, sys
+port = int(sys.argv[1])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        token = any(k in os.environ for k in ("MODELHARBOR_AGENT_TOKEN",
+                                              "MODELHARBOR_AGENT_TOKEN_FILE"))
+        body = json.dumps({"engine": True, "token_in_env": token}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+class S(http.server.HTTPServer):
+    server_bind = socketserver.TCPServer.server_bind   # no reverse DNS lookup at start
+S(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+class FakeDaemon:
+    """A stand-in daemon over real HTTP that records every request it gets."""
+
+    def __init__(self, answers: list[dict]):
+        self.answers, self.requests = list(answers), []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def _do(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                outer.requests.append((self.command, self.path, dict(self.headers), body))
+                answer = outer.answers[0] if len(outer.answers) == 1 else outer.answers.pop(0)
+                data = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _do
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def procs():
+    started: list[subprocess.Popen] = []
+    yield started
+    for p in started:
+        if p.poll() is None:
+            p.kill()
+        p.wait(timeout=10)
+
+
+def _ready_proc(procs, tmp_path, daemon_port: int, port: int, *extra: str) -> subprocess.Popen:
+    engine = tmp_path / "engine.py"
+    engine.write_text(ENGINE, "utf-8")
+    env = dict(os.environ, MODELHARBOR_AGENT_TOKEN=FAKE_TOKEN_ENV,
+               MODELHARBOR_AGENT_CONFIG=str(tmp_path / "no-such-agent.yml"))
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+        env.pop(k, None)
+    p = subprocess.Popen(
+        [sys.executable, "-m", "modelharbor.agent.cli", "ready", "m",
+         "--daemon", f"127.0.0.1:{daemon_port}", "--port", str(port), "--poll", "0.05",
+         *extra, "--", sys.executable, str(engine), str(port)],
+        env=env, stderr=subprocess.PIPE, text=True)
+    procs.append(p)
+    return p
+
+
+def test_ready_runs_the_engine_on_the_same_port_and_never_sends_the_token(procs, tmp_path):
+    port = _free_port()
+    daemon = FakeDaemon([_st("queued", None, "waiting"), _st("running", 0.5, "copying"),
+                         _st("running", 0.5, "copying"), _st("done", 1.0, ready=True)])
+    try:
+        p = _ready_proc(procs, tmp_path, daemon.port, port)
+        answers = []
+
+        def engine_up():
+            h = _health(port)
+            if h is not None:
+                answers.append(h)
+            return h is not None and h[0] == 200 and h
+
+        status, body = _until(engine_up, "the engine's own health answer", proc=p)
+        assert body == {"engine": True, "token_in_env": False}
+        assert all(s == 503 for s, _ in answers[:-1])   # never 200 from ready
+        assert p.poll() is None   # the engine runs in ready's place
+    finally:
+        daemon.close()
+    assert [(m, path.split("?")[0]) for m, path, _, _ in daemon.requests][:2] == [
+        ("POST", "/ready"), ("GET", "/ready")]
+    for _, path, headers, body in daemon.requests:
+        assert not any(k.lower() == "authorization" for k in headers)
+        assert FAKE_TOKEN_ENV not in path + json.dumps(headers) + body.decode()
+    assert json.loads(daemon.requests[0][3]) == {"alias": "m"}
+
+
+def test_ready_terminated_while_waiting_exits_and_frees_the_port(procs, tmp_path):
+    port = _free_port()
+    daemon = FakeDaemon([_st("queued", None, "waiting")])
+    try:
+        p = _ready_proc(procs, tmp_path, daemon.port, port)
+        _until(lambda: _health(port), "the health answer", proc=p)
+        p.terminate()
+        assert p.wait(timeout=DEADLINE) != 0
+        _until(lambda: rd.port_free("127.0.0.1", port), "the port to be free")
+    finally:
+        daemon.close()
+
+
+def test_ready_without_a_listener_configured_or_a_command_exits_non_zero(tmp_path):
+    from modelharbor.agent.cli import main
+
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    assert main(["--config", str(cfg), "ready", "m", "--", "engine"]) == rd.EXIT_DAEMON
+    assert main(["--config", str(cfg), "ready", "m"]) == rd.EXIT_USAGE
+
+
+def test_end_to_end_through_the_listener_and_the_service(listener, procs, tmp_path):
+    (client, worker, _, sc), daemon_port = listener
+    _add("m")
+    port = _free_port()
+    p = _ready_proc(procs, tmp_path, daemon_port, port, "--timeout", str(DEADLINE * 3))
+    status, body = _until(lambda: _health(port), "the health answer", proc=p)
+    assert status == 503 and body["message"].startswith("m: ")
+    (req,) = _moves()
+    assert (req.source, req.assign, req.state) == ("agent", False, "approved")
+    with sc._lock:   # one caller of the test client at a time
+        worker.tick()
+    _until(lambda: (h := _health(port)) and h[0] == 200, "the engine", proc=p)
+    assert p.poll() is None
+    assert client.get(f"/api/moves/{req.id}").json()["phase"] in ("done", "queued")
+
+
+# ------------------------------------------------------------------ review fixes (PR 91)
+def _ready_thread(daemon_port: int, alias: str = "m", **opts) -> Run:
+    """`ready` in process against the real listener; `run` records instead of exec."""
+    run = Run.__new__(Run)
+    run.port, run.ran, run.code, run.port_free_at_start = None, None, None, None
+    options = rd.Options(alias=alias, command=["engine"], poll_s=0.02, **opts)
+    run.stop = threading.Event()
+    run.thread = threading.Thread(
+        target=run._go, args=(options, rd.Daemon(("127.0.0.1", daemon_port), timeout=10)),
+        daemon=True)
+    run.thread.start()
+    return run
+
+
+def test_a_removed_model_is_refused_while_its_serving_copy_is_still_verified(listener,
+                                                                             capsys):
+    (client, _, token, sc), port = listener
+    art = _add("m", on=("ssd", "flash"))
+    with sc._lock:
+        r = client.post(f"/api/catalog/artifacts/{art}/remove", json={"confirm": "m"})
+    assert r.status_code == 200, r.text
+    assert _copies_on("m") == {"ssd": "verified", "flash": "verified"}   # jobs not run yet
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token))
+    assert r.status_code == 409 and "being removed" in r.json()["detail"]
+    run = _ready_thread(port)
+    assert run.join() == rd.EXIT_REFUSED and run.ran is None
+    assert "being removed" in capsys.readouterr().err
+
+
+def test_a_model_removed_while_ready_waits_ends_the_wait(listener, capsys):
+    (client, _, _, sc), port = listener
+    _set(client, requests={"ui": "auto", "api": "auto", "agent": "propose", "mcp": "propose"})
+    art = _add("m")
+    run = _ready_thread(port)
+    _until(lambda: _moves(), "the move request")
+    with sc._lock:
+        assert client.post(f"/api/catalog/artifacts/{art}/remove",
+                           json={"confirm": "m"}).status_code == 200
+    assert run.join() == rd.EXIT_REFUSED and run.ran is None
+    assert "removed" in capsys.readouterr().err
+
+
+def _copies_on(alias: str) -> dict[str, str]:
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(Artifact.alias == alias)).one()
+        return {c.tier.name: c.state.value for c in art.copies}
+
+
+def _with_dependency(parent_on=("ssd", "flash"), dep_on=("flash",)) -> tuple[int, int]:
+    """A model `m` on `parent_on` that needs a projector `m-proj` on `dep_on`."""
+    from modelharbor.catalog.models import Dependency, DependencyKind
+    parent, dep = _add("m", on=parent_on), _add("m-proj", on=dep_on, size=1024)
+    with new_session() as session:
+        session.add(Dependency(artifact_id=parent, requires_id=dep,
+                               kind=DependencyKind.projector))
+        session.commit()
+    return parent, dep
+
+
+def _dep_job(state, bytes_done: int = 0, detail: str | None = None) -> None:
+    from modelharbor.catalog.models import JobState, TransferJob
+    with new_session() as session:
+        job = session.scalars(select(TransferJob).join(Artifact).where(
+            Artifact.alias == "m-proj", TransferJob.op == "copy")).one()
+        job.state, job.bytes_done, job.detail = JobState(state), bytes_done, detail
+        session.commit()
+
+
+def test_a_missing_dependency_is_requested_and_the_model_is_ready_only_with_it(env):
+    client, worker, token, _ = env
+    _with_dependency()
+    r = client.post("/api/agent/ready", json={"artifact": "m"}, headers=_auth(token)).json()
+    assert (r["ready"], r["phase"]) == (False, "queued") and r["move"] is not None
+    assert r["progress"] is not None and r["progress"] < 1
+    with new_session() as session:
+        jobq.reconcile(session)   # queues the projector's copy; nothing runs it yet
+    _dep_job("running", 512, "copying")   # the model is there, its projector half way
+    st = client.get("/api/agent/ready", params={"artifact": "m", "move": r["move"]},
+                    headers=_auth(token)).json()
+    assert (st["ready"], st["phase"]) == (False, "running")
+    assert "dependency m-proj" in st["reason"] and 0 < st["progress"] < 1
+    _dep_job("queued")
+    worker.tick()
+    assert _copies_on("m-proj")["ssd"] == "verified"
+    st = client.get("/api/agent/ready", params={"artifact": "m", "move": r["move"]},
+                    headers=_auth(token)).json()
+    assert (st["ready"], st["progress"]) == (True, 1.0)
+
+
+def test_a_failed_dependency_ends_ready_with_its_reason(listener, capsys):
+    (client, _, _, sc), port = listener
+    _with_dependency()
+    run = _ready_thread(port)
+    _until(lambda: _moves(), "the move request")
+    with sc._lock, new_session() as session:
+        jobq.reconcile(session)
+    with sc._lock:
+        _dep_job("failed", detail="disk full")
+    assert run.join() == rd.EXIT_REFUSED and run.ran is None
+    err = capsys.readouterr().err
+    assert "dependency m-proj" in err and "disk full" in err

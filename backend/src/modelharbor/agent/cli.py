@@ -3,7 +3,10 @@ step 5). Every command that changes a file is a dry run unless given --execute.
 
     modelharbor-agent check                     read the config, tiers and service; change nothing
     modelharbor-agent init-tier <name> [--execute]   write a tier's marker
-    modelharbor-agent run [--execute]           the job loop
+    modelharbor-agent run [--execute]           the job loop (and the ready listener)
+    modelharbor-agent ready <alias> --port <port> -- <command...>
+                                                make the alias ready on the serving tier,
+                                                then run the command (llama-swap's `cmd`)
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 
 from modelharbor.agent import executor
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
@@ -34,6 +38,9 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None) -> int:
     print(f"config: {cfg.source}")
     print(f"service: {cfg.service}")
     print(f"token: from {secrets.origin}")
+    listen = cfg.ready_listen
+    print("ready listener: " + (f"{listen[0]}:{listen[1]} (with run --execute)" if listen
+                                else "off (ready_listen not set)"))
     for w in secrets.warnings:
         print(f"  warning: {w}")
         ok = False
@@ -120,10 +127,55 @@ def cmd_run(cfg, secrets, execute: bool) -> int:
     for sig in ("SIGTERM", "SIGINT", "SIGBREAK"):
         if hasattr(signal, sig):
             signal.signal(getattr(signal, sig), stop)
+    listener = None
+    if cfg.ready_listen and execute:
+        from modelharbor.agent.listener import ReadyListener
+        listener = ReadyListener(cfg.ready_listen, agent.client).start()
+    elif cfg.ready_listen:
+        log.info("dry run: the ready listener is not started (it creates move requests)")
     if not execute:
         log.info("dry run: pinging and showing the job it would claim; add --execute")
-    agent.run()
+    try:
+        agent.run()
+    finally:
+        if listener is not None:
+            listener.stop()
     return 0
+
+
+def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
+    """No token is read here: `ready` runs as the engine's account and only talks to the
+    agent daemon on loopback."""
+    from pathlib import Path
+
+    from modelharbor.agent import ready as rd
+    from modelharbor.agent.config import parse_listen
+
+    if not command:
+        print("modelharbor-agent ready: give the engine command after --", file=sys.stderr)
+        return rd.EXIT_USAGE
+    if not a.health_path.startswith("/"):
+        print("modelharbor-agent ready: --health-path must start with /", file=sys.stderr)
+        return rd.EXIT_USAGE
+    try:
+        if a.daemon:
+            address = parse_listen(a.daemon, "--daemon")
+        else:
+            cfg = load_config(Path(a.config) if a.config else None)
+            if cfg.ready_listen is None:
+                print(f"modelharbor-agent ready: `ready_listen` is not set in {cfg.source}: "
+                      "the agent daemon does not listen for ready requests", file=sys.stderr)
+                return rd.EXIT_DAEMON
+            address = cfg.ready_listen
+    except ConfigError as e:
+        print(f"modelharbor-agent ready: {e}", file=sys.stderr)
+        return rd.EXIT_USAGE
+    opts = rd.Options(alias=a.alias, command=command, port=a.port, host=a.host,
+                      health_path=a.health_path, timeout_s=a.timeout, poll_s=a.poll)
+    stop, codes = threading.Event(), {}
+    rd.install_stop(stop, codes)
+    code = rd.ready(opts, rd.Daemon(address), stop)
+    return codes.get("signal", code)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -139,11 +191,32 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--execute", action="store_true")
     run = sub.add_parser("run", help="claim and run jobs")
     run.add_argument("--execute", action="store_true")
+    rdy = sub.add_parser("ready", help="make an alias ready on the serving tier, then run "
+                                       "the command after --",
+                         usage="%(prog)s <alias> [--port PORT] [options] -- <command...>")
+    rdy.add_argument("alias")
+    rdy.add_argument("--port", type=int, help="the engine's port (llama-swap's ${PORT}): "
+                                              "health answers go there while waiting")
+    rdy.add_argument("--host", default="127.0.0.1", help="the address to answer on "
+                                                         "(default 127.0.0.1)")
+    rdy.add_argument("--health-path", default="/health",
+                     help="llama-swap's checkEndpoint (default /health)")
+    rdy.add_argument("--timeout", type=float, help="give up after this many seconds")
+    rdy.add_argument("--poll", type=float, default=2.0, help="seconds between checks")
+    rdy.add_argument("--daemon", help="the daemon's ready_listen address (default: read "
+                                      "from agent.yml)")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command: list[str] = []
+    if "ready" in argv and "--" in argv[argv.index("ready"):]:
+        cut = argv.index("--", argv.index("ready"))
+        argv, command = argv[:cut], argv[cut + 1:]
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     from pathlib import Path
 
+    if a.cmd == "ready":
+        return cmd_ready(a, command)
     try:
         cfg = load_config(Path(a.config) if a.config else None)
         secrets = load_secrets()

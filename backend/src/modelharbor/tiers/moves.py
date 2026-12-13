@@ -78,6 +78,32 @@ def find_tier(session: Session, ref: str | int) -> Tier:
     return tier
 
 
+def closure(session: Session, art: Artifact) -> list[Artifact]:
+    """`art` and every artifact it needs to serve, dependencies of dependencies included:
+    what must be on a tier for the artifact to be served from it."""
+    out, todo, seen = [], [art], {art.id}
+    while todo:
+        a = todo.pop(0)
+        out.append(a)
+        for d in a.dependencies:
+            dep = session.get(Artifact, d.requires_id)
+            if dep is not None and dep.id not in seen:
+                seen.add(dep.id)
+                todo.append(dep)
+    return out
+
+
+def missing_on(session: Session, art: Artifact, tier: Tier) -> list[Artifact]:
+    """What a move of `art` to `tier` still has to bring there, `art` first: on the serving
+    tier, every member of its closure without a verified copy (a model is served with its
+    dependencies, and a promotion brings them); on any other tier, `art` itself."""
+    members = closure(session, art) if tier.role == TierRole.serving else [art]
+    return [a for a in members
+            if session.scalar(select(Copy.id).where(
+                Copy.artifact_id == a.id, Copy.tier_id == tier.id,
+                Copy.state == CopyState.verified)) is None]
+
+
 def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
     req.state, req.detail, req.finished = state.value, detail, utcnow()
 
@@ -136,9 +162,9 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
                             "move would be undone. Ask for an assignment (assign) instead")
     copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
                              .options(selectinload(Copy.tier))).all()
-    here = next((c for c in copies if c.tier_id == dest.id), None)
     hotter = any(c.tier.level < dest.level and c.state.value in OCCUPYING for c in copies)
-    if not assign and here is not None and here.state == CopyState.verified and not hotter:
+    # Already there means with every dependency: a missing one is what the move brings.
+    if not assign and not hotter and not missing_on(session, art, dest):
         raise MoveError(f"{art.alias} is already on {dest.name}")
 
     req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
@@ -190,7 +216,7 @@ def settle(session: Session) -> None:
             continue
         copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
                                  .options(selectinload(Copy.tier))).all()
-        there = any(c.tier_id == req.tier_id and c.state == CopyState.verified for c in copies)
+        there = not missing_on(session, art, req.tier)   # its dependencies included
         hotter = any(c.tier.level < req.tier.level and c.state.value in OCCUPYING
                      for c in copies)
         if there and not (req.remove_hotter and hotter):
@@ -231,12 +257,11 @@ def status(session: Session, req: MoveRequest, settings: Settings,
                              .options(selectinload(Copy.tier))).all()
     jobs = session.scalars(select(TransferJob).where(TransferJob.artifact_id == art.id)
                            .order_by(TransferJob.id)).all()
-    there = any(c.tier_id == req.tier_id and c.state == CopyState.verified for c in copies)
-    if not there:
-        steps = [_step(session, req, req.tier, ("copy", "download"), jobs, settings,
-                       proposal, now)]
+    missing = missing_on(session, art, req.tier)
+    if missing:   # the copies to the tier, the artifact's and its dependencies'
+        steps = _copy_steps(session, art, missing, req.tier, settings, proposal, now)
     elif req.remove_hotter:
-        steps = [_step(session, req, c.tier, ("remove",), jobs, settings, proposal, now)
+        steps = [_step(session, art.label, c.tier, ("remove",), jobs, settings, proposal, now)
                  for c in copies
                  if c.tier.level < req.tier.level and c.state.value in OCCUPYING]
     else:
@@ -244,7 +269,34 @@ def status(session: Session, req: MoveRequest, settings: Settings,
     return move_status(steps)
 
 
-def _step(session: Session, req: MoveRequest, tier: Tier, ops: tuple[str, ...],
+def copy_status(session: Session, art: Artifact, tier: Tier, settings: Settings,
+                proposal: Proposal | None, now: dt.datetime | None = None) -> MoveStatus:
+    """How the copy of `art` to `tier` is going when no move request asked for it (an
+    artifact assigned to the tier), in the phases of a move request. Changes nothing."""
+    if proposal is None:
+        return MoveStatus("blocked", "no serving tier: nothing is moved")
+    return move_status(_copy_steps(session, art, missing_on(session, art, tier), tier,
+                                   settings, proposal, now or utcnow()))
+
+
+def _copy_steps(session: Session, main: Artifact, arts: list[Artifact], tier: Tier,
+                settings: Settings, proposal: Proposal,
+                now: dt.datetime) -> list[MoveStatus]:
+    """The copy step to `tier` of each of `arts` (`main` and the dependencies it is missing
+    there), each read from its own jobs. A dependency's reason names it."""
+    steps = []
+    for a in arts:
+        jobs = session.scalars(select(TransferJob).where(TransferJob.artifact_id == a.id)
+                               .order_by(TransferJob.id)).all()
+        st = _step(session, a.label, tier, ("copy", "download"), jobs, settings, proposal, now)
+        if a.id != main.id:
+            st = MoveStatus(st.phase, f"dependency {a.label}: {st.reason or st.phase}",
+                            st.progress)
+        steps.append(st)
+    return steps
+
+
+def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
           jobs: list[TransferJob], settings: Settings, proposal: Proposal,
           now: dt.datetime) -> MoveStatus:
     """One step of an approved move: its latest open, proposed or failed job, else what
@@ -260,7 +312,6 @@ def _step(session: Session, req: MoveRequest, tier: Tier, ops: tuple[str, ...],
             dispatch.hand_out_wait(session, job, now) if queued else None,
             dispatch.runner(job, settings, now)[1] if queued else None,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
-    label = req.artifact.label
     block = next((b for b in proposal.blocked
                   if b.alias == label and b.tier == tier.name and b.op in ops), None)
     if block is not None:

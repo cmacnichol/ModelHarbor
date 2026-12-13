@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from modelharbor.listen import is_loopback
+
 TOKEN_ENV = "MODELHARBOR_AGENT_TOKEN"
 TOKEN_FILE_ENV = "MODELHARBOR_AGENT_TOKEN_FILE"
 CONFIG_ENV = "MODELHARBOR_AGENT_CONFIG"
@@ -49,6 +51,9 @@ class AgentConfig:
     tiers: dict[str, TierPath] = field(default_factory=dict)
     engines: list[dict] = field(default_factory=list)
     allow_http: bool = False
+    # Where the daemon (`run`) listens for `modelharbor-agent ready`: a loopback address
+    # only, off unless set (docs/host-agent.md, "Making a model ready for llama-swap").
+    ready_listen: tuple[str, int] | None = None
     source: Path | None = None
 
     @property
@@ -58,6 +63,27 @@ class AgentConfig:
 
 def _loopback(host: str | None) -> bool:
     return host in ("localhost", "127.0.0.1", "::1") or bool(host and host.startswith("127."))
+
+
+def parse_listen(value: object, what: str = "ready_listen") -> tuple[str, int]:
+    """`127.0.0.1:8770`, `localhost:8770` or `[::1]:8770` as (host, port). Any address that
+    is not loopback is refused: the listener has no credential."""
+    text = str(value or "").strip()
+    host, sep, port = text.rpartition(":")
+    if not sep or not host:
+        raise ConfigError(f"`{what}` must be host:port on this machine, such as "
+                          "127.0.0.1:8770")
+    host = host.strip("[]")
+    try:
+        number = int(port)
+    except ValueError:
+        raise ConfigError(f"`{what}` has no port number: {text!r}") from None
+    if not 0 < number < 65536:
+        raise ConfigError(f"`{what}` port {number} is out of range")
+    if not is_loopback(host):
+        raise ConfigError(f"`{what}` must be a loopback address (127.0.0.1, ::1 or "
+                          f"localhost), not {host}: the listener takes no credential")
+    return host, number
 
 
 def load_config(path: Path | None = None) -> AgentConfig:
@@ -83,9 +109,10 @@ def load_config(path: Path | None = None) -> AgentConfig:
                                         bool(value.get("read_only")))
         else:
             tiers[str(name)] = TierPath(Path(str(value)))
+    listen = data.get("ready_listen")
     return AgentConfig(service=service, name=str(data.get("name") or ""), tiers=tiers,
                        engines=list(data.get("engines") or []), allow_http=allow_http,
-                       source=path)
+                       ready_listen=parse_listen(listen) if listen else None, source=path)
 
 
 @dataclass

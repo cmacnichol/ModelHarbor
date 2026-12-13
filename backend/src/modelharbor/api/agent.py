@@ -7,29 +7,40 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.spec import IMPORT, OPS, OPS_V2, SCAN, SCAN_PROTOCOL, JobResult
 from modelharbor.api import deps
 from modelharbor.api.auth import current_agent
+from modelharbor.api.jobs import wake
 from modelharbor.catalog import limits
+from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
+    Artifact,
     ArtifactFile,
+    Copy,
+    CopyState,
+    JobState,
+    MoveRequest,
+    MoveState,
     Scan,
     ScanState,
     Tier,
     TierReadOnly,
+    TierRole,
     TransferJob,
     utcnow,
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import access as tier_access
-from modelharbor.tiers import dispatch, engines
+from modelharbor.tiers import dispatch, engines, moves
+from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.policy import MovePhase, MoveStatus
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -220,8 +231,6 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
     `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier
     read-only for this agent on the Tiers page (init-tier then writes no marker). Changes
     nothing."""
-    from modelharbor.catalog.models import Copy, CopyState
-
     wanted = {n for n in names.split(",") if n}
     out = {}
     for tier in session.scalars(select(Tier)):
@@ -411,3 +420,151 @@ def report_engines(body: EnginesIn, agent: AgentDep, session: SessionDep,
 def claimed_count(session: Session, agent: Agent) -> int:
     return len(session.scalars(select(TransferJob.id).where(
         TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES))).all())
+
+
+# ------------------------------------------------------------------ ready (issue 75)
+class ReadyIn(BaseModel):
+    """Only an alias: the tier is always the serving tier, the request a one-time move and
+    its source `agent`. Any other field is refused (422)."""
+
+    model_config = ConfigDict(extra="forbid")
+    artifact: str = Field(min_length=1, max_length=limits.size(Artifact.alias))
+
+
+class ReadyOut(BaseModel):
+    artifact: str
+    tier: str                # the serving tier
+    ready: bool              # a verified copy is on the serving tier
+    move: int | None         # the move request this agent made for it, if any
+    phase: MovePhase         # as in GET /api/moves/{id} (docs/tiering.md)
+    reason: str | None
+    progress: float | None
+
+
+def _serving_for(session: Session, agent: Agent) -> Tier:
+    """The serving tier, when this agent reaches it: chosen by the tier, or reported reached
+    in the agent's last tier report."""
+    tier = session.scalars(select(Tier).where(Tier.role == TierRole.serving.value)).first()
+    if tier is None:
+        raise HTTPException(409, "there is no serving tier")
+    reported = (agent.tiers or {}).get(tier.name) or {}
+    if tier.agent_id != agent.id and not reported.get("reached"):
+        raise HTTPException(403, f"{agent.name} does not reach the serving tier {tier.name}")
+    return tier
+
+
+def _current(session: Session, alias: str) -> Artifact:
+    art = session.scalars(select(Artifact).where(
+        Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).first()
+    if art is None:
+        raise HTTPException(404, f"no artifact {alias!r}")
+    return art
+
+
+def _eligible(session: Session, art: Artifact, tier: Tier) -> None:
+    """Refuse, before anything is reported ready, what `request_move` refuses of the
+    artifact itself: removed (its copies may still be verified while removal jobs run),
+    assigned to another tier (retired included), or a dependency of other models. Checked
+    when asking and at every read while waiting."""
+    if art.removed:
+        state = "is being removed" if art.copies else "was removed"
+        raise HTTPException(409, f"{art.label} {state} from the library")
+    if art.assigned_tier is not None and art.assigned_tier_id != tier.id:
+        retired = " (retired)" if art.assigned_tier.role == TierRole.archive else ""
+        raise HTTPException(409, f"{art.alias} is assigned to {art.assigned_tier.name}"
+                                 f"{retired}: only the user changes an assignment")
+    using = dependents(session).get(art.id)
+    if using:
+        names = ", ".join(sorted(u.label for u in using))
+        raise HTTPException(409, f"{art.alias} is a dependency and follows {names}: ask for "
+                                 "the model that uses it")
+
+
+def _progress(session: Session, art: Artifact, tier: Tier) -> float | None:
+    """Bytes in place over bytes needed, across the artifact and its dependencies: verified
+    copies on `tier` count whole, running copies and downloads to it by their bytes done.
+    Below 1 while anything is missing."""
+    members = moves.closure(session, art)
+    total = sum(a.total_bytes or 0 for a in members)
+    if total <= 0:
+        return None
+    missing = {a.id for a in moves.missing_on(session, art, tier)}
+    done = sum(a.total_bytes or 0 for a in members if a.id not in missing)
+    for job in session.scalars(select(TransferJob).where(
+            TransferJob.artifact_id.in_(missing), TransferJob.tier_id == tier.id,
+            TransferJob.op.in_(("copy", "download")), TransferJob.state == JobState.running)):
+        done += job.bytes_done or 0
+    return min(done / total, 0.999) if missing else 1.0
+
+
+def _ready_out(session: Session, cfg: Settings, art: Artifact, tier: Tier,
+               req: MoveRequest | None) -> ReadyOut:
+    """Ready means a verified copy on the serving tier of the artifact and of every
+    dependency it needs (moves.closure)."""
+    move = req.id if req is not None else None
+    if not moves.missing_on(session, art, tier):
+        st = MoveStatus("done", f"verified on {tier.name}", 1.0)
+    elif req is not None:
+        proposal = (jobq.current_proposal(session, cfg.policy.idle_days)
+                    if req.state == MoveState.approved.value else None)
+        st = moves.status(session, req, cfg, proposal)
+        if st.phase == "done":   # done, yet something missing: removed since
+            st = MoveStatus("cancelled", f"the move ended but {tier.name} lacks a verified "
+                                         f"copy of {art.label} or a dependency")
+    else:   # assigned to the serving tier: the assignment makes the copies
+        st = moves.copy_status(session, art, tier, cfg,
+                               jobq.current_proposal(session, cfg.policy.idle_days))
+    ready = st.phase == "done"
+    return ReadyOut(artifact=art.alias, tier=tier.name, ready=ready, move=move,
+                    phase=st.phase, reason=st.reason,
+                    progress=1.0 if ready else _progress(session, art, tier))
+
+
+@router.post("/ready", response_model=ReadyOut)
+def make_ready(body: ReadyIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep,
+               request: Request) -> ReadyOut:
+    """Make an alias ready on the serving tier, for `modelharbor-agent ready` (through the
+    agent's loopback listener): a verified copy there of it and of every dependency it
+    needs. Ready already: says so. Otherwise a one-time move request to the serving tier
+    with source `agent`, so the user's mode for agent requests decides whether it runs at
+    once or waits; this agent's open request for the same artifact is reused. Never an
+    assignment, never another tier. Refusals as for `POST /api/moves`, also when the copy
+    is there already, and `403` when this agent does not reach the serving tier."""
+    tier = _serving_for(session, agent)
+    art = _current(session, body.artifact)
+    _eligible(session, art, tier)
+    if not moves.missing_on(session, art, tier) or art.assigned_tier_id == tier.id:
+        return _ready_out(session, cfg, art, tier, None)
+    req = session.scalars(select(MoveRequest).where(
+        MoveRequest.artifact_id == art.id, MoveRequest.tier_id == tier.id,
+        MoveRequest.agent_id == agent.id, MoveRequest.assign.is_(False),
+        MoveRequest.state.in_(moves.OPEN)).order_by(MoveRequest.id.desc())).first()
+    if req is None:
+        try:
+            req = moves.request_move(session, art.id, tier.id, "agent",
+                                     note=f"an engine start on {agent.name} asked for it")
+        except moves.MoveError as e:
+            raise HTTPException(e.status, str(e)) from e
+        req.agent_id = agent.id
+        session.commit()
+        wake(request)
+    return _ready_out(session, cfg, art, tier, req)
+
+
+@router.get("/ready", response_model=ReadyOut)
+def follow_ready(agent: AgentDep, session: SessionDep, cfg: SettingsDep, artifact: str,
+                 move: int | None = None) -> ReadyOut:
+    """How making `artifact` ready is going: by the move request `POST /ready` gave (only
+    this agent's own), or, without one, by the copies its assignment to the serving tier
+    makes. The artifact is checked again as `POST` checks it. Changes nothing."""
+    tier = _serving_for(session, agent)
+    art = _current(session, artifact)
+    _eligible(session, art, tier)
+    req = None
+    if move is not None:
+        req = session.get(MoveRequest, move)
+        if req is None or req.agent_id != agent.id or req.artifact_id != art.id:
+            raise HTTPException(404, f"{agent.name} has no move request {move} for {artifact}")
+    elif moves.missing_on(session, art, tier) and art.assigned_tier_id != tier.id:
+        raise HTTPException(409, f"nothing makes {artifact} ready: ask with POST")
+    return _ready_out(session, cfg, art, tier, req)
