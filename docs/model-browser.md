@@ -78,11 +78,11 @@ The model page and the Library's transfer list both show progress, Cancel and Re
 
 A source host can resolve to IPv6 addresses first on a machine where IPv6 does not route. Left alone, the HTTP client tries each IPv6 address for its whole connect timeout before an IPv4 one, so a search or a download waits minutes and says nothing. `agent/hubnet.py` checks first, for the service's reads and an agent's downloads alike:
 
-- For a host with both kinds of address, one test connection over IPv6, at most 3 seconds. When it fails and IPv4 connects, requests to that host use IPv4. The answer is kept 10 minutes, then checked again, and the switch is logged once as a warning.
-- When neither connects, the request fails at once: Discover and a download's reason say the source did not answer, with "could not connect to <host> over IPv6 or IPv4".
+- For a host with both kinds of address, a test connection over IPv6, at most 3 seconds, to its first two IPv6 addresses in turn. When neither connects and one of its first four IPv4 addresses does, requests to that host use IPv4. The answer is kept 10 minutes, then checked again, and the switch is logged once as a warning.
+- When none of those addresses connects, the request fails without the long wait: Discover and a download's reason say the source did not answer, with "could not connect to <host> over IPv6 or IPv4".
 - A request that names no connect timeout gets 10 seconds.
 
-Not covered: requests through a proxy set in the environment, and large files fetched through Xet, which uses its own client.
+A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries still goes through that proxy and is not checked. Not covered: large files fetched through Xet, which uses its own client.
 
 ## What we add
 

@@ -8,8 +8,9 @@ that fails and IPv4 connects, requests to that host go over IPv4 until the answe
 When neither connects it fails at once with a reason, in place of a long wait.
 
 `install()` makes `huggingface_hub` use it, for the service's reads and an agent's
-downloads alike. Requests through a proxy from the environment do not come here. Large
-files fetched through Xet use that library's own client, which this does not change.
+downloads alike. A request that a proxy from the environment (HTTPS_PROXY, ALL_PROXY)
+carries still goes through that proxy and is not checked here. Large files fetched
+through Xet use that library's own client, which this does not change.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ import httpx2
 log = logging.getLogger(__name__)
 
 PROBE_S = 3.0        # how long one test connection may take
+PROBE_V6 = 2         # how many IPv6 addresses are tested before IPv6 counts as down
+PROBE_V4 = 4         # how many IPv4 addresses are tested before the host counts as down
 CONNECT_S = 10.0     # connect timeout of a request that names none
 REMEMBER_S = 600.0   # how long a host's answer is kept before it is checked again
 
@@ -72,7 +75,7 @@ class FamilyFallback(httpx2.BaseTransport):
 
     def use_ipv4(self, host: str, port: int) -> bool:
         """Whether requests to host:port go over IPv4 only. Raises `httpx2.ConnectError`
-        when the host has both kinds of address and neither connects."""
+        when the host has both kinds of address and none of those tested connects."""
         if _is_literal(host):
             return False
         key = (host.lower(), port)
@@ -87,11 +90,13 @@ class FamilyFallback(httpx2.BaseTransport):
         v6 = [a for a in addresses if a[0] == socket.AF_INET6]
         v4 = [a for a in addresses if a[0] == socket.AF_INET]
         ipv4_only = False
-        if v6 and v4 and not self._connect(v6[0], PROBE_S):
-            if not self._connect(v4[0], PROBE_S):
+        if v6 and v4 and not self._any(v6[:PROBE_V6]):
+            # One address that is down does not make the host down: try the others.
+            if not self._any(v4[:PROBE_V4]):
+                tried = len(v6[:PROBE_V6]) + len(v4[:PROBE_V4])
                 raise httpx2.ConnectError(
-                    f"could not connect to {host} over IPv6 or IPv4 within "
-                    f"{PROBE_S:g} seconds each")
+                    f"could not connect to {host} over IPv6 or IPv4 "
+                    f"({tried} addresses tried, {PROBE_S:g} seconds each)")
             ipv4_only = True
             if not (known and known[0]):
                 log.warning("%s does not connect over IPv6 from this machine; using IPv4 "
@@ -101,6 +106,9 @@ class FamilyFallback(httpx2.BaseTransport):
         with self._lock:
             self._known[key] = (ipv4_only, self._clock() + REMEMBER_S)
         return ipv4_only
+
+    def _any(self, addresses: Sequence[Address]) -> bool:
+        return any(self._connect(a, PROBE_S) for a in addresses)
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         url = request.url
@@ -122,13 +130,17 @@ def client() -> httpx2.Client:
     that name none, and the address-family check."""
     from huggingface_hub.utils._http import hf_request_event_hook
 
-    return httpx2.Client(
+    made = httpx2.Client(
         event_hooks={"request": [hf_request_event_hook]},
         follow_redirects=True,
         timeout=httpx2.Timeout(None, connect=CONNECT_S),
-        transport=FamilyFallback(httpx2.HTTPTransport(),
-                                 httpx2.HTTPTransport(local_address="0.0.0.0")),
     )
+    # The check wraps only the transport of direct requests. Passing `transport=` to the
+    # client would turn off its proxies from the environment, so the client is built
+    # first, with those routes, and its direct transport is replaced afterwards.
+    made._transport = FamilyFallback(made._transport,
+                                     httpx2.HTTPTransport(local_address="0.0.0.0"))
+    return made
 
 
 _installed = False

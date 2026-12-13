@@ -15,6 +15,7 @@ from modelharbor.sources.huggingface import source_error
 V6 = (socket.AF_INET6, ("2001:db8::1", 443, 0, 0))
 V6B = (socket.AF_INET6, ("2001:db8::2", 443, 0, 0))
 V4 = (socket.AF_INET, ("192.0.2.1", 443))
+V4B = (socket.AF_INET, ("192.0.2.2", 443))
 
 
 class Net:
@@ -32,7 +33,7 @@ class Net:
 
     def connect(self, address, timeout):
         self.probes.append((address[0], timeout))
-        return address[0] in self.up
+        return address[0] in self.up or address in self.up
 
     def clock(self):
         return self.now
@@ -53,7 +54,7 @@ def transports(net: Net):
 
 
 def test_ipv6_that_does_not_connect_falls_back_to_ipv4(caplog):
-    net = Net([V6, V6B, V4], up={socket.AF_INET})
+    net = Net([V6, V4], up={socket.AF_INET})
     client, used = transports(net)
     with caplog.at_level("WARNING"):
         assert client.get("https://hub.example.test/api/models").text == "ipv4"
@@ -104,7 +105,7 @@ def test_neither_family_connecting_fails_at_once_with_a_reason():
     with pytest.raises(httpx2.ConnectError) as e:
         client.get("https://hub.example.test/api/models")
     assert str(e.value) == ("could not connect to hub.example.test over IPv6 or IPv4 "
-                            "within 3 seconds each")
+                            "(2 addresses tried, 3 seconds each)")
     assert used == []
     # The Discover page and a download's reason get it as the source being unavailable.
     mapped = source_error(e.value, None, None)
@@ -113,6 +114,29 @@ def test_neither_family_connecting_fails_at_once_with_a_reason():
     # Nothing is remembered: the next request checks again.
     net.up = {socket.AF_INET}
     assert client.get("https://hub.example.test/").text == "ipv4"
+
+
+def test_one_address_that_is_down_does_not_make_the_host_down():
+    # The first address of each family is down; a later IPv4 one connects.
+    net = Net([V6, V6B, V4, V4B], up={V4B})
+    client, used = transports(net)
+    assert client.get("https://hub.example.test/").text == "ipv4"
+    assert [p[0] for p in net.probes] == [socket.AF_INET6, socket.AF_INET6,
+                                          socket.AF_INET, socket.AF_INET]
+    # A later IPv6 address that connects keeps the default transport.
+    net = Net([V6, V6B, V4], up={V6B})
+    client, used = transports(net)
+    assert client.get("https://hub.example.test/").text == "default"
+
+
+def test_the_number_of_test_connections_is_bounded():
+    many6 = [(socket.AF_INET6, (f"2001:db8::{i}", 443, 0, 0)) for i in range(1, 9)]
+    many4 = [(socket.AF_INET, (f"192.0.2.{i}", 443)) for i in range(1, 9)]
+    net = Net(many6 + many4)
+    client, _ = transports(net)
+    with pytest.raises(httpx2.ConnectError, match="6 addresses tried"):
+        client.get("https://hub.example.test/")
+    assert len(net.probes) == hubnet.PROBE_V6 + hubnet.PROBE_V4
 
 
 def test_the_answer_expires_and_ipv6_is_used_again_once_it_connects():
@@ -137,12 +161,30 @@ def test_hosts_and_ports_are_remembered_apart():
     assert used == ["ipv4", "default", "ipv4"]
 
 
-def test_the_hub_client_uses_the_check_and_bounds_the_connect():
+def test_the_hub_client_uses_the_check_and_bounds_the_connect(monkeypatch):
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY",
+                 "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
     c = hubnet.client()
     try:
         assert isinstance(c._transport, FamilyFallback)
         assert c.timeout.connect == hubnet.CONNECT_S
         assert c.follow_redirects
+        assert c._transport_for_url(httpx2.URL("https://hub.example.test/")) is c._transport
+    finally:
+        c.close()
+
+
+def test_a_proxy_from_the_environment_still_carries_the_request(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test:3128")
+    monkeypatch.setenv("NO_PROXY", "direct.example.test")
+    c = hubnet.client()
+    try:
+        proxied = c._transport_for_url(httpx2.URL("https://hub.example.test/api/models"))
+        assert proxied is not c._transport and not isinstance(proxied, FamilyFallback)
+        # A host the environment exempts goes direct, through the check.
+        direct = c._transport_for_url(httpx2.URL("https://direct.example.test/"))
+        assert direct is c._transport and isinstance(direct, FamilyFallback)
     finally:
         c.close()
 
