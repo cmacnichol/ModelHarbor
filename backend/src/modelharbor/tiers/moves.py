@@ -12,6 +12,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.models import (
     Artifact,
@@ -125,7 +126,8 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
         raise MoveError(f"{art.alias} is already on {dest.name}")
 
     req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
-                      remove_hotter=hotter and not assign, note=(note or None))
+                      remove_hotter=hotter and not assign,
+                      note=limits.cut(note, MoveRequest.note) or None)  # the requester's text
     session.add(req)
     session.flush()
     if mode == "auto":

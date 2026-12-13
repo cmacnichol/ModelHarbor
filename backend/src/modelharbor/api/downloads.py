@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,6 +16,7 @@ from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -39,10 +40,12 @@ SettingsDep = Annotated[Settings, Depends(deps.settings)]
 SourceDep = Annotated[Source, Depends(deps.hf_source)]
 
 class DownloadIn(BaseModel):
-    repo: str
+    repo: str = Field(max_length=limits.size(Artifact.repo))
     variant: str = "default"
-    revision: str | None = None   # the commit to lock; the source's newest when omitted
-    alias: str | None = None      # suggested from the repo and quantization when omitted
+    # The commit to lock; the source's newest when omitted.
+    revision: str | None = Field(default=None, max_length=limits.size(Artifact.revision))
+    # Suggested from the repo and quantization when omitted.
+    alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
     tier_id: int | None = None    # destination; the default tier when omitted
     # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
     # None leaves an existing artifact's assignment alone (a new one starts automatic).

@@ -14,9 +14,11 @@ from sqlalchemy.orm import Session
 from modelharbor.agent.spec import IMPORT, OPS, OPS_V2, SCAN, SCAN_PROTOCOL, JobResult
 from modelharbor.api import deps
 from modelharbor.api.auth import current_agent
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
+    ArtifactFile,
     Scan,
     ScanState,
     Tier,
@@ -161,9 +163,10 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
 @router.post("/hello")
 def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     now = utcnow()
-    # Cut to the column sizes: PostgreSQL refuses a longer value, where SQLite kept it.
-    agent.version, agent.protocol = (body.version or "")[:40] or None, body.protocol
-    agent.os = (body.os or "")[:100] or None
+    # Display text, cut to the column sizes: PostgreSQL refuses a longer value, where
+    # SQLite kept it (catalog/limits.py).
+    agent.version, agent.protocol = limits.cut(body.version, Agent.version) or None, body.protocol
+    agent.os = limits.cut(body.os, Agent.os) or None
     agent.ops = [op for op in body.ops if op in OPS and (
         op not in (SCAN, IMPORT) or body.protocol >= SCAN_PROTOCOL)]
     agent.engines = body.engines or None
@@ -201,7 +204,7 @@ def access(body: AccessIn, agent: AgentDep, session: SessionDep) -> dict:
 def _wants_hello(session: Session, agent: Agent, body: PingIn) -> bool:
     if agent.last_hello is None or agent.last_hello < dispatch.STARTED:
         return True
-    if body.version and agent.version and body.version[:40] != agent.version:
+    if body.version and agent.version and limits.cut(body.version, Agent.version) != agent.version:
         return True
     reported = set((agent.tiers or {}).keys())
     for tier in session.scalars(select(Tier).where(Tier.agent_id == agent.id)):
@@ -237,7 +240,8 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
 def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
     """The health ping: marks the agent active and extends the running job's lease."""
     now = utcnow()
-    agent.last_ping, agent.ping_state, agent.ping_job_id = now, body.state[:20], body.job
+    agent.last_ping, agent.ping_job_id = now, body.job
+    agent.ping_state = limits.cut(body.state, Agent.ping_state)
     if not agent.active:
         agent.active, agent.changed = True, now
     cancel = False
@@ -375,6 +379,11 @@ def finish(job_id: int, body: FinishIn, agent: AgentDep, session: SessionDep,
         result = JobResult.from_dict(body.result)
     except (KeyError, TypeError, ValueError) as e:
         raise HTTPException(422, f"unreadable result: {e}") from e
+    for path, sha in result.hashes.items():
+        # Stored in the lock: a hash is matched, never cut (catalog/limits.py).
+        err = limits.problem(f"result.hashes[{path!r}]", str(sha), ArtifactFile.sha256)
+        if err is not None:
+            raise HTTPException(422, str(err))
     try:
         dispatch.apply(session, job, body.claim, result, cfg)
     except dispatch.Stale as e:
@@ -388,8 +397,13 @@ def finish(job_id: int, body: FinishIn, agent: AgentDep, session: SessionDep,
 @router.post("/engines", status_code=204)
 def report_engines(body: EnginesIn, agent: AgentDep, session: SessionDep,
                    cfg: SettingsDep) -> None:
-    """Each engine's state, sent by the agent on its engine poll (step 10)."""
-    reports = [engines.EngineReport.from_dict(e) for e in body.engines]
+    """Each engine's state, sent by the agent on its engine poll (step 10). `422` names an
+    engine or profile name longer than the service stores; nothing of the report is kept."""
+    try:
+        reports = [engines.EngineReport.from_dict(e) for e in body.engines]
+        engines.check(reports)
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(422, f"unreadable engine report: {e}") from e
     engines.record(session, agent, agent.name, reports,
                    body.interval_s or cfg.agents.engine_interval_s)
 

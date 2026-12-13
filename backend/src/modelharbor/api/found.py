@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,7 @@ from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source, source_http_error
 from modelharbor.catalog import found as store
+from modelharbor.catalog import limits
 from modelharbor.catalog import match as matching
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
@@ -85,10 +86,14 @@ class CandidateOut(BaseModel):
     by_hash: bool = False     # the hashes a failed import read agree with this commit
 
 
+LOCAL = "local/"   # a local artifact's repository is local/<name>
+
+
 class MatchIn(BaseModel):
-    repo: str | None = None   # omitted: run matching again
+    # Omitted: run matching again.
+    repo: str | None = Field(default=None, max_length=limits.size(Artifact.repo))
     variant: str | None = None
-    revision: str | None = None
+    revision: str | None = Field(default=None, max_length=limits.size(Artifact.revision))
 
 
 class HintOut(BaseModel):
@@ -270,11 +275,15 @@ def hash_check(found_id: int, request: Request, session: SessionDep) -> FoundOut
 
 
 class ImportIn(BaseModel):
-    alias: str | None = None      # for a new registry entry; suggested when omitted
+    # For a new registry entry; suggested when omitted.
+    alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
     local: bool = False           # import as a local artifact: no source, hashes as found
-    name: str | None = None       # a local artifact's name (its repository is local/<name>)
-    format: str | None = None
-    quantization: str | None = None
+    # A local artifact's name (its repository is local/<name>).
+    name: str | None = Field(default=None,
+                             max_length=limits.size(Artifact.repo) - len(LOCAL))
+    format: str | None = Field(default=None, max_length=limits.size(Artifact.format))
+    quantization: str | None = Field(default=None,
+                                     max_length=limits.size(Artifact.quantization))
     # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
     # None leaves an existing artifact's assignment alone (a new one starts automatic, or
     # on the archive tier when that is where it was found).
@@ -314,8 +323,17 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
     name = (body.name or default_name).strip().strip("/")
     if not name or "/" in name or name in (".", ".."):
         raise EntryError(422, "a local artifact needs a name without '/'")
-    repo = f"local/{name}"
+    repo = f"{LOCAL}{name}"
     quant = body.quantization if body.quantization is not None else default_quant
+    # The defaults come from the folder's name and the GGUF header: refused, never cut, when
+    # one does not fit (catalog/limits.py); the user can give a shorter one.
+    for what, value, column in (("the name", repo, Artifact.repo),
+                                ("the format", body.format or row.format, Artifact.format),
+                                ("the quantization", quant, Artifact.quantization)):
+        err = limits.problem(what, value, column)
+        if err is not None:
+            raise EntryError(422, f"cannot import this as a local artifact: {err}; "
+                             "give a shorter one")
     had = session.scalars(select(Artifact).where(Artifact.repo == repo)).first()
     if had is not None and had.removed and not had.superseded:
         # A removed local artifact of this name: its files come back under its alias and

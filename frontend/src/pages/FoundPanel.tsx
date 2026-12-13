@@ -253,18 +253,21 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
         </p>
       )}
       {[...latest.values()]
-        .filter((s) => s.state !== "done" && s.state !== "cancelled")
+        // A finished scan shows only when it says something: found models it did not record.
+        .filter((s) => s.state !== "cancelled" && (s.state !== "done" || s.detail))
         .map((s) => (
           <p key={s.id} className="muted small">
             {s.tier}:{" "}
             {s.state === "failed"
               ? `the scan failed: ${s.detail}`
-              : s.state === "waiting"
-                ? (s.detail ?? "the scan waits for the tier's agent")
-                : s.state === "running"
-                  ? "scanning…"
-                  : "queued…"}{" "}
-            {s.state !== "failed" && <button onClick={() => run(api.cancelScan(s.id))}>Cancel scan</button>}
+              : s.state === "done"
+                ? `the scan finished; ${s.detail}`
+                : s.state === "waiting"
+                  ? (s.detail ?? "the scan waits for the tier's agent")
+                  : s.state === "running"
+                    ? "scanning…"
+                    : "queued…"}{" "}
+            {s.state !== "failed" && s.state !== "done" && <button onClick={() => run(api.cancelScan(s.id))}>Cancel scan</button>}
           </p>
         ))}
       {shown.length > 0 && (

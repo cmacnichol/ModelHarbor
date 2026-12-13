@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from modelharbor.api import deps
 from modelharbor.api.jobs import wake
 from modelharbor.api.settings import mcp_assistant
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import MoveRequest, UsageEvent, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -55,7 +56,8 @@ class MoveIn(BaseModel):
     tier: str | int      # a tier name or id
     assign: bool = False  # True: assign the artifact to the tier; False: move it once
     source: auto.Source = "api"
-    note: str | None = Field(default=None, max_length=300)  # why, shown to the user
+    # Why, shown to the user.
+    note: str | None = Field(default=None, max_length=limits.size(MoveRequest.note))
 
 
 class MoveOut(BaseModel):
@@ -127,7 +129,7 @@ def cancel_move(move_id: int, request: Request, session: SessionDep) -> MoveOut:
 # ------------------------------------------------------------------ usage
 class UsageIn(BaseModel):
     artifact: str | int
-    engine: str = Field(default="unknown", max_length=40)
+    engine: str = Field(default="unknown", max_length=limits.size(UsageEvent.engine))
     # Who reports it, as the caller says: the admin token (when set) says only that the caller
     # holds it, not who it is, so this stops an honest MCP server while the user has MCP usage
     # reports off; it is no security boundary.
