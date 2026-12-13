@@ -11,25 +11,25 @@
 #
 # Keys:
 #   service     The ModelHarbor address. https only; plain http is refused unless the host
-#               is a loopback address or `allow_http: true` is set (logged as a warning at
-#               every start, since the agent token would travel unencrypted).
+#               is a loopback address or `allow_http: true` is set (the agent token then
+#               travels unencrypted).
 #   name        The agent's name, as added on the Agents page.
-#   tiers       Tier name (as on the Tiers page) -> the root of that tier on this machine. The
-#               tier folder (for example `models`) is added to the root, and the service sets that
-#               folder, not the path. Either a
-#               path, or {path: ..., mount: true} to require that the path is a mount point
-#               (a network share): an unmounted share then counts as "not present" instead
-#               of an empty local folder. `mount` is checked on macOS and Linux only.
-#               Add `read_only: true` for a tier this agent only reads: it skips the write
-#               check there, and the service never gives it a job that writes to that tier
-#               (it may still read it as the source of a copy).
-#               The agent checks that it can read and write each tier root at start and
-#               every 30 minutes, with a probe file named .modelharbor-probe-<name>.
+#   tiers       Tier name (as on the Tiers page) -> the tier's ROOT on this machine: a local
+#               folder, or the mount point of a share. The service adds the tier's folder
+#               (`models` by default), so the models are in <root>/models. Never name the
+#               model folder itself: the agent then reports the tier not present, with the fix.
+#               Either a root, or a mapping:
+#                 root: ...        the root (`path:` is still read as the root)
+#                 mount: true      the root must be a mount point, so an unmounted share is
+#                                  "not present", never an empty tier
+#                 read_only: true  this agent only reads the tier: no write probe, and no job
+#                                  that writes there (it may still be the source of a copy)
+#               The agent's write probe is the file .modelharbor-probe-<name> in the model
+#               folder, created and deleted.
 #   engines     Inference engines on this machine to watch, over localhost (optional).
 #   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
-#               start command), as host:port. Off unless set; a loopback address only
-#               (127.0.0.1, ::1 or localhost), since it takes no credential. It only asks
-#               the service to make an alias ready on the serving tier.
+#               start command), as host:port. Off unless set; loopback only (127.0.0.1, ::1
+#               or localhost), since it takes no credential.
 #
 # Never put a token here. The agent token, HF_TOKEN and engine admin keys go in the file
 # MODELHARBOR_AGENT_TOKEN_FILE names (agent.env, readable only by the service account).
@@ -38,18 +38,16 @@
 service: https://modelharbor.example.lan
 name: ai-01
 tiers:
-  # The serving tier on the local SSD: a system folder outside every user's home, which the
-  # agent's account and the engines' account share through a group. This is the root; the
-  # tier's folder (models) is added, so the models are in /opt/ai/models.
+  # The serving tier: a system folder owned by the service account, which runs the engines
+  # and the agent. Root /opt/ai; the models are in /opt/ai/models.
   mac-ssd: /opt/ai
-  # The NAS flash share, mounted for the daemon by autofs (deploy/agent/macos/README.md).
-  # Never a /Volumes/... path from a desktop login: the daemon does not see it.
-  # Shares are mounted under /nas, outside every user's home.
+  # NFS shares, mounted for the whole system by the administrator under /nas
+  # (deploy/agent/macos/README.md). Never a /Volumes/... path: a daemon does not see it.
   nas-flash:
-    path: /nas/models-flash
+    root: /nas/models-flash
     mount: true
   nas-archive:
-    path: /nas/models-archive
+    root: /nas/models-archive
     mount: true
 engines:
   - name: llama
@@ -61,15 +59,15 @@ engines:
     url: http://127.0.0.1:8001
     loads: itself               # loads any model it holds when a request names it
     key_env: OMLX_ADMIN_KEY     # the admin key's variable name; the value is in agent.env
-    models:                     # engine model id -> folder under a tier root, where the
-      chat-small: hf/example-org/chat-small-4bit   # engine does not report the path
+    models:                     # engine model id -> tier:folder under the model folder,
+      chat-small: mac-ssd:hf/example-org/chat-small-4bit   # where the engine gives no path
   - name: splash
     type: splash
     url: http://127.0.0.1:8000
     loads: at-start
     profile: /Users/<service-user>/AI/profiles/splash.yml   # what the process was started with
 # For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
-# ready for llama-swap"). Loopback only.
+# ready for llama-swap").
 ready_listen: 127.0.0.1:8770
 
 ---
@@ -77,16 +75,16 @@ ready_listen: 127.0.0.1:8770
 service: https://modelharbor.example.lan
 name: workstation
 tiers:
-  # Network (UNC) paths: a drive letter mapped in a desktop session does not exist in the
+  # Network (UNC) roots: a drive letter mapped in a desktop session does not exist in the
   # scheduled task's session (deploy/agent/windows/README.md). Single quotes keep the
-  # backslashes literal.
-  nas-flash: '\\nas.example.lan\models-flash\models'
-  nas-archive: '\\nas.example.lan\models-archive\models\retired'
-  # The inference host's model folder, shared read-only, so copies out of the serving tier
-  # run here (docs/host-agent.md, "Copying out of the serving tier"). Its tier marker must
-  # be visible through the share.
+  # backslashes literal. The service adds `models` to each root.
+  nas-flash: '\\nas.example.lan\models-flash'
+  nas-archive: '\\nas.example.lan\models-archive'
+  # The inference host's serving tier root (/opt/ai), shared read-only as `AI`, so copies
+  # out of the serving tier run here (docs/host-agent.md, "Copying out of the serving
+  # tier"). Its marker is written by the inference host's agent, never through this share.
   mac-ssd:
-    path: '\\ai-01.example.lan\models'
+    root: '\\ai-01.example.lan\AI'
     read_only: true
 engines:
   - name: lmstudio
@@ -99,11 +97,11 @@ engines:
 service: https://modelharbor.example.lan
 name: linux-01
 tiers:
-  # Mounted by /etc/fstab (deploy/agent/linux/README.md); the unit waits for it with
-  # RequiresMountsFor=.
+  # NFS shares, mounted for the whole system by the administrator under /mnt
+  # (deploy/agent/linux/README.md).
   nas-flash:
-    path: /mnt/models-flash
+    root: /mnt/models-flash
     mount: true
   nas-archive:
-    path: /mnt/models-archive
+    root: /mnt/models-archive
     mount: true

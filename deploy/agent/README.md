@@ -15,7 +15,7 @@ A host agent (`modelharbor-agent`) does the file work for the tiers on its machi
 1. **Add the agent** on the Agents page. Its token is shown once: keep it for step 3.
 2. **Install the command**: `uv tool install` of the backend package, as the OS page says. It gives `modelharbor-agent`.
 3. **Write `agent.env`**, readable only by the service account (mode 600, or an ACL on Windows): `MODELHARBOR_AGENT_TOKEN=...`, plus `HF_TOKEN=...` and engine admin keys as needed. The service definition names this file in `MODELHARBOR_AGENT_TOKEN_FILE`; no token is ever in `agent.yml`, on a command line, or in the service definition.
-4. **Write `agent.yml`**: the service's https address, the agent's name, each tier's path on this machine, and any engines to watch.
+4. **Write `agent.yml`**: the service's https address, the agent's name, each tier's **root** on this machine, and any engines to watch. A root is a local folder or the mount point of a share; the service adds the tier's folder (`models` by default), so never name the model folder itself. Shares are mounted by the administrator for the whole system, as the OS page says; the agent never mounts one.
 
    | OS | Default location |
    |---|---|
@@ -24,11 +24,15 @@ A host agent (`modelharbor-agent`) does the file work for the tiers on its machi
    | Linux | `/etc/modelharbor/agent.yml` |
 
    `MODELHARBOR_AGENT_CONFIG` overrides it.
-5. **Check** as the service account: `modelharbor-agent check`. It changes nothing; it shows each tier as present and reached or not, free space, where the token came from, and whether the service answers.
-6. **Write each tier's marker**: `modelharbor-agent init-tier <name>` (dry run), then `init-tier <name> --execute`. A tier is used only once its marker matches.
+5. **Check** as the service account, the way the OS page shows: `modelharbor-agent check`. It prints the token's source, whether the service answers, and one block per tier: root, folder, model folder, mount, state, free space, read, read-only and write. On each reached tier that is not read-only it writes a probe (`.modelharbor-probe-<agent name>`, created and deleted in the model folder); that is the only change it makes. Exit code 0 is the test of a correct install; 1 means a check failed, and the output says which. Run it as the service account, a standard account, never as yourself or an administrator: what your own login can open proves nothing about the service.
+6. **Write each tier's marker**: `modelharbor-agent init-tier <name>` (dry run), then `init-tier <name> --execute`, then `check` again. A tier is used only once its marker matches. A tier is one storage location: several agents map a tier only when it is the same share, and a disk of its own on another host is another tier. So `init-tier` refuses to write a second marker for a tier whose marker was written already; `--replace` overrides that, only for storage that was replaced or an empty tier whose marker was deleted.
 7. **Choose the agent** for each of those tiers on the Tiers page (File work by), with the local agent as fallback if wanted.
 8. **Start the service**. The Agents page shows the agent active within one ping interval.
 
-Every mutating command is dry-run unless given `--execute` (`-Execute` for the Windows installer). The service account must be able to open every tier path; ModelHarbor sets no permissions.
+Every mutating command is dry-run unless given `--execute` (`-Execute` for the Windows installer). The service account must be able to write each tier's model folder (read it, for a `read_only` tier); ModelHarbor sets no permissions.
 
-To upgrade: `uv tool upgrade modelharbor` on the host, then restart the service. The Agents page flags an agent that needs an upgrade.
+## Upgrading
+
+Upgrade the service and its agents together: the service refuses an agent below protocol 5. On each host, `uv tool upgrade modelharbor` (as the OS page shows), then restart the service. The Agents page flags an agent that needs an upgrade.
+
+From an agent before protocol 5: each tier's value in `agent.yml` becomes its root, so remove the trailing tier folder (`/opt/ai/models` becomes `/opt/ai`). Until then the agent reports the tier not present and says so. Then run `check`.

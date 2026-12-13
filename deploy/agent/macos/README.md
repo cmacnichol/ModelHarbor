@@ -2,7 +2,7 @@
 
 Runs `modelharbor-agent run --execute` at boot as the service account, with nobody logged in, and starts it again when it exits. Design: [docs/host-agent.md](../../../docs/host-agent.md), step 8. Common steps for every OS: [../README.md](../README.md).
 
-Placeholders: `<service-user>` is the account the engines run under; `nas.example.lan` is the NAS; `com.example.modelharbor-agent` is the daemon label.
+Placeholders: `<service-user>` is the one service account on the inference host: it runs the engines and the agent, and owns the serving tier's folder (decided 2026-12-13, [plan.md](../../../docs/plan.md), "Accounts on the inference host"). It is a standard account, not an administrator. `nas.example.lan` is the NAS; `com.example.modelharbor-agent` is the daemon label.
 
 ## Where the real plist lives
 
@@ -18,14 +18,16 @@ Placeholders: `<service-user>` is the account the engines run under; `nas.exampl
    sudo -u <service-user> -H /Users/<service-user>/.local/bin/modelharbor-agent --help
    ```
 
-   Upgrade later with `sudo -u <service-user> -H uv tool upgrade modelharbor`, then restart the daemon (below).
+   The command is in the service account's own home, so that account can change its own executable. With one account that also runs the engines this is accepted; install it elsewhere if that matters to you.
 
-2. **Create the folders**:
+2. **Create the folders**: the serving tier (root `/opt/ai`, models in `/opt/ai/models`), the configuration folder and the log folder.
 
    ```sh
-   sudo mkdir -p "/Library/Application Support/ModelHarbor" /Library/Logs/ModelHarbor
-   sudo chown <service-user> /Library/Logs/ModelHarbor
+   sudo mkdir -p /opt/ai/models "/Library/Application Support/ModelHarbor" /Library/Logs/ModelHarbor
+   sudo chown -R <service-user> /opt/ai /Library/Logs/ModelHarbor
    ```
+
+   Engines are set up to read models from `/opt/ai/models` and nowhere else (plan, "Engines read the local models folder"). If the download host is to copy out of the serving tier, share `/opt/ai` read-only to it (`docs/host-agent.md`, "Copying out of the serving tier").
 
 3. **Write `agent.env`**, owned by the service account, mode 600. Create it empty with the right mode first, then fill it in with an editor (by hand or from the secret manager), so the token never appears on a command line or in shell history:
 
@@ -41,11 +43,13 @@ Placeholders: `<service-user>` is the account the engines run under; `nas.exampl
    OMLX_ADMIN_KEY=<engine admin key, named by key_env in agent.yml>
    ```
 
-4. **Write `agent.yml`** in the same folder, from the macOS example in [`../agent.example.yml`](../agent.example.yml). It holds no secret; mode 644 is fine.
+4. **Write `agent.yml`** in the same folder, from the macOS example in [`../agent.example.yml`](../agent.example.yml): roots `/opt/ai`, `/nas/models-flash` and `/nas/models-archive`, the two shares with `mount: true`. It holds no secret; mode 644 is fine.
 
-5. **Mount the NAS shares for the daemon** (next section), then **check and write markers** (section after that).
+5. **Mount the NAS shares** (next section).
 
-6. **Install and start the daemon**:
+6. **Check and write markers** (section after that).
+
+7. **Install and start the daemon**:
 
    ```sh
    sudo cp com.example.modelharbor-agent.plist /Library/LaunchDaemons/
@@ -59,15 +63,13 @@ Placeholders: `<service-user>` is the account the engines run under; `nas.exampl
 
    Stop and remove: `sudo launchctl bootout system/com.example.modelharbor-agent`. A stop sends SIGTERM; the agent releases its job between chunks, and launchd sends SIGKILL after `ExitTimeOut` (60 s).
 
-7. **Logs**: `/Library/Logs/ModelHarbor/agent.log` and `agent.err.log` (`tail -f`). They are not rotated by the agent; add an entry under `/etc/newsyslog.d/` if they grow.
+8. **Logs**: `/Library/Logs/ModelHarbor/agent.log` (`tail -f`). The agent logs to standard error; the plist sends standard output and standard error to this one file. It is not rotated by the agent; add an entry under `/etc/newsyslog.d/` if it grows.
 
-## NAS shares for the daemon
+## NAS shares
 
-Current decision (see `docs/host-agent.md`, "Network shares are mounted by the administrator, not by the agent"): model shares are NFS, which needs no password on the Mac. SMB with a user and password is postponed. The agent never mounts a share; the steps below are done by the administrator. The tier's `root` in `agent.yml` is the mount point, and the model folder is that root plus the tier's folder (for example `models`).
+The model shares are NFS, which needs no password on the Mac (see `docs/host-agent.md`, "Network shares are mounted by the administrator, not by the agent"). SMB with a user and password is postponed. The agent never mounts a share: the administrator mounts each one for the whole system, and its mount point is the tier's root in `agent.yml`.
 
-A volume mounted in a desktop login (Finder, or `open smb://...`, under `/Volumes/...`) belongs to that login session: a LaunchDaemon does not see it, and it goes away at logout. The NAS tiers must be mounted for the system at boot, and the tier paths in `agent.yml` are those mount points, never `/Volumes/...`.
-
-Mount the shares outside every user's home, under `/nas` (decided 2026-12-13): `/nas/models-flash` and `/nas/models-archive`. Since macOS 10.15 the root volume is read-only, so `/nas` is made by an `/etc/synthetic.conf` entry and an `autofs` map mounts each share below it on first access.
+A volume mounted in a desktop login (Finder, under `/Volumes/...`) belongs to that login: a LaunchDaemon does not see it, and it goes away at logout. Mount the shares under `/nas` instead: `/nas/models-flash` and `/nas/models-archive`. The root volume is read-only, so `/nas` is made by an `/etc/synthetic.conf` entry, and an `autofs` map mounts each share below it on first access.
 
 1. `/etc/synthetic.conf` (a tab between the two fields; restart once so `/nas` exists):
 
@@ -90,15 +92,9 @@ Mount the shares outside every user's home, under `/nas` (decided 2026-12-13): `
 
 4. `sudo automount -cv`, then `ls /nas/models-flash` to trigger the mount.
 
-- **Tier roots.** In `agent.yml` the roots are `/nas/models-flash` and `/nas/models-archive`, each with `mount: true`; the tier's folder (for example `models`) is added to the root.
-- **Access is decided on the NAS.** NFS with system authentication sends the user ID of the account, and the NAS decides by that ID and the export's squash setting. Export the shares to the host's address only, and give the service account's user ID write access. Check as the service account: `sudo -u <service-user> test -w /nas/models-flash`.
-- `resvport` is needed when the NAS accepts only reserved ports, which is why the mount is made by root. `vers=3` with `resvport` mounted on the inference host (2026-12-13); another NAS may need another version.
+- **Access is decided on the NAS.** NFS with system authentication sends the account's user ID, and the NAS decides by that ID and the export's squash setting. Export the shares to the host's address only, and give the service account the user ID the NAS gives write access. Then only that account on the host can write the shares; the `check` below is the test.
+- `resvport` is needed when the NAS accepts only reserved ports, which is why the mount is made by root. Another NAS may need another NFS version than `vers=3`.
 - `soft` makes calls fail instead of hanging when the NAS is gone; the agent then sees the tier as not present or not reached and holds its job.
-- Not run yet on the inference host: a write by the service account through the mount. A NAS can show every file as open to all and still refuse an account whose user ID it does not know, so test as the service account, not as root.
-
-## Full Disk Access
-
-Not needed for a tier in a system folder (for example `/opt/ai/models`) or for network mounts. If a tier is placed under a protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`, removable volumes), grant Full Disk Access to the `modelharbor-agent` executable and the Python it runs (System Settings, Privacy & Security, Full Disk Access) or, better, move the tier.
 
 ## Check and write markers
 
@@ -111,12 +107,33 @@ sudo -u <service-user> -H env \
   /Users/<service-user>/.local/bin/modelharbor-agent check
 ```
 
-`check` changes nothing. It reports each tier as present or not and reached or not, free space, where the token came from and whether `agent.env` is too open, and whether the service answers.
+`check` prints where the token came from (and whether `agent.env` is too open), whether the service answers, and one block per tier: root, folder, model folder, mount, state, free space, read, read-only and write (output: `docs/host-agent.md`, step 5). On every reached tier that is not read-only it creates and deletes the probe `.modelharbor-probe-<agent name>` in the model folder; it changes nothing else. Exit code 0 means the install is right; 1 means something in the output failed.
 
-For each tier that is present but not yet reached, write its marker (dry-run first, then `--execute`):
+For each tier whose state is `no marker`, write its marker (dry run first, then `--execute`), then run `check` again:
 
 ```sh
 sudo -u <service-user> -H env MODELHARBOR_AGENT_CONFIG=... MODELHARBOR_AGENT_TOKEN_FILE=... \
   /Users/<service-user>/.local/bin/modelharbor-agent init-tier mac-ssd
 # same command with --execute when the dry run says what you expect
 ```
+
+## Upgrading
+
+Upgrade the service and the agent together ([../README.md](../README.md), "Upgrading"):
+
+```sh
+sudo -u <service-user> -H /opt/homebrew/bin/uv tool upgrade modelharbor
+sudo launchctl kickstart -k system/com.example.modelharbor-agent
+```
+
+From an agent before protocol 5, change each tier in `agent.yml` to its root first (`/opt/ai`, not `/opt/ai/models`), then run `check`.
+
+## Full Disk Access
+
+Not needed for a tier in a system folder (such as `/opt/ai`) or on the NFS mounts under `/nas`. If a tier is placed under a protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`, removable volumes), grant Full Disk Access to the `modelharbor-agent` executable and the Python it runs (System Settings, Privacy & Security, Full Disk Access) or, better, move the tier.
+
+## What has been run on a real Mac
+
+- **Run** (issue 94, commit `9b3192c`, before protocol 5, with a scratch configuration and an existing service account): this daemon installed from the template; `check` and `init-tier` as the service account; `bootstrap` and `kickstart`; launchd starting it again after a kill; `bootout` leaving no process; and the daemon running after a restart with nobody logged in. All output was in the standard error file, which is why both streams now go to one file.
+- **Run** on the inference host (2026-12-13): the NFS mounts at `/nas/models-flash` and `/nas/models-archive` (`vers=3`, `resvport`) both mount, and an account with the NAS account's user ID could read and write both (an access check only, under the earlier two-account setup).
+- **Not run**: the one-account setup on the inference host (one account with the NAS user ID, owning `/opt/ai`); a real write and a copy job through the mounts; the daemon reaching the shares at boot with nobody logged in, and after sleep, a network change or a NAS restart; this template with one log file and the `/opt/ai` serving tier; the `check` with a write probe.
