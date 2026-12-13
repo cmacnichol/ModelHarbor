@@ -38,7 +38,8 @@ flowchart LR
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
-| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage) | 4 |
+| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage); over HTTP, its client token check | 4 |
+| `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp` | 2 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
