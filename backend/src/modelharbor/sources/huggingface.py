@@ -48,6 +48,11 @@ try:  # huggingface_hub's own HTTP client; its transport errors are not httpx's
 except ImportError:  # pragma: no cover - an older huggingface_hub uses httpx itself
     _TRANSPORT = (httpx.HTTPError, OSError)
 
+try:
+    from modelharbor.agent import hubnet
+except ImportError:  # pragma: no cover - needs huggingface_hub's own HTTP client
+    hubnet = None
+
 
 def _reason(e: Exception) -> str:
     first = next((line for line in str(e).splitlines() if line.strip()), "")
@@ -183,6 +188,8 @@ class HuggingFaceSource:
     def __init__(self, endpoint: str = "https://huggingface.co", token: str | None = None):
         self.endpoint = endpoint.rstrip("/")
         self.token = token
+        if hubnet:
+            hubnet.install()  # IPv4 when the source's IPv6 addresses do not connect (issue 96)
         self.api = HfApi(endpoint=self.endpoint, token=token)
 
     def search(
