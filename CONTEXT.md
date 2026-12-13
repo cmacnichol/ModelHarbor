@@ -109,7 +109,7 @@ The default tiers:
 
 | Tier | Level | Example location | Role |
 |---|---|---|---|
-| `mac-ssd` | 1 | `/Users/<service-user>/AI/models` on the inference host | Inference reads here and only here |
+| `mac-ssd` | 1 | `/opt/ai/models` on the inference host | Inference reads here and only here |
 | `nas-flash` | 2 | `\\nas.example.lan\models-flash\models` | Ready collection; source for promotion |
 | `nas-archive` | 3 | `\\nas.example.lan\models-archive\models` | A copy of every artifact; never served from |
 
