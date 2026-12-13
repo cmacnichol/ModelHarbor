@@ -15,6 +15,7 @@ import logging
 import os
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -154,6 +155,13 @@ class HealthServer(ThreadingHTTPServer):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, _HealthHandler)
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind asks socket.getfqdn() for the address, a reverse DNS lookup
+        # that can take many seconds (seen on macOS); the name is never used here.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), \
+            int(self.server_address[1])
 
 
 class Health:

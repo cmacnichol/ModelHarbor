@@ -151,7 +151,7 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 | `failed` | One of its jobs failed; only the user's retry runs it again | The error |
 | `done`, `cancelled` | How it ended | `detail` |
 
-An approved request is shown by the step that most needs attention: its copy to the tier until that is verified, then the removals of hotter copies (a move to a colder tier). The order is failed, blocked, pending, waiting for an agent, waiting for room, running, queued. A job's guard wins over a missing agent.
+A move to the serving tier is in place only when the artifact **and every dependency it needs** (dependencies of dependencies included; `moves.closure`) have a verified copy there: a request is accepted when only a dependency is missing (the promotion brings it), it closes only when all are there, and each missing one is a step of its own, whose reason names the dependency (issue 75). On any other tier only the artifact counts. An approved request is shown by the step that most needs attention: its copies to the tier until they are verified, then the removals of hotter copies (a move to a colder tier). The order is failed, blocked, pending, waiting for an agent, waiting for room, running, queued. A job's guard wins over a missing agent.
 
 **Blocked or waiting for room.** A move waits for room only while its copy job is queued and removals of other models on the destination tier are queued or running: the job waits for exactly those (`jobs.wait`, kind `room`). Everything else that keeps it is blocked, because nothing queued will clear it:
 

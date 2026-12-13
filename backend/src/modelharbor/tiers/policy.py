@@ -512,11 +512,12 @@ class _Planner:
                 self.p.warnings.append(f"move request for {m.alias}: artifact or tier is gone")
                 continue
             why = f"move requested by {m.asked_by}" if m.asked_by else "move requested"
-            if self._state(m.alias, m.tier) != "verified":
-                if m.tier == self.hot:
-                    self.promote(m.alias, m.tier, "request", why)
-                else:
-                    self._copy_to(a, m.tier, "request", why)
+            if m.tier == self.hot:
+                # Also when the artifact is there already: a dependency missing there is
+                # promoted (promote brings dependencies first and stops at a present copy).
+                self.promote(m.alias, m.tier, "request", why)
+            elif self._state(m.alias, m.tier) != "verified":
+                self._copy_to(a, m.tier, "request", why)
             elif m.remove_hotter:
                 level = self.tier[m.tier].level
                 for t in self.tiers:
