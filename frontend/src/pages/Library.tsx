@@ -348,6 +348,30 @@ export default function Library() {
     checkable(a) &&
     (a.update?.state === "retired" || (a.update?.state === "available" && !autoUpdates));
 
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const proposedIds = (jobs?.jobs ?? []).filter((j) => j.state === "proposed").map((j) => j.id);
+  const pickedIds = proposedIds.filter((id) => picked.has(id));
+
+  function togglePick(id: number) {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function bulkJobs(call: (id: number) => Promise<unknown>) {
+    const results = await Promise.allSettled(pickedIds.map(call));
+    const failed = results.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+    if (failed.length > 0) {
+      const why = failed[0].reason instanceof Error ? failed[0].reason.message : String(failed[0].reason);
+      setNote(`${failed.length} of ${results.length} failed: ${why}`);
+    }
+    setPicked(new Set());
+    load();
+  }
+
   async function importRegistry() {
     setNote("Importing…");
     try {
@@ -804,9 +828,35 @@ export default function Library() {
               ))}
             </ul>
           )}
+          {proposedIds.length > 0 && (
+            <p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={pickedIds.length === proposedIds.length}
+                  onChange={(e) => setPicked(e.target.checked ? new Set(proposedIds) : new Set())}
+                />{" "}
+                Select all proposed ({proposedIds.length})
+              </label>{" "}
+              <button className="primary" disabled={pickedIds.length === 0} onClick={() => bulkJobs(api.approveJob)}>
+                Approve selected ({pickedIds.length})
+              </button>
+              <button disabled={pickedIds.length === 0} onClick={() => bulkJobs(api.cancelJob)}>
+                Dismiss selected ({pickedIds.length})
+              </button>
+            </p>
+          )}
           <ul className="jobs">
             {jobs.jobs.map((j) => (
               <li key={j.id}>
+                {j.state === "proposed" && (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${j.op} ${j.artifact}`}
+                    checked={picked.has(j.id)}
+                    onChange={() => togglePick(j.id)}
+                  />
+                )}{" "}
                 <span className={`op job-${j.state}`}>{j.state === "proposed" ? "proposed" : j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
                 {j.op === "copy"
