@@ -8,6 +8,7 @@ import {
   type AutomationState,
   type Mode,
   type MoveSource,
+  type UpdateStatus,
 } from "../api";
 
 const RULES: { key: "demand" | "idle" | "pressure" | "archive"; label: string; help: string }[] = [
@@ -24,6 +25,11 @@ const RULES: { key: "demand" | "idle" | "pressure" | "archive"; label: string; h
   },
   { key: "archive", label: "Archive", help: "Copy every model without an archive copy to the archive tier" },
 ];
+const UPDATE_HELP =
+  "Download a newer commit of a model whose files changed on the source; it then replaces the older " +
+  "revision on every tier that holds it. Starts automatic. Held and retired models are never updated by it.";
+const MAX_INTERVAL = 8760; // hours: one year
+
 const SOURCES: { key: MoveSource; label: string; help: string }[] = [
   { key: "ui", label: "This app", help: "Move once in the Library" },
   { key: "api", label: "API clients", help: "POST /api/moves" },
@@ -45,6 +51,8 @@ function AutomationBox() {
   const [state, setState] = useState<AutomationState | null>(null);
   const [form, setForm] = useState<Automation | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  // The update check's effective interval (config default or the value saved here).
+  const [updates, setUpdates] = useState<UpdateStatus | null>(null);
 
   const show = (s: AutomationState) => {
     setState(s);
@@ -52,11 +60,17 @@ function AutomationBox() {
   };
   useEffect(() => {
     api.automation().then(show).catch((e) => setNote({ ok: false, text: String(e) }));
+    api.updateStatus().then(setUpdates).catch(() => setUpdates(null));
   }, []);
   if (!state || !form) return note ? <p className="error">{note.text}</p> : null;
 
   const set = (patch: Partial<Automation>) => setForm({ ...form, ...patch });
   const windowOk = !!form.window_start === !!form.window_end;
+  // An older service has no update rule: its row is not shown.
+  const hasUpdate = state.settings.update !== undefined;
+  const hours = form.update_check_hours;
+  const intervalOk =
+    hours === null || hours === undefined || (Number.isInteger(hours) && hours >= 0 && hours <= MAX_INTERVAL);
   const changed = JSON.stringify(form) !== JSON.stringify(state.settings);
 
   async function save(e: React.FormEvent) {
@@ -64,6 +78,7 @@ function AutomationBox() {
     setNote(null);
     try {
       show(await api.setAutomation(form!));
+      api.updateStatus().then(setUpdates).catch(() => undefined);
       setNote({ ok: true, text: "Saved. Rules are evaluated on the next pass." });
     } catch (err) {
       setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -87,8 +102,40 @@ function AutomationBox() {
               <span className="muted">{r.help}</span>
             </Fragment>
           ))}
+          {hasUpdate && (
+            <>
+              <strong>Update</strong>
+              <ModeSelect label="Update rule" value={form.update ?? "auto"} onChange={(m) => set({ update: m })} />
+              <span className="muted">{UPDATE_HELP}</span>
+            </>
+          )}
         </div>
         <div className="tier-form">
+          {hasUpdate && (
+            <label title="How often the update check looks on the source for each model. 0: only when you click Check now in the Library.">
+              Update interval (hours)
+              <input
+                type="number"
+                min={0}
+                max={MAX_INTERVAL}
+                step={1}
+                placeholder={updates ? String(updates.check_hours) : "default"}
+                value={form.update_check_hours ?? ""}
+                onChange={(e) => set({ update_check_hours: e.target.value === "" ? null : Number(e.target.value) })}
+              />
+            </label>
+          )}
+          {hasUpdate && (
+            <p className="small muted wide">
+              Empty uses the default from the config file
+              {updates && form.update_check_hours == null
+                ? ` (${updates.check_hours === 0 ? "only when asked" : `${updates.check_hours} h`})`
+                : ""}
+              ; 0 checks only when you click Check now in the Library.
+              {updates && form.update_check_hours === state.settings.update_check_hours && form.update_check_hours != null &&
+                ` Now checking ${updates.check_hours === 0 ? "only when asked" : `every ${updates.check_hours} h`}.`}
+            </p>
+          )}
           <label>
             Idle after (days)
             <input type="number" min={1} max={3650} placeholder={String(state.default_idle_days)}
@@ -121,7 +168,7 @@ function AutomationBox() {
                    onChange={(e) => set({ window_end: e.target.value || null })} />
           </label>
           <p className="small muted wide">
-            Automatic idle, pressure and archive jobs start only inside the window; leave both times empty
+            Automatic idle, pressure, archive and update jobs start only inside the window; leave both times empty
             to run at any time.{" "}
             {form.window_start && form.window_end && (state.in_window ? "The window is open now." : "The window is closed now.")}
           </p>
@@ -138,9 +185,10 @@ function AutomationBox() {
           ))}
         </div>
         {!windowOk && <p className="error">A window needs both a start and an end.</p>}
+        {!intervalOk && <p className="error">The update interval is a whole number of hours from 0 to {MAX_INTERVAL}.</p>}
         {note && <p className={note.ok ? "note" : "error"}>{note.text}</p>}
         <div className="row">
-          <button type="submit" className="primary" disabled={!changed || !windowOk}>Save</button>
+          <button type="submit" className="primary" disabled={!changed || !windowOk || !intervalOk}>Save</button>
         </div>
       </form>
     </section>

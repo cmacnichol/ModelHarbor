@@ -143,13 +143,9 @@ export default function DownloadPanel({
     if (!chosen) setAssignment(next?.role === "archive" && isNew ? String(id) : current);
     setTierId(id);
   };
-  // The tiers an update reaches: where it lands, the assigned tier (copied there once verified)
-  // and the archive tier (its copy). The older revision's copies anywhere else stay as they are.
-  const assigned = assignment === "automatic" ? undefined : options.tiers.find((t) => t.id === Number(assignment));
-  const reached = [tier.name, assigned?.name, archive?.name].filter(
-    (t, i, all): t is string => !!t && all.indexOf(t) === i,
-  );
-  const stale = oldCopies.filter((t) => !reached.includes(t));
+  // Update approves the copies too: once the download verifies, the new revision replaces the
+  // older one on every other tier that holds it (docs/tiering.md, "Applying an update").
+  const replaced = oldCopies.filter((t) => t !== tier.name);
   const percent = job && job.bytes_total > 0 ? Math.floor((100 * job.bytes_done) / job.bytes_total) : 0;
 
   return (
@@ -232,16 +228,17 @@ export default function DownloadPanel({
             <p className="small muted wide">
               This updates <span className="mono">{existing.alias}</span> from{" "}
               <span className="mono">{existing.revision.slice(0, 8)}</span> to{" "}
-              <span className="mono">{variant.revision.slice(0, 8)}</span>. The new files replace the old ones on{" "}
-              <span className="mono">{reached.join(", ")}</span> once they verify.
-              {stale.length > 0 && (
+              <span className="mono">{variant.revision.slice(0, 8)}</span>: it downloads to{" "}
+              <span className="mono">{tier.name}</span>
+              {replaced.length > 0 ? (
                 <>
-                  {" "}
-                  The copies on <span className="mono">{stale.join(", ")}</span> stay at the older revision until the
-                  new one is copied there or a rule removes them.
+                  , and once it verifies the new revision replaces the older one on every other tier that holds it (
+                  <span className="mono">{replaced.join(", ")}</span>), each waiting while the model is in use.
                 </>
+              ) : (
+                "; once it verifies it replaces the older revision there."
               )}
-              {existing.in_use.length > 0 && " It is in use, so each replacement waits until nothing points to it."}{" "}
+              {existing.in_use.length > 0 && " It is in use now, so the replacements wait until nothing points to it."}{" "}
               To keep this revision, tick Hold revision in the Library first.
             </p>
           )}

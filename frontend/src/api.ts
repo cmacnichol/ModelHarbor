@@ -123,6 +123,22 @@ export interface Artifact {
   // Remove model: "removing" while copy records remain, "removed" once none does; null in the library
   removed: "removing" | "removed" | null;
   removed_at: string | null;
+  // The update check's last result (docs/tiering.md, "Updates"); null: never checked, or an older service
+  update?: UpdateState | null;
+}
+
+// An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
+export interface UpdateState {
+  state: "current" | "available" | "held" | "retired" | "error";
+  latest_revision: string | null;
+  files: string[]; // the files that changed
+  checked_at: string | null;
+  error: string | null; // the source's reason, with state "error"
+}
+
+export interface UpdateStatus {
+  last_check_at: string | null;
+  check_hours: number; // the effective update interval; 0: only when asked
 }
 
 // What Remove model would delete, or why the service refuses it now.
@@ -313,6 +329,8 @@ export interface Automation {
   idle: Mode;
   pressure: Mode;
   archive: Mode;
+  update?: Mode; // starts automatic; missing from an older service
+  update_check_hours?: number | null; // null: the config default; 0: only when asked
   idle_days: number | null; // null: the config default
   demand_uses: number;
   demand_days: number;
@@ -611,6 +629,13 @@ export const api = {
     ),
   startDownload: (body: DownloadRequest) =>
     req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
+  // The update check: every artifact, or one; answers the artifacts checked.
+  checkUpdates: (artifactId?: number) =>
+    req<Artifact[]>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
+  updateStatus: () => req<UpdateStatus>("/api/catalog/updates/status"),
+  // Update: approves that one update now (a held artifact is refused with `detail.held`).
+  applyUpdate: (id: number) =>
+    req<{ artifact: Artifact; job: Job }>(`/api/catalog/artifacts/${id}/update`, { method: "POST" }),
   approveJob: (id: number) => req<Job>(`/api/jobs/${id}/approve`, { method: "POST" }),
   automation: () => req<AutomationState>("/api/automation"),
   setAutomation: (body: Automation) =>

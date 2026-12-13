@@ -1,6 +1,20 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
 import { Fragment, useEffect, useState } from "react";
-import { api, gb, since, type Artifact, type Job, type Jobs, type Move, type MovePhase, type Tier } from "../api";
+import {
+  api,
+  gb,
+  heldRefusal,
+  since,
+  type Artifact,
+  type HeldRefusal,
+  type Job,
+  type Jobs,
+  type Mode,
+  type Move,
+  type MovePhase,
+  type Tier,
+  type UpdateStatus,
+} from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
@@ -67,6 +81,35 @@ const cancellable = (j: Job) =>
   (j.state === "running" && j.op !== "remove") ||
   (j.op === "download" && j.state === "failed"));
 
+// Updates (docs/model-browser.md, "Updates in the Library"). The update check runs only for a
+// current artifact with a source; an older service sends no `update` at all.
+const checkable = (a: Artifact) => !a.superseded && !a.removed && !a.repo.startsWith("local/");
+const short = (rev: string | null | undefined) => (rev ? rev.slice(0, 8) : "a newer commit");
+const changedFiles = (files: string[]) =>
+  files.length === 0
+    ? ""
+    : ` Files changed: ${files.slice(0, 8).join(", ")}${files.length > 8 ? ` and ${files.length - 8} more` : ""}.`;
+const interval = (hours: number) =>
+  hours === 0 ? "only when asked" : hours % 24 === 0 ? `every ${hours / 24 === 1 ? "day" : `${hours / 24} days`}` : `every ${hours} h`;
+
+// What the update rule is doing about an artifact's update, when the rule is automatic: its job,
+// a guard it waits on, or nothing yet (it is queued at the next worker pass).
+function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: string } {
+  const job = (jobs?.jobs ?? []).find(
+    (j) =>
+      (j.rule === "update" || j.rule === "update-copy") &&
+      (j.artifact_id === a.id || j.artifact === a.alias) &&
+      (j.state === "proposed" || j.state === "queued" || j.state === "running"),
+  );
+  if (job) return { label: job.state, reason: `${job.op} to ${job.tier}${job.detail ? `: ${job.detail}` : ""}` };
+  const wait = (jobs?.waiting ?? []).find((w) => w.artifact === a.alias || w.artifact === a.label);
+  if (wait) return { label: "waiting", reason: wait.reason };
+  return {
+    label: "queued",
+    reason: "The update rule queues it at the next worker pass (inside the housekeeping window when one is set)",
+  };
+}
+
 function SortTh({
   label, k, sort, onSort, className, title,
 }: {
@@ -98,6 +141,15 @@ export default function Library() {
 
   const [jobs, setJobs] = useState<Jobs | null>(null);
   const [moves, setMoves] = useState<Move[]>([]);
+
+  // Updates: when the check last ran, the update rule's mode (null: unknown, an older service),
+  // a Check now in progress, and an Update a held entry refused.
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateMode, setUpdateMode] = useState<Mode | null>(null);
+  const [checking, setChecking] = useState<number | "all" | null>(null);
+  const [updating, setUpdating] = useState<number | null>(null);
+  const [heldUpdate, setHeldUpdate] = useState<{ artifact: Artifact; refusal: HeldRefusal } | null>(null);
+  const autoUpdates = updateMode === "auto";
 
   // Which artifact's per-tier copies row is open.
   const [openCopies, setOpenCopies] = useState<number | null>(null);
@@ -137,6 +189,11 @@ export default function Library() {
     api.tiers().then(setTiers).catch(() => setTiers([]));
     api.jobs().then(setJobs).catch(() => setJobs(null));
     api.moves().then(setMoves).catch(() => setMoves([]));
+    api.updateStatus().then(setUpdateStatus).catch(() => setUpdateStatus(null));
+    api
+      .automation()
+      .then((s) => setUpdateMode(s.settings.update ?? null))
+      .catch(() => setUpdateMode(null));
   };
   useEffect(load, []);
 
@@ -192,6 +249,105 @@ export default function Library() {
     load();
   }
 
+  // Check now: every artifact (null) or one.
+  async function checkUpdates(a: Artifact | null) {
+    setNote(null);
+    setChecking(a ? a.id : "all");
+    try {
+      const checked = await api.checkUpdates(a ? a.id : undefined);
+      const found = checked.filter((x) => x.update?.state === "available" || x.update?.state === "held" || x.update?.state === "retired");
+      const failed = checked.filter((x) => x.update?.state === "error");
+      setNote(
+        a
+          ? found.length
+            ? `${a.label}: an update is on the source.`
+            : failed.length
+              ? `${a.label}: not checked: ${failed[0].update?.error ?? "the source did not answer"}.`
+              : `${a.label}: no update.`
+          : `Checked ${checked.length} model${checked.length === 1 ? "" : "s"}: ` +
+              `${found.length} with an update` +
+              (failed.length ? `, ${failed.length} not checked (${failed.map((x) => x.label).join(", ")})` : "") +
+              ".",
+      );
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
+    setChecking(null);
+    load();
+  }
+
+  // Update: the user's approval for this one update (the download and the copies that replace
+  // the older revision on every other tier that holds it).
+  async function applyUpdate(a: Artifact) {
+    setNote(null);
+    setHeldUpdate(null);
+    setUpdating(a.id);
+    try {
+      const out = await api.applyUpdate(a.id);
+      setNote(
+        `Updating ${a.label} to ${short(a.update?.latest_revision)}: downloading to ${out.job.tier}; the new revision then ` +
+          "replaces the older one on every other tier that holds it, each waiting while the model is in use.",
+      );
+    } catch (e) {
+      const refusal = heldRefusal(e);
+      if (refusal) setHeldUpdate({ artifact: a, refusal });
+      else setNote(e instanceof Error ? e.message : String(e));
+    }
+    setUpdating(null);
+    load();
+  }
+
+  // The update badge, and whether the row offers Update (docs/model-browser.md, "Updates in the Library").
+  function updateBadge(a: Artifact) {
+    const u = a.update;
+    if (!u || !checkable(a)) return null;
+    const files = changedFiles(u.files);
+    if (u.state === "error")
+      return (
+        <span className="badge" title={`The update check could not read the source: ${u.error ?? "no reason given"}`}>
+          not checked
+        </span>
+      );
+    if (u.state === "held")
+      return (
+        <span
+          className="badge warn"
+          title={`Commit ${short(u.latest_revision)} changes this variant, but it is held at ${short(a.revision)}.${files} Untick Hold revision, or add the commit as a new alias on the model page.`}
+        >
+          update held
+        </span>
+      );
+    if (u.state === "retired")
+      return (
+        <span
+          className="badge"
+          title={`Commit ${short(u.latest_revision)} changes this variant.${files} Retired: the update rule leaves it; Update downloads it to the archive tier.`}
+        >
+          update
+        </span>
+      );
+    if (u.state !== "available") return null;
+    if (autoUpdates) {
+      const now = autoUpdate(a, jobs);
+      return (
+        <span
+          className="badge cap"
+          title={`Commit ${short(u.latest_revision)} changes this variant.${files} The update rule applies it automatically: ${now.label}. ${now.reason}.`}
+        >
+          update · {now.label}
+        </span>
+      );
+    }
+    return (
+      <span className="badge cap" title={`Commit ${short(u.latest_revision)} changes this variant.${files}`}>
+        update
+      </span>
+    );
+  }
+  const offersUpdate = (a: Artifact) =>
+    checkable(a) &&
+    (a.update?.state === "retired" || (a.update?.state === "available" && !autoUpdates));
+
   async function importRegistry() {
     setNote("Importing…");
     try {
@@ -229,9 +385,35 @@ export default function Library() {
             Show removed ({removedCount})
           </label>
         )}
+        {updateStatus && (
+          <span
+            className="muted small"
+            title={`The update check runs ${interval(updateStatus.check_hours)} (Update interval in Settings)`}
+          >
+            {updateStatus.last_check_at ? `Updates last checked ${since(updateStatus.last_check_at)}` : "Updates not checked yet"}
+          </span>
+        )}
+        {rows && rows.some(checkable) && (
+          <button
+            onClick={() => checkUpdates(null)}
+            disabled={checking !== null}
+            title="Look on the source for a newer commit of every model in the library"
+          >
+            {checking === "all" ? "Checking…" : "Check now"}
+          </button>
+        )}
         <button onClick={importRegistry}>Import registry</button>
       </div>
-      {note && <div className="note">{note}</div>}
+      {note && <div className="note" role="status">{note}</div>}
+      {heldUpdate && (
+        <div className="note" role="status">
+          <span className="mono">{heldUpdate.refusal.alias}</span> is held at{" "}
+          <span className="mono">{short(heldUpdate.refusal.revision)}</span>: it is not updated to{" "}
+          <span className="mono">{short(heldUpdate.refusal.requested)}</span>. Untick Hold revision in its detail row to
+          update it, or <a href={modelHref(heldUpdate.artifact)}>add the commit as a new alias on the model page</a>.{" "}
+          <button className="link" onClick={() => setHeldUpdate(null)}>Dismiss</button>
+        </div>
+      )}
       {rows && rows.length === 0 && (
         <p className="muted">The catalog is empty. Import the provisioning repo's registry and lock, or scan a tier below for models that are already there.</p>
       )}
@@ -308,6 +490,22 @@ export default function Library() {
                     <span className="badge lib" title={`Held at ${(a.revision ?? "").slice(0, 8)}: another commit is refused and offered as a new alias`}>
                       held
                     </span>
+                  )}
+                  {updateBadge(a)}
+                  {offersUpdate(a) && (
+                    <button
+                      className="small"
+                      disabled={updating !== null}
+                      aria-label={`Update ${a.label} to ${short(a.update?.latest_revision)}`}
+                      title={
+                        a.update?.state === "retired"
+                          ? "Download the newer commit to the archive tier"
+                          : "Download the newer commit and replace the older revision on every tier that holds it"
+                      }
+                      onClick={() => applyUpdate(a)}
+                    >
+                      {updating === a.id ? "Updating…" : "Update"}
+                    </button>
                   )}
                   {a.archive && (
                     <span
@@ -450,6 +648,23 @@ export default function Library() {
                       </div>
                     </dl>
                     <ArtifactControls artifact={a} onChanged={load} />
+                    {checkable(a) && (
+                      <div className="update-detail small">
+                        <strong>Update</strong> <UpdateText a={a} auto={autoUpdates} jobs={jobs} />{" "}
+                        {offersUpdate(a) && (
+                          <button className="primary" disabled={updating !== null} onClick={() => applyUpdate(a)}>
+                            {updating === a.id ? "Updating…" : "Update"}
+                          </button>
+                        )}{" "}
+                        <button
+                          disabled={checking !== null}
+                          aria-label={`Check ${a.label} for an update now`}
+                          onClick={() => checkUpdates(a)}
+                        >
+                          {checking === a.id ? "Checking…" : "Check now"}
+                        </button>
+                      </div>
+                    )}
                     <table className="copies">
                       <thead>
                         <tr>
@@ -625,4 +840,50 @@ export default function Library() {
       )}
     </div>
   );
+}
+
+// The detail row's update line (docs/model-browser.md, "Updates in the Library").
+function UpdateText({ a, auto, jobs }: { a: Artifact; auto: boolean; jobs: Jobs | null }) {
+  const u = a.update;
+  if (!u) return <span className="muted">Not checked yet.</span>;
+  const checked = u.checked_at ? ` Checked ${since(u.checked_at)}.` : "";
+  const files = changedFiles(u.files);
+  switch (u.state) {
+    case "current":
+      return <span className="muted">No update: the source has no newer commit with other files.{checked}</span>;
+    case "error":
+      return (
+        <span className="muted">
+          Not checked: {u.error ?? "the source did not answer"}. It is tried again at the next check.{checked}
+        </span>
+      );
+    case "held":
+      return (
+        <span>
+          Commit <span className="mono">{short(u.latest_revision)}</span> changes this variant, but it is held at{" "}
+          <span className="mono">{short(a.revision)}</span>.{files} Untick Hold revision above to update it, or{" "}
+          <a href={modelHref(a)}>add the commit as a new alias on the model page</a>.
+          <span className="muted">{checked}</span>
+        </span>
+      );
+    case "retired":
+      return (
+        <span>
+          Commit <span className="mono">{short(u.latest_revision)}</span> changes this variant.{files} It is retired, so
+          the update rule leaves it; Update downloads it to the archive tier.<span className="muted">{checked}</span>
+        </span>
+      );
+    case "available": {
+      const now = auto ? autoUpdate(a, jobs) : null;
+      return (
+        <span>
+          Commit <span className="mono">{short(u.latest_revision)}</span> changes this variant.{files}{" "}
+          {now
+            ? `The update rule applies it automatically: ${now.label}. ${now.reason}.`
+            : "Update downloads it, then the new revision replaces the older one on every other tier that holds it, each waiting while the model is in use."}
+          <span className="muted">{checked}</span>
+        </span>
+      );
+    }
+  }
 }
