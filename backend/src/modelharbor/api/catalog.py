@@ -13,7 +13,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
-from modelharbor.api.jobs import wake
+from modelharbor.api.jobs import JobOut, wake
+from modelharbor.api.jobs import _out as job_out
 from modelharbor.catalog import updates
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -500,6 +501,42 @@ def update_status(session: SessionDep,
     return UpdateStatusOut(
         last_check_at=last.isoformat() if last is not None else None,
         check_hours=updates.interval_hours(cfg, auto.load(session)))
+
+
+class UpdateAppliedOut(BaseModel):
+    artifact: ArtifactOut  # the new current artifact the alias moved to
+    job: JobOut            # its download to the landing tier
+
+
+@router.post("/artifacts/{artifact_id}/update", response_model=UpdateAppliedOut,
+             status_code=201)
+def apply_update(artifact_id: int, request: Request, session: SessionDep,
+                 cfg: Annotated[Settings, Depends(deps.settings)],
+                 src: Annotated[Source, Depends(deps.hf_source)]) -> UpdateAppliedOut:
+    """Update (in the Library): approve the artifact's recorded update now. The alias moves
+    to the update's commit, as a Download of it would, and the download is queued to the
+    hottest ready tier holding the older revision (else the default download tier; a
+    retired artifact: the archive tier). The same click approves the copies that replace
+    the older revision on every other tier (rule 12) and the archive copy (rule 9). A held
+    artifact is refused with `detail.held`, as Download refuses it."""
+    from modelharbor.api.sources import reading_source
+    from modelharbor.tiers import apply_update as au
+
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    try:
+        with reading_source():
+            new, job = au.apply(session, src, art, "Update approved in the Library")
+    except au.UpdateError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
+    except HTTPException:
+        session.rollback()
+        raise
+    session.commit()
+    wake(request)
+    return UpdateAppliedOut(artifact=out_one(new), job=job_out(job, cfg))
 
 
 class LookupOut(BaseModel):

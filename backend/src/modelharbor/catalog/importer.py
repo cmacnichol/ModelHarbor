@@ -116,6 +116,10 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
         # Starts as a new row would: an archive copy a Download click approved for it back
         # when it was current is not approved now (the caller approves its own).
         new.superseded_by_id, new.archive_approved = None, None
+    # Not the update state either: the new artifact starts unchecked at its own commit, and
+    # its update copies (rule 12) are approved by whoever moved the alias (the caller).
+    new.update_state = new.update_revision = new.update_error = None
+    new.update_files = new.update_checked_at = new.update_approved = None
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
     new.personal_use, new.user_note = old.personal_use, old.user_note
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])

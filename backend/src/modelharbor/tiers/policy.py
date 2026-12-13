@@ -31,6 +31,11 @@ REDOWNLOAD = "redownload"
 # The transferring guard's reason. Another transfer of the artifact is open, so it clears
 # when that one ends: the move state reads it as a wait, not a block.
 TRANSFERRING = "a copy is transferring"
+# Rule 11: download the newer commit an update check found (decided outside this engine: it
+# reads the source). Rule 12: copy an approved update to every tier that holds a verified
+# copy of an older revision of its alias, replacing it in place (docs/tiering.md, "Updates").
+UPDATE = "update"
+UPDATE_COPY = "update-copy"
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,13 @@ class ArtifactView:
     # The lock names a commit and every file's sha256, so a download from the source can be
     # checked against it file by file. Read only for a download in place of a copy.
     lock_complete: bool = True
+    # The user approved this artifact's update (a click on Update or Download of another
+    # commit, an approved update proposal, or the update rule set to automatic): rule 12
+    # copies it to every tier in `older_on`.
+    update_approved: bool = False
+    # Tiers where a superseded revision of the same alias and repository has a verified copy
+    # (the copies a copy of this artifact there replaces in place).
+    older_on: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -662,6 +674,30 @@ class _Planner:
             if a.archive_approved and self._needs_archive(a) and not self._transferring(a.alias):
                 self._copy_to(a, self.archive, "download", "archive copy of a download")
 
+    def rule_update_copies(self) -> None:
+        """Rule 12: an artifact whose update was approved, with a verified copy, is copied to
+        every tier where an older revision of its alias has a verified copy and it has none,
+        from its nearest verified copy, replacing the older files in place. Approved by the
+        update itself. Not for a removed, superseded or retired artifact; an artifact assigned
+        to a ready tier is not copied to a tier hotter than that one (rule 8 would only take
+        it off again). Budget and routing apply as to any copy (`_copy_to`); the in-use guard
+        on the older revision holds the job when it runs (jobs.wait)."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if (not a.update_approved or not a.older_on or not self._current(a)
+                    or a.policy == "archived"
+                    or not any(s == "verified" for s in a.copies.values())):
+                continue
+            home = self.tier.get(a.home) if a.policy == "nas-only" and a.home else None
+            for t in self.tiers:
+                if t.name not in a.older_on or (a.alias, t.name) in self.adding:
+                    continue
+                if home is not None and t.level < home.level:
+                    continue
+                if self._state(a.alias, t.name) not in (None, "missing"):
+                    continue   # a copy is there or on its way
+                self._copy_to(a, t.name, UPDATE_COPY,
+                              f"update: replaces the older revision on {t.name}")
+
     def rule_archive(self) -> None:
         """Rule 6: every current artifact, dependencies and local artifacts included, gets a
         verified archive copy from its nearest verified copy. The hardest to replace first:
@@ -838,6 +874,7 @@ def evaluate(
         pl.rule_retire()
         pl.rule_download_archive()
         pl.rule_requests(trigger.moves)
+        pl.rule_update_copies()
         if "demand" in trigger.rules:
             pl.rule_demand(trigger.aliases)
         if "idle" in trigger.rules:
@@ -852,6 +889,7 @@ def evaluate(
         pl.rule_idle()
         pl.rule_retire()
         pl.rule_download_archive()
+        pl.rule_update_copies()
         pl.rule_archive()
     if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):
         pl.rule_pressure()

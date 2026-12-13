@@ -26,13 +26,18 @@ from modelharbor.catalog.models import (
     TierRole,
     TransferJob,
 )
-from modelharbor.catalog.registry import EntryError, resolve_entry, suggest_alias
+from modelharbor.catalog.registry import (
+    EntryError,
+    pick_entry,
+    resolve_entry,
+    suggest_alias,
+)
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
-from modelharbor.tiers.store import list_tiers
+from modelharbor.tiers.store import default_tier, list_tiers
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -80,13 +85,6 @@ class OptionsOut(BaseModel):
 def destinations(session: Session) -> list[Tier]:
     """Tiers a download may land on: every tier, the archive tier included, hottest first."""
     return list_tiers(session)
-
-
-def default_tier(tiers: list[Tier]) -> Tier | None:
-    """The hottest ready tier, or the serving tier when no tier is ready."""
-    ready = [t for t in tiers if t.role == TierRole.ready]
-    working = [t for t in tiers if t.role != TierRole.archive]
-    return (ready or working or [None])[0]
 
 
 @router.get("/options", response_model=OptionsOut)
@@ -150,7 +148,18 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
             raise HTTPException(404, f"no tier {body.assignment}")
     v, revision, license_ = _variant(src, body)
 
+    # The current entry this download moves to another commit, if any: then it is an update,
+    # and the click approves replacing the older revision on every tier (rule 12).
+    try:
+        before = None if body.new_alias else pick_entry(session, body.repo, v, revision,
+                                                        body.alias)
+    except EntryError:
+        before = None   # _entry answers with the same error
+    updating = (before is not None and before.revision not in (None, revision)
+                and not before.removed)
     art = _entry(session, body, v, revision, license_)
+    if updating and before is not None and before.superseded_by_id == art.id:
+        art.update_approved = True
     try:
         # Download again: a removed model comes back under its alias, with its lock and note
         # (another commit follows the usual revision rules in resolve_entry).

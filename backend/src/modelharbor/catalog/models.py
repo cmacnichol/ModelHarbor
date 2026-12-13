@@ -268,8 +268,11 @@ class Artifact(Base):
     update_files: Mapped[list[str] | None] = mapped_column(JSON)       # the paths that changed
     update_error: Mapped[str | None] = mapped_column(String(500))      # the source's reason
     update_checked_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
-    # The user approved the update (a click on Update): read by the policy engine's update
-    # copies (rule 12).
+    # The user approved the update this revision came from (a click on Update, Download of
+    # another commit, an approved update proposal, or the update rule set to automatic):
+    # read by the policy engine's update copies (rule 12). Left set: rule 12 has nothing to
+    # do once no tier holds a verified copy of an older revision. Cleared when the user
+    # cancels one of those copies.
     update_approved: Mapped[bool | None] = mapped_column(Boolean)
 
     superseded_by: Mapped[Artifact | None] = relationship(
@@ -473,6 +476,10 @@ class TransferJob(Base):
     releases: Mapped[int | None] = mapped_column()
     wait_reason: Mapped[str | None] = mapped_column(String(300))
     staging: Mapped[str | None] = mapped_column(String(200))  # this claim's staging folder
+    # An update proposed by the update rule (rule `update`, docs/tiering.md "Updates"): the
+    # commit it downloads. It stays on the current artifact, moving no alias, until the user
+    # approves it; a dismissed one keeps the commit so that commit is not proposed again.
+    revision: Mapped[str | None] = mapped_column(String(64))
 
     artifact: Mapped[Artifact] = relationship()
     tier: Mapped[Tier] = relationship(foreign_keys=[tier_id])

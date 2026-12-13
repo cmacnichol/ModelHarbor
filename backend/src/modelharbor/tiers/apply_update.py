@@ -1,0 +1,272 @@
+"""Applying an update (docs/tiering.md, "Updates", "Applying an update"; rule 11).
+
+An update is applied by the user's click on Update (`POST /api/catalog/artifacts/<id>/update`),
+by the user approving the update rule's proposal, or by the update rule set to automatic.
+Each does the same: read the variant at the commit the update check found, supersede the
+artifact there as a Download of that commit would (`registry.resolve_entry`), approve the
+update's copies (`update_approved`, rule 12) and its archive copy (rule 9), and queue the
+download to the landing tier. Metadata calls only; an agent fetches the files.
+
+A proposed update is a `download` job with rule `update` on the current artifact, recording
+the commit (`TransferJob.revision`). It moves no alias until the user approves it; approving
+it re-points the job to the new artifact and queues it. Dismissed, it keeps that commit quiet
+for `dismiss_days`; failed, that commit is not raised again while its job exists.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.catalog import limits, updates
+from modelharbor.catalog.models import (
+    OPEN_JOB_STATES,
+    Artifact,
+    Copy,
+    CopyState,
+    JobState,
+    Tier,
+    TierRole,
+    TransferJob,
+    utcnow,
+)
+from modelharbor.catalog.registry import EntryError, check_held, resolve_entry
+from modelharbor.sources.base import Source, SourceError
+from modelharbor.tiers import automation as auto
+from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers.policy import UPDATE
+from modelharbor.tiers.store import default_tier, list_tiers
+
+log = logging.getLogger("modelharbor.updates")
+
+# Update states that can be applied: `available`, and `retired` (only by a click, which
+# downloads to the archive tier).
+APPLICABLE = ("available", "retired")
+
+
+class UpdateError(Exception):
+    """The update cannot be applied now. `status` is the HTTP status that fits; `detail` the
+    error detail (the message, or a held entry's payload)."""
+
+    def __init__(self, status: int, detail: Any):
+        super().__init__(detail if isinstance(detail, str) else detail.get("message", ""))
+        self.status, self.detail = status, detail
+
+
+def _short(commit: str | None) -> str:
+    return (commit or "?")[:8]
+
+
+def check(session: Session, art: Artifact) -> str:
+    """The commit the artifact's recorded update goes to, or UpdateError: removed or
+    superseded, held at its commit, or no update recorded."""
+    if art.removed:
+        raise UpdateError(409, f"{art.label} was removed from the library")
+    if art.superseded:
+        raise UpdateError(409, f"{art.label} is superseded: only the current artifact is "
+                               "updated")
+    commit = art.update_revision
+    if art.held and commit and commit != art.revision:
+        try:
+            check_held(session, art, commit)
+        except EntryError as e:   # the same payload a Download of that commit answers
+            raise UpdateError(e.status, e.payload()) from e
+    if art.update_state not in APPLICABLE or not commit or commit == art.revision:
+        raise UpdateError(409, f"{art.label} has no update to apply: check for updates first")
+    return commit
+
+
+def landing_tier(session: Session, art: Artifact) -> Tier | None:
+    """Where the update's download lands: the archive tier for a retired artifact; else the
+    hottest ready tier holding a verified copy of the older revision; else the default
+    download tier (the hottest ready tier, or the serving tier)."""
+    tiers = list_tiers(session)
+    if updates.retired(art):
+        return art.assigned_tier
+    held = {c.tier_id for c in art.copies if c.state == CopyState.verified}
+    ready = next((t for t in tiers if t.role == TierRole.ready and t.id in held), None)
+    return ready or default_tier(tiers)
+
+
+def _open_download(session: Session, alias: str) -> TransferJob | None:
+    """An open download of any revision of the alias: they share one folder per tier."""
+    return session.scalars(select(TransferJob).join(
+        Artifact, TransferJob.artifact_id == Artifact.id).where(
+        Artifact.alias == alias, TransferJob.op == jobq.DOWNLOAD,
+        TransferJob.state.in_(OPEN_JOB_STATES))).first()
+
+
+def apply(session: Session, source: Source, art: Artifact, reason: str,
+          job: TransferJob | None = None) -> tuple[Artifact, TransferJob]:
+    """Apply the artifact's recorded update now: supersede it at the update's commit and
+    queue the download. With `job`, a proposed update of this artifact: it is re-pointed to
+    the new artifact and queued. Flushes; the caller commits, or rolls back on UpdateError
+    or SourceError (raised before anything is written, but for an entry the source refuses)."""
+    commit = check(session, art)
+    tier = landing_tier(session, art)
+    if tier is None:
+        raise UpdateError(422, "there is no tier to download to")
+    busy = _open_download(session, art.alias)
+    if busy is not None:
+        raise UpdateError(409, f"{art.alias} is already downloading to {busy.tier.name}")
+    detail = updates.repo_detail(source, art.repo, commit)
+    v = updates.variant_for(art, detail.variants)
+    if v is None:
+        raise UpdateError(409, f"{art.repo} has no {art.format} {art.quantization or 'default'}"
+                               f" variant at {_short(commit)}")
+    revision = v.revision or detail.revision or commit
+    checked_at = art.update_checked_at
+    try:
+        new = resolve_entry(session, art.repo, v, revision, detail.license, art.alias)
+    except EntryError as e:
+        raise UpdateError(e.status, e.payload()) from e
+    if new.id == art.id or not new.files:
+        raise UpdateError(409 if new.id == art.id else 422,
+                          f"{art.label} is already at {_short(revision)}" if new.id == art.id
+                          else "the source lists no files for this variant")
+    session.flush()
+    row = session.scalars(select(Copy).where(Copy.artifact_id == new.id,
+                                             Copy.tier_id == tier.id)).first()
+    if row is not None and row.state == CopyState.verified:
+        raise UpdateError(409, f"{new.alias} already has a verified copy on {tier.name}")
+    # The approval covers the copies that replace the older revision on every other tier
+    # (rule 12) and, as a Download click, the archive copy once the download verifies
+    # (rule 9). A retired artifact lands on the archive tier itself.
+    new.update_approved = True
+    archive = next((t for t in list_tiers(session) if t.role == TierRole.archive), None)
+    if archive is not None and tier.id != archive.id:
+        new.archive_approved = True
+    # Current at its own commit, as the check that found it saw the source.
+    new.update_state, new.update_revision, new.update_files = "current", revision, []
+    new.update_error, new.update_checked_at = None, checked_at
+    if job is None:
+        job = jobq.queue_download(session, new, tier, row, rule=UPDATE, reason=reason)
+    else:
+        jobq._mark_transferring(session, new, tier, row)
+        job.artifact, job.tier, job.revision = new, tier, revision
+        job.state, job.detail, job.finished = JobState.queued, None, None
+        job.bytes_total = new.total_bytes or 0
+        job.reason = limits.cut(reason, TransferJob.reason)
+        session.flush()
+    return new, job
+
+
+def approve(session: Session, source: Source, job: TransferJob) -> Artifact:
+    """The user approves a proposed update: apply it, and commit. Raises UpdateError or
+    SourceError, having rolled back."""
+    if job.state != JobState.proposed or job.rule != UPDATE:
+        raise UpdateError(409, f"a {job.state.value} job cannot be approved")
+    art = job.artifact
+    if job.revision and art.update_revision != job.revision:
+        raise UpdateError(409, f"{art.label}'s update to {_short(job.revision)} is no longer "
+                               "the latest: check for updates again")
+    try:
+        new, _ = apply(session, source, art,
+                       f"Update to {_short(job.revision)} approved by the user", job)
+    except (UpdateError, SourceError):
+        session.rollback()
+        raise
+    session.commit()
+    return new
+
+
+# ------------------------------------------------------------------ rule 11
+def _wanted(art: Artifact) -> bool:
+    """A current artifact the rule may update: an update available, not held, retired or
+    removed."""
+    return (updates.checkable(art) and art.update_state == "available" and not art.held
+            and not updates.retired(art) and bool(art.update_revision)
+            and art.update_revision != art.revision)
+
+
+def _jobs_for(session: Session, art: Artifact, commit: str) -> list[TransferJob]:
+    return list(session.scalars(select(TransferJob).where(
+        TransferJob.artifact_id == art.id, TransferJob.rule == UPDATE,
+        TransferJob.revision == commit).order_by(TransferJob.id)))
+
+
+def _quiet(last: TransferJob, settings: auto.Automation, now: dt.datetime) -> bool:
+    """The commit's last update job keeps it from being raised again: a failed one while
+    it exists (the user retries it), a dismissed or cancelled one for `dismiss_days`."""
+    if last.state == JobState.failed:
+        return True
+    if last.state != JobState.cancelled:
+        return False
+    if not (last.detail or "").endswith("by the user") or last.finished is None:
+        return False
+    return now - last.finished < dt.timedelta(days=settings.dismiss_days)
+
+
+def _withdraw(job: TransferJob, why: str, now: dt.datetime) -> None:
+    job.state, job.finished, job.detail = JobState.cancelled, now, why
+
+
+def run(session: Session, source: Source, now: dt.datetime | None = None,
+        clock: dt.datetime | None = None) -> list[TransferJob]:
+    """Rule 11 on a worker pass. For each current artifact with an update available (not
+    held, retired or removed): automatic (inside the housekeeping window when one is set)
+    applies it; propose leaves a proposed update job. Proposed jobs nobody wants any more
+    (the rule switched off, the update gone or moved on) are withdrawn. `clock` is the
+    local time for the window (tests); `now` the UTC time. Commits. Returns the jobs it
+    queued or proposed."""
+    now = now or utcnow()
+    settings = auto.load(session)
+    mode = settings.update
+    for job in session.scalars(select(TransferJob).where(
+            TransferJob.rule == UPDATE, TransferJob.state == JobState.proposed)):
+        art = job.artifact
+        if mode == "off" or not _wanted(art) or art.update_revision != job.revision:
+            _withdraw(job, "no longer needed: the update rule is off or the update changed",
+                      now)
+    session.commit()
+    if mode == "off":
+        return []
+    out: list[TransferJob] = []
+    rows = session.scalars(select(Artifact).where(
+        Artifact.superseded_by_id.is_(None), Artifact.removed_at.is_(None),
+        Artifact.update_state == "available").order_by(Artifact.id)).all()
+    for art in rows:
+        if not _wanted(art):
+            continue
+        commit = art.update_revision
+        assert commit is not None
+        mine = _jobs_for(session, art, commit)
+        last = mine[-1] if mine else None
+        pending = last if last is not None and last.state == JobState.proposed else None
+        if pending is None and last is not None and (
+                last.state in OPEN_JOB_STATES or _quiet(last, settings, now)):
+            continue
+        if _open_download(session, art.alias) is not None:
+            continue   # another download of the alias is open: one at a time
+        decision = settings.decide(UPDATE, clock)
+        if decision == "hold" or (decision == "propose" and pending is not None):
+            continue
+        if decision == "propose":
+            tier = landing_tier(session, art)
+            if tier is None:
+                continue
+            files = len(art.update_files or [])
+            job = TransferJob(
+                op=jobq.DOWNLOAD, artifact=art, tier=tier, rule=UPDATE, revision=commit,
+                state=JobState.proposed, bytes_total=art.total_bytes or 0,
+                reason=f"Update to {_short(commit)}: {files} file"
+                       f"{'' if files == 1 else 's'} changed on the source")
+            session.add(job)
+            session.commit()
+            out.append(job)
+            continue
+        try:
+            _, job = apply(session, source, art,
+                           f"Update to {_short(commit)}: the update rule is automatic",
+                           pending)
+        except (UpdateError, SourceError) as e:
+            session.rollback()
+            log.warning("update of %s to %s not applied: %s", art.label, _short(commit), e)
+            continue
+        session.commit()
+        out.append(job)
+    return out

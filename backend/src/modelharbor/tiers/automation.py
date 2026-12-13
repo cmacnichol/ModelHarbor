@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Setting
-from modelharbor.tiers.policy import REDOWNLOAD
+from modelharbor.tiers.policy import REDOWNLOAD, UPDATE, UPDATE_COPY
 
 KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
@@ -22,14 +22,15 @@ Source = Literal["ui", "api", "agent", "mcp"]
 
 # Rules whose actions come from the user's own explicit choice and so are queued at once:
 # an assignment (pinned, policy, assigned, retire), an approved move request, the archive
-# copy a Download click approved (download), and the removals the user's confirmed Remove
-# model approved (remove-model).
+# copy a Download click approved (download), the removals the user's confirmed Remove
+# model approved (remove-model), and the copies of an approved update (update-copy, rule 12:
+# its approval is the update's).
 APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "retire", "request", "download",
-                            "remove-model"})
+                            "remove-model", UPDATE_COPY})
 # Rules the user switches: off, propose or automatic.
-RULES = ("demand", "idle", "pressure", "archive")
+RULES = ("demand", "idle", "pressure", "archive", UPDATE)
 # Rules that tidy up; an "auto" one starts jobs only inside the time window, if one is set.
-HOUSEKEEPING = frozenset({"idle", "pressure", "archive"})
+HOUSEKEEPING = frozenset({"idle", "pressure", "archive", UPDATE})
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -54,8 +55,10 @@ class Automation(BaseModel):
     window_start: str | None = None
     window_end: str | None = None
     dismiss_days: int = Field(default=7, ge=0, le=365)  # a dismissed proposal stays quiet
-    # Updates (docs/tiering.md, "Updates"): download a newer commit whose files differ from
-    # the lock and replace every copy of the older revision. Not one of RULES yet.
+    # Updates (docs/tiering.md, "Updates", rule 11): download a newer commit whose files
+    # differ from the lock and replace every copy of the older revision. The one rule that
+    # starts automatic (decided 2026-12-13); a settings blob saved before it existed loads
+    # with this default.
     update: Mode = "auto"
     # Hours between update checks of one artifact. None: the config default
     # (updates.check_hours); 0: only when asked.
@@ -93,6 +96,11 @@ class Automation(BaseModel):
         (`redownload`) is always proposed: no mode, assignment or request approves it."""
         if rule == REDOWNLOAD:
             return "propose"
+        if rule == UPDATE_COPY and self.update == "auto" and not self.in_window(now):
+            # The copies of an automatic update wait for the window, as the update does.
+            # With the rule not automatic, an update is approved by the user's click or
+            # approval, and its copies start at once.
+            return "hold"
         if rule in APPROVED_RULES:
             return "queue"
         if self.mode(rule) != "auto":

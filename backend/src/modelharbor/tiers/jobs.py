@@ -43,6 +43,8 @@ from modelharbor.tiers.policy import (
     OCCUPYING,
     REDOWNLOAD,
     REMOVE_MODEL,
+    UPDATE,
+    UPDATE_COPY,
     Action,
     Blocked,
     JobWait,
@@ -168,12 +170,13 @@ def _mark_transferring(session: Session, artifact: Artifact, tier: Tier,
 
 
 def queue_download(session: Session, artifact: Artifact, tier: Tier,
-                   row: Copy | None) -> TransferJob:
+                   row: Copy | None, rule: str = "download",
+                   reason: str = "Download requested in the model browser") -> TransferJob:
     """Queue a download of `artifact` to `tier` and mark its copy there as transferring.
     The caller has checked that no download is open and no verified copy exists."""
     _mark_transferring(session, artifact, tier, row)
-    job = TransferJob(op=DOWNLOAD, artifact=artifact, tier=tier, rule="download",
-                      reason="Download requested in the model browser",
+    job = TransferJob(op=DOWNLOAD, artifact=artifact, tier=tier, rule=rule,
+                      reason=limits.cut(reason, TransferJob.reason),
                       bytes_total=artifact.total_bytes or 0)
     session.add(job)
     session.flush()
@@ -367,6 +370,9 @@ def approve(session: Session, job: TransferJob) -> None:
     if job.state != JobState.proposed:
         raise ValueError(f"a {job.state.value} job cannot be approved")
     _not_removed(job)
+    if job.rule == UPDATE and job.op == DOWNLOAD:
+        # It moves the alias: approved through apply_update.approve, which reads the source.
+        raise ValueError("an update is approved with POST /api/jobs/<id>/approve")
     if job.op == DOWNLOAD:
         _check_redownload(session, job)
         _mark_transferring(session, job.artifact, job.tier, _copy_row(session, job))
@@ -423,12 +429,18 @@ def cancel(session: Session, job: TransferJob) -> None:
         raise ValueError("a removal that Remove model started cannot be cancelled")
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
-    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD) or (
+    proposed_update = job.rule == UPDATE and job.state == JobState.proposed
+    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD and not proposed_update) or (
             job.op == "copy" and job.rule == "download"):
         # The user gave up the download, or the archive copy its click approved: from now on
         # the archive rule proposes that copy, by its own mode. A cancelled archive copy
-        # also counts as a dismissal of it.
+        # also counts as a dismissal of it. (A proposed update is on the older revision,
+        # which keeps its own approval; dismissing it snoozes that commit, apply_update.)
         job.artifact.archive_approved = None
+    if job.op == "copy" and job.rule == UPDATE_COPY:
+        # The user gave up replacing the older revision: rule 12 copies no further, and the
+        # older copies stay until a rule or the user removes them.
+        job.artifact.update_approved = None
     if job.state == JobState.running:
         job.state = JobState.cancelling
         job.detail = "cancelling: waiting for the agent to stop"

@@ -60,6 +60,14 @@ def list_tiers(session: Session) -> list[Tier]:
     return list(session.scalars(select(Tier).order_by(Tier.level)))
 
 
+def default_tier(tiers: list[Tier]) -> Tier | None:
+    """Where a download lands when the user names no tier: the hottest ready tier, or the
+    serving tier when no tier is ready (`GET /api/downloads/options`)."""
+    ready = [t for t in tiers if t.role == TierRole.ready]
+    working = [t for t in tiers if t.role != TierRole.archive]
+    return (ready or working or [None])[0]
+
+
 def seed_from_config(session: Session, settings: Settings) -> int:
     """Create the configured initial tiers when the database has none. Returns the count."""
     if session.scalar(select(func.count()).select_from(Tier)):
