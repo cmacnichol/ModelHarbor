@@ -53,6 +53,11 @@ class Plan:
     refusals: list[str] = field(default_factory=list)
 
 
+def _a(op: str) -> str:
+    """A job's kind with its article: "a download", "an import"."""
+    return f"{'an' if op[:1] in 'aeiou' else 'a'} {op}"
+
+
 def _in_use_text(r: InUse) -> str:
     return {"loaded": f"loaded on {r.name}",
             "profile": f"the active engine profile {r.name} points to it",
@@ -116,12 +121,12 @@ def plan(session: Session, art: Artifact) -> Plan:
                 p.refusals.append(f"{who} is in use: {_in_use_text(r)}")
         for job in session.scalars(select(TransferJob).where(TransferJob.artifact_id == g.id)):
             if job.state in CLAIMED_JOB_STATES:
-                p.refusals.append(f"a {job.op} of {who} on {job.tier.name} is running: wait "
+                p.refusals.append(f"{_a(job.op)} of {who} on {job.tier.name} is running: wait "
                                   "for it to finish, or cancel it")
             elif job.op in USER_OPS and job.state in (JobState.queued, JobState.failed):
                 # The user's own click approved it, and it holds a copy record: the user
                 # cancels it, rather than a removal doing so behind their back.
-                p.refusals.append(f"a {job.op} of {who} to {job.tier.name} is "
+                p.refusals.append(f"{_a(job.op)} of {who} to {job.tier.name} is "
                                   f"{job.state.value}: cancel it first")
     # Never refuse twice for the same thing (a reason shared by an artifact and its draft).
     p.refusals = list(dict.fromkeys(p.refusals))

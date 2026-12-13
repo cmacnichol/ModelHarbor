@@ -45,8 +45,22 @@ class ModelReport:
     loaded: bool = True
     busy: bool = False
     requests: int | None = None     # since the last report; None: the engine has no counter
-    tokens_in: int = 0
+    tokens_in: int = 0              # since the last report; 0 also when it has no counter
     tokens_out: int = 0
+
+    def __post_init__(self) -> None:
+        # A report is JSON from an agent: a null or non-number token count reads as 0.
+        self.tokens_in = _count(self.tokens_in)
+        self.tokens_out = _count(self.tokens_out)
+
+
+def _count(v: object) -> int:
+    if isinstance(v, bool) or not isinstance(v, int | float | str):
+        return 0
+    try:
+        return max(int(v), 0)
+    except (ValueError, OverflowError):
+        return 0
 
 
 @dataclass
@@ -160,11 +174,15 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
             if m.loaded:
                 served = served or artifact
             if m.requests is None:
-                # No counters: a poll that finds the model busy counts as one use (estimate).
+                # No request counter (issue 105): token counters that grew since the last
+                # report, or a poll that finds the model busy, count as one use for this
+                # report (an estimate: at least one request); the tokens are kept.
+                used = m.busy or m.tokens_in > 0 or m.tokens_out > 0
                 add_usage(session, artifact, report.name, agent_name, now,
-                          requests=1 if m.busy else 0,
+                          requests=1 if used else 0,
+                          tokens_in=m.tokens_in, tokens_out=m.tokens_out,
                           seconds_loaded=int(interval_s) if m.loaded else 0,
-                          estimated=m.busy)
+                          estimated=used)
             else:
                 add_usage(session, artifact, report.name, agent_name, now,
                           requests=m.requests, tokens_in=m.tokens_in, tokens_out=m.tokens_out,

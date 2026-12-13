@@ -741,11 +741,11 @@ def test_a_file_that_differs_from_the_source_fails_and_moves_nothing(env):
     before = _tree(root)
     job = _import(client, f["id"]).json()["job"]
     worker.tick()
-    failed = _job(client, job["id"])
-    assert failed["state"] == "failed" and "m-Q4.gguf" in failed["detail"]
-    assert _copies(client, "m-gguf-q4") == {} and _tree(root) == before
+    # The entry the import wrote goes with its job (issue 113); the reason stays on the row.
+    assert "m-Q4.gguf" in _error(client, f["id"])
+    assert _labels(client) == [] and _tree(root) == before
     assert _state(client, f["id"]) == "new"
-    assert client.post(f"/api/jobs/{job['id']}/retry").status_code == 409
+    assert client.post(f"/api/jobs/{job['id']}/retry").status_code == 404
     # It can still come in as a local artifact.
     assert _import(client, f["id"], local=True, name="my-m").status_code == 201
 
@@ -813,7 +813,7 @@ def test_cancelling_an_import_returns_the_found_model_to_the_list(env):
     assert _import(client, f["id"]).status_code == 409        # already importing
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
     worker.tick()
-    assert _copies(client, "m-gguf-q4") == {} and _state(client, f["id"]) == "new"
+    assert _labels(client) == [] and _state(client, f["id"]) == "new"
     assert _import(client, f["id"]).status_code == 201
 
 
@@ -833,9 +833,9 @@ def test_cancelling_while_hashing_stops_before_any_file_moves(env, monkeypatch):
 
     monkeypatch.setattr(transfer, "sha256_of", hashing)
     worker.tick()
-    assert _job(client, job["id"])["state"] == "cancelled"
+    assert job["id"] not in {j["id"] for j in client.get("/api/jobs").json()["jobs"]}
     assert _tree(root) == before and _state(client, f["id"]) == "new"
-    assert _copies(client, "m-gguf-q4") == {}
+    assert _labels(client) == []
 
 
 def test_alias_rules_and_unknown_ids(env):
@@ -971,14 +971,21 @@ def _from_older_commit(hub, root, folder: str = REPO) -> dict[str, bytes]:
 def _fail_once(client, worker, f: dict) -> dict:
     r = _import(client, f["id"])
     assert r.status_code == 201, r.text
-    worker.tick()   # the import fails on the mismatch
-    failed = _job(client, r.json()["job"]["id"])
-    assert failed["state"] == "failed" and "sha256 mismatch for m-Q4.gguf" in failed["detail"]
-    return failed
+    worker.tick()   # the import fails on the mismatch, and the entry it wrote goes
+    assert "sha256 mismatch for m-Q4.gguf" in _error(client, f["id"])
+    return r.json()["job"]
 
 
 def _one_found(client, found_id: int) -> dict:
     return next(x for x in _found(client) if x["id"] == found_id)
+
+
+def _error(client, found_id: int) -> str:
+    return _one_found(client, found_id)["import_error"] or ""
+
+
+def _labels(client) -> list[str]:
+    return sorted(a["label"] for a in client.get("/api/catalog/artifacts").json())
 
 
 def test_after_a_hash_mismatch_the_commit_the_files_came_from_is_found(env):
@@ -992,7 +999,7 @@ def test_after_a_hash_mismatch_the_commit_the_files_came_from_is_found(env):
     before = _tree(root)
     _fail_once(client, worker, f)
     assert _tree(root) == before                       # a failed import moves no file
-    assert _copies(client, "m-gguf-q4") == {}
+    assert _labels(client) == []
     searching = _one_found(client, f["id"])
     assert searching["state"] == "new" and searching["hash_check"]["state"] == "searching"
     assert searching["hash_check"]["failed"] == REV
@@ -1010,7 +1017,7 @@ def test_after_a_hash_mismatch_the_commit_the_files_came_from_is_found(env):
     r = _import(client, f["id"])          # the user's click
     assert r.status_code == 201, r.text
     assert (r.json()["artifact"]["revision"], r.json()["artifact"]["label"]) == (
-        REV2, "m-gguf-q4")   # the alias moves: its entry at REV never had a copy
+        REV2, "m-gguf-q4")   # a new entry: the failed import's entry at REV is gone
     worker.tick()
     assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
     art = _artifact(client, "m-gguf-q4")
@@ -1032,10 +1039,9 @@ def test_the_import_after_the_search_hashes_the_files_again(env):
     assert _one_found(client, f["id"])["match"]["revision"] == REV2
     (root / "flash" / REPO / "m-Q4.gguf").write_bytes(b"z" * len(WEIGHTS))  # same size
     before = _tree(root)
-    job = _import(client, f["id"]).json()["job"]
+    assert _import(client, f["id"]).status_code == 201
     worker.tick()
-    failed = _job(client, job["id"])
-    assert failed["state"] == "failed" and "sha256 mismatch for m-Q4.gguf" in failed["detail"]
+    assert "sha256 mismatch for m-Q4.gguf" in _error(client, f["id"])
     assert _tree(root) == before and _state(client, f["id"]) == "new"
     assert not any(c["state"] == "verified"
                    for a in client.get("/api/catalog/artifacts").json() for c in a["copies"])
@@ -1057,7 +1063,7 @@ def test_hashes_that_agree_with_no_commit_say_so_and_import_as_local(env):
     assert "agree with no other commit" in after["hash_check"]["reason"]
     assert (after["hash_check"]["checked"], after["hash_check"]["unchecked"]) == (0, 0)
     assert (after["match"]["confidence"], after["match"]["repo"]) == ("repository", REPO)
-    assert after["match"]["alias"] == "m-gguf-q4"   # the entry the failed import wrote
+    assert after["match"]["alias"] is None   # the entry the failed import wrote is gone
     assert _import(client, f["id"]).status_code == 422
     assert _tree(root) == before
 
@@ -1113,10 +1119,10 @@ def test_import_as_local_still_hashes_and_fails_on_a_changed_file(env):
     _fail_once(client, worker, f)
     worker.tick()
     (root / "flash" / REPO / "m-Q4.gguf").write_bytes(b"y" * len(WEIGHTS))
-    job = _import(client, f["id"], local=True, name="mine").json()["job"]
+    assert _import(client, f["id"], local=True, name="mine").status_code == 201
     worker.tick()
-    assert _job(client, job["id"])["state"] == "failed"
-    assert _state(client, f["id"]) == "new"
+    assert "sha256 mismatch" in _error(client, f["id"])
+    assert _state(client, f["id"]) == "new" and _labels(client) == []
 
 
 def test_an_unreachable_source_during_the_search_leaves_the_match_and_says_why(env):

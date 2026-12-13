@@ -25,8 +25,8 @@ from modelharbor.agent.engines import Engine, adapter, by_id, locate
 
 # ---------------------------------------------------------------- counters
 
-# engine name -> model -> last cumulative (requests, tokens in, tokens out)
-_LAST: dict[str, dict[str, tuple[int | None, int, int]]] = {}
+# engine name -> model -> last cumulative (requests, tokens in, tokens out); None: never read
+_LAST: dict[str, dict[str, tuple[int | None, int | None, int | None]]] = {}
 # engine name -> highest activity id seen (llama-swap)
 _LAST_ACTIVITY: dict[str, int] = {}
 _LOCK = threading.Lock()
@@ -56,28 +56,37 @@ def reset_counters() -> None:
         _LAST_ACTIVITY.clear()
 
 
-def _diff(new: int | None, old: int | None) -> int | None:
-    if new is None:
-        return None
-    if old is None:
-        return 0
-    return new - old if new >= old else new  # went down: the engine restarted
-
-
 def _delta(engine: Engine, model: str, requests: int | None, tokens_in: int | None,
            tokens_out: int | None) -> tuple[int | None, int, int]:
-    """Differences since the previous read of this engine's model. The first read reports
-    0, not the cumulative total; a counter that went down reports its new value."""
-    cur = (requests, tokens_in or 0, tokens_out or 0)
+    """Differences since the previous read of this engine's model.
+
+    The first read reports 0, not the engine's lifetime totals, and so does a counter
+    seen for the first time. A counter missing from one read (None) keeps its last value
+    as the baseline, so its total is not counted as new when it comes back. When any
+    counter went down the engine restarted: every counter reports its new value, counted
+    from zero. `requests` stays None when the engine has no request counter; the tokens
+    are still reported (the service counts their growth as use, issue 105)."""
+    cur = (requests, tokens_in, tokens_out)
     with _LOCK:
         prev = _LAST.setdefault(engine.name, {}).get(model)
-        _LAST[engine.name][model] = cur
+        _LAST[engine.name][model] = cur if prev is None else \
+            (_keep(requests, prev[0]), _keep(tokens_in, prev[1]), _keep(tokens_out, prev[2]))
     if prev is None:
         return (None if requests is None else 0), 0, 0
-    if requests is not None and prev[0] is not None and requests < prev[0]:
-        return requests, cur[1], cur[2]  # restart: everything counts from zero
-    return (_diff(requests, prev[0]), _diff(cur[1], prev[1]) or 0,
-            _diff(cur[2], prev[2]) or 0)
+    restarted = any(n is not None and p is not None and n < p
+                    for n, p in zip(cur, prev, strict=True))
+
+    def diff(new: int | None, old: int | None) -> int:
+        if new is None or old is None:
+            return 0
+        return new if restarted else new - old
+
+    return (None if requests is None else diff(requests, prev[0]),
+            diff(tokens_in, prev[1]), diff(tokens_out, prev[2]))
+
+
+def _keep(new: int | None, old: int | None) -> int | None:
+    return old if new is None else new
 
 
 # ---------------------------------------------------------------- helpers
@@ -259,7 +268,9 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
     a list of slots with `is_processing` (older: `state` 0/1); /slots answering 501 (turned
     off) leaves busy to the `requests_processing` metric. GET /metrics (Prometheus text,
     with --metrics): `llamacpp:prompt_tokens_total`, `llamacpp:tokens_predicted_total`,
-    and `llamacpp:requests_total` when a build has it (otherwise `requests` is None).
+    and `llamacpp:requests_total` when a build has it (otherwise `requests` is None and
+    only the token differences are reported; b13171 and Homebrew 1.1.1 have no
+    requests_total).
     """
     router: list[dict] = []
     try:

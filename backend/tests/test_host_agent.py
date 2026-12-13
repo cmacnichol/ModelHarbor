@@ -437,6 +437,56 @@ def test_engine_reports_mark_a_model_loaded_and_count_its_use(world):
         assert art in in_use_ids(session)
 
 
+def _usage_rows(art):
+    from modelharbor.catalog.models import UsageHour
+    with new_session() as session:
+        return [(r.requests, r.tokens_in, r.tokens_out, r.estimated) for r in
+                session.scalars(select(UsageHour).where(UsageHour.artifact_id == art))]
+
+
+def _report_no_counter(client, token, busy=False, tokens_in=0, tokens_out=0):
+    report = {"engines": [{"name": "llama", "type": "llama-server", "models": [
+        {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True, "busy": busy,
+         "requests": None, "tokens_in": tokens_in, "tokens_out": tokens_out}]}],
+        "interval_s": 15}
+    r = client.post("/api/agent/engines", json=report, headers=_auth(token))
+    assert r.status_code == 204, r.text
+    return next(x for x in client.get("/api/catalog/artifacts").json() if x["label"] == "m")
+
+
+def test_token_growth_without_a_request_counter_counts_as_use(world):
+    """Issue 105: an engine with token counters but no request counter."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    a = _report_no_counter(client, token)  # no growth, not busy: no use
+    assert a["last_used"] is None and a["requests_30d"] == 0
+    a = _report_no_counter(client, token, tokens_in=45, tokens_out=15)
+    assert a["last_used"] and a["requests_30d"] == 1
+    assert _usage_rows(art) == [(1, 45, 15, True)]
+    assert client.get(f"/api/catalog/artifacts/{art}/usage").json()["estimated"] is True
+    # Busy and grown in one report: still one use, not two.
+    a = _report_no_counter(client, token, busy=True, tokens_in=5, tokens_out=0)
+    assert a["requests_30d"] == 2 and _usage_rows(art) == [(2, 50, 15, True)]
+
+
+def test_a_busy_poll_without_counters_still_counts_one_use(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    a = _report_no_counter(client, token, busy=True)
+    assert a["last_used"] and a["requests_30d"] == 1
+    assert _usage_rows(art) == [(1, 0, 0, True)]
+
+
+def test_a_null_token_count_from_an_agent_reads_as_zero(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    a = _report_no_counter(client, token, tokens_in=None, tokens_out=None)
+    assert a["last_used"] is None and _usage_rows(art) == [(0, 0, 0, False)]
+
+
 def test_an_unreachable_engine_keeps_its_last_report(world):
     client, _, roots = world
     _, token = _add_agent(client)

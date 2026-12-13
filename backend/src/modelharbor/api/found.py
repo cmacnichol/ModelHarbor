@@ -47,7 +47,7 @@ from modelharbor.db import get_session
 from modelharbor.sources.base import Source, SourceError
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import removal
-from modelharbor.tiers.paths import native_relative
+from modelharbor.tiers.paths import copy_folder, native_relative
 from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api", tags=["found"])
@@ -142,6 +142,7 @@ class FoundOut(BaseModel):
     match: CandidateOut | None      # the best candidate; None until matching has run
     candidates: list[CandidateOut]
     hash_check: HashCheckOut | None = None  # None unless an import failed on a hash mismatch
+    import_error: str | None = None  # why the last import failed or was refused
 
 
 def _alias(session: Session, row: FoundModel, c: CandidateOut) -> str | None:
@@ -192,6 +193,7 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
         files=[FoundFileOut(**f) for f in row.files], state=row.state,
         artifact_id=row.artifact_id,
         hash_check=HashCheckOut(**row.hash_check) if row.hashes and row.hash_check else None,
+        import_error=row.import_error if row.state == FoundState.new.value else None,
     )
 
 
@@ -339,10 +341,15 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
         # A removed local artifact of this name: its files come back under its alias and
         # lock, so the import passes only when every hash agrees with what was removed.
         return had
+    if had is not None and not had.superseded and not had.copies and row.artifact_id == had.id:
+        # An earlier import of these files brought it back from removed and failed: it is
+        # still these files' entry, so trying again is not a second artifact of the name.
+        return had
     if had is not None:
         raise EntryError(409, f"a local artifact named {name} is already in the registry")
     check_alias(body.alias)
-    art = new_entry(session, body.alias or suggest_alias(repo, quant), body.format or row.format)
+    art = new_entry(session, body.alias or suggest_alias(repo, quant), body.format or row.format,
+                    copy_folder(repo))
     art.source, art.repo, art.revision = "local", repo, None
     art.format, art.quantization = body.format or row.format, quant
     art.total_bytes = sum(f["size"] for f in files)
@@ -451,7 +458,9 @@ def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> T
         art.protected = body.protected
     if body.personal_use is not None:
         art.personal_use = body.personal_use
-    return jobq.queue_import(session, art, row.tier, row, copy)
+    job = jobq.queue_import(session, art, row.tier, row, copy)
+    job.wrote_entry = new   # an import that ends with no copy takes this entry with it
+    return job
 
 
 def _warning(session: Session, tier: Tier) -> str | None:

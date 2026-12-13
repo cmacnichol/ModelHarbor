@@ -74,12 +74,13 @@ function jobAgent(j: Job) {
 // docs/tiering.md "Copy routing"): only ever proposed; the user's approval is the only one.
 const REDOWNLOAD = "redownload";
 
-// A removal that Remove model started is not cancelled: the model stays removed.
+// A removal that Remove model started is not cancelled: the model stays removed. A failed
+// download or import is cancelled to dismiss it (an import is not retried).
 const cancellable = (j: Job) =>
   j.rule !== "remove-model" &&
   (j.state === "queued" ||
   (j.state === "running" && j.op !== "remove") ||
-  (j.op === "download" && j.state === "failed"));
+  ((j.op === "download" || j.op === "import") && j.state === "failed"));
 
 // Updates (docs/model-browser.md, "Updates in the Library"). The update check runs only for a
 // current artifact with a source; an older service sends no `update` at all.

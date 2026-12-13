@@ -147,6 +147,7 @@ def record(session: Session, tier: Tier, found: list[Found]) -> tuple[int, str |
             row.candidates = null()
             row.artifact_id = None
             row.hashes = row.hash_check = null()
+            row.import_error = None
             if row.state == FoundState.imported.value:
                 row.state = FoundState.new.value
         elif row.hint != f.hint and not _by_hand(row):

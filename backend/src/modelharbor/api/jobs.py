@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
@@ -114,11 +115,17 @@ def _get(session: Session, job_id: int) -> TransferJob:
 @router.post("/{job_id}/cancel", response_model=JobOut)
 def cancel(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep) -> JobOut:
     job = _get(session, job_id)
+    before = _out(job, cfg)
     try:
         jobq.cancel(session, job)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     wake(request)  # the agent clears a cancelled download's staging folder
+    if inspect(job).was_deleted:
+        # An import that took the registry entry it wrote with it (jobq.drop_import_entry):
+        # its record is gone, so the answer is the job as it ended.
+        return before.model_copy(update={"state": job.state.value, "detail": job.detail,
+                                         "waits_for": None})
     return _out(job, cfg)
 
 

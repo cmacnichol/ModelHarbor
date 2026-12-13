@@ -8,6 +8,7 @@ recent answer from the service.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import threading
@@ -25,14 +26,17 @@ from modelharbor.agent.transfer import (
     copy_verified,
     download_verified,
     import_verified,
+    long_path,
+    plain_path,
+    real_path,
     remove_files,
     remove_staging,
     safe_relative,
+    under,
 )
 
 FREE_MARGIN = 0.05
 WINDOWS = os.name == "nt"
-LONG_PATH = 240
 
 
 class Released(Exception):
@@ -88,28 +92,50 @@ def check_marker(root: Path, tier: str, expected: str | None) -> None:
         raise Released(f"the folder given for {tier} ({root}) holds another tier's marker")
 
 
-def long_path(path: Path) -> Path:
-    """On Windows, a path near 260 characters gets the extended-length prefix."""
-    text = str(path)
-    if not WINDOWS or len(text) < LONG_PATH or text.startswith("\\\\?\\"):
-        return path
-    if text.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + text[2:])
-    return Path("\\\\?\\" + text)
-
-
 def inside(root: Path, relative: str) -> Path:
-    """`relative` under `root`, refusing anything that resolves outside it."""
-    if not relative:
-        return root
-    target = root / safe_relative(relative)
+    """`relative` under `root`, refusing anything that resolves outside it (a link out of
+    the root). On Windows the result is in extended-length form (transfer.long_path), so
+    every file under it opens however long its path; the check compares plain forms."""
+    target = root / safe_relative(relative) if relative else root
     try:
-        resolved, base = target.resolve(), root.resolve()
+        resolved, base = real_path(target), real_path(root)
     except OSError as e:
-        raise TransferError(f"cannot resolve {target}: {e}") from e
-    if resolved != base and base not in resolved.parents:
+        raise _too_long(e) or TransferError(f"cannot resolve {target}: {e}") from e
+    if not under(resolved, base):
         raise TransferError(f"{relative} resolves outside the tier root {root}")
     return long_path(target)
+
+
+def size_text(n: float) -> str:
+    """A byte count for a reason: in GB, or in MB below 1 GB (issue 124)."""
+    return f"{n / 1e9:.1f} GB" if abs(n) >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
+# Windows' ERROR_FILENAME_EXCED_RANGE and ERROR_BUFFER_OVERFLOW say a path is too long;
+# ERROR_INVALID_NAME does too when one name in it is past the file system's 255 characters
+# (the extended-length form lifts the 260-character limit on the whole path, not that one).
+_TOO_LONG_WINERRORS = (206, 111)
+_INVALID_NAME, NAME_MAX = 123, 255
+
+
+def _too_long(e: OSError) -> TransferError | None:
+    """A reason naming the length when `e` says a path or a name in it is too long, else
+    None. Of the paths `e` names (a rename names two), the one with the longest name."""
+    names = [str(plain_path(Path(n))) for n in (e.filename, e.filename2)
+             if isinstance(n, str) and n]
+
+    def longest(name: str) -> int:
+        return max((len(p) for p in Path(name).parts), default=0)
+
+    code = getattr(e, "winerror", None)
+    if not (e.errno == errno.ENAMETOOLONG or code in _TOO_LONG_WINERRORS or (
+            code == _INVALID_NAME and any(longest(n) > NAME_MAX for n in names))):
+        return None
+    if not names:
+        return TransferError(f"a path is too long for this system: {e}")
+    name = max(names, key=lambda n: (longest(n), len(n)))
+    return TransferError(f"the path is too long for this system ({len(name)} characters, the "
+                         f"longest name in it {longest(name)}): {name}")
 
 
 def _root(roots: Mapping[str, Path], tier: str) -> Path:
@@ -126,6 +152,9 @@ def _root(roots: Mapping[str, Path], tier: str) -> Path:
 
 
 def _in_use_error(e: OSError, what: str) -> TransferError:
+    too_long = _too_long(e)
+    if too_long is not None:
+        return too_long
     if WINDOWS and isinstance(e, PermissionError):
         return TransferError(f"{what} is in use by another program (an engine may have it "
                              "open); the rest of the artifact was left as it was")
@@ -157,22 +186,28 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
         dst_dir = inside(dest_root, spec.dest.dir)
 
-        def irreversible() -> None:
+        def irreversible(mark: bool = True) -> None:
             nonlocal touched
             check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
             if not report.confirm():
                 raise Lost
+            touched = touched or mark
+
+        def removed(_path: str) -> None:
+            nonlocal touched
             touched = True
 
         if spec.op == "remove":
             if in_use is not None and in_use(dst_dir):
                 raise Released(f"an engine has a model in {spec.dest.dir} loaded")
-            irreversible()
+            # For a removal, touched means a file was deleted: a removal that failed before
+            # deleting any leaves the copy as it was (issue 100).
+            irreversible(mark=False)
             try:
-                remove_files(dst_dir, spec.files, dest_root)
+                remove_files(dst_dir, spec.files, dest_root, removed)
             except OSError as e:
                 raise _in_use_error(e, f"removing from {spec.dest.dir}") from e
-            return JobResult("done", touched=True, bytes_done=spec.bytes)
+            return JobResult("done", touched=touched, bytes_done=spec.bytes)
 
         if spec.op == IMPORT:
             # Hash the found files where they are; move them into the library folder on the
@@ -205,8 +240,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         need = int(spec.bytes * (1 + margin))
         free = shutil.disk_usage(dest_root).free
         if free < need:
-            raise Released(f"{spec.dest.tier} has {free / 1e9:.1f} GB free and this needs "
-                           f"{need / 1e9:.1f} GB with a {margin:.0%} margin")
+            raise Released(f"{spec.dest.tier} has {size_text(free)} free and this needs "
+                           f"{size_text(need)} with a {margin:.0%} margin")
 
         hashes: dict[str, str] = {}
         if spec.op == "copy":
@@ -258,4 +293,5 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         return JobResult("lost", "the service no longer confirms this claim",
                          touched=touched, bytes_done=done)
     except (TransferError, OSError) as e:
-        return JobResult("failed", str(e)[:500], touched=touched, bytes_done=done)
+        reason = (_too_long(e) if isinstance(e, OSError) else None) or e
+        return JobResult("failed", str(reason)[:500], touched=touched, bytes_done=done)

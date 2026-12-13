@@ -1,0 +1,124 @@
+# Host agent: cross-OS review and fix plan
+
+Written 2026-12-13 from the agent-related GitHub issues, the Windows test run (issue 93, build `aa4d7e6`), the macOS test run (issue 94, build `9b3192c`) and the code on `main` at `76b08d2`. The Linux run (issue 95) has not started, so the Linux agent is covered only by CI's unit tests.
+
+Tracking issue: 131. Each issue below carries an `agent-phase-N` label. This file plans the work. [plan.md](plan.md) stays the owner of decisions and status; move each item there (or to its issue) as it is taken up, and delete this file when the last phase closes.
+
+## 1. Does a bug found on one OS exist on the others?
+
+"Shared" means the cause is in code every agent runs (`backend/src/modelharbor/agent/`, or the service code that applies an agent's result), so the bug exists on every OS whether or not a run reached it. No fix for any issue below is on `main` yet.
+
+### Found on Windows
+
+| Issue | Cause, as read in the code | macOS | Linux |
+|---|---|---|---|
+| 100: a failed removal marks the copy `missing` and leaves the files | `tiers/dispatch.py` `apply`: any failed `remove` that passed its first irreversible step sets the copy to `missing`. `agent/transfer.py` `remove_files` stops at the first file it cannot delete and does not say which files went. | **Affected.** Not reached in the run. Any delete that fails does it: a permission error on an NFS share whose user ID does not match, a share mounted read-only, a busy file. More likely now that the model shares are NFS. | **Affected**, same cause. |
+| 117: tier stays `reached` while its share is gone | `agent/runner.py`: the tier report is sent at `hello` and every 30 minutes. A job released with "the folder is not there" or a missing marker sends no report. | **Affected.** Not tested (M7, M15 not run). | **Affected.** |
+| 118: `check` says `reached` whatever the access | `agent/cli.py` `cmd_check` makes no write test and prints neither the read result nor read-only. | **Affected.** The macOS run saw the same gap from the other side: `check` does not say a tier is read-only (7.5). | **Affected.** |
+| 103: a failed import blocks Remove model and cannot be cancelled | Service code (`tiers/jobs.py` `cancel`, `tiers/removal.py`). | **Affected.** | **Affected.** |
+| 105: llama-server use not counted without a request counter | `tiers/engines.py`: with `requests: None` the token counts are dropped. | **Affected, and seen**: the macOS run recorded 0 requests with `--metrics` on (9.2) and put it down to "not built". It is this bug. | **Affected.** |
+| 98: a path over 260 characters is refused as "outside the tier root" | `agent/executor.py` `inside` resolves the path before `long_path` adds the extended-length prefix. | Not affected (no such limit). | Not affected. |
+| 115: a local account cannot start the scheduled task | Task Scheduler does not grant the batch logon right; the installer does not check it. | Not affected: the LaunchDaemon started at boot as a standard service account with nobody logged in (M2). | **Not tested.** No equivalent right in systemd; check in the Linux run that the unit starts as the `nologin` system account. |
+| 116: `uv tool install` into a shared folder leaves files the service account cannot read | uv hard-links from the installing user's cache. | Not affected as written: the README installs as the service account into its own home. Two gaps instead: the account can change its own executable, and an engine account that runs `ready` needs its own install (the run did this; the README does not say so). | Same as macOS; **not tested.** |
+| 126: drive letter mapped in another session reads "the folder is not there" (W10) | No hint for a drive-letter root. | Not applicable. | Not applicable. |
+| 124: free-space messages read "0.0 GB" on a small volume (7.4) | `agent/executor.py` formats in GB only. | **Affected.** | **Affected.** |
+| 130, 129: `ready` exits -1 on Ctrl+Break; Task Scheduler's End not verified | Windows spawn-and-wait path. | Not applicable (`ready` replaces itself with the engine). | Not applicable. |
+
+### Found on macOS
+
+| Issue | Cause, as read in the code | Windows | Linux |
+|---|---|---|---|
+| 120: an import whose folder differs only in case merges into an existing folder | `api/found.py` looks for an existing local artifact with an exact-case match on the repository. The folder locks in `tiers/dispatch.py` already compare in lower case; the registry check does not. | **Affected** (NTFS ignores case). W3 tested only aliases and one download, not a local import. | Affected only where the tier is on a case-insensitive share. |
+| 113: a refused import leaves an empty artifact | Service code: the artifact row is created before the job runs and is not removed when the agent refuses. | **Affected, and seen**: issue 98 reports the same leftover entry. | **Affected.** |
+| 114: import of a retired artifact's files removes the working copy at once | By the retire rule; needs a decision. | Same. | Same. |
+| 97.1: plist assumes the agent runs as the engine account; no `Umask` | macOS template. | Not applicable (ACL inheritance). | Same gap: the unit has no `UMask=`. |
+| 97.2, 97.3, 97.5: in-use paths for wrapper commands, scoped llama-swap key, `check` for unknown `ready` aliases | Shared engine adapter and `check`. | **Affected.** | **Affected.** |
+| 97.4: `mount: true` on a folder below a share root | Settled by the design change: the root is the mount point and the tier's folder is added (section 2). | Not applicable today: `mount` is not checked on Windows. | Settled the same way. |
+| 130: `ready` needs `MODELHARBOR_AGENT_CONFIG` in llama-swap's `env:` | Docs only. | Same; the Windows run passed 9.3 but the spec does not show the `env:` line. | Same. |
+| 130: stopping llama-swap leaves the engine running | llama-swap's behaviour after `ready` has become the engine. While `ready` is still waiting it holds the port itself and does not notice its parent has gone. | **Not tested.** The job object ties the engine to `ready`, but nothing ends `ready` when llama-swap goes. | **Affected** (same as macOS). |
+| 125: an agent's tier report lacked free space for one tier (7.4) | **Not explained.** `tier_report` sends free space for every tier whose folder is there. Reproduce before fixing. | Not seen: free space was reported for all three tiers. | Unknown. |
+| 128: agent output is in `agent.err.log`; `agent.log` stays empty | The agent logs to stderr and the plist names two files. | Not affected (one file). | Not affected (journal). |
+
+### Not agent bugs, found by the same runs
+
+Service or UI only, the same on every OS, each with its own issue: 99, 104, 106, 107, 112, 102, 90, and 108 (no download proposed in place of a copy; a copy with no route is `queued`, not waiting). They are outside this plan except where a phase below says so.
+
+## 2. Design changes not yet built
+
+Issue 122 and `docs/host-agent.md` ("Tier paths", "Network shares are mounted by the administrator"). The spec, the macOS README and one comment in `agent.example.yml` were updated (PR 123). **No code follows the new design on any OS**, and these still describe the old one (the docs are issue 127):
+
+- `agent/config.py`, `agent/runner.py`, `agent/cli.py`: a tier's value in `agent.yml` is the model folder itself, and `mount: true` tests that folder.
+- The service: `Tier.root` is an absolute path typed in the web UI; the local agent opens it (`agent/local.py`, about 30 uses of `.root`).
+- `deploy/agent/README.md` (step 4), `deploy/agent/linux/README.md` (CIFS with a credentials file, "mount each tier's own folder"), `deploy/agent/windows/README.md` (roots that end in `\models`), the SMB `autofs` section of `deploy/agent/macos/README.md`, and the Linux and Windows examples in `agent.example.yml`.
+- "Copying out of the serving tier" in `docs/host-agent.md` shares the model folder and maps it as a tier path.
+
+Open points the design leaves: how existing absolute roots are migrated, how a container gets its local root, what "mount point" and "mount source" mean on Windows (a UNC root, a mapped drive), and whether an agent on the old protocol may still connect.
+
+## 3. Phases
+
+Each phase ends with `uv run pytest`, `uv run ruff check` and, where the UI changes, `npm run build`. CI runs the backend tests on all three systems, so every fix below gets a test that runs on each.
+
+### Phase 0: decisions and housekeeping (no code)
+
+1. Decide issue 114 (keep or remove the working copy after importing a retired artifact's files).
+2. Decide issue 118: a `check --write` option, or `check` says the write result is known only once the agent runs. Recommended: both, with `check` always printing read, read-only and "write not tested".
+3. Decide issue 105: count use when token counters grew (recommended, as an estimate of at least one request).
+4. Decide the three open points of issue 122 named in section 2 (migration, container root, Windows mount report), and whether protocol 4 agents are refused after the change.
+5. Correct the test plan text (issue 92: checks 2.3, 4.4, 5.9, 6.1, 7.3, 8.1, 14.4 to 14.6) and tick the body of issue 94 from its comments.
+6. Triage: issues 97 to 122 are `needs-triage`; label each for its phase.
+
+### Phase 1: shared job and copy correctness (every OS, no protocol change)
+
+**Built 2026-12-13, uncommitted on branch `agent-fixes-phase-1`.** 945 tests pass on Windows with lint and the frontend build. Not yet run: the POSIX removal tests, PostgreSQL, a real case-insensitive volume, a real network share, the UI in a browser, a live `llama-server`. Beyond the items below: the lease-expiry path now also leaves a removal's copy `partial`; a failed import's job record goes with the entry it wrote, and its reason is kept on the found model (two new nullable columns); issue 98's cause was the import's own containment check, and Windows paths now always use the extended-length form.
+
+1. **Issue 100.** `remove_files` reports which files it removed. A failed removal that removed nothing leaves the copy `verified`; one that removed some files marks it `partial`, never `missing` with files on disk. Retry runs the removal again. Tests: a file that cannot be deleted, on POSIX (a folder without write permission) and on Windows (an open file).
+2. **Issue 113** (and the leftover entry in issue 98). A refused or failed first import of a new artifact removes the artifact row it created, or marks it so the name can be used again.
+3. **Issue 103.** A failed import can be cancelled; Remove model is allowed after it; "an import".
+4. **Issue 120.** A new library folder is compared without case against every folder in the registry; a clash is refused with the existing folder named. Covers local imports and source repositories.
+5. **Issue 98.** Apply the extended-length prefix before the containment check, and give a path-length reason when a path still cannot be opened. Test on Windows with a path over 260 characters.
+6. **Issue 105.** As decided in phase 0; keep the token counts.
+7. **Issue 124.** Free-space messages show MB below 1 GB.
+
+### Phase 2: tier folders, the tier report and `check` (protocol 5)
+
+One protocol change carries the design and the two reporting bugs that touch the same report.
+
+1. **Service model.** `Tier.folder` (default `models`); the absolute root leaves the web UI. Local roots come from the service's machine configuration (`local_roots` in `harbor.yml`, or the container's mount). Migration splits each existing root into root and folder; copy records do not change.
+2. **Agent config.** A tier's value in `agent.yml` is its root; the model folder is root plus the tier's folder, which the service sends. `mount: true` tests the root.
+3. **Tier report** (at `hello` and in each report): resolved folder, whether the root is a mount point, the mount's source, free space, read and write results. The service flags a tier whose agents report different folders. The Tiers page shows these as read-only, and "waiting for an agent that reports a folder" when none does.
+4. **Issue 117.** When a job or scan is released because the folder or marker is missing, the agent checks that tier and sends its report at once; the service marks the tier not reached from that report.
+5. **Issue 118** and the read-only gap. `check` prints, per tier: root, folder, mount state, read result, read-only (and where it is set), and the write result or that it was not tested. Add the option decided in phase 0.
+6. **Issue 126.** `check` gives a hint when a drive-letter root is not there (Windows). **Issue 125.** Reproduce the missing free-space report from the macOS run and fix it here if it is real.
+7. `init-tier`, the marker and "Copying out of the serving tier" follow the root-plus-folder rule.
+8. Tests on each OS in CI: root plus folder, a root that is not a mount point (POSIX), a UNC root (Windows), the migration.
+
+### Phase 3: service templates and READMEs, per OS
+
+Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roots, not model folders; shares mounted by the administrator; NFS for the model shares; the test of a correct install is `check` run as a new standard service account.
+
+- **Windows.** Issue 116: `UV_LINK_MODE=copy` in the install block. Issue 115: the installer checks the batch logon right for the account and stops with the reason, or grants it when asked; the README names result `0x41303` and event 4625. Issue 129: replace `runas` (needs a console) with a one-off task for `check` and `init-tier`. State what Task Scheduler's End does once verified.
+- **macOS.** Issue 97.1: the agent's account may differ from the engine's; `Umask` in the plist; install `ready` for the engine account. Issue 128: say that output is in the stderr log, or send both streams to one file. Replace the SMB `autofs` section with the NFS steps that passed; keep SMB as postponed.
+- **Linux.** Replace the CIFS section with the same NFS and root rule; `RequiresMountsFor=` names the roots; add `UMask=`. Nothing here has run: mark each step as unverified until phase 5.
+
+### Phase 4: engines and `ready`
+
+1. Issue 97.2: the in-use guard for engines started through a wrapper (read the alias from `ready`'s arguments, or document the `models:` entry).
+2. Issue 97.3: document and test a llama-swap key that only reads `/running` and the metrics.
+3. Issue 130: show `env: MODELHARBOR_AGENT_CONFIG` beside the `cmd` example in `docs/host-agent.md`.
+4. `ready` exits while waiting when its parent has gone (every OS). Test on Windows whether stopping llama-swap leaves an engine behind. Document the Windows exit code on Ctrl+Break.
+5. Issue 97.5: `check` lists llama-swap models whose `ready` alias the service does not know.
+6. Issue 84 (`ready --hold`) stays blocked on open question 7 in plan.md.
+
+### Phase 5: run the checks again
+
+1. **Windows** (issue 93): W2, W5, W6 and 8.1, W8, 14.4, 14.6, 14.8 on the fixed build; then the checks never run: a boot with nobody logged on (14.5), wake from sleep (W13), W4, a failing task start.
+2. **macOS** (issue 94): section 14 and M8, M11 to M15 on the NFS shares; M7; M16 with the share unmounted; 7.4; the kept-copy link of 5.9; and the Windows findings looked for on macOS (issues 100, 117, 118 with a read-only mount and an unmounted share).
+3. **Linux** (issue 95): the whole run. It is the only system with no run at all.
+4. Close issues 93, 94, 95 and the matching lines of issue 64; record the results in plan.md.
+
+## 4. Order and risk
+
+- Phase 1 can start now: nothing in it waits on a decision except item 6.
+- Phase 2 is the largest change and the only one with a migration and a protocol change. Agents and the service must be upgraded together unless protocol 4 is kept working.
+- Phase 3 depends on phase 2 for the root rule, but the Windows fixes for issues 115 and 116 do not and can go first.
+- Until phase 1 item 1 is in, a removal that fails on an NFS share leaves the catalog and the disk disagreeing, on every OS.

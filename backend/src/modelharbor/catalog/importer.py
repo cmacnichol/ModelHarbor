@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog import limits
+from modelharbor.catalog.folders import folder_clash
 from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
@@ -25,6 +26,7 @@ from modelharbor.catalog.models import (
     TierRole,
 )
 from modelharbor.sources.variants import gguf_quant, mlx_quant
+from modelharbor.tiers.paths import copy_folder
 
 
 @dataclass
@@ -166,6 +168,11 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         new_rev = lk.get("revision") if lk else None
         is_new = art is None
         if art is None:
+            clash = folder_clash(session, copy_folder(entry["repo"]))
+            if clash is not None:
+                # Its folder is another artifact's but for case (issue 120): never written.
+                report.skipped.append(f"{alias}: {clash}")
+                continue
             art = Artifact(alias=alias)
             session.add(art)
             existing[alias] = art
@@ -234,7 +241,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
     # Drafts are dependencies of their targets.
     for alias, entry in registry.get("models", {}).items():
         draft = entry.get("draft")
-        if not draft:
+        if not draft or alias not in existing:   # skipped above: not in the registry
             continue
         if draft not in existing:
             report.warnings.append(f"{alias}: draft {draft} is not in the registry")

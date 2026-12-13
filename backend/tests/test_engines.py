@@ -182,6 +182,41 @@ def test_llama_server_slots_off_and_metrics_counters(roots):
     assert (third["requests"], third["tokens_in"], third["tokens_out"]) == (1, 10, 5)
 
 
+def test_llama_server_tokens_without_a_request_counter(roots):
+    """Issue 105: a build with token counters and no llamacpp:requests_total."""
+    state = {"m": metrics(5000, 2000)}  # lifetime totals before the agent started
+    routes = {"/props": {"model_path": "/x/m.gguf", "model_alias": "chat"},
+              "/slots": [{"id": 0, "is_processing": False}],
+              "/metrics": lambda: (200, state["m"])}
+    e = engine("llama-server")
+
+    def read() -> tuple:
+        m = only(engines.read(e, roots, client(routes)))
+        return m["requests"], m["tokens_in"], m["tokens_out"]
+
+    assert read() == (None, 0, 0)  # first read: the lifetime totals are not new use
+    state["m"] = metrics(5045, 2015)
+    assert read() == (None, 45, 15)  # growth between polls
+    assert read() == (None, 0, 0)  # no growth
+    state["m"] = metrics(30, 2100)  # restarted: one counter went down, so both start at 0
+    assert read() == (None, 30, 2100)
+    state["m"] = metrics(40, 2110)
+    assert read() == (None, 10, 10)
+
+
+def test_llama_server_metrics_missing_for_one_read_is_not_new_use(roots):
+    state: dict = {"m": (200, metrics(100, 50))}
+    routes = {"/props": {"model_path": "/x/m.gguf"}, "/slots": [],
+              "/metrics": lambda: state["m"]}
+    e = engine("llama-server")
+    assert only(engines.read(e, roots, client(routes)))["tokens_in"] == 0
+    state["m"] = (503, "loading")
+    assert only(engines.read(e, roots, client(routes)))["tokens_in"] == 0
+    state["m"] = (200, metrics(120, 55))
+    m = only(engines.read(e, roots, client(routes)))
+    assert (m["tokens_in"], m["tokens_out"]) == (20, 5)
+
+
 def test_llama_server_router_mode(roots):
     path = roots["mac-ssd"] / "hf" / "o" / "big" / "big.gguf"
     routes = {"/models": {"data": [

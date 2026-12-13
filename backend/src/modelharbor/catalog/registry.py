@@ -17,10 +17,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog import limits
+from modelharbor.catalog.folders import folder_clash
 from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.sources.base import VariantInfo
-from modelharbor.tiers.paths import commit_folder
+from modelharbor.tiers.paths import commit_folder, copy_folder
 
 ALIAS_MAX = limits.size(Artifact.alias)
 ALIAS = re.compile(rf"^[a-z0-9][a-z0-9._-]{{0,{ALIAS_MAX - 1}}}$")
@@ -118,10 +119,17 @@ def folder_for(session: Session, repo: str, revision: str) -> str:
     raise EntryError(409, f"no free folder for {repo} at {revision}")
 
 
-def new_entry(session: Session, alias: str, format_: str) -> Artifact:
+def new_entry(session: Session, alias: str, format_: str, folder: str) -> Artifact:
+    """A new registry entry under `alias`, to live in the library folder `folder`. Refused
+    when the alias is taken, or when the folder is another artifact's but for case
+    (catalog/folders.py): download, import, Add as a new alias and import as a local
+    artifact all come through here."""
     current = select(Artifact).where(Artifact.superseded_by_id.is_(None))
     if session.scalars(current.where(Artifact.alias == alias)).first() is not None:
         raise EntryError(409, f"the alias {alias} is taken by another artifact")
+    clash = folder_clash(session, folder)
+    if clash is not None:
+        raise EntryError(409, clash)
     art = Artifact(alias=alias, role="target",
                    engines=["llama-cpp"] if format_ == "gguf" else ["omlx"])
     session.add(art)
@@ -190,7 +198,8 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
         else:
             art = supersede(session, same) if same.revision else same
     else:
-        art = new_entry(session, alias or suggest_alias(repo, v.quantization), v.format)
+        art = new_entry(session, alias or suggest_alias(repo, v.quantization), v.format,
+                        copy_folder(repo))
     return _fill(session, art, repo, v, revision, license_, note)
 
 
@@ -222,7 +231,7 @@ def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
         alias = (new_alias_for(session, entries[0].alias, revision) if entries
                  else suggest_alias(repo, v.quantization))
     folder = folder_for(session, repo, revision)
-    art = new_entry(session, alias, v.format)
+    art = new_entry(session, alias, v.format, folder)
     art.folder = folder
     if entries:   # the same model: its licence terms and engines, not the user's choices
         art.personal_use = entries[0].personal_use

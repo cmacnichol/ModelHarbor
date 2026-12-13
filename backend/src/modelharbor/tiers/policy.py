@@ -66,14 +66,19 @@ def archive_room(spec: TierSpec, used: int, planned: int = 0) -> tuple[int, str]
     return min(rooms) if rooms else None
 
 
+def size_text(n: float) -> str:
+    """A byte count for a reason: in GB, or in MB below 1 GB (issue 124)."""
+    return f"{n / 1e9:.1f} GB" if abs(n) >= 1e9 else f"{n / 1e6:.1f} MB"
+
+
 def archive_wait(tier: str, room: tuple[int, str], need: int) -> str:
     """Why something of `need` bytes waits for room on the archive tier."""
-    left, limit = max(room[0], 0) / 1e9, need / 1e9
+    left, limit = size_text(max(room[0], 0)), size_text(need)
     if room[1] == "budget":
-        return (f"waiting: does not fit on {tier}, {left:.1f} GB left in its budget and "
-                f"{limit:.1f} GB needed")
-    return (f"waiting: does not fit on {tier}, an agent reports {left:.1f} GB free and "
-            f"{limit:.1f} GB needed")
+        return (f"waiting: does not fit on {tier}, {left} left in its budget and "
+                f"{limit} needed")
+    return (f"waiting: does not fit on {tier}, an agent reports {left} free and "
+            f"{limit} needed")
 
 
 def past_high_water(spec: TierSpec, used: int) -> str | None:
