@@ -1,0 +1,145 @@
+"""How requests to the source pick an address family (issue 96).
+
+A source host may resolve to IPv6 addresses first on a machine where IPv6 does not route.
+The HTTP client then tries every IPv6 address in turn, each for its whole connect timeout,
+before it reaches an IPv4 one: minutes, with nothing said. `FamilyFallback` checks first.
+For a host with both kinds of address it opens one short test connection over IPv6; when
+that fails and IPv4 connects, requests to that host go over IPv4 until the answer expires.
+When neither connects it fails at once with a reason, in place of a long wait.
+
+`install()` makes `huggingface_hub` use it, for the service's reads and an agent's
+downloads alike. Requests through a proxy from the environment do not come here. Large
+files fetched through Xet use that library's own client, which this does not change.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import socket
+import threading
+import time
+from collections.abc import Callable, Sequence
+
+import httpx2
+
+log = logging.getLogger(__name__)
+
+PROBE_S = 3.0        # how long one test connection may take
+CONNECT_S = 10.0     # connect timeout of a request that names none
+REMEMBER_S = 600.0   # how long a host's answer is kept before it is checked again
+
+Address = tuple[socket.AddressFamily, tuple]
+Resolve = Callable[[str, int], Sequence[Address]]
+Connect = Callable[[Address, float], bool]
+
+
+def _resolve(host: str, port: int) -> Sequence[Address]:
+    return [(family, sockaddr) for family, _, _, _, sockaddr
+            in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+
+
+def _connect(address: Address, timeout: float) -> bool:
+    family, sockaddr = address
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(sockaddr)
+        return True
+    except OSError:
+        return False
+
+
+def _is_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+class FamilyFallback(httpx2.BaseTransport):
+    """Send a request over `ipv4` when the host's IPv6 addresses do not connect and its
+    IPv4 ones do; over `default` otherwise."""
+
+    def __init__(self, default: httpx2.BaseTransport, ipv4: httpx2.BaseTransport, *,
+                 resolve: Resolve = _resolve, connect: Connect = _connect,
+                 clock: Callable[[], float] = time.monotonic):
+        self._default, self._ipv4 = default, ipv4
+        self._resolve, self._connect, self._clock = resolve, connect, clock
+        self._known: dict[tuple[str, int], tuple[bool, float]] = {}  # -> (use IPv4, until)
+        self._lock = threading.Lock()
+
+    def use_ipv4(self, host: str, port: int) -> bool:
+        """Whether requests to host:port go over IPv4 only. Raises `httpx2.ConnectError`
+        when the host has both kinds of address and neither connects."""
+        if _is_literal(host):
+            return False
+        key = (host.lower(), port)
+        with self._lock:
+            known = self._known.get(key)
+        if known and known[1] > self._clock():
+            return known[0]
+        try:
+            addresses = self._resolve(host, port)
+        except OSError:
+            return False  # the request itself reports the name that does not resolve
+        v6 = [a for a in addresses if a[0] == socket.AF_INET6]
+        v4 = [a for a in addresses if a[0] == socket.AF_INET]
+        ipv4_only = False
+        if v6 and v4 and not self._connect(v6[0], PROBE_S):
+            if not self._connect(v4[0], PROBE_S):
+                raise httpx2.ConnectError(
+                    f"could not connect to {host} over IPv6 or IPv4 within "
+                    f"{PROBE_S:g} seconds each")
+            ipv4_only = True
+            if not (known and known[0]):
+                log.warning("%s does not connect over IPv6 from this machine; using IPv4 "
+                            "for it (checked again in %d minutes)", host, REMEMBER_S // 60)
+        elif known and known[0]:
+            log.info("%s connects over IPv6 again", host)
+        with self._lock:
+            self._known[key] = (ipv4_only, self._clock() + REMEMBER_S)
+        return ipv4_only
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        url = request.url
+        port = url.port or (443 if url.scheme == "https" else 80)
+        try:
+            ipv4 = self.use_ipv4(url.host, port)
+        except httpx2.ConnectError as e:
+            e.request = request
+            raise
+        return (self._ipv4 if ipv4 else self._default).handle_request(request)
+
+    def close(self) -> None:
+        self._default.close()
+        self._ipv4.close()
+
+
+def client() -> httpx2.Client:
+    """The client `huggingface_hub` uses: its own defaults, a connect timeout for requests
+    that name none, and the address-family check."""
+    from huggingface_hub.utils._http import hf_request_event_hook
+
+    return httpx2.Client(
+        event_hooks={"request": [hf_request_event_hook]},
+        follow_redirects=True,
+        timeout=httpx2.Timeout(None, connect=CONNECT_S),
+        transport=FamilyFallback(httpx2.HTTPTransport(),
+                                 httpx2.HTTPTransport(local_address="0.0.0.0")),
+    )
+
+
+_installed = False
+
+
+def install() -> None:
+    """Make `huggingface_hub` build its client with `client`. Safe to call again."""
+    global _installed
+    if _installed:
+        return
+    from huggingface_hub import set_client_factory
+
+    set_client_factory(client)
+    _installed = True

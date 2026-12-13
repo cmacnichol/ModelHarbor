@@ -32,6 +32,13 @@ def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
     )
     from huggingface_hub.utils import tqdm as hub_tqdm
 
+    try:  # IPv4 when the source's IPv6 addresses do not connect (issue 96)
+        from modelharbor.agent import hubnet
+    except ImportError:  # pragma: no cover - needs huggingface_hub's own HTTP client
+        pass
+    else:
+        hubnet.install()
+
     def fetch(repo: str, revision: str, path: str, directory: Path,
               progress: Callable[[int], None]) -> None:
         class Bar(hub_tqdm):
