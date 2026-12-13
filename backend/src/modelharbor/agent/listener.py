@@ -19,6 +19,7 @@ import logging
 import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -72,16 +73,23 @@ class _Handler(BaseHTTPRequestHandler):
         the connection does not reset it (Windows, and any system, sends a reset when a
         socket closes with unread data, and the caller may then lose the answer). The
         answer goes out first, with this side shut for sending, and the reading is
-        bounded by DRAIN_MAX and DRAIN_S; a larger body may still see a reset."""
+        bounded by DRAIN_MAX bytes and DRAIN_S seconds in all: each read waits at most
+        what is left of that time and makes at most one call on the socket (read1), so a
+        caller trickling bytes cannot hold the thread longer. A larger or slower body
+        may still see a reset."""
         left = min(self._unread(), DRAIN_MAX)
         if left <= 0:
             return
+        deadline = time.monotonic() + DRAIN_S
         try:
             self.wfile.flush()
             self.connection.shutdown(socket.SHUT_WR)
-            self.connection.settimeout(DRAIN_S)
             while left > 0:
-                chunk = self.rfile.read(min(left, 65536))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(left, 65536))
                 if not chunk:
                     break
                 left -= len(chunk)

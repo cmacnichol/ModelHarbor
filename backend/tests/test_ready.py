@@ -353,6 +353,27 @@ def test_a_refused_body_is_read_so_the_answer_is_not_reset(listener, content_typ
     assert got.startswith(f"HTTP/1.1 {status}".encode()), got[:80]
 
 
+def test_a_trickled_refused_body_does_not_hold_the_listener(listener, monkeypatch):
+    """The drain stops at DRAIN_S in all, even when the caller keeps sending a byte at a
+    time more often than that: the connection is closed, not held open."""
+    from modelharbor.agent import listener as mod
+
+    monkeypatch.setattr(mod, "DRAIN_S", 0.5)
+    _, port = listener
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        conn.sendall(f"POST /ready HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                     "Content-Type: text/plain\r\nContent-Length: 100000\r\n\r\n".encode())
+        start = time.monotonic()
+        closed = None
+        try:
+            while time.monotonic() - start < 5:
+                conn.sendall(b"x")
+                time.sleep(0.05)
+        except OSError:
+            closed = time.monotonic() - start
+    assert closed is not None and closed < 3, closed
+
+
 def _tier_id(name: str) -> int:
     with new_session() as session:
         return session.scalars(select(Tier.id).where(Tier.name == name)).one()
