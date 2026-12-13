@@ -37,6 +37,9 @@ class FileInfo(BaseModel):
     path: str
     size: int | None = None
     sha256: str | None = None
+    # The source's git blob id: content for the small files it does not hash (configuration,
+    # tokenizer, chat template), compared by the update check (docs/tiering.md, "Updates").
+    blob_id: str | None = None
 
 
 class VariantInfo(BaseModel):
@@ -116,6 +119,13 @@ class Source(Protocol):
         ...
 
     def detail(self, repo: str, revision: str | None, memory_budget_gb: float) -> ModelDetail: ...
+
+    def repo_detail(self, repo: str, revision: str | None,
+                    memory_budget_gb: float) -> ModelDetail:
+        """One repository at `revision` (default: its latest commit), without the family's
+        other repositories: one source request. Optional; `catalog/updates.py` falls back
+        to `detail` and keeps the repository's own variants."""
+        ...
 
     def revisions(self, repo: str, limit: int | None = None) -> list[str]:
         """The repository's commits, newest first; with `limit`, at most that many, read

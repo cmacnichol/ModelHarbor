@@ -632,6 +632,8 @@ export const api = {
   // The update check: every artifact, or one; answers the artifacts checked.
   checkUpdates: (artifactId?: number) =>
     req<Artifact[]>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
+  // The update check of the current artifacts from these repositories (a model page's).
+  checkUpdatesFor: (repos: string[]) => req<Artifact[]>("/api/catalog/updates/check", post({ repos })),
   updateStatus: () => req<UpdateStatus>("/api/catalog/updates/status"),
   // Update: approves that one update now (a held artifact is refused with `detail.held`).
   applyUpdate: (id: number) =>

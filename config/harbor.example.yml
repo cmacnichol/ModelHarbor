@@ -50,6 +50,11 @@ tiers:
 policy:
   idle_days: 14                  # default; the user changes it in Settings, Automation
 
+updates:
+  # Hours between update checks of each model (a newer commit whose files differ from the
+  # lock); 0 checks only when asked. Default only: Settings, Automation overrides it.
+  check_hours: 24
+
 sources:
   huggingface:
     endpoint: https://huggingface.co

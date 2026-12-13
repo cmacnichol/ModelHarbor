@@ -261,6 +261,17 @@ class Artifact(Base):
     last_used: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
+    # The update check (docs/tiering.md, "Updates"; catalog/updates.py). Unset until the
+    # first check. State: current | available | held | retired | error.
+    update_state: Mapped[str | None] = mapped_column(String(20))
+    update_revision: Mapped[str | None] = mapped_column(String(64))   # the latest commit seen
+    update_files: Mapped[list[str] | None] = mapped_column(JSON)       # the paths that changed
+    update_error: Mapped[str | None] = mapped_column(String(500))      # the source's reason
+    update_checked_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # The user approved the update (a click on Update): read by the policy engine's update
+    # copies (rule 12).
+    update_approved: Mapped[bool | None] = mapped_column(Boolean)
+
     superseded_by: Mapped[Artifact | None] = relationship(
         remote_side="Artifact.id", foreign_keys=[superseded_by_id]
     )
@@ -321,6 +332,10 @@ class ArtifactFile(Base):
     path: Mapped[str] = mapped_column(String(500))
     size: Mapped[int] = mapped_column(BigInteger)
     sha256: Mapped[str | None] = mapped_column(String(64))
+    # The source's git blob id (40 hex characters): the content of a file the source does
+    # not hash, for the update check. Unset in a lock written before it was recorded; the
+    # update check fills it once from the source at the lock's own commit.
+    blob_id: Mapped[str | None] = mapped_column(String(40))
     required: Mapped[bool] = mapped_column(default=True)
 
     artifact: Mapped[Artifact] = relationship(back_populates="files")

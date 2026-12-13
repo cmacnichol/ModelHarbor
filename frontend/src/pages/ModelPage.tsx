@@ -61,6 +61,12 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
         setDetail(d);
         setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null));
         loadLibrary(d.repos);
+        // Opening the page refreshes the update check of its library models (docs/tiering.md,
+        // "Update check"); the page's own read changes nothing, so it asks for it.
+        api
+          .checkUpdatesFor(d.repos)
+          .then((checked) => checked.length > 0 && loadLibrary(d.repos))
+          .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     api.card(repo).then(setCard).catch(() => setCard(""));

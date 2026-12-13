@@ -54,6 +54,12 @@ class Automation(BaseModel):
     window_start: str | None = None
     window_end: str | None = None
     dismiss_days: int = Field(default=7, ge=0, le=365)  # a dismissed proposal stays quiet
+    # Updates (docs/tiering.md, "Updates"): download a newer commit whose files differ from
+    # the lock and replace every copy of the older revision. Not one of RULES yet.
+    update: Mode = "auto"
+    # Hours between update checks of one artifact. None: the config default
+    # (updates.check_hours); 0: only when asked.
+    update_check_hours: float | None = Field(default=None, ge=0, le=8760)
     requests: Requests = Field(default_factory=Requests)
 
     @field_validator("window_start", "window_end")
