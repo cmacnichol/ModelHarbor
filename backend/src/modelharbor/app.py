@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -30,6 +29,7 @@ from modelharbor.api import settings as settings_api
 from modelharbor.api.auth import admin_rule
 from modelharbor.config import REPO_ROOT, Settings, get_settings
 from modelharbor.db import init_db, new_session
+from modelharbor.listen import ListenRefused, is_loopback
 from modelharbor.llm.client import LLMClient
 from modelharbor.sources.huggingface import HuggingFaceSource
 from modelharbor.tiers.store import seed_from_config
@@ -46,19 +46,6 @@ def ui_dir() -> Path | None:
         if (d / "index.html").exists():
             return d
     return None
-
-
-class ListenRefused(SystemExit):
-    pass
-
-
-def is_loopback(host: str) -> bool:
-    if host.strip().lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.strip().strip("[]")).is_loopback
-    except ValueError:
-        return False  # a host name or a wildcard: assume it reaches the network
 
 
 def check_listen(host: str, settings: Settings) -> None:

@@ -14,21 +14,37 @@ sends MODELHARBOR_ADMIN_TOKEN from its own environment when that is set, and wit
 those two tools are refused. The token does not change what a request from an MCP client
 does: it still has source "mcp" and waits for the user unless the user allowed MCP requests.
 
+Its own clients are a separate matter. Over HTTP (`--transport streamable-http`), with
+MODELHARBOR_MCP_TOKEN set, every request needs `Authorization: Bearer <that token>` and is
+refused with 401 without it; a non-loopback `--host` is refused at start unless it is set,
+the same rule the service follows for its admin token. An empty value counts as not set.
+Over stdio the client is the process that started the server, so the token is not used.
+
     modelharbor-mcp                         # stdio, for a local MCP client
     modelharbor-mcp --transport streamable-http --port 8766
     MODELHARBOR_URL=http://127.0.0.1:8765   # where the service is
     MODELHARBOR_ADMIN_TOKEN=...             # when the service has one; never an argument
+    MODELHARBOR_MCP_TOKEN=...               # what HTTP clients must send; never an argument
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
 import os
 from typing import Any
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from modelharbor.listen import ListenRefused, is_loopback
+
+MCP_TOKEN_ENV = "MODELHARBOR_MCP_TOKEN"
 
 INSTRUCTIONS = (
     "ModelHarbor manages local LLM model files across storage tiers. Tier 1 is the hottest "
@@ -141,14 +157,74 @@ def build(client: httpx.Client) -> MCPServer:
     return server
 
 
+def client_token() -> str | None:
+    """The token HTTP clients must send, from MODELHARBOR_MCP_TOKEN; empty counts as unset."""
+    return os.environ.get(MCP_TOKEN_ENV) or None
+
+
+def check_listen(host: str, token: str | None) -> None:
+    """The service's rule for the HTTP transport: a loopback address needs nothing; any
+    other address needs the client token. Raises ListenRefused before anything listens."""
+    if is_loopback(host) or token:
+        return
+    raise ListenRefused(
+        f"modelharbor-mcp: refusing to listen on {host}, which is not a loopback address, "
+        f"without a client token. Set {MCP_TOKEN_ENV} (clients then send it as "
+        "'Authorization: Bearer <token>'), or use --host 127.0.0.1 to listen on this "
+        "machine only.")
+
+
+class RequireBearer:
+    """ASGI middleware: every HTTP request needs `Authorization: Bearer <token>`, compared
+    in constant time; anything else gets 401. Lifespan events pass through."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self._expected = token.encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            scheme, _, given = Headers(scope=scope).get("authorization", "").partition(" ")
+            if scheme.lower() != "bearer" or not hmac.compare_digest(
+                    given.strip().encode(), self._expected):
+                response = JSONResponse(
+                    {"error": "unauthorized",
+                     "error_description": "this MCP server needs its client token as a "
+                                          "bearer token"},
+                    status_code=401, headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def http_app(server: MCPServer, host: str, token: str | None) -> Starlette:
+    """The streamable-HTTP app, guarded by the client token when there is one. The SDK's own
+    auth option is OAuth (an issuer and resource metadata), so a static token is checked by
+    a middleware on the Starlette app it builds instead."""
+    app = server.streamable_http_app(host=host)
+    if token:
+        app.add_middleware(RequireBearer, token=token)
+    return app
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="ModelHarbor MCP server")
+    p = argparse.ArgumentParser(
+        description="ModelHarbor MCP server",
+        epilog=f"Over streamable-http, {MCP_TOKEN_ENV} (environment only) is the bearer token "
+               "every client request must carry; without it only a loopback --host is "
+               "allowed. Over stdio it is not used. MODELHARBOR_ADMIN_TOKEN, when set, is "
+               "sent to the service.")
     p.add_argument("--url", default=os.environ.get("MODELHARBOR_URL", "http://127.0.0.1:8765"),
                    help="the ModelHarbor service (default: MODELHARBOR_URL or localhost:8765)")
     p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
-    p.add_argument("--host", default="127.0.0.1", help="for streamable-http")
+    p.add_argument("--host", default="127.0.0.1",
+                   help=f"for streamable-http (default 127.0.0.1); any non-loopback address "
+                        f"needs {MCP_TOKEN_ENV}")
     p.add_argument("--port", type=int, default=8766, help="for streamable-http")
     a = p.parse_args()
+    mcp_token = client_token()
+    if a.transport == "streamable-http":
+        check_listen(a.host, mcp_token)
     # The service's admin token, when it has one: from the environment only.
     token = os.environ.get("MODELHARBOR_ADMIN_TOKEN")
     headers = {"X-Admin-Token": token} if token else {}
@@ -157,7 +233,10 @@ def main() -> None:
         if a.transport == "stdio":
             server.run("stdio")
         else:
-            server.run("streamable-http", host=a.host, port=a.port)
+            import uvicorn
+
+            uvicorn.run(http_app(server, a.host, mcp_token), host=a.host, port=a.port,
+                        log_level=server.settings.log_level.lower())
 
 
 if __name__ == "__main__":
