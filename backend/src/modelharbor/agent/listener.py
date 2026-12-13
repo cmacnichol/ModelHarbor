@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,6 +29,11 @@ from modelharbor.listen import is_loopback
 log = logging.getLogger("modelharbor.agent.ready")
 
 MAX_BODY = 1024          # {"alias": ...} and nothing more
+# A refused request's unread body is read and dropped before the connection closes, up to
+# this much and for at most DRAIN_S: a socket closed with unread data resets the connection,
+# and the reset can reach the caller before the answer does.
+DRAIN_MAX = 1 << 20
+DRAIN_S = 2.0
 MAX_ALIAS = 100          # the service's alias column (catalog/limits.py)
 FIELDS = ("ready", "move", "phase", "reason", "progress")
 # Service answers passed on with their reason; any other status is reported as 502.
@@ -51,6 +58,43 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
         self.close_connection = True
+        self._drain()
+
+    def _unread(self) -> int:
+        """Bytes of the request body nobody has read: Content-Length minus what was read."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return 0
+        return max(0, length - getattr(self, "_body_read", 0))
+
+    def _drain(self) -> None:
+        """Read and drop the rest of the request body after the answer is sent, so closing
+        the connection does not reset it (Windows, and any system, sends a reset when a
+        socket closes with unread data, and the caller may then lose the answer). The
+        answer goes out first, with this side shut for sending, and the reading is
+        bounded by DRAIN_MAX bytes and DRAIN_S seconds in all: each read waits at most
+        what is left of that time and makes at most one call on the socket (read1), so a
+        caller trickling bytes cannot hold the thread longer. A larger or slower body
+        may still see a reset."""
+        left = min(self._unread(), DRAIN_MAX)
+        if left <= 0:
+            return
+        deadline = time.monotonic() + DRAIN_S
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            while left > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass   # the caller went away or was slow: nothing more to do
 
     def _local(self) -> bool:
         """A Host header naming this machine: a page in a browser here, reached through a
@@ -82,6 +126,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._answer(200, {"alias": alias} | {k: out.get(k) for k in FIELDS})
 
     def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+        self._body_read = 0
         if not self._local():
             return
         if urlsplit(self.path).path != "/ready":
@@ -99,8 +144,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not 0 < length <= MAX_BODY:
             self._answer(400, {"error": f"the body must be JSON of at most {MAX_BODY} bytes"})
             return
+        raw = self.rfile.read(length)
+        self._body_read = len(raw)
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(raw)
         except ValueError:
             body = None
         if not isinstance(body, dict) or set(body) != {"alias"}:
