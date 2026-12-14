@@ -109,11 +109,57 @@ def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
 
 
 def _replace(session: Session, req: MoveRequest, states: tuple[str, ...]) -> None:
-    """Cancel the artifact's other requests in `states`: `req` takes their place."""
+    """Cancel the artifact's other requests in `states`: `req` takes their place, and the
+    queued jobs of an approved one go with it unless `req` needs them (`_withdraw_jobs`)."""
     for old in session.scalars(select(MoveRequest).where(
             MoveRequest.artifact_id == req.artifact_id, MoveRequest.id != req.id,
-            MoveRequest.state.in_(states))):
+            MoveRequest.state.in_(states))).all():
+        approved = old.state == MoveState.approved.value
         _finish(old, MoveState.cancelled, "replaced by a newer request")
+        if approved:   # only an approval replaces an approved request
+            _withdraw_jobs(session, old, req)
+
+
+def _needs(new: MoveRequest | None, job: TransferJob) -> bool:
+    """Whether the approved request `new` wants the action `job` does: a copy to its tier
+    (the artifact's, or on the serving tier a dependency's), or, for a move or an assignment
+    to a colder tier, the removal of a copy on a hotter one."""
+    if new is None:
+        return False
+    if job.op == "remove":
+        return (new.assign or new.remove_hotter) and job.tier.level < new.tier.level
+    return job.tier_id == new.tier_id
+
+
+def _withdraw_jobs(session: Session, old: MoveRequest, new: MoveRequest | None = None) -> None:
+    """The queued jobs of `old`, an approved one-time move just cancelled or replaced by
+    `new`, go with it (issue 106). Jobs are not linked to requests: these are the queued
+    `request` jobs of its artifact, and on the serving tier of the dependencies it brings.
+    A running job is left to finish. A job `new` wants is kept and carries `new`'s reason
+    from now on, and so is a dependency's copy another approved request still brings."""
+    arts = {a.id for a in closure(session, old.artifact)}
+    jobs = session.scalars(select(TransferJob).where(
+        TransferJob.artifact_id.in_(arts), TransferJob.rule == "request",
+        TransferJob.state == JobState.queued)).all()
+    others = session.scalars(select(MoveRequest).where(
+        MoveRequest.state == MoveState.approved.value,
+        MoveRequest.artifact_id != old.artifact_id)).all()
+    for job in jobs:
+        if job.artifact_id != old.artifact_id and job.tier_id != old.tier_id:
+            continue   # a dependency's job this request did not ask for
+        if _needs(new, job):
+            if new is not None and not new.assign:
+                job.reason = limits.cut(
+                    f"move requested by {new.source}" if new.source else "move requested",
+                    TransferJob.reason)
+            continue
+        if job.artifact_id != old.artifact_id and any(
+                o.tier_id == job.tier_id and job.artifact_id in
+                {a.id for a in closure(session, o.artifact)} for o in others):
+            continue
+        job.state, job.finished = JobState.cancelled, utcnow()
+        job.detail = ("its move request was replaced by a newer request" if new is not None
+                      else "its move request was cancelled")
 
 
 def _apply(session: Session, req: MoveRequest) -> None:
@@ -192,7 +238,10 @@ def approve(session: Session, req: MoveRequest) -> None:
 def cancel(session: Session, req: MoveRequest) -> None:
     if req.state not in OPEN:
         raise MoveError(f"a {req.state} request cannot be cancelled")
+    approved = req.state == MoveState.approved.value
     _finish(req, MoveState.cancelled, "cancelled by the user")
+    if approved:
+        _withdraw_jobs(session, req)
     session.commit()
 
 
