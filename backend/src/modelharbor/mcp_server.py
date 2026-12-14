@@ -377,8 +377,10 @@ def http_app(server: MCPServer, host: str, token: str | None) -> Starlette:
     return app
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """The command's grammar (also read by scripts/gen_reference.py for docs/reference)."""
     p = argparse.ArgumentParser(
+        prog="modelharbor-mcp",
         description="ModelHarbor MCP server",
         epilog=f"Over streamable-http, {MCP_TOKEN_ENV} (environment only) is the bearer token "
                "every client request must carry; without it only a loopback --host is "
@@ -391,7 +393,11 @@ def main() -> None:
                    help=f"for streamable-http (default 127.0.0.1); any non-loopback address "
                         f"needs {MCP_TOKEN_ENV}")
     p.add_argument("--port", type=int, default=8766, help="for streamable-http")
-    a = p.parse_args()
+    return p
+
+
+def main() -> None:
+    a = build_parser().parse_args()
     mcp_token = client_token()
     if a.transport == "streamable-http":
         check_listen(a.host, mcp_token)

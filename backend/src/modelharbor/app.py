@@ -126,10 +126,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-def main() -> None:
-    import uvicorn
-
-    p = argparse.ArgumentParser(description="Run the ModelHarbor API")
+def build_parser() -> argparse.ArgumentParser:
+    """The command's grammar (also read by scripts/gen_reference.py for docs/reference)."""
+    p = argparse.ArgumentParser(prog="modelharbor", description="Run the ModelHarbor API")
     p.add_argument("--host", default=os.environ.get("MODELHARBOR_HOST") or "127.0.0.1",
                    help="listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any "
                         "non-loopback address needs MODELHARBOR_ADMIN_TOKEN or "
@@ -137,7 +136,13 @@ def main() -> None:
     p.add_argument("--port", type=int, default=int(os.environ.get("MODELHARBOR_PORT") or 8765),
                    help="listen port (env MODELHARBOR_PORT; default 8765)")
     p.add_argument("--reload", action="store_true")
-    a = p.parse_args()
+    return p
+
+
+def main() -> None:
+    import uvicorn
+
+    a = build_parser().parse_args()
     check_listen(a.host, get_settings())
     if a.reload:
         uvicorn.run("modelharbor.app:create_app", factory=True, host=a.host, port=a.port,
