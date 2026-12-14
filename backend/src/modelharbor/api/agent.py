@@ -231,6 +231,7 @@ def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsD
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"
     old = _too_old(agent, cfg)
+    agent.refused = old is not None
     if old is not None:
         # An older agent reads each tier's root as the model folder: nothing it reports is
         # kept, and it is never connected (dispatch.connected), so it is given nothing.
