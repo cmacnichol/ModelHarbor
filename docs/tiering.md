@@ -81,6 +81,15 @@ With several current entries for one variant, a download or import goes to the e
 
 "Last used" is the last successful inference, not file access time.
 
+### Archive layout
+
+The archive tier is laid out like every other tier ([ADR 0004](adr/0004-archive-keeps-every-artifact.md)): its model folder is the root plus the tier's folder (`models` by default), and the library folders sit directly under it, `hf/<owner>/<repo>`, as on the serving and ready tiers. There is no level for retired models: the archive holds a copy of every current artifact, retired or not, so a folder named for retired models in front of the library folders is a layout from before the archive kept every artifact. *Retire* stays the word for assigning an artifact to the archive tier; it names no folder.
+
+**Renaming an old layout.** A tier's folder changes only while the tier holds no copies, because every copy's path is relative to it (`PATCH /api/tiers`, "`<tier>` holds N copies; its folder changes only…"). So:
+
+- **The archive tier holds no copies yet.** Move any files in the old folder up to the model folder on the share (the user does this: ModelHarbor changes no share, and model files move only by approved agent jobs). On the Tiers page set the tier's folder to `models`. In each agent's config, and in `local_roots` for the local agent, set the tier's root to the share's root, so root plus folder is the new model folder; a root that still ends in the old folder name can leave the agent reporting the tier not present (docs/host-agent.md, "The old layout"). Restart the agent, run `modelharbor-agent check`, write the marker with `init-tier <name> --execute` (changing the folder clears the tier's marker, so none is "already written"), then start a scan: files found there are imported as in "Importing models already on a tier".
+- **The archive tier already holds copies.** The folder cannot be changed. The old folder name only labels where the files sit, and nothing else depends on it, so it can stay. Moving it needs a way to re-point a tier's copies after the files were moved, which does not exist yet (follow-up).
+
 ### Archive space
 
 Nothing is removed from the archive tier to make room. A copy or a download that does not fit waits with the reason (one function, `policy.archive_room`, decides both, and gives the room the download panel shows): it does not fit when it would take the tier past its budget (100%, not the high-water mark), or past the free space an agent reports for the tier (`free` in the agent's tier report; the local agent reports none, and then the budget is all there is). The user sets the archive tier's high-water mark on the Tiers page like any other tier's; past it, by the budget or by the disk's reported fullness, the Tiers page warns, and so does every evaluation that runs rule 4. Copies a newer revision replaces in place are still counted until they are replaced.
