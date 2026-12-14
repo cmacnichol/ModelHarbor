@@ -428,7 +428,7 @@ Second entry point of the same package (plan, "Agent packaging"); it imports onl
 
   `state` is `reached`, `not there: <why>`, `no marker: run modelharbor-agent init-tier <name> --execute`, or `not reached:` the read check failed, the folder holds another tier's marker, or the service has no tier of that name. Free space is shown in MB below 1 GB.
 
-  A service that does not answer gets a line naming the address tried and what failed, in plain words (issue 156): connection refused, timed out connecting, connected but no answer in time, the name does not resolve, no route to host, or a TLS failure with its reason; `check` then exits 1. The agent's own logs give the same words. `check` prints only its own lines: the HTTP client's per-request log lines appear only with `-v`.
+  A service that does not answer gets a line naming the address tried and what failed, in plain words (issue 156): connection refused, timed out connecting, connected but no answer in time, the name does not resolve, no route to host, or a TLS failure with its reason; `check` then exits 1. The agent's own logs give the same words, and no reason holds the token. A token that cannot be sent in a header (non-ASCII, a control character, whitespace at either end) gets the fixed sentence "the token holds a character that cannot be sent in a header", never a traceback: `check` exits 1, the other commands exit 2. Every `modelharbor-agent` command logs only its own lines: the HTTP client's per-request log lines appear only with `-v`.
 
   ```text
   service: the service at https://modelharbor.example.lan does not answer: connection refused

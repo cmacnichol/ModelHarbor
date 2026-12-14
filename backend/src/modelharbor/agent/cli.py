@@ -27,7 +27,13 @@ from pathlib import Path
 import httpx
 
 from modelharbor.agent import executor, runner
-from modelharbor.agent.client import Refused, ServiceClient, Unreachable
+from modelharbor.agent.client import (
+    HEADER_TOKEN,
+    Refused,
+    ServiceClient,
+    Unreachable,
+    token_sendable,
+)
 from modelharbor.agent.config import ConfigError, load_config, load_secrets
 from modelharbor.agent.runner import Agent, locate, tier_report
 
@@ -38,6 +44,10 @@ def _client(cfg, secrets) -> ServiceClient:
     if not secrets.token:
         raise ConfigError("no agent token: set MODELHARBOR_AGENT_TOKEN_FILE (or "
                           "MODELHARBOR_AGENT_TOKEN) before starting the agent")
+    if not token_sendable(secrets.token):
+        # Never the token itself, nor the character: only where it came from.
+        raise ConfigError(f"{HEADER_TOKEN} (the token from {secrets.origin}: printable "
+                          "ASCII only, nothing else on its line)")
     return ServiceClient(cfg.service, secrets.token)
 
 
@@ -426,8 +436,9 @@ HTTP_LOGGERS = ("httpx", "httpcore")
 
 
 def quiet_http(verbose: bool) -> None:
-    """`check` prints its own lines only (issue 156): the HTTP client's per-request lines
-    (request addresses, at INFO) only with -v."""
+    """Every subcommand logs its own lines only (issue 156; `run` and the others decided
+    2026-12-14): the HTTP client's per-request lines (request addresses, at INFO) only
+    with -v. The agent's own INFO lines stay."""
     for name in HTTP_LOGGERS:
         logging.getLogger(name).setLevel(logging.DEBUG if verbose else logging.WARNING)
 
@@ -442,8 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
-    if a.cmd == "check":
-        quiet_http(a.verbose)
+    quiet_http(a.verbose)
     if a.cmd == "ready":
         return cmd_ready(a, command)
     try:

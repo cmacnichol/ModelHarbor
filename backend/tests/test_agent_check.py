@@ -25,7 +25,7 @@ from test_read_only import (  # noqa: F401  (world is a fixture)
 
 from modelharbor.agent import cli, runner
 from modelharbor.agent.cli import cmd_check, drive_letter_hint
-from modelharbor.agent.client import ServiceClient, Unreachable, explain
+from modelharbor.agent.client import HEADER_TOKEN, ServiceClient, Unreachable, explain
 from modelharbor.agent.config import AgentConfig, Secrets, TierPath
 from modelharbor.agent.executor import write_marker
 from modelharbor.agent.spec import MARKER_FILE
@@ -313,6 +313,42 @@ def test_a_token_that_cannot_go_in_a_header_is_never_printed(tmp_path, capsys, m
             "token holds a character that cannot be sent in a header") in out.splitlines()
 
 
+@pytest.mark.parametrize("token", ["tokén-secret", "tok中-secret", "tok-secret\n",
+                                   "tok\x00-secret"])
+def test_check_with_a_token_that_cannot_be_sent_says_so_without_a_traceback(
+        tmp_path, capsys, monkeypatch, token):
+    """httpx raises UnicodeEncodeError (not an httpx error) for a non-ASCII header value,
+    and h11 refuses a newline: either gets the same fixed sentence, never the token."""
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    cfg = _cfg(tmp_path)
+    code = cmd_check(cfg, Secrets(token=token, origin="MODELHARBOR_AGENT_TOKEN"))
+    out = capsys.readouterr().out
+    assert code == 1
+    assert f"service: {HEADER_TOKEN}" in "\n".join(out.splitlines()), out
+    assert "secret" not in out
+
+
+def test_run_with_a_token_that_cannot_be_sent_exits_2_without_a_traceback(
+        tmp_path, capsys, monkeypatch):
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    monkeypatch.delenv("MODELHARBOR_AGENT_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("MODELHARBOR_AGENT_TOKEN", "tokén-secret")
+    assert cli.main(["--config", str(cfg), "run"]) == 2
+    err = capsys.readouterr().err
+    assert HEADER_TOKEN in err and "secret" not in err and "Traceback" not in err
+
+
+def test_the_client_itself_words_an_unencodable_token():
+    """The second defence, for a client built without `_client`'s check."""
+    client = ServiceClient("http://testserver", "tokén-secret",
+                           http=httpx.Client(transport=_failing(AssertionError("sent"))))
+    with pytest.raises(Unreachable) as e:
+        client.tiers(["flash"])
+    assert str(e.value) == HEADER_TOKEN
+
+
 def test_the_unknown_error_fallback_redacts_the_token_and_any_bearer_value():
     class Odd(httpx.TransportError):
         pass
@@ -359,6 +395,38 @@ def test_check_keeps_httpx_request_lines_out_unless_verbose(tmp_path, monkeypatc
                                                             _http_loggers):
     assert _main_check(tmp_path, monkeypatch) == {"httpx": False, "httpcore": False}
     assert _main_check(tmp_path, monkeypatch, "-v") == {"httpx": True, "httpcore": True}
+
+
+@pytest.mark.parametrize("args,stubbed", [
+    (["run"], "cmd_run"), (["run", "--execute"], "cmd_run"),
+    (["init-tier", "flash"], "cmd_init_tier"), (["ready", "m", "--", "engine"], "cmd_ready"),
+])
+def test_every_subcommand_keeps_httpx_lines_out_unless_verbose_and_its_own_info_lines(
+        tmp_path, monkeypatch, request, _http_loggers, args, stubbed):
+    """Decided 2026-12-14 (issue 156): `run` too, and every other subcommand; the agent's
+    own INFO lines stay."""
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    # Under pytest the root logger already has handlers, so main's basicConfig does not
+    # set its level: set INFO as basicConfig would outside tests.
+    root = logging.getLogger()
+    before = root.level
+    root.setLevel(logging.INFO)     # setLevel, not setattr: it clears the loggers' caches
+    request.addfinalizer(lambda: root.setLevel(before))
+
+    def go(*flags) -> dict:
+        seen: dict = {}
+
+        def stub(*a, **k):
+            seen.update({n: logging.getLogger(n).isEnabledFor(logging.INFO)
+                         for n in ("httpx", "httpcore", "modelharbor.agent")})
+            return 0
+        monkeypatch.setattr(cli, stubbed, stub)
+        assert cli.main([*flags, "--config", str(cfg), *args]) == 0
+        return seen
+
+    assert go() == {"httpx": False, "httpcore": False, "modelharbor.agent": True}
+    assert go("-v") == {"httpx": True, "httpcore": True, "modelharbor.agent": True}
 
 
 def test_one_failing_tier_fails_the_check(tmp_path, capsys):

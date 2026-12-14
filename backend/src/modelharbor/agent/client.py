@@ -49,6 +49,14 @@ def _causes(e: BaseException) -> list[BaseException]:
 
 _BEARER = re.compile(r"(?i)\bBearer\s+\S+")
 HEADER_TOKEN = "the token holds a character that cannot be sent in a header"
+_SENDABLE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
+
+
+def token_sendable(token: str) -> bool:
+    """Whether the token can go in the Authorization header: printable ASCII, with no
+    whitespace at either end (httpx encodes header values as ASCII; h11 refuses control
+    characters)."""
+    return _SENDABLE.fullmatch(token) is not None
 
 
 def explain(e: Exception, host: str | None = None, secret: str | None = None) -> str:
@@ -125,7 +133,11 @@ class ServiceClient:
                 r = self._http.request(method, self.service + path, json=body, params=params,
                                        headers=self._headers)
         except httpx.HTTPError as e:
-            raise Unreachable(explain(e, self._host, self._token), self.service) from e
+            raise Unreachable(explain(e, self._host, self._token), self.service) from None
+        except UnicodeEncodeError:
+            # httpx encodes header values as ASCII; the error is not an httpx one. Its text
+            # names the character, so it is not kept (`from None`).
+            raise Unreachable(HEADER_TOKEN, self.service) from None
         if r.status_code == 204:
             return 204, None
         try:
