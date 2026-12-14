@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
@@ -149,17 +149,27 @@ def _withdraw_jobs(session: Session, old: MoveRequest, new: MoveRequest | None =
             continue   # a dependency's job this request did not ask for
         if _needs(new, job):
             if new is not None and not new.assign:
-                job.reason = limits.cut(
+                _while_queued(session, job, reason=limits.cut(
                     f"move requested by {new.source}" if new.source else "move requested",
-                    TransferJob.reason)
+                    TransferJob.reason))
             continue
         if job.artifact_id != old.artifact_id and any(
                 o.tier_id == job.tier_id and job.artifact_id in
                 {a.id for a in closure(session, o.artifact)} for o in others):
             continue
-        job.state, job.finished = JobState.cancelled, utcnow()
-        job.detail = ("its move request was replaced by a newer request" if new is not None
-                      else "its move request was cancelled")
+        _while_queued(session, job, state=JobState.cancelled, finished=utcnow(),
+                      detail=("its move request was replaced by a newer request"
+                              if new is not None else "its move request was cancelled"))
+
+
+def _while_queued(session: Session, job: TransferJob, **values: object) -> None:
+    """Write `values` to `job` only while it is still queued, in one conditional UPDATE: an
+    agent that claimed it since it was read (dispatch.claim, the same compare-and-set) keeps
+    it running, and it is left to finish."""
+    session.execute(update(TransferJob)
+                    .where(TransferJob.id == job.id, TransferJob.state == JobState.queued)
+                    .values(**values).execution_options(synchronize_session=False))
+    session.expire(job)
 
 
 def _apply(session: Session, req: MoveRequest) -> None:

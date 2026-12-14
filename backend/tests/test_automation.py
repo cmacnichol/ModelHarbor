@@ -880,3 +880,34 @@ def test_approving_a_pending_request_replaces_the_approved_one(env):
     assert client.post(f"/api/moves/{theirs}/approve").json()["state"] == "approved"
     states = {m["id"]: m["state"] for m in client.get("/api/moves").json()}
     assert states == {mine: "cancelled", theirs: "approved"}
+
+
+def test_a_job_claimed_while_its_request_is_cancelled_keeps_running(env, monkeypatch):
+    """Review of PR 165: an agent claims the job after the request's jobs were read and
+    before they are withdrawn. The withdrawal is conditional on `queued`, so the claim wins
+    and the job is left to finish."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import object_session
+
+    from modelharbor.tiers import moves
+
+    client, _, _ = env
+    _add("m")
+    move = _move(client, "m", "ssd").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+    needs = moves._needs
+
+    def claimed_meanwhile(new, job):
+        # What dispatch.claim does, on the row only: this session's job still reads queued.
+        session = object_session(job)
+        session.execute(update(TransferJob).where(TransferJob.id == job.id)
+                        .values(state=JobState.running, claim_id="c1")
+                        .execution_options(synchronize_session=False))
+        return needs(new, job)
+
+    monkeypatch.setattr(moves, "_needs", claimed_meanwhile)
+    assert client.post(f"/api/moves/{move}/cancel").json()["state"] == "cancelled"
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "running")]
+    job = _job()
+    assert (job.claim_id, job.detail) == ("c1", None)
