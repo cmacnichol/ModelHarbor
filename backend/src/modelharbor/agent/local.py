@@ -40,11 +40,16 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import new_session
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import Source, SourceRateLimited
 from modelharbor.tiers import access, dispatch, moves, roots
 from modelharbor.tiers import jobs as jobq
 
 log = logging.getLogger("modelharbor.agent")
+
+# After the source answers 429: how long the worker leaves it alone when it names no delay,
+# and the longest delay it honours (issue 155).
+RATE_LIMIT_REST_S = 300.0
+RATE_LIMIT_MAX_REST_S = 3600.0
 
 
 class LocalReport:
@@ -402,6 +407,7 @@ class Worker:
                                 settings.downloads.staging_dir, settings)
         self.last_pass: object | None = None  # the local agent's heartbeat
         self._engines_read: float | None = None
+        self._source_rest_until: float | None = None  # monotonic; see source_resting
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -433,9 +439,10 @@ class Worker:
             found.park_scans(session, self.settings)
             self.agent.run_scans(session)
             if self.source is not None:
-                found.match_new(session, self.source)
-                found.check_hashes(session, self.source)  # after an import's hash mismatch
-                self.check_updates(session)
+                if not self.source_resting():
+                    self.match_found(session)
+                if not self.source_resting():
+                    self.check_updates(session)
                 self.apply_updates(session)
             # Each job is chosen from the tiers as they are now, so clearing a tier's local
             # agent stops work there after the job that is running.
@@ -445,6 +452,30 @@ class Worker:
                     break
                 self.agent.run_claimed(session, *claimed)
                 jobq.reconcile(session, idle_days)  # a finished copy may unblock a removal
+
+    def source_resting(self) -> bool:
+        """Whether the source rate-limited a read of this worker's and its delay has not
+        passed: until then the pass leaves the source alone."""
+        return self._source_rest_until is not None and time.monotonic() < self._source_rest_until
+
+    def match_found(self, session: Session) -> None:
+        """Match a bounded number of new found models, then look for the commits of the
+        hashes failed imports kept. Metadata calls only. At the source's first 429 both stop
+        for this pass, without waiting it out, and the source is left alone for the delay it
+        asked for (RATE_LIMIT_REST_S when it named none); the rest of the pass goes on
+        (issue 155)."""
+        if self.source is None:
+            return
+        try:
+            found.match_new(session, self.source, self.settings.jobs.match_per_pass)
+            found.check_hashes(session, self.source)  # after an import's hash mismatch
+        except SourceRateLimited as e:
+            session.rollback()
+            wait = min(RATE_LIMIT_REST_S if e.retry_after is None else e.retry_after,
+                       RATE_LIMIT_MAX_REST_S)
+            self._source_rest_until = time.monotonic() + wait
+            log.warning("the source is rate limiting reads; matching found models resumes "
+                        "in %g seconds (%s)", wait, e)
 
     def check_updates(self, session: Session) -> None:
         """The update check of the artifacts that are due (docs/tiering.md, "Updates").

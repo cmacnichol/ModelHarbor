@@ -17,7 +17,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from modelharbor.sources.base import Source, VariantInfo
+from modelharbor.sources.base import Source, SourceRateLimited, VariantInfo
 from modelharbor.sources.variants import _SHARD, _WEIGHT_SUFFIXES
 
 LIKELY, REPOSITORY, NONE = "likely", "repository", "none"
@@ -161,7 +161,8 @@ def hint_queries(found: Findable) -> list[str]:
 
 def candidates(found: Findable, src: Source) -> list[dict]:
     """Ranked candidates, best first; never empty. One repository that cannot be read does
-    not stop the others."""
+    not stop the others. A rate limit (`SourceRateLimited`) does: it is raised, and the
+    found model keeps no match, to be matched again later."""
     out: list[Candidate] = []
     errors: list[str] = []
 
@@ -174,6 +175,8 @@ def candidates(found: Findable, src: Source) -> list[dict]:
             return
         try:
             c = check(found, src, repo, by_size=header)
+        except SourceRateLimited:  # not an answer about this repository: no match is kept
+            raise
         except Exception as e:  # missing, gated, unreachable: say so and go on
             errors.append(f"{repo}: {e}")
             return
@@ -203,6 +206,8 @@ def candidates(found: Findable, src: Source) -> list[dict]:
             for hit in src.search(query, "any", "best", MAX_SEARCH):
                 for repo in (hit.members or [hit.repo]):
                     consider(repo, searched=True)
+        except SourceRateLimited:
+            raise
         except Exception as e:
             errors.append(str(e))
     out.sort(key=lambda c: c.confidence != LIKELY)

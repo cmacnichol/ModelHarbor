@@ -101,6 +101,9 @@ class DownloadsConfig(BaseModel):
 
 class JobsConfig(BaseModel):
     interval_s: float = 30  # how often assignments are re-checked and local jobs run
+    # Found models matched per worker pass, at most; the rest wait for the next pass, so a
+    # scan that finds thousands neither holds the pass nor floods the source (issue 155).
+    match_per_pass: int = Field(default=20, ge=1)
 
 
 class AgentsConfig(BaseModel):
