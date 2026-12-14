@@ -279,6 +279,8 @@ A host agent tells the service it is alive with `POST /api/agent/ping`, on a fix
 
 A new section of the app beside Tiers and Settings. It lists the local agent and every configured agent.
 
+**Install an agent** (issue 143, built 2026-12-14). A collapsed panel above the list: one section per OS (the browser's own first) with the first command (`uv tool install` of the backend package, from `GET /api/agents/install`), links to that OS's page and service file under `deploy/agent/`, and an `agent.yml` to start from with this service's address (`allow_http: true` is added when the address is plain http, as an agent would refuse it otherwise; never a token). The OS pages and [deploy/agent/README.md](../deploy/agent/README.md) own the full steps; the panel repeats none of them. The links and the command point at the git tag in `agents.release_tag` (harbor.yml) when one is set; with none they point at the default branch, and the panel says that the branch may be newer than the service. `agents.repo_url` names the repository (default: the public one).
+
 | For each configured agent | |
 |---|---|
 | Shown | Name, active or inactive with the time of the last ping and of the last change, what the last ping said it was doing, version, OS, each tier it reports with its root there, the folder and the model folder they make, whether the root is a mount point and its source, reached or not and why, its access (read, write, read-only by its `agent.yml` or by the tier's settings on the Tiers page, or the failed check with the reason), free space, the tiers that chose it, the job it is running |

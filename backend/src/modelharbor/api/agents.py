@@ -6,7 +6,7 @@ not a read (api/auth.py)."""
 from __future__ import annotations
 
 import secrets
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -35,6 +35,7 @@ from modelharbor.tiers import access, dispatch, roots
 from modelharbor.tiers.store import list_tiers
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
+DEFAULT_BRANCH = "main"
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
 
@@ -218,6 +219,54 @@ def _created(session: Session, agent: Agent, token: str, cfg: Settings,
              "MODELHARBOR_AGENT_TOKEN_FILE at it (or set MODELHARBOR_AGENT_TOKEN):\n"
              "MODELHARBOR_AGENT_TOKEN=<the token above>"),
         config=config)
+
+
+class InstallOs(BaseModel):
+    id: Literal["macos", "windows", "linux"]
+    label: str
+    readme: str     # the OS page of deploy/agent/, at `ref`
+    files: list[dict[str, str]]  # {"label", "url"}: the service definition or installer
+
+
+class InstallOut(BaseModel):
+    """What someone installing a host agent needs (issue 143): the version this service runs,
+    the git ref the links point at, the `uv tool install` source and the per-OS pages."""
+
+    version: str
+    ref: str               # the release tag, or the default branch
+    ref_is_tag: bool       # False: no release tag is configured, so `ref` is the default branch
+    service: str           # this service's address as the agent should name it
+    https: bool            # False: an agent refuses it unless allow_http is set (or it is loopback)
+    uv_source: str         # for `uv tool install "<uv_source>"`
+    common: str            # deploy/agent/README.md at `ref`
+    example: str           # deploy/agent/agent.example.yml at `ref`
+    systems: list[InstallOs]
+
+
+@router.get("/install", response_model=InstallOut)
+def install(request: Request, cfg: SettingsDep) -> InstallOut:
+    """Links and the install command for a host agent. Read-only, like the list."""
+    from modelharbor import __version__
+
+    repo = cfg.agents.repo_url.rstrip("/")
+    tag = (cfg.agents.release_tag or "").strip() or None
+    ref = tag or DEFAULT_BRANCH
+    blob = f"{repo}/blob/{ref}/deploy/agent"
+    service = str(request.base_url).rstrip("/")
+    return InstallOut(
+        version=__version__, ref=ref, ref_is_tag=tag is not None, service=service,
+        https=service.lower().startswith("https://"),
+        uv_source=f"git+{repo}@{ref}#subdirectory=backend",
+        common=f"{blob}/README.md", example=f"{blob}/agent.example.yml",
+        systems=[
+            InstallOs(id="macos", label="macOS", readme=f"{blob}/macos/README.md", files=[
+                {"label": "LaunchDaemon plist",
+                 "url": f"{blob}/macos/com.example.modelharbor-agent.plist"}]),
+            InstallOs(id="windows", label="Windows", readme=f"{blob}/windows/README.md", files=[
+                {"label": "install-agent.ps1", "url": f"{blob}/windows/install-agent.ps1"}]),
+            InstallOs(id="linux", label="Linux", readme=f"{blob}/linux/README.md", files=[
+                {"label": "systemd unit", "url": f"{blob}/linux/modelharbor-agent.service"}]),
+        ])
 
 
 @router.get("", response_model=AgentsOut)

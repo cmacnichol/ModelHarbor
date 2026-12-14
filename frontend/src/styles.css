@@ -377,3 +377,6 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: flex; flex-directio
 .size-input { width: 72px; }
 .filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .chip { padding: 1px 8px; border-radius: 99px; background: var(--panel-2); font-size: 12px; }
+
+.install-panel summary { cursor: pointer; }
+.install-panel details { margin: 6px 0 6px 12px; }

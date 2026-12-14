@@ -10,6 +10,8 @@ A host agent (`modelharbor-agent`) does the file work for the tiers on its machi
 
 [`agent.example.yml`](agent.example.yml) has a configuration example for each.
 
+The Agents page has an **Install an agent** panel with the first command for each OS, links to these pages and an `agent.yml` to start from ([docs/host-agent.md](../../docs/host-agent.md), "Agents page"); the steps below stay the owner of the details.
+
 ## Steps on every OS
 
 1. **Add the agent** on the Agents page. Its token is shown once: keep it for step 3.
