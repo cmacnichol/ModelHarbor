@@ -47,9 +47,25 @@ def _causes(e: BaseException) -> list[BaseException]:
     return seen
 
 
-def explain(e: Exception, host: str | None = None) -> str:
+_BEARER = re.compile(r"(?i)\bBearer\s+\S+")
+HEADER_TOKEN = "the token holds a character that cannot be sent in a header"
+
+
+def explain(e: Exception, host: str | None = None, secret: str | None = None) -> str:
     """What failed when a request got no answer, in plain words and never only an
-    exception's class name (issue 156). Never holds a header, so never the token."""
+    exception's class name (issue 156). Never the token: an error from building the
+    request (h11 quotes a refused header whole) gets fixed words, and every reason has
+    `secret` and any `Bearer ...` value taken out before it is returned."""
+    reason = _explain(e, host)
+    if secret and secret.strip():
+        reason = reason.replace(secret, "<token>").replace(secret.strip(), "<token>")
+    return _BEARER.sub("Bearer <token>", reason)
+
+
+def _explain(e: Exception, host: str | None) -> str:
+    if isinstance(e, httpx.LocalProtocolError):
+        return HEADER_TOKEN if "header" in str(e).lower() else \
+            "the request could not be sent (refused before it left this machine)"
     chain = _causes(e)
     for c in chain:
         if isinstance(c, ssl.SSLError):
@@ -98,6 +114,7 @@ class ServiceClient:
         except httpx.InvalidURL:
             self._host = None
         self._http = http or httpx.Client(timeout=timeout)
+        self._token = token     # only to take it out of an error's text (`explain`)
         self._headers = {"Authorization": f"Bearer {token}"}
         self._lock = threading.Lock()  # one call at a time over the shared client
 
@@ -108,7 +125,7 @@ class ServiceClient:
                 r = self._http.request(method, self.service + path, json=body, params=params,
                                        headers=self._headers)
         except httpx.HTTPError as e:
-            raise Unreachable(explain(e, self._host), self.service) from e
+            raise Unreachable(explain(e, self._host, self._token), self.service) from e
         if r.status_code == 204:
             return 204, None
         try:

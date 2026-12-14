@@ -296,6 +296,33 @@ def test_check_names_the_address_and_says_what_failed(tmp_path, capsys, monkeypa
     assert "secret-token-value" not in out
 
 
+def test_a_token_that_cannot_go_in_a_header_is_never_printed(tmp_path, capsys, monkeypatch):
+    """h11 refuses a header value with a newline and quotes the whole header in its
+    message: the reason gets fixed words, never that text."""
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    token = "secret-token-value\n"
+    exc = httpx.LocalProtocolError(f"Illegal header value {('Bearer ' + token).encode()!r}")
+    cfg = AgentConfig(service="https://harbor.example.lan:8765", name="ai-01",
+                      tiers={"flash": TierPath(tmp_path / "root")})
+    client = ServiceClient(cfg.service, token, http=httpx.Client(transport=_failing(exc)))
+    code, out = _check(capsys, cfg, client)
+    assert code == 1
+    assert "secret-token-value" not in out and "Bearer" not in out
+    assert ("service: the service at https://harbor.example.lan:8765 does not answer: the "
+            "token holds a character that cannot be sent in a header") in out.splitlines()
+
+
+def test_the_unknown_error_fallback_redacts_the_token_and_any_bearer_value():
+    class Odd(httpx.TransportError):
+        pass
+
+    reason = explain(Odd("broke while sending Authorization: Bearer abc.def and tok-123"),
+                     secret="tok-123")
+    assert "abc.def" not in reason and "tok-123" not in reason
+    assert reason.startswith("no answer: ")
+
+
 def test_an_unknown_failure_still_says_more_than_a_class_name():
     class Odd(httpx.TransportError):
         pass
