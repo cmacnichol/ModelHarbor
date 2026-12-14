@@ -1141,8 +1141,8 @@ def test_with_no_agent_connected_scans_and_imports_wait_and_say_why(world):
     scan = _scan(client)  # no agent, no local agent
     s = _scan_now(client, scan["id"])
     assert s["state"] == "waiting" and s["detail"] == (
-        "waiting: no agent works on flash: choose its agent on the Tiers page, or tick "
-        "Local agent for flash if this service reaches it")
+        "waiting: no agent works on flash: choose an agent for flash on the Tiers page, or "
+        "tick Local agent for flash if this service reaches it")
 
     agent = _ready(client, roots)
     assert _scan_now(client, scan["id"])["state"] == "queued"
