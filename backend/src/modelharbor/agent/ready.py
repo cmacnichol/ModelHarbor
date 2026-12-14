@@ -14,6 +14,7 @@ runs is stopped as well (see `Parent`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ EXIT_DAEMON = 5     # the daemon is not reachable, or its listener is not config
 EXIT_PORT = 6       # the health port could not be bound, or was not free again in time
 EXIT_PARENT = 7     # the process that started `ready` (llama-swap) has gone
 PARENT_POLL_S = 0.5  # how often the watcher looks at the parent
+PARENT_GRACE_S = 2.0  # how long a call to the daemon may hold `ready` once the parent has gone
 # Kept out of the command's environment: the engine has no use for the agent's token.
 TOKEN_VARS = ("MODELHARBOR_AGENT_TOKEN", "MODELHARBOR_AGENT_TOKEN_FILE")
 WAITING = ("pending", "queued", "running", "waiting_room", "waiting_agent")
@@ -440,6 +442,7 @@ class Options:
     grace_s: float = 30.0      # how long the daemon may be unreachable while waiting
     watch_parent: bool = True  # end when the process that started `ready` has gone
     parent_poll_s: float = PARENT_POLL_S
+    parent_grace_s: float = PARENT_GRACE_S
 
 
 def _message(alias: str, out: dict) -> str:
@@ -649,12 +652,36 @@ def ready(opts: Options, daemon: Daemon, stop: threading.Event | None = None,
             watch.close()
 
 
+def abandon(code: int) -> None:
+    """Leave now, without unwinding: the main thread is inside a call that cannot be
+    interrupted."""
+    os._exit(code)
+
+
 def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
            run: Callable[[list[str], ParentWatch | None], int],
            watch: ParentWatch | None) -> int:
     gone = watch.gone if watch is not None else None
     state = State(message=f"{opts.alias}: asking ModelHarbor")
     health: Health | None = None
+    waited = threading.Event()   # set once the wait is over, whatever ended it
+
+    def give_up() -> None:
+        """The parent has gone. `stop` ends the wait at once unless the main thread is
+        inside a call to the daemon, which no event interrupts (up to its HTTP timeout).
+        Past the grace, free the port and leave, so a restarted llama-swap can bind it."""
+        if waited.wait(opts.parent_grace_s):
+            return
+        listener = health
+        if listener is not None:
+            with contextlib.suppress(OSError):
+                listener.close()
+        print(f"modelharbor-agent ready: {PARENT_GONE}", file=sys.stderr, flush=True)
+        abandon(EXIT_PARENT)
+
+    if watch is not None:
+        watch.on_gone(lambda: threading.Thread(
+            target=give_up, name="modelharbor-ready-give-up", daemon=True).start())
     try:
         first = ask(opts, daemon)
         if gone is not None and gone.is_set():
@@ -671,6 +698,7 @@ def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
         print(f"modelharbor-agent ready: {e}", file=sys.stderr, flush=True)
         return e.code
     finally:
+        waited.set()
         if health is not None:
             health.close()
     if opts.port is not None and not wait_free(opts.host, opts.port):

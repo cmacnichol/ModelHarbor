@@ -131,6 +131,17 @@ def by_alias(session: Session, alias: object) -> Artifact | None:
         Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).first()
 
 
+def older_revisions(session: Session, artifact: Artifact) -> list[Artifact]:
+    """The superseded revisions of `artifact`'s alias that still have a copy. An engine
+    reported by alias may have loaded any of them: it started before the alias moved, and
+    every revision shares one folder per tier, so a newer copy replaces the files it reads
+    in place."""
+    return list(session.scalars(select(Artifact).where(
+        Artifact.alias == artifact.alias, Artifact.id != artifact.id,
+        Artifact.superseded_by_id.is_not(None),
+        Artifact.id.in_(select(Copy.artifact_id)))).unique())
+
+
 def known_aliases(session: Session, aliases: list[str]) -> set[str]:
     """Which of `aliases` name a current artifact that is not removed: those a `ready`
     command can make ready."""
@@ -190,7 +201,16 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         served: Artifact | None = None
         for m in report.models:
             # The folder wins; the alias only where the folder names no copy.
-            artifact = match(session, m.tier, m.dir, m.file) or by_alias(session, m.alias)
+            artifact = match(session, m.tier, m.dir, m.file)
+            if artifact is None:
+                artifact = by_alias(session, m.alias)
+                # An alias says nothing of the revision: the older ones that still have a
+                # copy stay guarded too (no usage is counted for them).
+                for older in older_revisions(session, artifact) if artifact else ():
+                    session.add(EngineState(
+                        agent_id=agent_id, engine=report.name,
+                        model=limits.cut(m.model, EngineState.model), artifact=older,
+                        loaded=m.loaded, busy=m.busy, seen=now))
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),

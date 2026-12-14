@@ -106,7 +106,7 @@ Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roo
 
 ### Phase 4: engines and `ready`
 
-**Built 2026-12-13 on branch `agent-fixes-phase-4`.** 1076 tests pass on Windows with lint. Items 1 to 5 below are built; item 6 stays blocked. No live llama-swap or engine was used: whether llama-swap's `/running` gives each model's `cmd`, the bearer header for its key and its `auth` config format are unverified, and the parent watch on macOS and Linux has run nowhere but CI. Beyond the items: a `config:` key on a llama-swap engine entry (its config file, so `check` sees models that are not running), `GET /api/agent/aliases`, exit code 7 for a parent that has gone, and `ready` on Windows now passes an engine's exit code on unchanged (the -1 of issue 93 was an overflow).
+**Built 2026-12-13, merged (pull request 145).** Two review fixes made after the merge (commit `7b91f58`: the older revisions of a reported alias stay guarded; `ready` leaves a call to the daemon that holds it after its parent went) are not on `main` yet. 1076 tests pass on Windows with lint. Items 1 to 5 below are built; item 6 stays blocked. No live llama-swap or engine was used: whether llama-swap's `/running` gives each model's `cmd`, the bearer header for its key and its `auth` config format are unverified, and the parent watch on macOS and Linux has run nowhere but CI. Beyond the items: a `config:` key on a llama-swap engine entry (its config file, so `check` sees models that are not running), `GET /api/agent/aliases`, exit code 7 for a parent that has gone, and `ready` on Windows now passes an engine's exit code on unchanged (the -1 of issue 93 was an overflow).
 
 1. Issue 97.2: the in-use guard for engines started through a wrapper (read the alias from `ready`'s arguments, or document the `models:` entry).
 2. Issue 97.3: document and test a llama-swap key that only reads `/running` and the metrics.
@@ -117,10 +117,67 @@ Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roo
 
 ### Phase 5: run the checks again
 
-1. **Windows** (issue 93): W2, W5, W6 and 8.1, W8, 14.4, 14.6, 14.8 on the fixed build; then the checks never run: a boot with nobody logged on (14.5), wake from sleep (W13), W4, a failing task start.
-2. **macOS** (issue 94): section 14 and M8, M11 to M15 on the NFS shares; M7; M16 with the share unmounted; 7.4; the kept-copy link of 5.9; and the Windows findings looked for on macOS (issues 100, 117, 118 with a read-only mount and an unmounted share).
-3. **Linux** (issue 95): the whole run. It is the only system with no run at all.
-4. Close issues 93, 94, 95 and the matching lines of issue 64; record the results in plan.md.
+Planned 2026-12-13. Nothing in phases 1 to 4 has run on a real host: every fix was unit-tested, on Windows and in CI. Phase 5 is running, not building. A check that fails gets an issue and a fix of its own; the run goes on.
+
+The test plan is the body of issue 92, with one checklist per system in issues 93 (Windows), 94 (macOS) and 95 (Linux). Check numbers below are the plan's.
+
+#### 5.0 Before any run (no host needed)
+
+1. **Put the two review fixes on `main`** (commit `7b91f58`), and run every check on one commit of `main` after that. Record the commit in each run.
+2. **Correct the test plan** (issue 92's body), which phases 2 to 4 made wrong in places:
+
+   | Where | Now |
+   |---|---|
+   | 4.4, 7.1, 12.3, W1, W10, M7, M8, L6 | A tier stores a relative folder; each `agent.yml` names the tier's root (`local_roots` for the local agent). Check the report's `root`, `folder`, `path`, `mount` and `storage`, and the one-storage rule (a second marker is refused without `--replace`). 4.4's control is "File work by", not a checkbox. |
+   | 7.1, 14.4 | `check` always writes a probe and removes it, prints a block per tier, and exits 0, 1 or 2. 14.4 is tested as first written. |
+   | 14.5, 14.6 | A tier whose share is gone turns not reached within about a minute and recovers; staying `reached` is a failure. |
+   | 9.3 | Name `ready`'s exit codes, 7 for a parent that has gone among them; on Windows the engine's own code is passed on. Add: `check` lists llama-swap aliases the service does not know; an engine started through a wrapper is in use. |
+   | 9.4, M4, 14.7, M12 | One service account on the macOS inference host: the two-account steps go from the macOS list. 9.4 stays for Windows and Linux (L7). |
+   | 14.7, M11 to M14, L6, L11 | Shares are NFS, mounted by the administrator under `/nas/<share>` (macOS) or `/mnt/<share>` (Linux). The keychain, autofs-credential and credentials-file steps go. |
+   | W6, W8 | The installer's `-GrantBatchLogonRight` and `-AgentCommand`, not `runas`. `UV_LINK_MODE=copy` at install. |
+   | Section 8, macOS | One log file. |
+   | 2.3, 5.4, 5.9, 6.1, 7.3, 8, 11.3 | The corrections in issue 92's comments, never folded into the body. |
+
+3. **Reword issue 64**: item 1 names protocols 3 and 4 (agents below 5 are refused); item 9 says `ready` runs "under the engine's account without the agent's token", which one account ends.
+4. **Refresh the three checklists** (issues 93, 94, 95) from the corrected plan. Issue 94's boxes were never ticked; tick them from its comments first.
+
+#### 5.1 Windows (issue 93): first, the machine is at hand
+
+Scratch environment as before: a scratch service on loopback, local folders and a scratch share on the same machine, scratch accounts. No real NAS. The administrator part changes accounts, a user right and a scheduled task on the workstation, so it needs a go-ahead and an elevated session.
+
+| Step | Checks | Closes |
+|---|---|---|
+| Fixed, never run | W2 (a path over 260 characters: scan, import, copy, remove), W5 (a file open in another process: the copy stays, the removal is retried), 5.6 (a failed import no longer blocks Remove model), 9.2 (llama-server use counted without a request counter) | 98, 105 |
+| Tier folders and `check` | 7.1, 14.4 (read-only and no-access roots, the drive-letter hint), 14.6 (the share removed mid-run), W1, W10, an upgrade of a database with absolute tier paths | 117, and 125 if the free space is there for a read-only tier beside a writable one |
+| Installer, elevated | 8.1, W6, W8, 14.8 with `-Execute`: the right read and granted, `check` and `init-tier` through the one-off task, Task Scheduler's End with a job running, a failing start, 14.5 (a boot with nobody logged on), W13 (wake from sleep) | 129 |
+| `ready` and llama-swap | W7 with Ctrl+C; 9.3 with a real llama-swap: stop it while `ready` waits (code 7, port free) and while the engine runs (no engine left); whether `/running` gives each model's `cmd`; the bearer header; a key limited to the two endpoints | 97 items 2, 3, 5 on Windows |
+| Never run | W4, W3 with two real repositories, 6.1 idle, 6.2 last copy by hand, 7.3 lease wait-out, 7.7 | |
+
+#### 5.2 macOS (issue 94): the inference host
+
+Needs the owner first, since each is a change to the inference host or the NAS: the move to one service account, the NFS exports and the mounts under `/nas/<share>`, and a go-ahead for each download. Until the mounts exist, only the local part can run.
+
+| Step | Checks | Closes |
+|---|---|---|
+| Local, no share | M1 (folders that differ only in case), 5.9 (the kept-copy link), 5.6 (import of a retired artifact; an empty artifact is not left), 9.2, 7.4 and 7.5 (`check` says read-only; free space per tier), M7 (an external drive unplugged) | 125 |
+| Service template | Section 8 on one account: the LaunchDaemon, one log file, a reboot | 97 item 1 stays dropped |
+| NFS shares | 14.1 to 14.8, M8, M11 to M15, M16: `mount: true` on a root that is a mount point with the model folder below it, a read-only export, the share unmounted mid-run and at boot, a wrong user ID (a refused delete keeps the copy) | 117 on macOS |
+| Engines and `ready` | 9.3 with llama-swap: in use for an engine started through a wrapper, `check` against the real config, the scoped key and its `auth` config, llama-swap stopped while `ready` waits and after the engine has replaced it (what is left behind); M9 (oMLX, LM Studio); M5 | 97 |
+| Never run | 4.3, 5.12, 7.1 with a fresh marker, 7.7, M6, M10 | |
+
+#### 5.3 Linux (issue 95): the whole run
+
+Waiting on the owner naming the machine: systemd and a container runtime, a full host and not a container (section 8). Then the whole checklist, 1.1 to 15.2 and L1 to L13, with the rules of the Windows run (pids recorded, boxes ticked, placeholders only, clean-up checked). It is the first run of the Linux README and unit, of the parent watch outside CI, and of NFS under `/mnt/<share>`. L2 (root), L6 (a real share) and the proxy part of L5 need a go-ahead each.
+
+#### 5.4 Close
+
+1. Issue 64, item by item, on the real hosts: the copy out of the serving tier (item 8) and `ready` with a second ready tier (item 9) need both hosts and the NAS.
+2. Close 93, 94, 95, 64, 97, 98, 105, 117, 125, 129 as their checks pass; move every "unverified" line of plan.md that a run settled.
+3. Close issue 131.
+
+**Order.** 5.0, then 5.1. 5.2's local part can run beside 5.1; its share part waits for the mounts. 5.3 whenever the machine is named. 5.4 last.
+
+**Not in phase 5:** issue 84 (`ready --hold`, blocked), issue 134 (more than one serving tier, a design question), and the service bugs the same runs found (90, 99, 102, 104, 106, 107, 108, 112). Those bugs make checks 2.4, 4.1, 4.9, 6.4, 6.5 and 11.3 fail again unless they are fixed first.
 
 ## 4. Order and risk
 
