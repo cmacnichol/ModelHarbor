@@ -22,6 +22,7 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    JobState,
     Tier,
     TierRole,
     TransferJob,
@@ -201,4 +202,85 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     session.commit()
     wake(request)
     return DownloadOut(artifact=artifact_out(art), job=job_out(job, cfg))
+
+
+class DownloadRequestIn(BaseModel):
+    """A request for a download, from an MCP client or an API client: it waits for the
+    user. It names no assignment, licence flag or new alias; the user decides those."""
+
+    repo: str = Field(max_length=limits.size(Artifact.repo))
+    variant: str = "default"
+    revision: str | None = Field(default=None, max_length=limits.size(Artifact.revision))
+    alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
+    tier: str | None = Field(default=None, max_length=limits.size(Tier.name))  # name
+    source: Literal["api", "mcp"] = "api"
+    note: str | None = Field(default=None, max_length=300)  # why, for the user to read
+
+
+_ASKED_BY = {"api": "an API client", "mcp": "an MCP client"}
+
+
+@router.post("/requests", response_model=DownloadOut, status_code=201)
+def request_download(body: DownloadRequestIn, session: SessionDep, cfg: SettingsDep,
+                     src: SourceDep) -> DownloadOut:
+    """Ask for a download (docs/tiering.md, "Move requests"). It writes the registry entry
+    and its lock, as a Download click does (metadata calls only), and leaves a *proposed*
+    download job that waits for the user's approval; nothing is fetched and no copy is
+    marked until the user approves it. Refused when the variant is in the registry at
+    another commit (an update is the user's to apply) or was removed from the library
+    (only the user downloads it again)."""
+    tier = _tier_named(session, body.tier)
+    want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
+                      alias=body.alias)
+    v, revision, license_ = _variant(src, want)
+    try:
+        before = pick_entry(session, body.repo, v, revision, body.alias)
+    except EntryError as e:
+        raise HTTPException(e.status, e.payload()) from e
+    if before is not None and before.removed:
+        raise HTTPException(409, f"{before.alias} was removed from the library: only the user "
+                                 "downloads it again")
+    if before is not None and before.revision != revision:
+        raise HTTPException(409, f"this variant is in the registry as {before.alias} at "
+                                 "another commit, or without one: only the user changes its "
+                                 "lock")
+    asked_by = _ASKED_BY[body.source]
+    try:
+        art = resolve_entry(session, body.repo, v, revision, license_, body.alias,
+                            note=f"Requested by {asked_by}.")
+    except EntryError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.payload()) from e
+    if not art.files:
+        session.rollback()
+        raise HTTPException(422, "the source lists no files for this variant")
+    session.flush()
+    asked = session.scalars(select(TransferJob).join(
+        Artifact, TransferJob.artifact_id == Artifact.id).where(
+        Artifact.alias == art.alias, TransferJob.op == jobq.DOWNLOAD,
+        TransferJob.state.in_((*OPEN_JOB_STATES, JobState.proposed)))).first()
+    if asked is not None:
+        session.rollback()
+        raise HTTPException(409, f"a download of {art.alias} to {asked.tier.name} is already "
+                                 f"{asked.state.value}")
+    row = session.scalars(select(Copy).where(Copy.artifact_id == art.id,
+                                             Copy.tier_id == tier.id)).first()
+    if row is not None and row.state == CopyState.verified:
+        session.rollback()
+        raise HTTPException(409, f"{art.alias} already has a verified copy on {tier.name}")
+    reason = f"Download asked for by {asked_by}"
+    if body.note:
+        reason += f": {body.note}"
+    job = jobq.propose_download(session, art, tier, reason, wrote_entry=before is None)
+    session.commit()
+    return DownloadOut(artifact=artifact_out(art), job=job_out(job, cfg))
+
+
+def _tier_named(session: Session, name: str | None) -> Tier:
+    if name is None:
+        return _tier(session, None)
+    tier = next((t for t in destinations(session) if t.name == name), None)
+    if tier is None:
+        raise HTTPException(404, f"no tier {name}")
+    return tier
 

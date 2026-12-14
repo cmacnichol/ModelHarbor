@@ -641,7 +641,8 @@ def test_mcp_tools_list_and_request_moves_that_wait_for_approval(env):
     _add("m")
     server = build(client)
     names = sorted(t.name for t in asyncio.run(server.list_tools()))
-    assert names == ["list_models", "list_moves", "list_tiers", "report_usage", "request_move"]
+    assert {"list_models", "list_moves", "list_tiers", "report_usage",
+            "request_move"} <= set(names)   # the full list: test_mcp_tools.py
 
     assert [t["name"] for t in _call(server, "list_tiers")] == ["ssd", "flash", "archive"]
     models = _call(server, "list_models", query="M")
