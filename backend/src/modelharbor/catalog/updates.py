@@ -17,10 +17,10 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Literal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from modelharbor.catalog import limits
-from modelharbor.catalog.models import Artifact, ArtifactFile, TierRole
+from modelharbor.catalog.models import Artifact, ArtifactFile, JobState, TierRole, TransferJob
 from modelharbor.config import Settings
 from modelharbor.sources.base import (
     ModelDetail,
@@ -68,9 +68,24 @@ def _differs(a: Any, b: Any) -> bool:
 # ------------------------------------------------------------------ which artifacts
 def checkable(art: Artifact) -> bool:
     """Whether the update check looks at this artifact: a current one with a source and a
-    commit. Superseded, removed and local artifacts are not checked."""
+    commit. Superseded, removed and local artifacts are not checked, nor one whose first
+    download a client asked for and the user has not approved (`awaiting_approval`)."""
     return (not art.superseded and not art.removed and art.source != "local"
-            and bool(art.repo) and bool(art.revision))
+            and bool(art.repo) and bool(art.revision) and not awaiting_approval(art))
+
+
+def awaiting_approval(art: Artifact) -> bool:
+    """A download request (rule `download-request`) for this artifact still waits for the
+    user, and the artifact has no copy yet: the user has approved nothing for it, so no
+    rule checks, supersedes or downloads it (issue 140)."""
+    from modelharbor.tiers.jobs import DOWNLOAD_REQUEST
+
+    session = object_session(art)
+    if session is None or art.id is None or art.copies:
+        return False
+    return session.scalars(select(TransferJob.id).where(
+        TransferJob.artifact_id == art.id, TransferJob.rule == DOWNLOAD_REQUEST,
+        TransferJob.state == JobState.proposed).limit(1)).first() is not None
 
 
 def why_not(art: Artifact) -> str | None:
@@ -83,6 +98,8 @@ def why_not(art: Artifact) -> str | None:
         return f"{art.label} is a local artifact: it has no source to update from"
     if not art.revision:
         return f"{art.label} is not locked to a commit"
+    if awaiting_approval(art):
+        return f"{art.label} waits for your approval of its download"
     return None
 
 
