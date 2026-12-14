@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -192,9 +193,13 @@ class Proposal:
 class _Planner:
     def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
                  now: dt.datetime, idle_days: int,
-                 no_copy: Mapping[tuple[str, str], str] | None = None):
+                 no_copy: Mapping[tuple[str, str], str] | None = None,
+                 copy_routes: AbstractSet[tuple[str, str]] | None = None):
         # (source tier, destination tier) -> why no configured agent copies between them.
         self.no_copy = dict(no_copy or {})
+        # (source tier, destination tier) pairs some configured agent copies between. None:
+        # not given, and any pair `no_copy` does not list counts as one.
+        self.copy_routes = None if copy_routes is None else frozenset(copy_routes)
         self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
         serving = [t.name for t in self.tiers if t.role == "serving"]
@@ -646,10 +651,16 @@ class _Planner:
 
     def _routed(self, alias: str, tier: str) -> bool:
         """Some configured agent copies `alias` to `tier` from a verified copy this proposal
-        keeps: `_copy_to` would plan a copy there, not a download in its place."""
+        keeps, so a copy there can run. `no_copy` alone cannot say so: it leaves out a pair
+        whose destination no agent writes, where no download could run either."""
         return any(t.name != tier and self._state(alias, t.name) == "verified"
-                   and alias in self.present[t.name] and (t.name, tier) not in self.no_copy
+                   and alias in self.present[t.name] and self._route(t.name, tier)
                    for t in self.tiers)
+
+    def _route(self, source: str, dest: str) -> bool:
+        if self.copy_routes is not None:
+            return (source, dest) in self.copy_routes
+        return (source, dest) not in self.no_copy
 
     def _current(self, a: ArtifactView) -> bool:
         """An artifact the archive keeps a copy of: not superseded and not removed."""
@@ -854,16 +865,19 @@ def evaluate(
     now: dt.datetime | None = None,
     idle_days: int = 14,
     no_copy: Mapping[tuple[str, str], str] | None = None,
+    copy_routes: AbstractSet[tuple[str, str]] | None = None,
 ) -> Proposal:
     """Return the proposal for one trigger. See docs/tiering.md for rule order.
 
     `no_copy` maps (source tier, destination tier) to why no configured agent copies between
     them; a copy to a colder tier that only such pairs could make becomes a proposed
-    download from the source (rule `redownload`) or, with no source, waits."""
+    download from the source (rule `redownload`) or, with no source, waits. `copy_routes`
+    lists the pairs some configured agent does copy between; taking an artifact off the
+    serving tier lands where one does (docs/tiering.md, "Several ready tiers")."""
     if not tiers:
         raise ValueError("at least one tier is required")
     pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days,
-                  no_copy)
+                  no_copy, copy_routes)
     k = trigger.kind
     if k == "manual" and trigger.aliases:
         pl.manual(trigger)

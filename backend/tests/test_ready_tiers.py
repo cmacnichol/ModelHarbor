@@ -32,6 +32,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
 from modelharbor.tiers.policy import ArtifactView, Move, TierSpec, Trigger, evaluate
+from modelharbor.tiers.state import copy_routing
 
 GB = 1_000_000_000
 NOW = dt.datetime(2026, 12, 12, tzinfo=dt.UTC)
@@ -156,6 +157,18 @@ def test_taking_off_prefers_a_routed_tier_with_room():
     a = art("m", 20, copies={"serve": "verified"}, last_used=OLD)
     p = evaluate(four, [a], Trigger("idle"), NOW, no_copy=NO_SERVE_FAST)
     assert copies(p) == [("copy", "m", "slower", "serve")]   # slow has no room
+
+
+def test_taking_off_skips_a_ready_tier_no_agent_writes():
+    # Review of PR 171: `no_copy` leaves out a pair whose destination no configured agent
+    # writes (no download could run there either), so its absence proves no route. The
+    # routes some agent does copy by are a separate input: `slow` has none and is skipped.
+    four = [*TIERS[:3], TierSpec("slower", 4, 800 * GB, 0.90, 0.80),
+            TierSpec("cold", 5, None, role="archive")]
+    routes = frozenset({("serve", "slower"), ("serve", "cold")})
+    a = art("m", copies={"serve": "verified"}, last_used=OLD)
+    p = evaluate(four, [a], Trigger("idle"), NOW, no_copy=NO_SERVE_FAST, copy_routes=routes)
+    assert copies(p) == [("copy", "m", "slower", "serve")]
 
 
 def test_taking_off_with_no_routed_ready_tier_proposes_the_download_as_before():
@@ -322,6 +335,10 @@ def test_the_take_off_job_lands_on_the_ready_tier_an_agent_copies_to(env):
         a = session.scalars(select(Artifact)).one()
         a.copies[0].verified_at = utcnow() - dt.timedelta(days=60)
         session.commit()
+    with new_session() as session:   # the routes the policy is given
+        routes, no_copy = copy_routing(session)
+    assert ("serve", "slow") in routes and ("serve", "fast") not in routes
+    assert ("serve", "fast") in no_copy
     body = client.get("/api/automation").json()["settings"] | {"idle": "auto"}
     assert client.put("/api/automation", json=body).status_code == 200
     worker.tick()
