@@ -239,7 +239,10 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None,
         known = client.tiers(list(cfg.tiers))["tiers"]
         answered = True
         print("service: answers")
-    except (Unreachable, Refused, ConfigError) as e:
+    except Unreachable as e:
+        print(f"service: the service at {e.service or cfg.service} does not answer: {e}")
+        known, ok, answered = {}, False, False
+    except (Refused, ConfigError) as e:
         print(f"service: {e}")
         known, ok, answered = {}, False, False
     # The model folder is the root joined with the tier's folder, which the service gives.
@@ -419,6 +422,16 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+HTTP_LOGGERS = ("httpx", "httpcore")
+
+
+def quiet_http(verbose: bool) -> None:
+    """`check` prints its own lines only (issue 156): the HTTP client's per-request lines
+    (request addresses, at INFO) only with -v."""
+    for name in HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.DEBUG if verbose else logging.WARNING)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -429,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    if a.cmd == "check":
+        quiet_http(a.verbose)
     if a.cmd == "ready":
         return cmd_ready(a, command)
     try:

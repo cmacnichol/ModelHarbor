@@ -3,6 +3,10 @@ out; the token goes as a bearer token and is never logged."""
 
 from __future__ import annotations
 
+import errno
+import re
+import socket
+import ssl
 import threading
 import time
 from typing import Any
@@ -11,7 +15,72 @@ import httpx
 
 
 class Unreachable(Exception):
-    """The service did not answer."""
+    """The service did not answer. The message says what failed, in plain words
+    (`explain`); `service` is the address tried."""
+
+    def __init__(self, reason: str, service: str | None = None):
+        super().__init__(reason)
+        self.service = service
+
+
+_REFUSED = {errno.ECONNREFUSED, 10061}                       # 10061: WSAECONNREFUSED
+_UNREACHABLE = {errno.EHOSTUNREACH, errno.ENETUNREACH, 10065, 10051}
+_SSL_TAG = re.compile(r"^\[SSL(?:: [A-Z_]+)?\]\s*")
+_SSL_WHERE = re.compile(r"\s*\(_ssl\.c:\d+\)$")
+
+
+def _ssl_text(e: BaseException | str) -> str:
+    """The reason in an ssl error's text, without its `[SSL: ...]` tag and C source line."""
+    if isinstance(e, BaseException):
+        e = str(e.args[1]) if len(e.args) > 1 else str(e)
+    text = _SSL_WHERE.sub("", _SSL_TAG.sub("", " ".join(e.split())))
+    return text or "the TLS handshake failed"
+
+
+def _causes(e: BaseException) -> list[BaseException]:
+    """`e` and the errors behind it (httpx's error, its transport's, the socket's)."""
+    seen: list[BaseException] = []
+    cur: BaseException | None = e
+    while cur is not None and cur not in seen and len(seen) < 10:
+        seen.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return seen
+
+
+def explain(e: Exception, host: str | None = None) -> str:
+    """What failed when a request got no answer, in plain words and never only an
+    exception's class name (issue 156). Never holds a header, so never the token."""
+    chain = _causes(e)
+    for c in chain:
+        if isinstance(c, ssl.SSLError):
+            return f"TLS failure: {_ssl_text(c)}"
+        if isinstance(c, socket.gaierror):
+            return f"the name {host} does not resolve" if host else "the name does not resolve"
+        if isinstance(c, ConnectionRefusedError):
+            return "connection refused"
+        if isinstance(c, OSError) and c.errno in _REFUSED:
+            return "connection refused"
+        if isinstance(c, OSError) and c.errno in _UNREACHABLE:
+            return "no route to host"
+    if isinstance(e, httpx.ConnectTimeout):
+        return "timed out connecting"
+    if isinstance(e, httpx.TimeoutException):
+        return "connected, but no answer came in time"
+    if isinstance(e, httpx.RemoteProtocolError):
+        return "the connection closed without an HTTP answer"
+    if isinstance(e, (httpx.UnsupportedProtocol, httpx.InvalidURL)):
+        return "not an address it can connect to (it must start with http:// or https://)"
+    text = " ".join(str(e).split())
+    low = text.lower()
+    if "refused" in low or "10061" in low:
+        return "connection refused"
+    if "getaddrinfo" in low or "name or service not known" in low or "nodename nor" in low:
+        return f"the name {host} does not resolve" if host else "the name does not resolve"
+    if "ssl" in low or "certificate" in low:
+        return f"TLS failure: {_ssl_text(text)}"
+    kind = {httpx.ConnectError: "could not connect", httpx.ReadError: "the connection broke",
+            httpx.WriteError: "the connection broke"}.get(type(e), "no answer")
+    return f"{kind}: {text}" if text else f"{kind} ({type(e).__name__})"
 
 
 class Refused(Exception):
@@ -24,6 +93,10 @@ class ServiceClient:
     def __init__(self, service: str, token: str, http: httpx.Client | None = None,
                  timeout: float = 30):
         self.service = service.rstrip("/")
+        try:
+            self._host: str | None = httpx.URL(self.service).host or None
+        except httpx.InvalidURL:
+            self._host = None
         self._http = http or httpx.Client(timeout=timeout)
         self._headers = {"Authorization": f"Bearer {token}"}
         self._lock = threading.Lock()  # one call at a time over the shared client
@@ -35,7 +108,7 @@ class ServiceClient:
                 r = self._http.request(method, self.service + path, json=body, params=params,
                                        headers=self._headers)
         except httpx.HTTPError as e:
-            raise Unreachable(type(e).__name__) from e
+            raise Unreachable(explain(e, self._host), self.service) from e
         if r.status_code == 204:
             return 204, None
         try:
