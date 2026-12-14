@@ -103,7 +103,7 @@ The one tier whose role is serving. Inference reads from it and only from it. It
 A tier whose role is ready: it holds ready copies and is a source for promotion. Any number may exist.
 
 **Archive tier**:
-The tier whose role is archive, if there is one. Every current artifact keeps a verified copy on it, and the other tiers hold working copies; nothing is served from it, and nothing is removed from it except by removing a model. It must be the coldest tier ([ADR 0004](docs/adr/0004-archive-keeps-every-artifact.md)).
+The tier whose role is archive, if there is one. Every current artifact keeps a verified copy on it, and the other tiers hold working copies; nothing is served from it, and nothing is removed from it except by removing a model. Its folders are laid out like any other tier's: no level for retired models. It must be the coldest tier ([ADR 0004](docs/adr/0004-archive-keeps-every-artifact.md)).
 
 The default tiers:
 
