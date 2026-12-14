@@ -514,13 +514,17 @@ class _Planner:
 
     def _promotable(self, alias: str) -> bool:
         """Whether a promotion of `alias` to the serving tier could be planned at all,
-        room aside (`promote`'s other checks)."""
-        a = self.arts[alias]
-        if a.removed or a.superseded:
-            return False
-        if alias in self.present[self.hot]:
-            return True
-        return not self._transferring(alias) and bool(self._verified_colder(alias, self.hot))
+        room aside (`promote`'s other checks), for it and every dependency it brings."""
+        for x in self._with_deps(alias):
+            a = self.arts[x]
+            if a.removed or a.superseded:
+                return False
+            if x in self.present[self.hot]:
+                continue
+            if self._transferring(x) or not self._verified_colder(x, self.hot):
+                return False
+        # A dependency missing from the catalog makes `promote` refuse too.
+        return all(d in self.arts for x in self._with_deps(alias) for d in self.arts[x].deps)
 
     def _stays_hot(self, alias: str) -> bool:
         """A copy on the serving tier that no rule takes off in this evaluation."""

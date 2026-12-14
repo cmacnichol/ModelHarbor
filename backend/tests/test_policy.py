@@ -597,6 +597,22 @@ def test_a_model_used_again_takes_the_room_back_and_the_tier_settles_again():
         "big", "small-a", "small-b"]
 
 
+def test_a_model_whose_dependency_cannot_come_takes_no_room():
+    # 90 bytes below high water: the newer 60-byte model needs a 10-byte draft that has no
+    # verified copy anywhere, so it cannot be promoted, and the 40-byte one gets the room.
+    tiers = [TierSpec("mac-ssd", 1, 100, 0.90, 0.80, "serving"),
+             TierSpec("nas-flash", 2, 1000, 0.90, 0.80)]
+    flash = {"nas-flash": "verified"}
+    arts = [ArtifactView("newer", 60, copies=dict(flash), deps=["draft"], last_used=NOW),
+            ArtifactView("draft", 10, copies={}),
+            ArtifactView("older", 40, copies=dict(flash),
+                         last_used=NOW - dt.timedelta(days=1))]
+    trig = Trigger("automation", ("newer", "older"), rules=frozenset({"demand", "pressure"}))
+    p = evaluate(tiers, arts, trig, NOW)
+    assert ops(p) == [("copy", "older", "mac-ssd")]
+    assert "dependency draft cannot be promoted" in blocked(p)[("copy", "newer", "mac-ssd")]
+
+
 def test_pressure_makes_no_room_for_a_promotion_demand_does_not_plan():
     # small-a has no ready-tier copy, so a promotion cannot push it out: pressure would copy
     # it to a ready tier first. It does so only for a promotion that fits beside the models
