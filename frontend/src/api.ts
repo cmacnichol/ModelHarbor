@@ -513,6 +513,20 @@ export interface AgentCreated {
   config: string;
 }
 
+// What someone installing a host agent needs (GET /api/agents/install, issue 143).
+export interface AgentInstall {
+  version: string; // the version this service runs
+  ref: string; // the release tag, or the default branch when none is configured
+  ref_is_tag: boolean;
+  service: string; // this service's address as an agent should name it
+  https: boolean; // false: an agent refuses it unless allow_http is set (or it is loopback)
+  uv_source: string; // for `uv tool install "<uv_source>"`
+  common: string; // deploy/agent/README.md at `ref`
+  example: string; // deploy/agent/agent.example.yml at `ref`
+  systems: { id: "macos" | "windows" | "linux"; label: string; readme: string;
+    files: { label: string; url: string }[] }[];
+}
+
 export interface Health {
   ok: boolean;
   version: string;
@@ -712,6 +726,7 @@ export const api = {
   usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
   health: () => req<Health>("/api/health"),
   agents: () => req<Agents>("/api/agents"),
+  agentInstall: () => req<AgentInstall>("/api/agents/install"),
   addAgent: (name: string, token: string | null) =>
     req<AgentCreated>("/api/agents", post(token ? { name, token } : { name })),
   replaceToken: (id: number, token: string | null) =>

@@ -6,11 +6,14 @@ import {
   gb,
   since,
   type AgentCreated,
+  type AgentInstall,
   type Agents,
   type AgentTierReport,
   type Engine,
   type HostAgent,
 } from "../api";
+
+import { configSnippet, guessOs, installCommand, refNote } from "../agentInstall";
 
 const MIN_TOKEN = 24;
 
@@ -114,6 +117,45 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
       </button>
       <pre>{text}</pre>
     </div>
+  );
+}
+
+// How to install an agent on each OS: the first command, links to the OS page that owns the
+// full steps, and an agent.yml to start from (issue 143). Collapsed; the browser's OS first.
+function InstallPanel() {
+  const [info, setInfo] = useState<AgentInstall | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    api.agentInstall().then(setInfo).catch(() => setFailed(true));
+  }, []);
+  if (failed) return null; // an older service has no install endpoint: the page stays as it was
+  if (!info) return null;
+  const mine = guessOs(navigator.platform);
+  const systems = [...info.systems].sort((a, b) => Number(b.id === mine) - Number(a.id === mine));
+  return (
+    <details className="install-panel side-box">
+      <summary><strong>Install an agent</strong> <span className="muted small">on macOS, Windows or Linux</span></summary>
+      <p className="small muted">
+        {refNote(info)} Full steps, every OS: <a href={info.common} target="_blank" rel="noreferrer">deploy/agent/README</a>.
+      </p>
+      {systems.map((s) => (
+        <details key={s.id} open={s.id === mine}>
+          <summary>{s.label}</summary>
+          <CopyBlock label={`Install the command (${s.label})`} text={installCommand(s.id, info)} />
+          <p className="small">
+            <a href={s.readme} target="_blank" rel="noreferrer">{s.label} steps</a>
+            {s.files.map((f) => (
+              <span key={f.url}> · <a href={f.url} target="_blank" rel="noreferrer">{f.label}</a></span>
+            ))}
+          </p>
+        </details>
+      ))}
+      <CopyBlock label="agent.yml to start from (the token goes in agent.env, not here)" text={configSnippet(info)} />
+      <p className="small">
+        <a href={info.example} target="_blank" rel="noreferrer">agent.example.yml</a> has an example for each OS. Add the
+        agent above first: its token is shown once.
+      </p>
+    </details>
   );
 }
 
@@ -374,6 +416,8 @@ export default function AgentsPage() {
         connects out to this service. Choose which agent does each tier's file work on the Tiers page.
       </p>
       {error && <div className="error">{error}</div>}
+
+      <InstallPanel />
 
       {created && <CreatedBox created={created} onDone={() => setCreated(null)} />}
 
