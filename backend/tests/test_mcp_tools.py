@@ -307,3 +307,30 @@ def test_no_rule_fetches_or_copies_an_unapproved_request(env, hub):  # noqa: F81
     with new_session() as session:
         jobs = session.scalars(select(TransferJob)).all()
         assert [(j.id, j.state) for j in jobs] == [(out["job"], JobState.proposed)]
+
+
+def test_a_dismissed_request_releases_its_alias(env, hub):  # noqa: F811
+    """Nothing was downloaded, so the alias is free again, not reserved as a removed model's
+    would be: the same variant can be asked for or downloaded, and another variant can take
+    the alias."""
+    client, _, _ = env
+
+    def dismiss(job: int) -> None:
+        r = client.post(f"/api/jobs/{job}/cancel")
+        assert r.status_code == 200 and r.json()["state"] == "cancelled", r.text
+        assert _artifact("m-gguf-q4") is None
+
+    dismiss(_requested(client)["job"])
+    again = _requested(client)   # the same variant asked for again
+    assert (again["alias"], again["state"]) == ("m-gguf-q4", "proposed")
+    dismiss(again["job"])
+    other = _requested(client, variant="Q8", alias="m-gguf-q4")   # another variant
+    assert (other["alias"], other["state"]) == ("m-gguf-q4", "proposed")
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(Artifact.alias == "m-gguf-q4")).one()
+        assert (art.quantization, art.removed_at) == ("Q8", None)
+    dismiss(other["job"])
+    r = client.post("/api/downloads", json={"repo": "org/m-GGUF", "variant": "Q4"})
+    assert r.status_code == 201, r.text   # a Download click, as for a fresh alias
+    assert r.json()["artifact"]["alias"] == "m-gguf-q4"
+    assert r.json()["job"]["state"] == "queued"
