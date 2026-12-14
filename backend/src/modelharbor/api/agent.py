@@ -187,6 +187,7 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
                         "read": info.read, "read_why": info.read_why,
                         "write": info.write, "write_why": info.write_why,
                         "read_only": info.read_only,
+                        "reported": now.isoformat(),   # when the free space was read (issue 137)
                         "checked": now.isoformat() if checked else None}
     agent.tiers = report
     return tiers
