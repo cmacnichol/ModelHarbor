@@ -85,8 +85,11 @@ registry:
   repo: 'C:\path\to\provisioning-repo'
 
 llm:
-  # OpenAI-compatible LLM gateway. Key: MODELHARBOR_LLM_API_KEY env (store it in your
-  # secret manager, never in this file).
+  # The assistant's provider: an OpenAI-compatible endpoint, normally the LLM gateway. Key:
+  # MODELHARBOR_LLM_API_KEY env (store it in your secret manager, never in this file).
+  # Defaults only for base_url, model and timeout_s: values saved in Settings, Assistant
+  # provider, override them until Reset to file value (docs/adr/0005). `enabled` is set
+  # here only.
   base_url: http://gateway.example.lan:4000/v1
   model: automation-fast         # a workload/route name; prefer a local-only route
   timeout_s: 60

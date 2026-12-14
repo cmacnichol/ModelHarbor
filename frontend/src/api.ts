@@ -81,12 +81,38 @@ export interface McpAssistant {
   mcp_usage: boolean;
 }
 
+// The provider the assistant's LLM calls go to (issue 138). Values saved in Settings override
+// harbor.yml's `llm:` section; the key is only an environment variable, never sent here.
+export interface LLMProviderValues {
+  base_url: string;
+  model: string; // a model or workload name
+  timeout_s: number;
+}
+
+export interface LLMProvider extends LLMProviderValues {
+  enabled: boolean; // llm.enabled in harbor.yml
+  source: "manual" | "config";
+  file: LLMProviderValues; // harbor.yml's values, what Reset goes back to
+  key_env: string;
+  key_set: boolean;
+}
+
+export interface LLMProviderTest {
+  ok: boolean;
+  result: "ok" | "unreachable" | "unauthorized" | "model_not_listed" | "error";
+  message: string;
+  base_url: string;
+  model: string;
+  models: string[];
+}
+
 export interface AppSettings {
   hardware: Hardware;
   host: string;
   fit_overhead: number;
   fits_below: number;
   mcp_assistant: McpAssistant;
+  llm?: LLMProvider; // absent from an older service
 }
 
 export interface Artifact {
@@ -646,6 +672,10 @@ export const api = {
   resetHardware: () => req<Hardware>("/api/settings/hardware", { method: "DELETE" }),
   setMcpAssistant: (value: McpAssistant) =>
     req<McpAssistant>("/api/settings/mcp-assistant", { method: "PUT", body: JSON.stringify(value) }),
+  setLLMProvider: (value: LLMProviderValues) =>
+    req<LLMProvider>("/api/settings/llm", { method: "PUT", body: JSON.stringify(value) }),
+  resetLLMProvider: () => req<LLMProvider>("/api/settings/llm", { method: "DELETE" }),
+  testLLMProvider: () => req<LLMProviderTest>("/api/settings/llm/test", { method: "POST" }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),
   assignTier: (id: number, tierId: number | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {
