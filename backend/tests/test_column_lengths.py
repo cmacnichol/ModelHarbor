@@ -370,3 +370,82 @@ def test_a_request_field_too_long_is_refused_naming_it(client, method, url, body
                                    field == "name" else 0)
     assert err["loc"] == ["body", field]
     assert err["msg"] == f"String should have at most {limit} characters"
+
+
+def _registry(repo_root, models: str, lock: dict | None = None) -> None:
+    import json
+
+    (repo_root / "storage" / "models.yml").write_text(f"models:\n{models}", encoding="utf-8")
+    lock_path = repo_root / "storage" / "models.lock.json"
+    lock_path.write_text(json.dumps({"schema": 1, "models": lock or {}}), encoding="utf-8")
+
+
+def _registry_import(client):
+    r = client.post("/api/catalog/import/registry")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_registry_import_skips_an_alias_too_long_and_imports_the_rest(
+        client, provisioning_repo):
+    """Issue 112: an alias longer than its column is skipped and reported, naming the
+    alias and the limit, never cut; a draft that names it is warned about, not linked."""
+    long_alias = over(Artifact.alias, "a")
+    _registry(provisioning_repo,
+              f"  {long_alias}:\n    repo: org/long\n    format: mlx\n"
+              "  fine:\n    repo: org/fine\n    format: mlx\n"
+              f"    draft: {long_alias}\n")
+    report = _registry_import(client)
+    assert report["created"] == ["fine"]
+    assert len(report["skipped"]) == 1
+    skipped = report["skipped"][0]
+    assert skipped.startswith(limits.shown(long_alias) + ": the alias is longer than "
+                              f"{limits.size(Artifact.alias)} characters"), skipped
+    assert any("was skipped" in w for w in report["warnings"]), report["warnings"]
+    with new_session() as session:
+        assert session.scalars(select(Artifact.alias)).all() == ["fine"]
+
+
+@pytest.mark.parametrize("field,what", [
+    ("repo", "the repository name"),
+    ("format", "the format"),
+    ("role", "the role"),
+    ("revision", "the commit"),
+    ("path", "a file name"),
+    ("sha256", "the sha256 of"),
+])
+def test_a_registry_import_skips_an_alias_whose_names_do_not_fit(
+        client, provisioning_repo, field, what):
+    entry = {"repo": "org/m", "format": "mlx", "role": "target"}
+    lock = {"repo": "org/m", "revision": "a" * 40, "total_bytes": 1,
+            "files": [{"path": "model.safetensors", "size": 1, "sha256": "c" * 64}]}
+    column = {"repo": Artifact.repo, "format": Artifact.format, "role": Artifact.role,
+              "revision": Artifact.revision, "path": ArtifactFile.path,
+              "sha256": ArtifactFile.sha256}[field]
+    if field in entry:
+        entry[field] = over(column)
+    elif field == "revision":
+        lock["revision"] = over(column, "a")
+    else:
+        lock["files"][0][field] = over(column, "c")
+    yml = "".join(f"    {k}: {v}\n" for k, v in entry.items())
+    _registry(provisioning_repo, f"  m:\n{yml}  ok:\n    repo: org/ok\n    format: mlx\n",
+              {"m": lock})
+    report = _registry_import(client)
+    assert report["created"] == ["ok"]
+    assert len(report["skipped"]) == 1
+    assert report["skipped"][0].startswith(f"m: {what}"), report["skipped"]
+    assert f"longer than {limits.size(column)} characters" in report["skipped"][0]
+    with new_session() as session:
+        assert session.scalars(select(Artifact.alias)).all() == ["ok"]
+
+
+def test_a_registry_import_cuts_its_licence_and_notes(client, provisioning_repo):
+    _registry(provisioning_repo,
+              f"  m:\n    repo: org/m\n    format: mlx\n"
+              f"    license: {over(Artifact.license)}\n    notes: {over(Artifact.notes)}\n")
+    assert _registry_import(client)["created"] == ["m"]
+    with new_session() as session:
+        art = session.scalars(select(Artifact)).one()
+        assert art.license == "x" * limits.size(Artifact.license)
+        assert art.notes == "x" * limits.size(Artifact.notes)
