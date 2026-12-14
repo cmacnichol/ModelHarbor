@@ -494,6 +494,8 @@ class Worker:
         try:
             updates.check_due(session, self.source, self.settings,
                               auto_settings.load(session), utcnow())
+        except SourceRateLimited as e:   # the artifacts checked before it are committed
+            self._rest_source(e)
         except Exception:
             session.rollback()
             log.exception("update check failed")

@@ -102,7 +102,7 @@ def test_a_pass_matches_at_most_the_cap_and_the_rest_wait_oldest_first(settings)
 
 
 def test_the_cap_is_a_setting_with_a_default():
-    assert Settings().jobs.match_per_pass == 20
+    assert Settings().jobs.match_per_pass == 5
     with pytest.raises(ValueError):
         Settings(jobs={"match_per_pass": 0})
 

@@ -629,3 +629,52 @@ def test_a_rate_limited_automatic_update_waits_out_the_rest_then_applies(env, mo
     hub.repo_detail = real
     worker.tick()
     assert _current(client)["revision"] == REV2
+
+
+def test_a_rate_limited_update_check_records_nothing_and_resumes_after_the_rest(
+        env, monkeypatch):
+    """Issue 155: the worker's update check reads without waiting. A 429 records nothing
+    for that artifact, rests the source and ends the check for the pass; artifacts checked
+    before it keep their results, and it is checked after the rest."""
+    from modelharbor.agent import local
+    from modelharbor.sources.base import SourceRateLimited, waits_on_rate_limit
+
+    client, worker, hub, _ = env
+    first = _install(hub, ("flash",))
+    second = _install(hub, ("flash",), alias="other")
+    with new_session() as session:
+        session.get(Artifact, second).repo = "org/other-GGUF"
+        session.commit()
+        before = session.get(Artifact, second).update_state
+    hub.commit(REV2)
+    clock = [1000.0]
+    monkeypatch.setattr(local.time, "monotonic", lambda: clock[0])
+    reads: list[tuple[str, bool]] = []
+    real = hub.repo_detail
+
+    def limited(repo, revision, memory_budget_gb):
+        reads.append((repo, waits_on_rate_limit()))
+        if repo == "org/other-GGUF":
+            raise SourceRateLimited("the source answered 429", 60)
+        return real(repo, revision, memory_budget_gb)
+
+    hub.repo_detail = limited
+    jobs_looked_for: list[bool] = []
+    next_job = worker.agent.next_job
+    monkeypatch.setattr(worker.agent, "next_job",
+                        lambda session: jobs_looked_for.append(True) or next_job(session))
+    worker.tick()
+    assert reads[:2] == [(REPO, False), ("org/other-GGUF", False)]
+    assert worker.source_resting() and jobs_looked_for
+    with new_session() as session:
+        a, b = session.get(Artifact, first), session.get(Artifact, second)
+        assert a.update_checked_at is not None and a.update_state == "available"
+        assert (b.update_checked_at, b.update_state, b.update_error) == (None, before, None)
+    n = len(reads)
+    worker.tick()   # resting: no check
+    assert len(reads) == n
+    clock[0] += 61
+    hub.repo_detail = real
+    worker.tick()
+    with new_session() as session:
+        assert session.get(Artifact, second).update_checked_at is not None
