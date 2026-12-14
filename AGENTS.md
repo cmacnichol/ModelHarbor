@@ -13,6 +13,7 @@ This repo is public. Real hostnames, IP addresses, domains, share paths, account
 
 Rules:
 
+- The administrator (sudo) password is in the secrets manager; `CONTEXT.local.md`, "Secrets", gives the item and the safe way to use it (never print it or put it on a command line). Use it for host changes only after the guardrails below allow them.
 - Tracked files use placeholders: `*.example.lan` hostnames, `192.0.2.0/24` addresses (RFC 5737), `<service-user>`-style tokens, and generic role names (inference host, download host, gateway host, NAS, LLM gateway, provisioning repo).
 - When a task needs a real value, read it from the local files; never write it into a tracked file, commit message, test or code default.
 - When you learn a new private fact, add it to `CONTEXT.local.md`, and add only the generic concept to the public docs.

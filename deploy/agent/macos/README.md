@@ -2,7 +2,7 @@
 
 Runs `modelharbor-agent run --execute` at boot as the service account, with nobody logged in, and starts it again when it exits. Design: [docs/host-agent.md](../../../docs/host-agent.md), step 8. Common steps for every OS: [../README.md](../README.md).
 
-Placeholders: `<service-user>` is the account the engines run under; `nas.example.lan` is the NAS; `com.example.modelharbor-agent` is the daemon label.
+Placeholders: `<service-user>` is the one service account (it runs the engines and the agent); `nas.example.lan` is the NAS; `com.example.modelharbor-agent` is the daemon label.
 
 ## Where the real plist lives
 
