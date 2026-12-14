@@ -7,6 +7,7 @@ proposes. Agents re-check guards when they execute an approved action.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -220,6 +221,10 @@ class _Planner:
         # Bytes of serving-tier promotions this evaluation wanted but could not fit. With an
         # archive tier, pressure counts them as if they were planned (rule 4).
         self.wanted_room = 0
+        # The artifacts the demand rule wants on the serving tier and that fit there (with
+        # their dependencies): no promotion, pressure or idleness takes them off it in the
+        # same evaluation (rule 2, issue 158).
+        self.hot_keep: set[str] = set()
         self.p.usage_before = self._usage_all()
 
     def _in_use_closure(self) -> set[str]:
@@ -328,6 +333,7 @@ class _Planner:
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+            and not (tier == self.hot and a in self.hot_keep)
             # With an archive tier, a current artifact leaves the serving tier only for a
             # verified copy on a ready tier: never to live on the archive alone.
             and (tier != self.hot or self.archive is None or self.arts[a].superseded
@@ -428,6 +434,8 @@ class _Planner:
             return why
         if (alias, tier) in self.adding:
             return "being copied there in this evaluation"
+        if tier == self.hot and alias in self.hot_keep:
+            return "wanted there by the demand rule"
         if a.policy != "cached" and not a.superseded:
             return f"policy is {a.policy}"
         if tier == self.hot and self.archive is not None and not a.superseded \
@@ -458,6 +466,7 @@ class _Planner:
                 self.promote(a.alias, self.hot, "pinned", "pinned artifact not on the hot tier")
 
     def rule_demand(self, aliases: tuple[str, ...]) -> None:
+        wanted: list[str] = []
         for alias in aliases:
             a = self.arts.get(alias)
             if a is None:
@@ -468,7 +477,83 @@ class _Planner:
                 self._block("copy", alias, self.hot, "demand",
                             "archived; promote with a manual trigger")
             else:
+                wanted.append(alias)
+        ranked = sorted(wanted, key=self._demand_rank)
+        chosen = self._plan_serving(ranked)
+        for i, alias in enumerate(ranked):
+            if alias in chosen or not self._promotable(alias):
+                # A promotion that cannot happen says why without making any room.
                 self.promote(alias, self.hot, "demand", "requested")
+            elif alias not in self.present[self.hot]:
+                # It waits, and nothing is taken off for it (no `wanted_room`): until it is
+                # used again, or what is ahead of it leaves.
+                ahead = [x for x in ranked[:i] if x in chosen]
+                why = (f"beside the models used more recently: {', '.join(ahead)}" if ahead
+                       else self._no_room(self.hot, set(self._with_deps(alias))))
+                self._block("copy", alias, self.hot, "demand",
+                            f"not enough room on {self.hot} below the high-water mark; {why}")
+
+    def _demand_rank(self, alias: str) -> tuple[float, bool, str]:
+        """The demand rule's order: most recently used first; at a tie, a copy already on
+        the serving tier first, so equal use moves nothing."""
+        a = self.arts[alias]
+        used = -a.last_used.timestamp() if a.last_used is not None else math.inf
+        return used, alias not in self.present[self.hot], alias
+
+    def _with_deps(self, alias: str) -> list[str]:
+        """An artifact and everything it depends on, transitively."""
+        out: list[str] = []
+        stack = [alias]
+        while stack:
+            x = stack.pop()
+            if x in out or x not in self.arts:
+                continue
+            out.append(x)
+            stack.extend(self.arts[x].deps)
+        return out
+
+    def _promotable(self, alias: str) -> bool:
+        """Whether a promotion of `alias` to the serving tier could be planned at all,
+        room aside (`promote`'s other checks)."""
+        a = self.arts[alias]
+        if a.removed or a.superseded:
+            return False
+        if alias in self.present[self.hot]:
+            return True
+        return not self._transferring(alias) and bool(self._verified_colder(alias, self.hot))
+
+    def _stays_hot(self, alias: str) -> bool:
+        """A copy on the serving tier that no rule takes off in this evaluation."""
+        a = self.arts[alias]
+        return ((alias, self.hot) in self.adding
+                or (a.policy != "cached" and not a.superseded)
+                or self._held(alias, self.hot) is not None
+                or self._required(alias, self.hot) is not None)
+
+    def _plan_serving(self, ranked: list[str]) -> set[str]:
+        """Which of the artifacts the demand rule wants belong on the serving tier: in the
+        demand order, each that fits below the high-water mark beside what stays there and
+        the ones before it (issue 158). Those and their dependencies are kept there
+        (`hot_keep`); the others are neither promoted nor made room for. With no budget, or
+        while a promotion may not push other artifacts out, every one is tried as before."""
+        high = self._limit(self.hot, "high_water")
+        if high is None or not self.may_evict:
+            return set(ranked)
+        counted = {x for x in self.present[self.hot] if self._stays_hot(x)}
+        used = sum(self.arts[x].bytes for x in counted)
+        chosen: set[str] = set()
+        for alias in ranked:
+            if not self._promotable(alias):
+                continue
+            need = [x for x in self._with_deps(alias) if x not in counted]
+            size = sum(self.arts[x].bytes for x in need)
+            if used + size > high:
+                continue
+            counted.update(need)
+            used += size
+            chosen.add(alias)
+            self.hot_keep.update(self._with_deps(alias))
+        return chosen
 
     def _assigned_tier(self, a: ArtifactView) -> str | None:
         """The tier an artifact assigned colder than the serving tier is to live on, when
@@ -494,8 +579,8 @@ class _Planner:
             idle_eligible = a.policy == "cached" or a.superseded
             if not idle_eligible or a.alias not in self.present[self.hot]:
                 continue
-            if (a.alias, self.hot) in self.adding:
-                continue
+            if (a.alias, self.hot) in self.adding or a.alias in self.hot_keep:
+                continue   # being promoted, or wanted there by the demand rule
             since = self._last_active(a)
             if since is None:
                 self.take_off(a.alias, "idle", "never used")
@@ -580,7 +665,7 @@ class _Planner:
         cands = [
             self.arts[a] for a in self.present[self.hot]
             if (self.arts[a].policy == "cached" or self.arts[a].superseded)
-            and (a, self.hot) not in self.adding
+            and (a, self.hot) not in self.adding and a not in self.hot_keep
             and self._held(a, self.hot) is None and self._required(a, self.hot) is None
         ]
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)

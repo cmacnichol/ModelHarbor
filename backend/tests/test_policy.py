@@ -522,6 +522,93 @@ def test_the_archive_takes_the_free_space_an_agent_reports_into_account():
                           "an agent reports; nothing is removed from the archive to make room"]
 
 
+# ------------------------------------------------------------------ demand with pressure
+MB = 1_000_000
+# Issue 158: a 1 GB serving tier, high water 90 %, low water 80 %.
+SMALL_HOT = [TierSpec("mac-ssd", 1, 1 * GB, 0.90, 0.80, "serving"),
+             TierSpec("nas-flash", 2, 800 * GB, 0.90, 0.80),
+             TierSpec("nas-archive", 3, None, role="archive")]
+BOTH = Trigger("automation", ("big", "fourth", "small-a", "small-b"),
+               rules=frozenset({"demand", "pressure"}))
+
+
+def _issue_158(tiers):
+    """Three cached artifacts on the serving tier (800 MB and two of 40 MB), then a fourth
+    of 150 MB on a ready tier, each used once, in that order."""
+    on_hot = {t.name: "verified" for t in tiers}
+    ready = {t.name: "verified" for t in tiers if t.role != "serving"}
+    day = dt.timedelta(days=1)
+    return [art("big", 0.8, copies=dict(on_hot), hot_since=NOW - 3 * day,
+                last_used=NOW - 2 * day),
+            art("small-a", 0.04, copies=dict(on_hot), hot_since=NOW - 3 * day,
+                last_used=NOW - 2 * day + dt.timedelta(hours=1)),
+            art("small-b", 0.04, copies=dict(on_hot), hot_since=NOW - 3 * day,
+                last_used=NOW - 2 * day + dt.timedelta(hours=2)),
+            art("fourth", 0.15, copies=dict(ready), last_used=NOW - day)]
+
+
+def _settle(tiers, arts, trigger, passes=6):
+    """Evaluate, run every action of the proposal, and evaluate again, as consecutive
+    worker passes with both rules automatic do. Returns every action run and the proposal
+    of the last pass."""
+    hot = next(t.name for t in tiers if t.role == "serving")
+    by_alias = {a.alias: a for a in arts}
+    ran = []
+    for _ in range(passes):
+        p = evaluate(tiers, arts, trigger, NOW)
+        if not p.actions:
+            return ran, p
+        for a in p.actions:
+            ran.append((a.op, a.alias, a.tier))
+            target = by_alias[a.alias]
+            if a.op == "copy":
+                target.copies[a.tier] = "verified"
+                if a.tier == hot:
+                    target.hot_since = NOW
+            else:
+                target.copies.pop(a.tier)
+                if a.tier == hot:
+                    target.hot_since = None
+    raise AssertionError(f"no fixed point after {passes} passes: {ran}")
+
+
+def test_demand_and_pressure_settle_on_the_most_recently_used_set():
+    for tiers in (SMALL_HOT, SMALL_HOT[:2]):   # with and without an archive tier
+        arts = _issue_158(tiers)
+        ran, last = _settle(tiers, arts, BOTH)
+        # The fourth artifact arrives; the big one, used least recently, makes room for it
+        # and is not promoted again while nothing uses it.
+        assert ran == [("remove", "big", "mac-ssd"), ("copy", "fourth", "mac-ssd")], tiers
+        assert len(ran) == len(set(ran))
+        assert "not enough room on mac-ssd" in blocked(last)[("copy", "big", "mac-ssd")]
+        assert "fourth, small-b, small-a" in blocked(last)[("copy", "big", "mac-ssd")]
+        on_hot = sorted(a.alias for a in arts if "mac-ssd" in a.copies)
+        assert on_hot == ["fourth", "small-a", "small-b"]
+
+
+def test_a_model_used_again_takes_the_room_back_and_the_tier_settles_again():
+    arts = _issue_158(SMALL_HOT)
+    _settle(SMALL_HOT, arts, BOTH)
+    next(a for a in arts if a.alias == "big").last_used = NOW
+    ran, _ = _settle(SMALL_HOT, arts, BOTH)
+    # big (800) and fourth (150) do not fit together under 900 MB; the small ones still do.
+    assert ran == [("remove", "fourth", "mac-ssd"), ("copy", "big", "mac-ssd")]
+    assert sorted(a.alias for a in arts if "mac-ssd" in a.copies) == [
+        "big", "small-a", "small-b"]
+
+
+def test_pressure_makes_no_room_for_a_promotion_demand_does_not_plan():
+    # small-a has no ready-tier copy, so a promotion cannot push it out: pressure would copy
+    # it to a ready tier first. It does so only for a promotion that fits beside the models
+    # used more recently, never for one that waits for room.
+    arts = _issue_158(SMALL_HOT)
+    arts[1].copies.pop("nas-flash")
+    arts[0].last_used = NOW   # big is the most recent: fourth does not fit beside it
+    p = evaluate(SMALL_HOT, arts, BOTH, NOW)
+    assert ops(p) == []
+    assert "not enough room on mac-ssd" in blocked(p)[("copy", "fourth", "mac-ssd")]
+
+
 # ------------------------------------------------------------------ move state
 def test_a_promotion_with_no_room_says_what_holds_the_tier():
     hot = {"mac-ssd": "verified", "nas-flash": "verified"}
