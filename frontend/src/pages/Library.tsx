@@ -180,6 +180,19 @@ export default function Library() {
   useEffect(() => {
     history.replaceState(null, "", `#library${toQuery(filters, sort)}`);
   }, [filters, sort]);
+  // The page's own address changes do not fire `hashchange` (replaceState), so one that does
+  // is the user opening another Library address (a saved link, Back, a typed hash) while this
+  // page is shown: take its filters and sort.
+  useEffect(() => {
+    const onHash = () => {
+      if (!/^#library(\?|$)/.test(location.hash)) return;
+      const next = fromQuery(location.hash.split("?")[1] ?? "");
+      setFilters(next.filters);
+      setSort(next.sort);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const filtering = JSON.stringify(filters) !== JSON.stringify(emptyFilters());
   // Removed models are hidden until "Show removed" is ticked; one still being removed is always
   // shown, so a model never looks gone while a copy of it is left.
