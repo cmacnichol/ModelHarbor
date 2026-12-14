@@ -2,16 +2,18 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import AgentsPage from "./pages/Agents";
 import Discover from "./pages/Discover";
+import EnginesPage from "./pages/Engines";
 import Library from "./pages/Library";
 import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
 
-type Page = "discover" | "library" | "tiers" | "agents" | "settings";
+type Page = "discover" | "library" | "tiers" | "agents" | "engines" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "discover", label: "Discover", icon: "⌕" },
   { id: "library", label: "Library", icon: "▤" },
   { id: "tiers", label: "Tiers", icon: "⇅" },
   { id: "agents", label: "Agents", icon: "⛭" },
+  { id: "engines", label: "Engines", icon: "▶" },
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
@@ -68,6 +70,7 @@ export default function App() {
         {page === "library" && <Library />}
         {page === "tiers" && <Tiers />}
         {page === "agents" && <AgentsPage />}
+        {page === "engines" && <EnginesPage />}
         {page === "settings" && <SettingsPage />}
       </main>
     </div>

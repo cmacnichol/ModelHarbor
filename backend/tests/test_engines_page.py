@@ -1,0 +1,236 @@
+"""The Engines page (issue 139): every engine the agents watch, grouped by host, from what
+the agents reported. Read only: the service never polls an engine."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import httpx
+import pytest
+from databases import database_url
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from modelharbor.agent import engines as engine_io
+from modelharbor.agent.engines import Engine
+from modelharbor.agent.spec import PROTOCOL
+from modelharbor.app import create_app
+from modelharbor.catalog.models import (
+    Artifact,
+    Copy,
+    CopyState,
+    EngineStatus,
+    Tier,
+)
+from modelharbor.config import EngineConfig, Settings, TierConfig
+from modelharbor.db import new_session
+from modelharbor.tiers import engines
+
+
+@pytest.fixture
+def client(tmp_path):
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="ai-01",
+                                   root="/opt/ai/models", budget_gb=1)])
+    s.llm.enabled = False
+    return TestClient(create_app(s))
+
+
+def _agent(client, name: str, engines: list[dict] | None = None) -> str:
+    r = client.post("/api/agents", json={"name": name})
+    assert r.status_code == 201, r.text
+    token = r.json()["token"]
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": PROTOCOL, "engines": engines or []})
+    assert r.status_code == 200, r.text
+    return token
+
+
+def _auth(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _report(client, token: str, *engines: dict) -> None:
+    r = client.post("/api/agent/engines", headers=_auth(token),
+                    json={"engines": list(engines), "interval_s": 15})
+    assert r.status_code == 204, r.text
+
+
+def _artifact(alias: str = "chat-small") -> int:
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        art = Artifact(alias=alias, repo=f"org/{alias}", format="gguf", revision="a" * 40,
+                       total_bytes=1)
+        session.add(Copy(artifact=art, tier=tier, path=f"hf/org/{alias}",
+                         state=CopyState.verified))
+        session.commit()
+        return art.id
+
+
+def _page(client) -> dict:
+    r = client.get("/api/engines")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _engine(page: dict, host: str, name: str) -> dict:
+    group = next(h for h in page["hosts"] if h["host"] == host)
+    return next(e for e in group["engines"] if e["name"] == name)
+
+
+LLAMA = {"name": "llama", "type": "llama-server", "url": "http://127.0.0.1:8002",
+         "activity": "api", "loads": "at-start",
+         "models": [{"model": "chat-small.gguf", "tier": "ssd", "dir": "hf/org/chat-small",
+                     "loaded": True, "busy": True}]}
+
+
+def test_engines_are_grouped_by_host(client):
+    art = _artifact()
+    a = _agent(client, "ai-01")
+    b = _agent(client, "workstation")
+    _report(client, a, LLAMA, {"name": "omlx", "type": "omlx",
+                               "url": "http://127.0.0.1:8001", "activity": "api"})
+    _report(client, b, {"name": "lmstudio", "type": "lm-studio",
+                        "url": "http://127.0.0.1:1234", "activity": "api"})
+    _agent(client, "no-engines")
+    page = _page(client)
+    assert [(h["host"], [e["name"] for e in h["engines"]]) for h in page["hosts"]] == [
+        ("ai-01", ["llama", "omlx"]), ("workstation", ["lmstudio"])]
+    assert all(h["agent_status"] == "active" for h in page["hosts"])
+    llama = _engine(page, "ai-01", "llama")
+    assert llama["status"] == "reachable" and llama["type"] == "llama-server"
+    assert llama["url"] == "http://127.0.0.1:8002" and llama["activity"] == "api"
+    assert llama["loads"] == "at-start" and llama["seen"] and llama["answered"]
+    # Loaded models mapped to their artifacts, and the active engine profile its
+    # report made: the in-use guard's own rows.
+    assert llama["models"] == [{"model": "chat-small.gguf", "artifact_id": art,
+                                "artifact": "chat-small", "loaded": True, "busy": True}]
+    assert llama["profile"] == {"name": "reported", "artifact_id": art,
+                                "artifact": "chat-small"}
+    assert page["stale_after_s"] == engines.STALE_INTERVALS * page["engine_interval_s"]
+
+
+def test_the_page_changes_nothing(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, LLAMA)
+    with new_session() as session:
+        before = [(r.engine, r.seen) for r in session.scalars(select(EngineStatus))]
+    _page(client)
+    with new_session() as session:
+        assert [(r.engine, r.seen) for r in session.scalars(select(EngineStatus))] == before
+
+
+def test_an_engine_whose_agent_stops_reporting_is_stale(client):
+    _artifact()
+    token = _agent(client, "ai-01")
+    _report(client, token, LLAMA)
+    with new_session() as session:
+        row = session.scalars(select(EngineStatus)).one()
+        row.seen -= dt.timedelta(hours=1)
+        session.commit()
+    llama = _engine(_page(client), "ai-01", "llama")
+    # Stale, and its last report still stands (fail safe): the model is still shown.
+    assert llama["status"] == "stale" and llama["models"][0]["loaded"]
+
+
+def test_stale_after_three_missed_intervals():
+    now = dt.datetime(2026, 12, 13, 12, 0, tzinfo=dt.UTC)
+    at = lambda s: now - dt.timedelta(seconds=s)  # noqa: E731
+    assert engines.status(at(45), True, now, 15) == "reachable"
+    assert engines.status(at(46), True, now, 15) == "stale"
+    assert engines.status(at(10), False, now, 15) == "not reachable"
+    assert engines.status(None, True, now, 15) == "not reported"
+
+
+def test_an_unreachable_engine_says_so_and_keeps_its_models(client):
+    _artifact()
+    token = _agent(client, "ai-01")
+    _report(client, token, LLAMA)
+    _report(client, token, {"name": "llama", "type": "llama-server", "reachable": False,
+                            "url": "http://127.0.0.1:8002", "activity": "api",
+                            "error": "ConnectError: connection refused"})
+    llama = _engine(_page(client), "ai-01", "llama")
+    assert llama["status"] == "not reachable"
+    assert llama["error"] == "ConnectError: connection refused"
+    assert llama["answered"] and llama["seen"] >= llama["answered"]
+    assert llama["models"][0]["artifact"] == "chat-small"
+
+
+def test_a_missing_ui_url_is_no_link(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, LLAMA)
+    assert _engine(_page(client), "ai-01", "llama")["ui_url"] is None
+
+
+def test_the_link_is_the_configured_ui_url_only(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "ui_url": "https://llama.example.lan/"},
+            {"name": "omlx", "type": "omlx", "url": "http://127.0.0.1:8001",
+             "ui_url": "javascript:alert(1)"},
+            {"name": "swap", "type": "llama-swap", "url": "http://127.0.0.1:8080",
+             "ui_url": "https://swap.example.lan/" + "x" * 600})
+    page = _page(client)
+    assert _engine(page, "ai-01", "llama")["ui_url"] == "https://llama.example.lan/"
+    # Not a web address, or too long to keep whole: no link rather than a wrong one.
+    assert _engine(page, "ai-01", "omlx")["ui_url"] is None
+    assert _engine(page, "ai-01", "swap")["ui_url"] is None
+    # The engine URL the agent reads is never offered as the link.
+    _report(client, token, {**LLAMA})
+    assert _engine(_page(client), "ai-01", "llama")["ui_url"] is None
+
+
+def test_an_engine_listed_but_not_reported_yet(client):
+    _agent(client, "ai-01", engines=[{"name": "splash", "type": "splash",
+                                      "url": "http://127.0.0.1:8000",
+                                      "ui_url": "http://192.0.2.20:8000/ui"}])
+    splash = _engine(_page(client), "ai-01", "splash")
+    assert splash["status"] == "not reported" and splash["configured"]
+    assert splash["url"] == "http://127.0.0.1:8000"
+    assert splash["ui_url"] == "http://192.0.2.20:8000/ui"
+    assert splash["models"] == [] and splash["profile"] is None
+
+
+def test_removing_an_agent_removes_its_engines_from_the_page(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, LLAMA)
+    agent_id = client.get("/api/agents").json()["agents"][0]["id"]
+    assert client.delete(f"/api/agents/{agent_id}").status_code == 204
+    assert _page(client)["hosts"] == []
+    with new_session() as session:
+        assert session.scalars(select(EngineStatus)).all() == []
+
+
+def test_the_local_agents_engines_are_their_own_host(tmp_path):
+    s = Settings(database_url=database_url(tmp_path),
+                 engines=[EngineConfig(name="lmstudio", type="lm-studio",
+                                       url="http://127.0.0.1:1234",
+                                       ui_url="http://127.0.0.1:1234")])
+    s.llm.enabled = False
+    client = TestClient(create_app(s))
+    with new_session() as session:
+        engines.record(session, None, "local", [engines.EngineReport.from_dict(
+            {"name": "lmstudio", "type": "lm-studio", "url": "http://127.0.0.1:1234",
+             "ui_url": "http://127.0.0.1:1234", "activity": "api", "models": []})], 15)
+    page = _page(client)
+    assert [h["host"] for h in page["hosts"]] == ["local"]
+    e = _engine(page, "local", "lmstudio")
+    assert e["status"] == "reachable" and e["configured"]
+    assert e["ui_url"] == "http://127.0.0.1:1234" and page["hosts"][0]["agent_id"] is None
+
+
+# ------------------------------------------------------------------ the agent side
+def test_the_agent_reports_the_engine_endpoint():
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(down))
+    with_ui = Engine.from_dict({"name": "llama", "type": "llama-server",
+                                "url": "http://127.0.0.1:8002/",
+                                "ui_url": " http://127.0.0.1:8002/ "})
+    r = engine_io.read(with_ui, {}, http)
+    assert not r["reachable"]
+    assert (r["url"], r["ui_url"], r["activity"]) == (
+        "http://127.0.0.1:8002", "http://127.0.0.1:8002/", "api")
+    without = Engine.from_dict({"name": "llama", "type": "llama-server",
+                                "url": "http://127.0.0.1:8002"})
+    assert engine_io.read(without, {}, http)["ui_url"] is None

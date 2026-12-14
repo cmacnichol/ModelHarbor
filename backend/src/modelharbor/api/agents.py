@@ -21,6 +21,7 @@ from modelharbor.catalog.models import (
     Agent,
     EngineProfile,
     EngineState,
+    EngineStatus,
     MoveRequest,
     Scan,
     ScanState,
@@ -323,8 +324,9 @@ def revoke(agent_id: int, session: SessionDep, cfg: SettingsDep) -> AgentOut:
 def remove(agent_id: int, session: SessionDep) -> None:
     """Only when no tier chooses it and it runs no job or scan. Every other row that names
     it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its
-    reports made, and the tiers' read-only settings for it). Checked here as well: a foreign
-    key added to an existing database is not enforced (db.add_missing_columns)."""
+    reports made, its engines' last status, and the tiers' read-only settings for it).
+    Checked here as well: a foreign key added to an existing database is not enforced
+    (db.add_missing_columns)."""
     agent = _get(session, agent_id)
     chosen = [t.name for t in session.scalars(select(Tier).where(Tier.agent_id == agent.id))]
     if chosen:
@@ -346,6 +348,9 @@ def remove(agent_id: int, session: SessionDep) -> None:
         req.agent_id = None
     for row in session.scalars(select(EngineState).where(EngineState.agent_id == agent.id)):
         session.delete(row)
+    for status in session.scalars(select(EngineStatus).where(
+            EngineStatus.agent_id == agent.id)):
+        session.delete(status)
     for profile in session.scalars(select(EngineProfile).where(
             EngineProfile.agent_id == agent.id)):
         session.delete(profile)  # made from its reports; hand-written ones have no agent
