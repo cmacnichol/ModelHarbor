@@ -86,6 +86,20 @@ The update check and how an update is applied: [tiering.md](tiering.md), "Update
 
 On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
+## Filtering the Library
+
+The Library narrows its table with the text box (alias, repository or note contains the text, ignoring case) and a **Filters** panel (issue 142). Within one filter a model matches any chosen value; across filters it must match every one.
+
+| Filter | Matches |
+|---|---|
+| Format, Quantization | the artifact's format or quantization (the choices come from the library itself) |
+| On tier | a tier that holds a **verified** copy |
+| Storage policy | pinned, nas-only, archived or cached |
+| Size (GB) | total size in decimal GB, from and to; a model of unknown size is left out while a bound is set |
+| State | protected, in use, held, update available, superseded, removed: every chosen state must hold. *Removed* also lists removed models, as Show removed does |
+
+Each active choice shows as a chip that removes only itself, with Clear all. The columns sort as before. The filters and the sort are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
+
 ## Reaching the source
 
 A source host can resolve to IPv6 addresses first on a machine where IPv6 does not route. Left alone, the HTTP client tries each IPv6 address for its whole connect timeout before an IPv4 one, so a search or a download waits minutes and says nothing. `agent/hubnet.py` checks first, for the service's reads and an agent's downloads alike:

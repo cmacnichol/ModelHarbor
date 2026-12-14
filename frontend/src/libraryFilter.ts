@@ -1,0 +1,144 @@
+// The Library's structured filters (issue 142): a pure module, so the rules are unit-tested
+// (`npm test`) and the page only renders them. Within one filter a model matches any chosen
+// value (two formats: either); across filters it must match every one.
+import type { Artifact } from "./api";
+
+export type Flag = "protected" | "in_use" | "held" | "update" | "superseded" | "removed";
+
+export const FLAGS: { id: Flag; label: string; hint: string }[] = [
+  { id: "protected", label: "Protected", hint: "Cannot be downloaded again; cannot be removed until the mark is cleared" },
+  { id: "in_use", label: "In use", hint: "An engine has it loaded, or a profile or workload points to it" },
+  { id: "held", label: "Held", hint: "Its revision is fixed with Hold revision" },
+  { id: "update", label: "Update available", hint: "The update check found a newer commit with different files" },
+  { id: "superseded", label: "Superseded", hint: "Its alias moved to a newer revision" },
+  { id: "removed", label: "Removed", hint: "Removed from the library, or being removed (shows removed models)" },
+];
+
+export interface Filters {
+  text: string; // alias, repository or note contains this, ignoring case
+  formats: string[];
+  quants: string[];
+  tiers: string[]; // a tier holding a verified copy
+  policies: string[]; // storage policy
+  flags: Flag[]; // every chosen flag must hold
+  minGb: number | null; // total size, decimal GB
+  maxGb: number | null;
+}
+
+export const emptyFilters = (): Filters => ({
+  text: "", formats: [], quants: [], tiers: [], policies: [], flags: [], minGb: null, maxGb: null,
+});
+
+const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
+  protected: (a) => a.protected,
+  in_use: (a) => a.in_use.length > 0,
+  held: (a) => a.held,
+  update: (a) => a.update?.state === "available",
+  superseded: (a) => a.superseded,
+  removed: (a) => a.removed !== null,
+};
+
+const textMatches = (a: Artifact, text: string) =>
+  [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
+
+// The filters other than the removed models' visibility, which the page decides (a removed
+// model shows when Show removed is ticked or the Removed flag is chosen).
+export function matches(a: Artifact, f: Filters): boolean {
+  const text = f.text.trim().toLowerCase();
+  if (text && !textMatches(a, text)) return false;
+  if (f.formats.length && !f.formats.includes(a.format)) return false;
+  if (f.quants.length && !(a.quantization !== null && f.quants.includes(a.quantization))) return false;
+  if (f.policies.length && !f.policies.includes(a.storage_policy)) return false;
+  if (f.tiers.length && !a.copies.some((c) => c.state === "verified" && f.tiers.includes(c.tier))) return false;
+  if (f.minGb !== null || f.maxGb !== null) {
+    if (a.total_bytes === null) return false; // no known size cannot be in a range
+    const gb = a.total_bytes / 1e9;
+    if (f.minGb !== null && gb < f.minGb) return false;
+    if (f.maxGb !== null && gb > f.maxGb) return false;
+  }
+  return f.flags.every((flag) => FLAG_TEST[flag](a));
+}
+
+// A removed model is listed when asked for with Show removed or the Removed flag; one still
+// being removed is always listed, so a model never looks gone while a copy of it is left.
+export const visible = (a: Artifact, showRemoved: boolean, f: Filters) =>
+  showRemoved || f.flags.includes("removed") || a.removed !== "removed";
+
+export function apply(rows: Artifact[], f: Filters, showRemoved: boolean): Artifact[] {
+  return rows.filter((a) => visible(a, showRemoved, f) && matches(a, f));
+}
+
+export const activeCount = (f: Filters) =>
+  (f.text.trim() ? 1 : 0) + f.formats.length + f.quants.length + f.tiers.length + f.policies.length +
+  f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
+
+// The distinct values a filter can offer, from the catalog itself.
+export const distinct = (values: (string | null)[]) =>
+  [...new Set(values.filter((v): v is string => v !== null && v !== ""))].sort((a, b) => a.localeCompare(b));
+
+// ---- the URL: `#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`
+export type SortKey = "alias" | "size" | "last_used" | "requests";
+export interface SortState { key: SortKey; desc: boolean }
+const SORT_KEYS: SortKey[] = ["alias", "size", "last_used", "requests"];
+
+export function toQuery(f: Filters, sort: SortState | null): string {
+  const p = new URLSearchParams();
+  if (f.text.trim()) p.set("q", f.text.trim());
+  for (const v of f.formats) p.append("format", v);
+  for (const v of f.quants) p.append("quant", v);
+  for (const v of f.tiers) p.append("tier", v);
+  for (const v of f.policies) p.append("policy", v);
+  for (const v of f.flags) p.append("is", v);
+  if (f.minGb !== null) p.set("min", String(f.minGb));
+  if (f.maxGb !== null) p.set("max", String(f.maxGb));
+  if (sort) {
+    p.set("sort", sort.key);
+    if (sort.desc) p.set("desc", "1");
+  }
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+const num = (v: string | null) => {
+  if (v === null || v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+// Reads what toQuery wrote; anything unknown or malformed is ignored.
+export function fromQuery(query: string): { filters: Filters; sort: SortState | null } {
+  const p = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
+  const known = new Set<string>(FLAGS.map((x) => x.id));
+  const key = p.get("sort") as SortKey | null;
+  return {
+    filters: {
+      text: p.get("q") ?? "",
+      formats: p.getAll("format"),
+      quants: p.getAll("quant"),
+      tiers: p.getAll("tier"),
+      policies: p.getAll("policy"),
+      flags: p.getAll("is").filter((v): v is Flag => known.has(v)),
+      minGb: num(p.get("min")),
+      maxGb: num(p.get("max")),
+    },
+    sort: key && SORT_KEYS.includes(key) ? { key, desc: p.get("desc") === "1" } : null,
+  };
+}
+
+// One removable chip per active filter value, for the page to list.
+export interface Chip { label: string; remove: (f: Filters) => Filters }
+export function chips(f: Filters): Chip[] {
+  const out: Chip[] = [];
+  if (f.text.trim()) out.push({ label: `"${f.text.trim()}"`, remove: (x) => ({ ...x, text: "" }) });
+  for (const v of f.formats) out.push({ label: `format ${v}`, remove: (x) => ({ ...x, formats: x.formats.filter((y) => y !== v) }) });
+  for (const v of f.quants) out.push({ label: `quant ${v}`, remove: (x) => ({ ...x, quants: x.quants.filter((y) => y !== v) }) });
+  for (const v of f.tiers) out.push({ label: `on ${v}`, remove: (x) => ({ ...x, tiers: x.tiers.filter((y) => y !== v) }) });
+  for (const v of f.policies) out.push({ label: `policy ${v}`, remove: (x) => ({ ...x, policies: x.policies.filter((y) => y !== v) }) });
+  for (const v of f.flags) {
+    const label = FLAGS.find((x) => x.id === v)?.label ?? v;
+    out.push({ label, remove: (x) => ({ ...x, flags: x.flags.filter((y) => y !== v) }) });
+  }
+  if (f.minGb !== null) out.push({ label: `at least ${f.minGb} GB`, remove: (x) => ({ ...x, minGb: null }) });
+  if (f.maxGb !== null) out.push({ label: `at most ${f.maxGb} GB`, remove: (x) => ({ ...x, maxGb: null }) });
+  return out;
+}

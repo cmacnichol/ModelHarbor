@@ -18,7 +18,8 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
 ];
 
 function parse(hash: string): { page: Page; repo: string | null } {
-  const h = decodeURIComponent(hash.replace(/^#/, ""));
+  // A page may keep its own state after a "?" (the Library's filters): the route is what precedes it.
+  const h = decodeURIComponent(hash.replace(/^#/, "").split("?")[0]);
   if (h.startsWith("model/") && h.split("/").length === 3) return { page: "discover", repo: h.slice(6) };
   return { page: PAGES.some((p) => p.id === h) ? (h as Page) : "discover", repo: null };
 }
