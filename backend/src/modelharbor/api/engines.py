@@ -1,0 +1,168 @@
+"""The Engines page: every engine the agents watch, grouped by host (issue 139).
+
+Read only. It shows what agents already reported through `POST /api/agent/engines` (and
+the local agent through its own engine reads): the service never polls an engine and never
+connects in to an agent, and nothing here starts, stops or changes an engine. The loaded
+models are the in-use guard's own rows (EngineState); this page reads them and decides
+nothing about them.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.api import deps
+from modelharbor.api.agents import status_of
+from modelharbor.catalog.models import (
+    Agent,
+    EngineProfile,
+    EngineState,
+    EngineStatus,
+    utcnow,
+)
+from modelharbor.config import Settings
+from modelharbor.db import get_session
+from modelharbor.tiers import engines
+
+router = APIRouter(prefix="/api/engines", tags=["engines"])
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(deps.settings)]
+
+LOCAL = "local"
+
+
+class LoadedModelOut(BaseModel):
+    model: str                  # as the engine named it
+    artifact_id: int | None     # the artifact it was matched to; None: unknown, guards nothing
+    artifact: str | None        # its label
+    loaded: bool
+    busy: bool
+
+
+class ProfileOut(BaseModel):
+    name: str
+    artifact_id: int | None
+    artifact: str | None
+
+
+class EngineOut(BaseModel):
+    name: str
+    type: str | None
+    status: str                 # reachable | not reachable | stale | not reported
+    seen: str | None            # the last report, ISO 8601
+    answered: str | None        # the last report in which it answered
+    error: str | None           # why it did not answer, by the last report
+    url: str | None             # where the agent reads it
+    ui_url: str | None          # its web UI: only a URL configured for it
+    activity: str | None        # api | log; None: not reported
+    loads: str | None           # itself | at-start
+    configured: bool            # its agent lists it now (hello, or harbor.yml for local)
+    models: list[LoadedModelOut]
+    profile: ProfileOut | None  # the active engine profile
+
+
+class HostOut(BaseModel):
+    agent_id: int | None        # None: the local agent
+    host: str                   # the agent's name; "local" for the service's own machine
+    agent_status: str           # active | inactive | never connected | revoked
+    engines: list[EngineOut]
+
+
+class EnginesOut(BaseModel):
+    hosts: list[HostOut]
+    engine_interval_s: float
+    stale_after_s: float
+
+
+def _iso(value: dt.datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _text(value: Any) -> str | None:
+    return None if value is None or value == "" else str(value)
+
+
+def _engines(session: Session, agent: Agent | None, configured: list[dict[str, Any]],
+             interval_s: float, now: dt.datetime) -> list[EngineOut]:
+    """One host's engines: those its agent lists, those it has reported, and any whose
+    loaded models are still kept from an earlier report (the guard still reads those)."""
+    agent_id = agent.id if agent else None
+    host = agent.name if agent else LOCAL
+
+    def mine(column):
+        return column.is_(None) if agent_id is None else column == agent_id
+
+    rows = {r.engine: r for r in session.scalars(
+        select(EngineStatus).where(mine(EngineStatus.agent_id)))}
+    states: dict[str, list[EngineState]] = {}
+    for s in session.scalars(select(EngineState).where(mine(EngineState.agent_id))
+                             .order_by(EngineState.model, EngineState.id)):
+        states.setdefault(s.engine, []).append(s)
+    profiles: dict[str, EngineProfile] = {}
+    for p in session.scalars(select(EngineProfile).where(EngineProfile.active.is_(True))
+                             .order_by(EngineProfile.id)):
+        # Its agent's reports made it, or it was written by hand for this host.
+        if (agent_id is not None and p.agent_id == agent_id) or \
+                (p.agent_id is None and p.host == host):
+            profiles.setdefault(p.engine, p)
+    config = {str(c["name"]): c for c in configured if isinstance(c, dict) and c.get("name")}
+
+    out: list[EngineOut] = []
+    for name in sorted(set(rows) | set(states) | set(config)):
+        row, conf, held = rows.get(name), config.get(name, {}), states.get(name, [])
+        if row is not None:
+            seen, reachable = row.seen, row.reachable
+        elif held:   # reports from before the engine's status was kept
+            seen, reachable = max(s.seen for s in held), True
+        else:
+            seen, reachable = None, True
+        profile = profiles.get(name)
+        out.append(EngineOut(
+            name=name,
+            type=row.type if row else _text(conf.get("type")),
+            status=engines.status(seen, reachable, now, interval_s),
+            seen=_iso(seen), answered=_iso(row.answered if row else None),
+            error=row.error if row else None,
+            url=row.url if row and row.url else _text(conf.get("url")),
+            # Only a URL configured for the engine, as its agent reported it or, before the
+            # first report, as its agent lists it.
+            ui_url=row.ui_url if row else engines.web_url(conf.get("ui_url")),
+            activity=row.activity if row else None,
+            loads=row.loads if row and row.loads else _text(conf.get("loads")),
+            configured=name in config,
+            models=[LoadedModelOut(model=s.model, artifact_id=s.artifact_id,
+                                   artifact=s.artifact.label if s.artifact else None,
+                                   loaded=s.loaded, busy=s.busy) for s in held],
+            profile=ProfileOut(name=profile.name, artifact_id=profile.artifact_id,
+                               artifact=profile.artifact.label if profile.artifact else None)
+            if profile else None))
+    return out
+
+
+@router.get("", response_model=EnginesOut)
+def list_engines(request: Request, session: SessionDep, cfg: SettingsDep) -> EnginesOut:
+    """Every monitored engine, grouped by host: the local agent first, then each host
+    agent by name. A host with no engine is left out."""
+    now = utcnow()
+    interval = cfg.agents.engine_interval_s
+    hosts: list[HostOut] = []
+    local = _engines(session, None, [e.model_dump() for e in cfg.engines], interval, now)
+    if local:
+        # The local agent has no ping: active while the worker runs, as on the Agents page.
+        worker = getattr(request.app.state, "worker", None)
+        active = worker is not None and getattr(worker, "last_pass", None) is not None
+        hosts.append(HostOut(agent_id=None, host=LOCAL,
+                             agent_status="active" if active else "inactive", engines=local))
+    for agent in session.scalars(select(Agent).order_by(Agent.name)):
+        found = _engines(session, agent, list(agent.engines or []), interval, now)
+        if found:
+            hosts.append(HostOut(agent_id=agent.id, host=agent.name,
+                                 agent_status=status_of(agent, cfg), engines=found))
+    return EnginesOut(hosts=hosts, engine_interval_s=interval,
+                      stale_after_s=engines.STALE_INTERVALS * interval)

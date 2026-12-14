@@ -454,6 +454,38 @@ export interface Engine {
 
 export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 
+// The Engines page (issue 139): what agents reported of each engine they watch.
+export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported";
+
+export interface MonitoredEngine {
+  name: string;
+  type: string | null;
+  status: EngineStatus;
+  seen: string | null; // the last report
+  answered: string | null; // the last report in which it answered
+  error: string | null; // why it did not answer
+  url: string | null; // where its agent reads it
+  ui_url: string | null; // its web UI: only a URL configured for it
+  activity: "api" | "log" | null; // where its activity is read from
+  loads: string | null; // itself | at-start
+  configured: boolean; // its agent lists it now
+  models: { model: string; artifact_id: number | null; artifact: string | null; loaded: boolean; busy: boolean }[];
+  profile: { name: string; artifact_id: number | null; artifact: string | null } | null;
+}
+
+export interface EngineHost {
+  agent_id: number | null; // null: the local agent
+  host: string;
+  agent_status: AgentStatus;
+  engines: MonitoredEngine[];
+}
+
+export interface EnginesPage {
+  hosts: EngineHost[];
+  engine_interval_s: number;
+  stale_after_s: number;
+}
+
 export interface AgentTierReport {
   tier: string;
   root: string | null; // the tier's root on that host (agent.yml, local_roots)
@@ -712,6 +744,7 @@ export const api = {
   usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
   health: () => req<Health>("/api/health"),
   agents: () => req<Agents>("/api/agents"),
+  engines: () => req<EnginesPage>("/api/engines"),
   addAgent: (name: string, token: string | null) =>
     req<AgentCreated>("/api/agents", post(token ? { name, token } : { name })),
   replaceToken: (id: number, token: string | null) =>

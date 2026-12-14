@@ -8,6 +8,8 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
 
     {"name": "llama", "type": "llama-server", "loads": "at-start", "reachable": true,
      "profile": "/path/to/profile.yml" | None,
+     "url": "http://127.0.0.1:8002", "ui_url": "http://127.0.0.1:8002" | None,
+     "activity": "api",
      "models": [{"model": "<as the engine names it>", "tier": "mac-ssd" | None,
                  "dir": "hf/owner/repo" | None, "file": "model.gguf" | None,
                  "alias": "coder-large" | None,
@@ -47,6 +49,8 @@ class Engine:
     models: dict[str, str] = field(default_factory=dict)  # engine id -> tier-relative folder
     key_env: str | None = None  # the environment variable holding its admin key
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
+    # Its web UI, for the Engines page's link (issue 139). Only reported, never called.
+    ui_url: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Engine:
@@ -55,7 +59,8 @@ class Engine:
                    loads=data.get("loads") or DEFAULT_LOADS.get(kind),
                    profile=data.get("profile"), models=dict(data.get("models") or {}),
                    key_env=data.get("key_env"),
-                   config=None if data.get("config") is None else str(data["config"]))
+                   config=None if data.get("config") is None else str(data["config"]),
+                   ui_url=str(data.get("ui_url") or "").strip() or None)
 
     @property
     def key(self) -> str | None:
@@ -118,8 +123,11 @@ def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = 
     """One engine's report. Never raises: an engine that cannot be read is not reachable.
     With counters False the read leaves the usage counters' baseline where it was."""
     _load_adapters()
+    # `url`, `ui_url` and `activity` describe the engine endpoint for the Engines page; every
+    # adapter built so far reads the engine's API (none reads a log file yet).
     base = {"name": engine.name, "type": engine.type, "loads": engine.loads,
-            "profile": engine.profile, "models": []}
+            "profile": engine.profile, "url": engine.url, "ui_url": engine.ui_url,
+            "activity": "api", "models": []}
     fn = ADAPTERS.get(engine.type)
     if fn is None:
         return {**base, "reachable": False, "error": f"no adapter for {engine.type}"}

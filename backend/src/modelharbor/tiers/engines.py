@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -25,6 +26,7 @@ from modelharbor.catalog.models import (
     Copy,
     EngineProfile,
     EngineState,
+    EngineStatus,
     Tier,
     UsageEvent,
     UsageHour,
@@ -32,10 +34,13 @@ from modelharbor.catalog.models import (
 )
 
 log = logging.getLogger("modelharbor.engines")
-# An engine's name is stored in three tables, a profile's name in one; both find rows again,
+# An engine's name is stored in four tables, a profile's name in one; both find rows again,
 # so a longer one is refused, never cut (catalog/limits.py).
-ENGINE_COLUMNS = (EngineState.engine, UsageHour.engine, EngineProfile.engine)
+ENGINE_COLUMNS = (EngineState.engine, UsageHour.engine, EngineProfile.engine,
+                  EngineStatus.engine)
 PROFILE_COLUMNS = (EngineProfile.name,)
+# Where an engine's activity is read from (CONTEXT.md, "Engine endpoint").
+ACTIVITY = ("api", "log")
 
 
 @dataclass
@@ -74,16 +79,44 @@ class EngineReport:
     loads: str | None = None
     models: list[ModelReport] = field(default_factory=list)
     profile: str | None = None      # the profile an at-start engine was started with
+    # How the engine is reached and read (the engine endpoint), for the Engines page only;
+    # an agent before issue 139 sends none of them.
+    url: str | None = None
+    ui_url: str | None = None       # its web UI, only as the user configured it
+    activity: str | None = None     # where its activity is read from: api | log
+    error: str | None = None        # why it did not answer
 
     @classmethod
     def from_dict(cls, data: dict) -> EngineReport:
+        def text(key: str) -> str | None:
+            value = data.get(key)
+            return None if value is None or value == "" else str(value)
+
         return cls(
             name=str(data["name"]), type=str(data.get("type") or "unknown"),
             reachable=bool(data.get("reachable", True)), loads=data.get("loads"),
-            profile=None if data.get("profile") is None else str(data["profile"]),
+            profile=text("profile"), url=text("url"), ui_url=text("ui_url"),
+            activity=text("activity"), error=text("error"),
             models=[ModelReport(**{k: v for k, v in m.items()
                                    if k in ModelReport.__dataclass_fields__})
                     for m in data.get("models") or []])
+
+
+def web_url(value: object) -> str | None:
+    """A web UI link the page may show: an http(s) URL with a host that fits its column.
+    Anything else (another scheme, a URL too long to keep whole) is no link at all: a link
+    cut short would lead somewhere else."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    try:
+        url = urlparse(value)
+        host = url.hostname
+    except ValueError:
+        return None
+    if url.scheme not in ("http", "https") or not host:
+        return None
+    return value if len(value) <= limits.size(EngineStatus.ui_url) else None
 
 
 def problem(index: int, report: EngineReport) -> limits.TooLong | None:
@@ -187,11 +220,12 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     agent_id = agent.id if agent else None
     agent_name = agent.name if agent else "local"
     for i, report in enumerate(reports):
-        if not report.reachable:
-            continue
         err = problem(i, report)
         if err is not None:   # the local agent's engines (harbor.yml); agents get a 422
             log.warning("engine report not kept: %s", err)
+            continue
+        _status(session, agent_id, report, now)
+        if not report.reachable:
             continue
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else
@@ -237,6 +271,31 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     session.commit()
 
 
+def _status(session: Session, agent_id: int | None, report: EngineReport,
+            now: dt.datetime) -> None:
+    """Keep how the engine is reached and whether it answered, reachable or not: the
+    Engines page shows it. Its loaded models stay in EngineState, which this never touches."""
+    row = session.scalars(select(EngineStatus).where(
+        EngineStatus.agent_id.is_(None) if agent_id is None else
+        EngineStatus.agent_id == agent_id, EngineStatus.engine == report.name)).first()
+    if row is None:
+        row = EngineStatus(agent_id=agent_id, engine=report.name)
+        session.add(row)
+    loads = report.loads if isinstance(report.loads, str) else None
+    activity = report.activity if report.activity in ACTIVITY else None
+    # Display text, cut to the columns; the web UI link is kept whole or not at all.
+    row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
+    row.url = limits.cut(report.url, EngineStatus.url)
+    row.ui_url = web_url(report.ui_url)
+    row.activity = activity
+    row.loads = limits.cut(loads, EngineStatus.loads)
+    row.reachable = report.reachable
+    row.error = None if report.reachable else limits.cut(report.error, EngineStatus.error)
+    row.seen = now
+    if report.reachable:
+        row.answered = now
+
+
 def _profile(session: Session, agent_id: int | None, host: str, report: EngineReport,
              served: Artifact | None) -> None:
     """Engine profiles come from the agent's reports: the one an engine serves now is
@@ -256,6 +315,22 @@ def _profile(session: Session, agent_id: int | None, host: str, report: EngineRe
         current.artifact_id = served.id if served else None
         current.active = served is not None
         current.settings = {"loads": report.loads, "type": report.type}
+
+
+STALE_INTERVALS = 3   # reports missed before an engine's last report is called stale
+
+
+def status(seen: dt.datetime | None, reachable: bool, now: dt.datetime,
+           interval_s: float) -> str:
+    """What the Engines page says of one engine: `not reported` (its agent lists it and has
+    sent no report), `stale` (no report for STALE_INTERVALS engine intervals: its agent
+    stopped reporting; the last report still guards, fail safe), `not reachable` (the
+    last report says it did not answer) or `reachable`."""
+    if seen is None:
+        return "not reported"
+    if (now - seen).total_seconds() > STALE_INTERVALS * interval_s:
+        return "stale"
+    return "reachable" if reachable else "not reachable"
 
 
 def loaded_ids(session: Session) -> set[int]:

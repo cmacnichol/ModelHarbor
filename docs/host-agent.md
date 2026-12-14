@@ -291,6 +291,21 @@ A new section of the app beside Tiers and Settings. It lists the local agent and
 
 The local agent has one row: built in, no token, the tiers it works on or is the fallback for, its root for each of those tiers (`local_roots` in `harbor.yml`, or the one kept at the upgrade) and its access to each model folder. Which agent a tier uses is set on the Tiers page, not here.
 
+### Engines page
+
+Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /api/engines`. It lists every engine an agent watches, grouped by host (the local agent first, as "This machine", then each host agent by name; a host with no engine is left out), from what the agents reported on their engine poll (step 10). **Read only:** the service never polls an engine and never connects in to an agent, and the page has no start, stop or restart control.
+
+| For each engine | |
+|---|---|
+| Status | `reachable` or `not reachable` by the last report (with the engine's error and when it last answered); `stale` when no report came for three engine intervals (`agents.engine_interval_s`), so its agent stopped reporting, and the last report still guards (fail safe); `not reported` when its agent lists it in `hello` and has not reported it yet. A badge says when the agent no longer lists an engine whose last report is kept |
+| Last seen | The age of the last report |
+| Engine endpoint | Engine type, the URL the agent reads, where its activity comes from (`api`; `log` for a log file, which no adapter reads yet), and `loads` |
+| Web UI | A link to `ui_url` from the engine's entry in `agent.yml` (`engines` in `harbor.yml` for the local agent), only when the user configured one: the agent reports it with each engine and never calls it, and the service keeps it only as an `http(s)` URL that fits its column whole, else no link |
+| Models | The in-use guard's own rows (`engine_state`), each with the artifact it was matched to or "unknown model" (guards nothing), loaded and busy |
+| Active profile | The active engine profile its reports made, or one written by hand for that host, with its artifact |
+
+The service keeps how each engine is reached and whether it answered in an `engine_status` table (one row per agent and engine, written on every report, reachable or not). Only this page reads it; the guard reads `engine_state` alone, so an unreachable engine still keeps its last loaded models. Removing an agent deletes its rows.
+
 ## Steps
 
 Each step ends with `uv run pytest` and `uv run ruff check` passing (and `npm run build` where the UI changes), and can be merged on its own. Steps 1 to 3 add nothing to manage: step 1 changes how a copy's path is stored and shown, step 3 adds cancelling a running copy and the tier marker's **Write marker** button.
@@ -484,9 +499,10 @@ engines:
     url: http://127.0.0.1:8080
     key_env: LLAMA_SWAP_KEY   # optional: a key that may read /running and /api/metrics/activity
     config: /opt/ai/llama-swap/config.yaml   # optional: llama-swap's config file, for each model's cmd
+    ui_url: https://swap.example.lan/ui      # optional, any engine: its web UI, for the Engines page
 ```
 
-An agent may have engines and no tiers, tiers and no engines, or both. An engine's admin key, where it has one, comes from the agent's environment.
+An agent may have engines and no tiers, tiers and no engines, or both. An engine's admin key, where it has one, comes from the agent's environment. Each report also carries the engine endpoint (`url`, `ui_url`, `activity`) for the Engines page (see "Engines page"); an older agent sends none of them, and the page then shows only what it has.
 
 Engines differ in how a model gets loaded, so each engine says which kind it is with `loads`:
 
@@ -520,7 +536,7 @@ Monitoring reads the setting to know what a report means: for `itself`, the load
 - `tiers/state.py`, `in_use_ids`: adds the artifacts reported loaded. `artifact_views` already takes `loaded_ids`; nothing passes it today.
 - **Fail safe**: when an agent that watches engines stops reporting, its last report stays in force. A loaded model stays in use until an agent says otherwise.
 - The local agent reads the same `engines` list from the service's config, for a standalone install with an engine on the same machine. This replaces the plan's idea of the service polling an engine directly.
-- UI: the Agents page lists each engine with what it has loaded; the Library marks an artifact as loaded and names the engine.
+- UI: the Agents page lists each engine with what it has loaded; the Engines page shows each engine's status, endpoint and web UI link by host; the Library marks an artifact as loaded and names the engine.
 - Tests: each adapter against recorded responses, the alias read from a table of `cmd` shapes and its option sets checked against the command's parser, the alias route and its precedence end to end through the in-process agent and the HTTP API, a scoped key, the path-to-artifact match and the id map, profiles created from reports and hand-written ones left alone, the guard blocking a removal while loaded and while the agent is silent, and a removal released when the fresh read finds the model loaded.
 
 ### 11. Usage records
