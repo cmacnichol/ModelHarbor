@@ -1,0 +1,109 @@
+// The Library's structured filters (issue 142): format, quantization, the tiers holding a
+// verified copy, storage policy, size and state flags, with a removable chip per choice. The
+// rules live in ../libraryFilter.ts; this only draws them.
+import type { Artifact, Tier } from "../api";
+import { FLAGS, activeCount, chips, distinct, emptyFilters, type Filters, type Flag } from "../libraryFilter";
+
+function toggle<T>(list: T[], v: T): T[] {
+  return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
+}
+
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <fieldset className="filter-group">
+      <legend className="small muted">{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+
+function Checks({ values, chosen, onToggle, label }: {
+  values: string[]; chosen: string[]; onToggle: (v: string) => void; label?: (v: string) => string;
+}) {
+  if (values.length === 0) return <span className="small muted">none in the library</span>;
+  return (
+    <>
+      {values.map((v) => (
+        <label key={v} className="check small">
+          <input type="checkbox" checked={chosen.includes(v)} onChange={() => onToggle(v)} />
+          {label ? label(v) : v}
+        </label>
+      ))}
+    </>
+  );
+}
+
+const gbValue = (n: number | null) => (n === null ? "" : String(n));
+const gbParse = (s: string) => {
+  if (s.trim() === "") return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
+export default function LibraryFilters({ rows, tiers, filters, onChange }: {
+  rows: Artifact[]; tiers: Tier[]; filters: Filters; onChange: (f: Filters) => void;
+}) {
+  const active = activeCount(filters);
+  const list = chips(filters);
+  return (
+    <div className="library-filters">
+      <details>
+        <summary className="small">
+          Filters{active > 0 ? ` (${active})` : ""}
+        </summary>
+        <div className="filter-groups">
+          <Group title="Format">
+            <Checks values={distinct(rows.map((a) => a.format))} chosen={filters.formats}
+                    onToggle={(v) => onChange({ ...filters, formats: toggle(filters.formats, v) })} />
+          </Group>
+          <Group title="Quantization">
+            <Checks values={distinct(rows.map((a) => a.quantization))} chosen={filters.quants}
+                    onToggle={(v) => onChange({ ...filters, quants: toggle(filters.quants, v) })} />
+          </Group>
+          <Group title="On tier (verified copy)">
+            <Checks values={[...tiers].sort((x, y) => x.level - y.level).map((t) => t.name)} chosen={filters.tiers}
+                    onToggle={(v) => onChange({ ...filters, tiers: toggle(filters.tiers, v) })} />
+          </Group>
+          <Group title="Storage policy">
+            <Checks values={distinct(rows.map((a) => a.storage_policy))} chosen={filters.policies}
+                    onToggle={(v) => onChange({ ...filters, policies: toggle(filters.policies, v) })} />
+          </Group>
+          <Group title="Size (GB)">
+            <label className="small">
+              from{" "}
+              <input type="number" min={0} step="any" className="size-input" aria-label="Smallest size in GB"
+                     value={gbValue(filters.minGb)}
+                     onChange={(e) => onChange({ ...filters, minGb: gbParse(e.target.value) })} />
+            </label>
+            <label className="small">
+              to{" "}
+              <input type="number" min={0} step="any" className="size-input" aria-label="Largest size in GB"
+                     value={gbValue(filters.maxGb)}
+                     onChange={(e) => onChange({ ...filters, maxGb: gbParse(e.target.value) })} />
+            </label>
+          </Group>
+          <Group title="State (all chosen must hold)">
+            {FLAGS.map((x) => (
+              <label key={x.id} className="check small" title={x.hint}>
+                <input type="checkbox" checked={filters.flags.includes(x.id)}
+                       onChange={() => onChange({ ...filters, flags: toggle<Flag>(filters.flags, x.id) })} />
+                {x.label}
+              </label>
+            ))}
+          </Group>
+        </div>
+      </details>
+      {list.length > 0 && (
+        <div className="filter-chips" aria-label="Active filters">
+          {list.map((c) => (
+            <button key={c.label} className="chip" onClick={() => onChange(c.remove(filters))}
+                    title="Remove this filter" aria-label={`Remove filter ${c.label}`}>
+              {c.label} <span aria-hidden="true">×</span>
+            </button>
+          ))}
+          <button className="link small" onClick={() => onChange(emptyFilters())}>Clear all</button>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -16,8 +16,10 @@ import {
   type UpdateStatus,
 } from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
+import LibraryFilters from "../components/LibraryFilters";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
+import { apply, emptyFilters, fromQuery, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import FoundPanel from "./FoundPanel";
 
 // What an open move request is doing now (GET /api/moves, `phase`).
@@ -47,17 +49,12 @@ const MOVE_PHASE_CLASS: Record<MovePhase, string> = {
 // Alias, Repository, Format, Size, Tier, Last used, Requests, Depends on: what an expanded row spans.
 const COLS = 8;
 
-type SortKey = "alias" | "size" | "last_used" | "requests";
 const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
   alias: (a, b) => a.label.localeCompare(b.label),
   size: (a, b) => (a.total_bytes ?? -1) - (b.total_bytes ?? -1),
   last_used: (a, b) => (a.last_used ? Date.parse(a.last_used) : 0) - (b.last_used ? Date.parse(b.last_used) : 0),
   requests: (a, b) => a.requests_30d - b.requests_30d,
 };
-
-// The filter box: alias, repository or note contains the text, ignoring case.
-const matches = (a: Artifact, text: string) =>
-  [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
 
 const PATH_MISMATCH =
   "Recorded outside the tier's model folder; no job runs on it until the root is fixed or the record removed.";
@@ -168,7 +165,10 @@ export default function Library() {
   const [openCopies, setOpenCopies] = useState<number | null>(null);
 
   // Column sort; null keeps the catalog's own order.
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean } | null>(null);
+  // The filters and the sort live in the URL (`#library?format=gguf&sort=size`), so a view can
+  // be shared and survives a reload.
+  const [initial] = useState(() => fromQuery(location.hash.split("?")[1] ?? ""));
+  const [sort, setSort] = useState<SortState | null>(initial.sort);
   const onSort = (k: SortKey) =>
     setSort(sort?.key === k ? { key: k, desc: !sort.desc } : { key: k, desc: k !== "alias" });
   const sorted = rows && sort
@@ -176,14 +176,17 @@ export default function Library() {
     : rows;
 
   // The filter narrows the table only; the transfers and move requests below stay whole.
-  const [filter, setFilter] = useState("");
-  const wanted = filter.trim().toLowerCase();
+  const [filters, setFilters] = useState<Filters>(initial.filters);
+  useEffect(() => {
+    history.replaceState(null, "", `#library${toQuery(filters, sort)}`);
+  }, [filters, sort]);
+  const filtering = JSON.stringify(filters) !== JSON.stringify(emptyFilters());
   // Removed models are hidden until "Show removed" is ticked; one still being removed is always
   // shown, so a model never looks gone while a copy of it is left.
   const [showRemoved, setShowRemoved] = useState(false);
   const removedCount = (rows ?? []).filter((a) => a.removed === "removed").length;
-  const listed = (sorted ?? []).filter((a) => showRemoved || a.removed !== "removed");
-  const shown = wanted ? listed.filter((a) => matches(a, wanted)) : listed;
+  const listed = (sorted ?? []).filter((a) => showRemoved || filters.flags.includes("removed") || a.removed !== "removed");
+  const shown = apply(sorted ?? [], filters, showRemoved);
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -410,10 +413,10 @@ export default function Library() {
           <input
             type="search"
             className="library-filter"
-            value={filter}
+            value={filters.text}
             placeholder="Filter by alias, repository or note"
             aria-label="Filter models by alias, repository or note"
-            onChange={(e) => setFilter(e.target.value)}
+            onChange={(e) => setFilters({ ...filters, text: e.target.value })}
           />
         )}
         {removedCount > 0 && (
@@ -441,6 +444,7 @@ export default function Library() {
         )}
         <button onClick={importRegistry}>Import registry</button>
       </div>
+      {rows && rows.length > 0 && <LibraryFilters rows={rows} tiers={tiers} filters={filters} onChange={setFilters} />}
       {note && <div className="note" role="status">{note}</div>}
       {heldUpdate && (
         <div className="note" role="status">
@@ -454,12 +458,12 @@ export default function Library() {
       {rows && rows.length === 0 && (
         <p className="muted">The catalog is empty. Import the provisioning repo's registry and lock, or scan a tier below for models that are already there.</p>
       )}
-      {rows && rows.length > 0 && wanted && (
+      {rows && rows.length > 0 && filtering && (
         <p className="muted small" role="status">
           {shown.length === 0
-            ? `No model's alias, repository or note contains "${filter.trim()}".`
+            ? "No model matches these filters."
             : `${shown.length} of ${listed.length} models match.`}{" "}
-          <button className="link" onClick={() => setFilter("")}>Show all</button>
+          <button className="link" onClick={() => setFilters(emptyFilters())}>Show all</button>
         </p>
       )}
       {rows && rows.length > 0 && listed.length === 0 && (
