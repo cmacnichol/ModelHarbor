@@ -162,6 +162,7 @@ class TierPatch(BaseModel):
     clear_agent: bool = False
     local_read_only: bool | None = None
     read_only_agents: list[int] | None = None  # the full set; [] clears it
+    # Left out: no change. null (or clear_budget): no budget, so only free space limits room.
     budget_gb: float | None = Field(default=None, gt=0)
     clear_budget: bool = False
     high_water: float | None = Field(default=None, gt=0, le=1)
@@ -381,8 +382,11 @@ def change_tier(tier_id: int, body: TierPatch, session: SessionDep, cfg: Setting
         if agent_id is not None and session.get(Agent, agent_id) is None:
             raise HTTPException(422, f"no agent {agent_id}")
     before = (tier.folder, tier.local_agent, tier.local_read_only)
+    change = TierChange(**body.model_dump())
+    if "budget_gb" in body.model_fields_set and body.budget_gb is None:
+        change.clear_budget = True  # an explicit null clears it; left out, it stays (issue 107)
     try:
-        update_tier(session, tier, TierChange(**body.model_dump()))
+        update_tier(session, tier, change)
     except TierError as e:
         raise _error(e) from e
     if (tier.folder, tier.local_agent, tier.local_read_only) != before \
