@@ -248,3 +248,62 @@ def test_a_request_for_a_removed_model_is_refused(env, hub):  # noqa: F811
     with pytest.raises(ToolError, match="409.*removed"):
         asyncio.run(build(client).call_tool("request_download",
                                             {"repo": "org/m-GGUF", "variant": "Q4"}))
+
+
+# ------------------------------------------------------------------ review fixes (PR 168)
+def test_an_unapproved_request_is_not_updated_or_fetched(env, hub):  # noqa: F811
+    """The update rule (automatic by default) leaves an entry whose first download still
+    waits for the user alone: no check, no supersede, nothing fetched."""
+    client, _, _ = env
+    out = _requested(client)
+    hub.revision = REV2   # the source moved on after the request
+    worker = Worker(client.app.state.settings, fetch=hub.fetch, source=hub)
+    worker.tick()
+    worker.tick()
+    assert hub.fetched == []
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(Artifact.alias == "m-gguf-q4")).one()
+        assert art.revision == "a" * 40 and art.superseded_by_id is None
+        assert art.update_checked_at is None
+        jobs = session.scalars(select(TransferJob)).all()
+        assert [(j.id, j.state) for j in jobs] == [(out["job"], JobState.proposed)]
+    r = client.post("/api/catalog/updates/check", json={})
+    assert r.status_code == 200, r.text
+    assert hub.fetched == []
+
+
+def test_dismissing_a_request_keeps_an_earlier_archive_approval(env, hub):  # noqa: F811
+    client, _, _ = env
+    first = _requested(client, tier="flash")
+    client.post(f"/api/jobs/{first['job']}/approve")
+    _worker(client, hub).tick()
+    with new_session() as session:
+        art = session.scalars(select(Artifact).where(Artifact.alias == "m-gguf-q4")).one()
+        art.archive_approved = True   # as an earlier Download click left it
+        session.commit()
+    again = _requested(client, tier="ssd")
+    r = client.post(f"/api/jobs/{again['job']}/cancel")
+    assert r.status_code == 200 and r.json()["state"] == "cancelled", r.text
+    with new_session() as session:
+        assert session.scalars(select(Artifact.archive_approved)
+                               .where(Artifact.alias == "m-gguf-q4")).one() is True
+
+
+def test_no_rule_fetches_or_copies_an_unapproved_request(env, hub):  # noqa: F811
+    """With every rule automatic and the model asked for by use, an entry whose download
+    waits for the user gets no job: it has no copy to copy from, and nothing downloads."""
+    from test_automation import _set
+
+    client, _, _ = env
+    out = _requested(client)
+    _set(client, archive="auto", demand="auto", demand_uses=1, idle="auto",
+         pressure="auto")
+    r = client.post("/api/usage", json={"artifact": "m-gguf-q4", "engine": "x"})
+    assert r.status_code == 204, r.text
+    worker = Worker(client.app.state.settings, fetch=hub.fetch, source=hub)
+    worker.tick()
+    worker.tick()
+    assert hub.fetched == []
+    with new_session() as session:
+        jobs = session.scalars(select(TransferJob)).all()
+        assert [(j.id, j.state) for j in jobs] == [(out["job"], JobState.proposed)]

@@ -535,8 +535,10 @@ def cancel(session: Session, job: TransferJob) -> None:
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
     proposed_update = job.rule == UPDATE and job.state == JobState.proposed
-    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD and not proposed_update) or (
-            job.op == "copy" and job.rule == "download"):
+    # A proposed download request approved nothing, so dismissing it revokes nothing.
+    proposed_request = job.rule == DOWNLOAD_REQUEST and job.state == JobState.proposed
+    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD and not proposed_update
+            and not proposed_request) or (job.op == "copy" and job.rule == "download"):
         # The user gave up the download, or the archive copy its click approved: from now on
         # the archive rule proposes that copy, by its own mode. A cancelled archive copy
         # also counts as a dismissal of it. (A proposed update is on the older revision,
