@@ -1,11 +1,13 @@
 // Settings: values the user changes at run time: the inference host's memory (which decides
-// the fit badge on every model page) and automation.
+// the fit badge on every model page), automation and the assistant's provider.
 import { Fragment, useEffect, useState } from "react";
 import {
   api,
   type AppSettings,
   type Automation,
   type AutomationState,
+  type LLMProvider,
+  type LLMProviderTest,
   type Mode,
   type MoveSource,
   type UpdateStatus,
@@ -301,6 +303,8 @@ export default function SettingsPage() {
 
       <McpAssistantBox initial={settings.mcp_assistant} />
 
+      {settings.llm && <LLMProviderBox initial={settings.llm} />}
+
       <section className="side-box">
         <h3>Detect automatically</h3>
         <p className="muted small">
@@ -309,6 +313,154 @@ export default function SettingsPage() {
         </p>
       </section>
     </div>
+  );
+}
+
+// The assistant's provider (issue 138): one OpenAI-compatible endpoint, normally the LLM
+// gateway. A value saved here overrides harbor.yml until Reset; the key is an environment
+// variable only, so the page shows its name and whether it is set, never a value.
+const TEST_RESULT: Record<LLMProviderTest["result"], string> = {
+  ok: "Passed",
+  unreachable: "Unreachable",
+  unauthorized: "Key refused (401)",
+  model_not_listed: "Model not listed",
+  error: "Failed",
+};
+
+function LLMProviderBox({ initial }: { initial: LLMProvider }) {
+  const [saved, setSaved] = useState<LLMProvider>(initial);
+  const [url, setUrl] = useState(initial.base_url);
+  const [model, setModel] = useState(initial.model);
+  const [timeout, setTimeoutS] = useState(String(initial.timeout_s));
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [test, setTest] = useState<LLMProviderTest | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  function show(p: LLMProvider) {
+    setSaved(p);
+    setUrl(p.base_url);
+    setModel(p.model);
+    setTimeoutS(String(p.timeout_s));
+    setTest(null);
+  }
+
+  const t = Number(timeout);
+  const urlOk = /^https?:\/\/[^/@\s]+/i.test(url.trim());
+  const valid = urlOk && model.trim() !== "" && t > 0 && t <= 600;
+  const changed =
+    url.trim().replace(/\/+$/, "") !== saved.base_url || model.trim() !== saved.model || t !== saved.timeout_s;
+
+  async function run(action: () => Promise<LLMProvider>, done: string) {
+    setNote(null);
+    try {
+      show(await action());
+      setNote({ ok: true, text: done });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    await run(
+      () => api.setLLMProvider({ base_url: url.trim(), model: model.trim(), timeout_s: t }),
+      "Saved. The assistant uses these values from now on.",
+    );
+  }
+
+  async function runTest() {
+    setNote(null);
+    setTest(null);
+    setTesting(true);
+    try {
+      setTest(await api.testLLMProvider());
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <section className="side-box">
+      <h3>Assistant provider</h3>
+      <p className="muted small">
+        Where the assistant's LLM calls go: any OpenAI-compatible endpoint, normally the LLM gateway. Prefer a
+        local-only route. The assistant only suggests; nothing it answers approves or runs an action.
+      </p>
+      <form className="tier-form" onSubmit={save}>
+        <label className="wide">
+          Base URL
+          <input type="url" required placeholder="http://gateway.example.lan:4000/v1" value={url}
+                 onChange={(e) => setUrl(e.target.value)} />
+        </label>
+        <label>
+          Model or workload name
+          <input type="text" required value={model} onChange={(e) => setModel(e.target.value)} />
+        </label>
+        <label>
+          Timeout (seconds)
+          <input type="number" min={1} max={600} step="any" required value={timeout}
+                 onChange={(e) => setTimeoutS(e.target.value)} />
+        </label>
+        <p className="small wide">
+          Key: the environment variable <span className="mono">{saved.key_env}</span> is{" "}
+          {saved.key_set ? <strong>set</strong> : <strong>not set</strong>}. The key is never stored or shown
+          here; set it in the service's environment (from your secret manager) and restart.
+        </p>
+        {!saved.enabled && (
+          <p className="small wide error">
+            LLM calls are turned off in the config file (<span className="mono">llm.enabled: false</span>); the
+            assistant answers nothing until it is turned on there.
+          </p>
+        )}
+        {saved.source === "manual" && (
+          <p className="small muted wide">
+            The config file says <span className="mono">{saved.file.base_url}</span>,{" "}
+            <span className="mono">{saved.file.model}</span>, {saved.file.timeout_s} s.
+          </p>
+        )}
+        {!valid && (
+          <p className="error wide">
+            The base URL starts with http:// or https:// and holds no user name or password, the name is not empty,
+            and the timeout is above 0 and at most 600 seconds.
+          </p>
+        )}
+        {note && <p className={`wide ${note.ok ? "note" : "error"}`}>{note.text}</p>}
+        {test && (
+          <p className={`wide ${test.ok ? "note" : "error"}`}>
+            {TEST_RESULT[test.result]}: {test.message}
+            {test.result === "model_not_listed" && test.models.length > 0 && (
+              <>
+                <br />
+                <span className="small">Listed: {test.models.join(", ")}</span>
+              </>
+            )}
+          </p>
+        )}
+        <div className="row wide">
+          <button type="submit" className="primary" disabled={!valid || !changed}>
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => run(api.resetLLMProvider, "Back to the config file's values.")}
+            disabled={saved.source === "config"}
+          >
+            Reset to file value
+          </button>
+          <button
+            type="button"
+            onClick={runTest}
+            disabled={testing || changed}
+            title={changed ? "Save first: Test checks the saved values" : "GET /models on the provider; no completion is requested"}
+          >
+            {testing ? "Testing…" : "Test"}
+          </button>
+          <span className="muted small">Source: {saved.source === "manual" ? "Set here" : "Config file"}</span>
+        </div>
+      </form>
+    </section>
   );
 }
 

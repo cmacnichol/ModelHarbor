@@ -28,7 +28,7 @@ flowchart LR
 
 | Module | Owns | Phase |
 |---|---|---|
-| `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint) | 0 |
+| `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint); values saved in Settings override some of them ("Deployment") | 0 |
 | `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
@@ -62,9 +62,15 @@ One Python package, `modelharbor`, with the service (`modelharbor`), the host ag
 
 The service reads `MODELHARBOR_CONFIG`, else `config/harbor.yml` under its home folder: `MODELHARBOR_HOME`, the repository root in a checkout, or `~/.modelharbor` when installed. A relative SQLite path resolves against the same folder.
 
+A value saved on the Settings page is kept in the database and overrides the file's until the page resets it ([ADR 0005](adr/0005-ui-settings-override-harbor-yml.md)).
+
 The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control").
+
+### The assistant's provider
+
+The assistant's LLM calls go to one OpenAI-compatible provider, normally the LLM gateway: `llm:` in `harbor.yml` (base URL, model or workload name, timeout, `enabled`). Settings, section "Assistant provider", overrides the base URL, the name and the timeout (`PUT /api/settings/llm`, setting key `llm_provider`) and resets them to the file's (`DELETE /api/settings/llm`); `enabled` stays in the file. Every assistant call reads the values in force (`llm/provider.py`, `api/deps.py`). The key is `MODELHARBOR_LLM_API_KEY` in the environment only: the page shows the variable's name and whether it is set, and the API accepts, stores and returns no key. **Test** (`POST /api/settings/llm/test`) calls `GET <base URL>/models` with the key and passes when the call succeeds and the configured name is listed; it requests no completion, so it costs nothing and sends no user data. Its failures are named: unreachable, unauthorized (401 or 403), model not listed (with the names listed), or another error (any other status, or an answer that is not a model list). Saving, resetting and Test are not reads, so with an admin token set each needs it. One provider only; several wait for a second real use (issue 138).
 
 ## Security
 
