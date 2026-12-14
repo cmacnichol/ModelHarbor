@@ -75,7 +75,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
           .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-    api.card(repo).then(setCard).catch(() => setCard(""));
+    api.card(repo, at.revision).then(setCard).catch(() => setCard(""));
     // `at` is a new object on every address change: its fields are what count.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, at.revision, at.format, at.quantization]);
