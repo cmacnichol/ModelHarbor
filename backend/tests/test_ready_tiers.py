@@ -130,6 +130,41 @@ def test_taking_off_lands_on_the_next_ready_tier_when_the_hottest_has_no_room():
     assert [(x.op, x.tier) for x in p.actions] == [("copy", "slow")]
 
 
+NO_SERVE_FAST = {("serve", "fast"): "no agent reads serve and writes fast"}
+
+
+@pytest.mark.parametrize("trigger", [Trigger("idle"), Trigger("watermark")])
+def test_taking_off_lands_on_a_colder_ready_tier_an_agent_copies_to(trigger):
+    # Issue 90: no configured agent copies serve -> fast, so the hottest ready tier with a
+    # copy route is chosen and gets an ordinary copy, rather than a download to fast.
+    a = art("m", 95, copies={"serve": "verified"}, last_used=OLD)
+    p = evaluate(TIERS, [a], trigger, NOW, no_copy=NO_SERVE_FAST)
+    assert [(x.op, x.tier, x.source_tier, x.rule) for x in p.actions] == [
+        ("copy", "slow", "serve", trigger.kind.replace("watermark", "pressure"))]
+
+
+def test_taking_off_lands_where_the_archive_copy_can_be_copied_from():
+    # The route may start at any verified copy the copy reads, not only the serving one.
+    a = art("m", copies={"serve": "verified", "cold": "verified"}, last_used=OLD)
+    p = evaluate(TIERS, [a], Trigger("idle"), NOW, no_copy=NO_SERVE_FAST)
+    assert copies(p) == [("copy", "m", "fast", "cold")]
+
+
+def test_taking_off_prefers_a_routed_tier_with_room():
+    four = [*TIERS[:2], TierSpec("slow", 3, 10 * GB, 0.90, 0.80),
+            TierSpec("slower", 4, 800 * GB, 0.90, 0.80), TierSpec("cold", 5, None, role="archive")]
+    a = art("m", 20, copies={"serve": "verified"}, last_used=OLD)
+    p = evaluate(four, [a], Trigger("idle"), NOW, no_copy=NO_SERVE_FAST)
+    assert copies(p) == [("copy", "m", "slower", "serve")]   # slow has no room
+
+
+def test_taking_off_with_no_routed_ready_tier_proposes_the_download_as_before():
+    no_copy = {("serve", t): f"no agent reads serve and writes {t}" for t in ("fast", "slow")}
+    a = art("m", copies={"serve": "verified"}, last_used=OLD)
+    p = evaluate(TIERS, [a], Trigger("idle"), NOW, no_copy=no_copy)
+    assert [(x.op, x.tier, x.rule) for x in p.actions] == [("download", "fast", "redownload")]
+
+
 @pytest.mark.parametrize("ready", ["fast", "slow"])
 def test_taking_off_makes_no_extra_copy_when_a_ready_tier_has_one(ready):
     a = art("m", copies={"serve": "verified", ready: "verified", "cold": "verified"},
@@ -267,3 +302,29 @@ def test_the_promotion_job_passes_over_a_ready_tier_no_agent_copies_from(env):
     worker.tick()
     assert _jobs(client) == [("copy", "m", "serve", "slow", "done")]
     assert _copies(client, "m")["serve"] == "verified"
+
+
+def test_the_take_off_job_lands_on_the_ready_tier_an_agent_copies_to(env):
+    # Issue 90: `fast` is written only by a host agent that maps `fast` alone, so no agent
+    # reads `serve` and writes `fast`. The idle model leaves `serve` by an ordinary copy to
+    # `slow`, which the local agent runs, instead of a download proposed to `fast`.
+    client, worker = env
+    with new_session() as session:
+        agent = Agent(name="ai-01", token_sha256="0" * 64, last_hello=utcnow(),
+                      tiers={"fast": {"present": True, "reached": True}})
+        session.add(agent)
+        session.flush()
+        fast = session.scalars(select(Tier).where(Tier.name == "fast")).one()
+        fast.agent_id, fast.local_agent = agent.id, False
+        session.commit()
+    _add("m", ("serve",))
+    with new_session() as session:   # unused for long enough to be taken off
+        a = session.scalars(select(Artifact)).one()
+        a.copies[0].verified_at = utcnow() - dt.timedelta(days=60)
+        session.commit()
+    body = client.get("/api/automation").json()["settings"] | {"idle": "auto"}
+    assert client.put("/api/automation", json=body).status_code == 200
+    worker.tick()
+    assert _jobs(client)[0] == ("copy", "m", "slow", "serve", "done")
+    assert all(j[0] != "download" for j in _jobs(client))
+    assert _copies(client, "m")["slow"] == "verified"

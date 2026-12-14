@@ -617,9 +617,10 @@ class _Planner:
     def take_off(self, alias: str, rule: str, reason: str) -> bool:
         """Take an automatic artifact off the serving tier (rules 3 and 4). With no archive
         tier, or for a superseded artifact, that is removing the serving copy. Otherwise:
-        remove it when a ready tier holds a verified copy; else copy it to the hottest ready
-        tier with room first, and the serving copy goes on a later pass, once that copy is
-        verified. With no room on a ready tier, it waits. True when it is leaving."""
+        remove it when a ready tier holds a verified copy; else copy it first to the hottest
+        ready tier with room that an agent copies to (else the hottest with room), and the
+        serving copy goes on a later pass, once that copy is verified. With no room on a ready
+        tier, it waits. True when it is leaving."""
         a = self.arts[alias]
         if self.archive is None or a.superseded or self._ready_copy(a) is not None:
             return self.remove(alias, self.hot, rule, reason)
@@ -630,7 +631,11 @@ class _Planner:
         if why:
             self._block("remove", alias, self.hot, rule, why)
             return False
-        land = next((t for t in ready if self._fits(t, a) is None), None)
+        # The hottest ready tier with room that a configured agent copies to from a verified
+        # copy; with none, the hottest with room, where the copy becomes a proposed download
+        # (docs/tiering.md, "Several ready tiers"; issue 90).
+        rooms = [t for t in ready if self._fits(t, a) is None]
+        land = next((t for t in rooms if self._routed(alias, t)), rooms[0] if rooms else None)
         if land is None:
             self._block("remove", alias, self.hot, rule,
                         f"waiting: no room on a ready tier to take it off {self.hot}" if ready
@@ -638,6 +643,13 @@ class _Planner:
             return False
         self._copy_to(a, land, rule, f"to take it off {self.hot}: {reason}")
         return (alias, land) in self.adding
+
+    def _routed(self, alias: str, tier: str) -> bool:
+        """Some configured agent copies `alias` to `tier` from a verified copy this proposal
+        keeps: `_copy_to` would plan a copy there, not a download in its place."""
+        return any(t.name != tier and self._state(alias, t.name) == "verified"
+                   and alias in self.present[t.name] and (t.name, tier) not in self.no_copy
+                   for t in self.tiers)
 
     def _current(self, a: ArtifactView) -> bool:
         """An artifact the archive keeps a copy of: not superseded and not removed."""
