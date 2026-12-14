@@ -562,6 +562,28 @@ class EngineState(Base):
     artifact: Mapped[Artifact | None] = relationship()
 
 
+class EngineStatus(Base):
+    """One engine endpoint an agent watches, as its last report described it: how it is
+    reached and whether it answered (issue 139, the Engines page). Display only: the
+    in-use guard reads EngineState, never this. One row per agent and engine; the local
+    agent's rows have no agent_id."""
+
+    __tablename__ = "engine_status"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"), index=True)  # unset: local
+    engine: Mapped[str] = mapped_column(String(60))
+    type: Mapped[str] = mapped_column(String(40))
+    url: Mapped[str | None] = mapped_column(String(500))       # where the agent reads it
+    ui_url: Mapped[str | None] = mapped_column(String(500))    # its web UI, as configured
+    activity: Mapped[str | None] = mapped_column(String(20))   # api | log
+    loads: Mapped[str | None] = mapped_column(String(20))      # itself | at-start
+    reachable: Mapped[bool] = mapped_column(Boolean, default=True)
+    error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
+    seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report
+    answered: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)       # last reachable
+
+
 class UsageHour(Base):
     """Use of one artifact on one engine in one hour (UTC): counts only, never what was
     asked (docs/host-agent.md, step 11)."""
