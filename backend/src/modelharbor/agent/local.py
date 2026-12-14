@@ -471,11 +471,17 @@ class Worker:
             found.check_hashes(session, self.source)  # after an import's hash mismatch
         except SourceRateLimited as e:
             session.rollback()
-            wait = min(RATE_LIMIT_REST_S if e.retry_after is None else e.retry_after,
-                       RATE_LIMIT_MAX_REST_S)
-            self._source_rest_until = time.monotonic() + wait
-            log.warning("the source is rate limiting reads; matching found models resumes "
-                        "in %g seconds (%s)", wait, e)
+            self._rest_source(e)
+
+    def _rest_source(self, e: SourceRateLimited) -> None:
+        """Leave the source alone for the delay a 429 asked for (RATE_LIMIT_REST_S when it
+        named none, at most RATE_LIMIT_MAX_REST_S); a later 429 extends the rest."""
+        wait = min(RATE_LIMIT_REST_S if e.retry_after is None else e.retry_after,
+                   RATE_LIMIT_MAX_REST_S)
+        until = time.monotonic() + wait
+        self._source_rest_until = max(until, self._source_rest_until or until)
+        log.warning("the source is rate limiting reads; reads of it resume in %g seconds "
+                    "(%s)", wait, e)
 
     def check_updates(self, session: Session) -> None:
         """The update check of the artifacts that are due (docs/tiering.md, "Updates").
@@ -500,8 +506,12 @@ class Worker:
         if self.source is None:
             return
         try:
-            if apply_update.run(session, self.source):
+            if apply_update.run(session, self.source, read_source=not self.source_resting()):
                 jobq.reconcile(session, self.settings.policy.idle_days)
+        except SourceRateLimited as e:   # what was applied before it is committed
+            session.rollback()
+            self._rest_source(e)
+            jobq.reconcile(session, self.settings.policy.idle_days)
         except Exception:
             session.rollback()
             log.exception("applying updates failed")

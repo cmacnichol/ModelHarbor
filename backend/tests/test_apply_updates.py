@@ -591,3 +591,41 @@ def test_an_update_keeps_an_imported_include_filter(env):
         new = session.get(Artifact, r.json()["artifact"]["id"])
         assert ([f.path for f in new.files], new.include) == (["m-Q4.gguf"], ["*.gguf"])
         assert new.total_bytes == len(NEW)
+
+
+def test_a_rate_limited_automatic_update_waits_out_the_rest_then_applies(env, monkeypatch):
+    """Issue 155 review: applying an update reads the source; a 429 there does not wait in
+    the pass, rests the source, records nothing as failed, and the update applies after."""
+    from modelharbor.agent import local
+    from modelharbor.sources.base import SourceRateLimited, waits_on_rate_limit
+
+    client, worker, hub, _ = env
+    _install(hub, ("flash",))
+    hub.commit(REV2)
+    _check(client)
+    _set(client, update="auto")
+    clock = [1000.0]
+    monkeypatch.setattr(local.time, "monotonic", lambda: clock[0])
+    reads: list[bool] = []
+    real = hub.repo_detail
+
+    def limited(repo, revision, memory_budget_gb):
+        reads.append(waits_on_rate_limit())
+        raise SourceRateLimited("the source answered 429", 60)
+
+    hub.repo_detail = limited
+    jobs_looked_for: list[bool] = []
+    next_job = worker.agent.next_job
+    monkeypatch.setattr(worker.agent, "next_job",
+                        lambda session: jobs_looked_for.append(True) or next_job(session))
+    worker.tick()
+    assert reads == [False] and worker.source_resting() and jobs_looked_for
+    cur = _current(client)
+    assert cur["revision"] == REV and cur["update"]["state"] == "available"
+    assert _jobs(client) == []
+    worker.tick()   # resting: the source is not read again
+    assert reads == [False]
+    clock[0] += 61
+    hub.repo_detail = real
+    worker.tick()
+    assert _current(client)["revision"] == REV2
