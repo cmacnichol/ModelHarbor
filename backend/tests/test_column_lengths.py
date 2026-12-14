@@ -449,3 +449,23 @@ def test_a_registry_import_cuts_its_licence_and_notes(client, provisioning_repo)
         art = session.scalars(select(Artifact)).one()
         assert art.license == "x" * limits.size(Artifact.license)
         assert art.notes == "x" * limits.size(Artifact.notes)
+
+
+def test_a_skipped_registry_entry_changes_nothing_not_even_its_draft(client, provisioning_repo):
+    """Review of issue 112: an alias already in the library whose entry now has a name that
+    does not fit is skipped whole; its draft dependency is not replaced either."""
+    _registry(provisioning_repo,
+              "  m:\n    repo: org/m\n    format: mlx\n    draft: d1\n"
+              "  d1:\n    repo: org/d1\n    format: mlx\n"
+              "  d2:\n    repo: org/d2\n    format: mlx\n")
+    _registry_import(client)
+    _registry(provisioning_repo,
+              f"  m:\n    repo: {over(Artifact.repo)}\n    format: mlx\n    draft: d2\n"
+              "  d1:\n    repo: org/d1\n    format: mlx\n"
+              "  d2:\n    repo: org/d2\n    format: mlx\n")
+    report = _registry_import(client)
+    assert [s.split(":")[0] for s in report["skipped"]] == ["m"]
+    with new_session() as session:
+        m = session.scalars(select(Artifact).where(Artifact.alias == "m")).one()
+        assert m.repo == "org/m"
+        assert [d.requires.alias for d in m.dependencies] == ["d1"]

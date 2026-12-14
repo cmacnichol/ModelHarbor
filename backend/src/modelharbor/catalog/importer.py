@@ -187,6 +187,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         for a in session.scalars(select(Artifact).where(Artifact.superseded_by_id.is_(None)))
     }
     too_long: set[str] = set()
+    skipped: set[str] = set()   # entries skipped below: a skipped entry changes nothing
     for alias, entry in registry.get("models", {}).items():
         lk = locked.get(alias)
         err = _too_long(alias, entry, lk)
@@ -195,6 +196,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             # reported, like a held or removed one, and the rest of the registry applies.
             report.skipped.append(f"{limits.shown(alias)}: {err}")
             too_long.add(alias)
+            skipped.add(alias)
             continue
         art = existing.get(alias)
         new_rev = lk.get("revision") if lk else None
@@ -204,6 +206,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             if clash is not None:
                 # Its folder is another artifact's but for case (issue 120): never written.
                 report.skipped.append(f"{alias}: {clash}")
+                skipped.add(alias)
                 continue
             art = Artifact(alias=alias)
             session.add(art)
@@ -213,6 +216,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             # Removed from the library by the user: a registry import never brings it back.
             report.skipped.append(f"{alias}: removed from the library; download it again "
                                   "to restore it")
+            skipped.add(alias)
             continue
         elif art.revision and new_rev and art.revision != new_rev and art.held:
             # Held: the alias keeps its revision and every field. Skipped and reported,
@@ -220,6 +224,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.skipped.append(
                 f"{alias}: held at {art.revision[:8]}; the lock has {new_rev[:8]}. Untick "
                 "Hold revision and import again to update it")
+            skipped.add(alias)
             continue
         elif art.revision and new_rev and art.revision != new_rev:
             report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
@@ -276,8 +281,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
     # Drafts are dependencies of their targets.
     for alias, entry in registry.get("models", {}).items():
         draft = entry.get("draft")
-        if not draft or alias not in existing:   # skipped above: not in the registry
-            continue
+        if not draft or alias not in existing or alias in skipped:
+            continue   # skipped above: its draft link stays as it was too
         if draft in too_long:
             report.warnings.append(f"{alias}: draft {limits.shown(draft)} was skipped "
                                    "(see skipped)")
