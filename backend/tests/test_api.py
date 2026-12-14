@@ -2,8 +2,12 @@
 
 import json
 
+import httpx
 import pytest
 from conftest import DOWN_REPO, GATED_REPO, MISSING_REPO, UNKNOWN_REVISION
+
+from modelharbor.config import LLMConfig
+from modelharbor.llm.client import LLMClient
 
 
 def test_search_and_detail(client):
@@ -59,7 +63,11 @@ def test_download_maps_source_errors(client, repo, revision, status):
     ("org/qwen-GGUF", UNKNOWN_REVISION, 404),
 ])
 def test_assistant_maps_source_errors(client, route, repo, revision, status):
-    client.app.state.llm = object()   # the source is read before the model is asked
+    # The source is read before the model is asked: a call to the gateway fails the test.
+    def never(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"the gateway was called: {request.url}")
+
+    client.app.state.llm = LLMClient(LLMConfig(), None, httpx.MockTransport(never))
     r = client.post(f"/api/assistant/{route}", json={"repo": repo, "revision": revision})
     assert r.status_code == status and repo in r.json()["detail"]
 
