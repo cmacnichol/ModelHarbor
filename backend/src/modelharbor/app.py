@@ -91,6 +91,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # except a short, listed set (api/auth.py).
     app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(admin_rule)])
+    # An agent below the minimum protocol is refused on every agent route but hello and ping.
+    app.add_exception_handler(agent.ProtocolRefused, agent.refused_response)
     app.state.settings = settings
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)
