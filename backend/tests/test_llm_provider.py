@@ -99,6 +99,8 @@ def test_saving_again_replaces_the_saved_values(client, app_llm):
     {**SAVED, "base_url": "gateway.example.lan:4000/v1"},       # no scheme
     {**SAVED, "base_url": "ftp://gateway.example.lan/v1"},
     {**SAVED, "base_url": "http://user:pw@gateway.example.lan/v1"},  # a secret in the URL
+    {**SAVED, "base_url": "http://gateway.example.lan:abc/v1"},      # a port httpx refuses
+    {**SAVED, "base_url": "http:///v1"},                              # no host
     {**SAVED, "model": "  "},
     {**SAVED, "timeout_s": 0},
     {**SAVED, "timeout_s": 601},

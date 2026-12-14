@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+import httpx
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,14 @@ class ProviderValues(BaseModel):
             # A user:password@host URL would put a secret in the database.
             raise ValueError("the base URL must not hold a user name or password; the key "
                              f"comes from {KEY_ENV}")
+        try:
+            # The parser the client uses: a bad port or host would make every assistant
+            # call fail when the saved client is built, not here.
+            url = httpx.URL(v)
+        except httpx.InvalidURL as e:
+            raise ValueError(f"the base URL is not valid: {e}") from e
+        if not url.host:
+            raise ValueError("the base URL has no host")
         return v.rstrip("/")
 
     @field_validator("model")
