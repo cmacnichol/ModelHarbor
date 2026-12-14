@@ -383,3 +383,17 @@ def test_agent_yml_takes_root_or_path(tmp_path):
     cfg = load_config(p)
     assert cfg.roots == {"ssd": Path("/x"), "flash": Path("/y"), "old": Path("/z")}
     assert cfg.tiers["flash"].mount
+
+
+def test_a_tier_report_is_stamped_with_when_the_free_space_was_read(world):  # noqa: F811
+    client, _, roots_ = world
+    _, ws = _add_agent(client, name="workstation", tiers=())
+    marker = ServiceClient("http://testserver", ws, http=client).tiers(["ssd"])["tiers"]
+    r = client.post("/api/agent/hello", headers=_auth(ws), json={
+        "protocol": 5, "tiers": {"ssd": {
+            "root": "M:\\", "folder": "models", "path": "M:\\models", "present": True,
+            "marker": marker["ssd"]["marker_id"], "free": 5 * 10**9, "total": 10 * 10**9}}})
+    assert r.status_code == 200
+    row = next(a for a in _tiers(client)["ssd"]["agents"] if a["name"] == "workstation")
+    assert (row["space_free"], row["space_total"]) == (5 * 10**9, 10 * 10**9)
+    assert row["space_reported"] and row["space_stale"] is False

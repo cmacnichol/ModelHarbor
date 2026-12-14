@@ -85,6 +85,15 @@ With several current entries for one variant, a download or import goes to the e
 
 Nothing is removed from the archive tier to make room. A copy or a download that does not fit waits with the reason (one function, `policy.archive_room`, decides both, and gives the room the download panel shows): it does not fit when it would take the tier past its budget (100%, not the high-water mark), or past the free space an agent reports for the tier (`free` in the agent's tier report; the local agent reports none, and then the budget is all there is). The user sets the archive tier's high-water mark on the Tiers page like any other tier's; past it, by the budget or by the disk's reported fullness, the Tiers page warns, and so does every evaluation that runs rule 4. Copies a newer revision replaces in place are still counted until they are replaced.
 
+### Drive space
+
+The Tiers page shows the measured drive space of every tier next to its catalog budget: the budget says what the catalog plans to keep there, the drive space says what the volume has left. Each agent that has the tier lists its own volume (used of total as a bar, free bytes, and when it was read); a host agent reports it with its tier report (at `hello` and with each scheduled check, every 30 minutes by default), and the local agent reads the tier's local model folder itself when the tier has Local agent ticked (the reading is reused for 30 seconds). The tier's own line is the volume with the least free space among the current reports.
+
+- **Old reports.** A host agent's report older than three scheduled reports (90 minutes by default) is greyed out with "last reported …", and neither the summary (while a current report exists) nor the warning uses it.
+- **No report.** An agent that sent no free space, a tier whose folder is not there, and a tier nobody has mapped show "not reported", never 0 (issue 125).
+- **Warning.** A tier whose current reported disk is fuller than its high-water mark warns (`space_warning`; the archive tier says so in `water_warning`). It only warns: the pressure rule still counts catalog bytes against the budget.
+- The API carries it per agent (`space_free`, `space_total`, `space_reported`, `space_stale` in `GET /api/tiers`, in each `agents` row) and per tier (`reported_free`, `reported_total`, `space_reported`, `space_stale`, `space_warning`).
+
 The Library shows each artifact's archive state (`archive` in `GET /api/catalog/artifacts`): **archived** (its archive copy is verified), **not archived yet** (a copy is proposed, queued or running, or nothing plans one, for example while the `archive` rule is off), or **waiting**, with the reason a guard or the job's agent gives.
 
 ## Updates

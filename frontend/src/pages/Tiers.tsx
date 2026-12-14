@@ -1,7 +1,7 @@
 // Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
 import { useEffect, useState } from "react";
 import {
-  api, gb, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierAgent, type TierInput,
+  api, gb, since, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierAgent, type TierInput,
   type TierRole,
 } from "../api";
 
@@ -264,6 +264,32 @@ function ReadOnlyList({
 }
 
 // The tier's agent list on its card: who has the tier and what each may do there.
+// One volume's drive space: used of total as a bar, the free bytes, and when it was read. Old
+// reports are greyed; no report says so and never shows 0 (issue 137).
+function Drive({ free, total, reported, stale, highWater }: {
+  free?: number | null; total?: number | null; reported?: string | null;
+  stale?: boolean; highWater: number;
+}) {
+  if (free == null) return <div className="small muted">drive space: not reported</div>;
+  const full = total ? Math.min(Math.max(1 - free / total, 0), 1) : null;
+  const title = reported ? `Read ${since(reported)}${stale ? " (old: no report for three checks)" : ""}` : undefined;
+  return (
+    <div className={`drive small ${stale ? "stale" : ""}`} title={title}>
+      {full !== null && (
+        <span className="drive-bar" role="img"
+              aria-label={`${(full * 100).toFixed(0)}% full`}>
+          <span className={`drive-fill ${!stale && full > highWater ? "high" : ""}`}
+                style={{ width: `${full * 100}%` }} />
+        </span>
+      )}
+      <span className="muted">
+        {gb(free)} free{total ? ` of ${gb(total)}` : ""}
+        {stale && reported ? ` · last reported ${since(reported)}` : ""}
+      </span>
+    </div>
+  );
+}
+
 function AgentList({ t }: { t: Tier }) {
   if (t.agents.length === 0) return null;
   return (
@@ -281,6 +307,8 @@ function AgentList({ t }: { t: Tier }) {
             <span className={r.error ? "warn-text" : "muted"}>{r.access}</span>
           )}
           <Where t={t} r={r} />
+          <Drive free={r.space_free} total={r.space_total} reported={r.space_reported}
+                 stale={r.space_stale} highWater={t.high_water} />
         </li>
       ))}
     </ul>
@@ -527,8 +555,14 @@ export default function Tiers() {
               </div>
               <div className="small muted">
                 {gb(t.used_bytes)} of {t.budget_bytes ? gb(t.budget_bytes) : "unset budget"} · {t.copies} copies
-                {t.reported_free !== null && ` · ${gb(t.reported_free)} free on disk, as an agent reports`}
               </div>
+              <div className="small muted" title="The volume with the least free space among the agents that have this tier">
+                {t.reported_free === null
+                  ? "drive space: not reported"
+                  : `drive: ${gb(t.reported_free)} free${t.reported_total ? ` of ${gb(t.reported_total)}` : ""}` +
+                    (t.space_stale && t.space_reported ? ` · last reported ${since(t.space_reported)}` : "")}
+              </div>
+              {t.space_warning && <div className="small warn-text">{t.space_warning}</div>}
               {t.water_warning && (
                 <div className="small warn-text" title="Nothing is removed from the archive to make room; a copy that does not fit waits">
                   {t.water_warning}

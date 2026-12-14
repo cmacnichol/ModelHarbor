@@ -4,6 +4,7 @@ a read (api/auth.py); reading and Evaluate do not."""
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -19,9 +20,9 @@ from modelharbor.catalog import limits
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import access, dispatch, roots
+from modelharbor.tiers import access, dispatch, roots, space
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
-from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
+from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_spec, tier_specs
 from modelharbor.tiers.store import (
     TierChange,
     TierError,
@@ -58,6 +59,13 @@ class TierAgentOut(BaseModel):
     path: str | None = None
     mount: bool | None = None
     mount_source: str | None = None
+    # The free and total bytes of the volume it has the tier on, as it last reported them (the
+    # local agent: read now); `space_free` None: it reports none. Old: three scheduled
+    # reports missed (issue 137).
+    space_free: int | None = None
+    space_total: int | None = None
+    space_reported: str | None = None  # when, ISO 8601; None: not known
+    space_stale: bool = False
 
 
 class TierOut(BaseModel):
@@ -103,9 +111,15 @@ class TierOut(BaseModel):
     local_read_only: bool = False     # set read-only for the local agent
     read_only_agents: list[int] = []  # host agents it is set read-only for
     agents: list[TierAgentOut] = []
-    # The free and total bytes an agent last reported for the archive tier; None otherwise.
+    # The tier's drive space (issue 137): the volume with the least free space among its
+    # agents' current reports; None when no agent reports any. Stale: every report is old.
     reported_free: int | None = None
     reported_total: int | None = None
+    space_stale: bool = False
+    space_reported: str | None = None
+    # The tier's disk is past its high-water mark, by a current report (the archive tier says
+    # so in `water_warning`).
+    space_warning: str | None = None
     # The archive tier is past the high-water mark the user set (by its budget or the
     # reported free space): nothing is removed from it to make room, so this only warns.
     water_warning: str | None = None
@@ -215,16 +229,21 @@ def _agent_rows(session: Session, tier: Tier, cfg: Settings) -> list[TierAgentOu
     other agent that has the tier in its agent.yml or is set read-only for it, by name."""
     set_ids = {r.agent_id for r in tier.read_only_rows}
     rows: list[TierAgentOut] = []
+    now = dt.datetime.now(dt.UTC)
 
     def add(agent: Agent | None, part: str) -> None:
         text, error = _pair(tier, agent, cfg)
         if agent is None:
             where = {"root": roots.local_root(tier, cfg), "path": roots.local_path(tier, cfg),
                      "folder": roots.folder(tier)}
+            sp = space.local_usage(where["path"], now)
         else:
             info = (agent.tiers or {}).get(tier.name) or {}
             where = {k: info.get(k) for k in ("root", "folder", "path", "mount",
                                                "mount_source")}
+            sp = space.from_report(info, now)
+        where.update(space_free=sp.free, space_total=sp.total, space_stale=sp.stale,
+                     space_reported=sp.reported.isoformat() if sp.reported else None)
         rows.append(TierAgentOut(
             agent_id=agent.id if agent else None,
             name=agent.name if agent else "local agent", part=part,  # type: ignore[arg-type]
@@ -293,12 +312,19 @@ def _storage_warning(session: Session, tier: Tier) -> str | None:
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
     views = artifact_views(session)
-    specs = {s.name: s for s in tier_specs(session)}
     out = []
     for t in rows:
         used = sum(a.bytes for a in views if a.copies.get(t.name) in OCCUPYING)
-        spec = specs[t.name]
+        agent_rows = _agent_rows(session, t, cfg)
+        drive = space.summary(space.Space(r.space_free, r.space_total,
+                                          space.parse_reported(r.space_reported), r.space_stale)
+                              for r in agent_rows)
+        # An old report does not decide the archive tier's warning (issue 137).
+        current = not drive.stale
+        spec = tier_spec(t, drive.free if current else None, drive.total if current else None)
         water = past_high_water(spec, used) if t.role == "archive" else None
+        drive_warning = (space.warning(t.name, drive, t.high_water)
+                         if t.role != "archive" else None)
         warning = None
         if t.agent is not None:
             if t.agent.revoked:
@@ -329,8 +355,11 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             read_only_note=dispatch.read_only_note(t, cfg),
             local_read_only=bool(t.local_read_only),
             read_only_agents=[r.agent_id for r in t.read_only_rows],
-            agents=_agent_rows(session, t, cfg),
-            reported_free=spec.free_bytes, reported_total=spec.total_bytes,
+            agents=agent_rows,
+            reported_free=drive.free, reported_total=drive.total,
+            space_stale=drive.stale,
+            space_reported=drive.reported.isoformat() if drive.reported else None,
+            space_warning=drive_warning,
             water_warning=water,
         ))
     return out

@@ -409,8 +409,13 @@ export interface Tier {
   access_error: string | null; // a failed read or write check of the agent doing its file work
   has_agent: boolean; // an agent may write this tier now: imports and downloads run
   can_scan: boolean; // an agent may read this tier now: a scan runs (read-only is enough)
-  reported_free: number | null; // the archive tier's free bytes as an agent reports them
+  // The tier's drive space: the volume with the least free space among its agents' current
+  // reports; null when no agent reports any. Stale: every report is old.
+  reported_free: number | null;
   reported_total: number | null;
+  space_stale: boolean;
+  space_reported: string | null; // when it was read, ISO 8601
+  space_warning: string | null; // its disk is past the tier's high-water mark (not the archive tier)
   water_warning: string | null; // the archive tier is past its high-water mark
   read_only_note: string | null; // the agent doing its file work has it read-only: nothing writes it
   local_read_only: boolean; // set read-only for the local agent (issue 32)
@@ -432,6 +437,11 @@ export interface TierAgent {
   path?: string | null; // the model folder: root + folder
   mount?: boolean | null; // the root is a mount point; null: not asked (mount: true not set)
   mount_source?: string | null;
+  // The volume it has the tier on, as it last reported (the local agent: read now).
+  space_free?: number | null; // null: it reports none
+  space_total?: number | null;
+  space_reported?: string | null;
+  space_stale?: boolean; // three scheduled reports missed
 }
 
 export interface Engine {

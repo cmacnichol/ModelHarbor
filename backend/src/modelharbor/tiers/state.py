@@ -40,20 +40,26 @@ def reported_space(session: Session, tier: Tier) -> tuple[int | None, int | None
     return None, None
 
 
+def tier_spec(t: Tier, free: int | None = None, total: int | None = None) -> TierSpec:
+    """The policy engine's view of one tier, with the free and total bytes of its disk when
+    they are known (only the archive tier's policy reads them)."""
+    return TierSpec(
+        name=t.name,
+        level=t.level,
+        budget_bytes=int(t.budget_gb * GB) if t.budget_gb is not None else None,
+        high_water=t.high_water,
+        low_water=t.low_water,
+        role=t.role,  # type: ignore[arg-type]
+        free_bytes=free,
+        total_bytes=total,
+    )
+
+
 def tier_specs(session: Session) -> list[TierSpec]:
     out = []
     for t in list_tiers(session):
         free, total = reported_space(session, t) if t.role == TierRole.archive else (None, None)
-        out.append(TierSpec(
-            name=t.name,
-            level=t.level,
-            budget_bytes=int(t.budget_gb * GB) if t.budget_gb is not None else None,
-            high_water=t.high_water,
-            low_water=t.low_water,
-            role=t.role,  # type: ignore[arg-type]
-            free_bytes=free,
-            total_bytes=total,
-        ))
+        out.append(tier_spec(t, free, total))
     return out
 
 
