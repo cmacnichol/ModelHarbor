@@ -38,11 +38,11 @@ flowchart LR
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
-| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (list, request a move, report usage); over HTTP, its client token check | 4 |
+| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, jobs and the source; request a move or a download; report usage); over HTTP, its client token check | 4 |
 | `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp` | 2 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
-| `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads | 0, 2, 4 |
+| `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads, and propose requested ones | 0, 2, 4 |
 | `tiers/dispatch.py` | Which agent runs a job, claims with leases, job descriptions, applying an agent's result | 3 |
 | `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `executor.py` runs a job description for any agent; `local.py` the local agent and the background worker; `cli.py`, `client.py`, `runner.py` the `modelharbor-agent` host agent ([host-agent.md](host-agent.md)); `engines/` engine adapters | 0 (local), 3 (host agents) |
 

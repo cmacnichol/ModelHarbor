@@ -38,7 +38,7 @@ docs/       plan, specs, research
 
 ```powershell
 cd backend; uv sync; uv run pytest; uv run ruff check; uv run modelharbor   # API on :8765
-cd frontend; npm install; npm run dev                                       # UI on :5173, proxies /api
+cd frontend; npm ci; npm run dev                                            # UI on :5173, proxies /api
 ```
 
 ## Guardrails

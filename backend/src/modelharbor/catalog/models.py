@@ -171,6 +171,9 @@ class Agent(Base):
     changed: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)  # last active/inactive
     version: Mapped[str | None] = mapped_column(String(40))
     protocol: Mapped[int | None] = mapped_column()
+    # Its last hello was refused for its protocol (issue 153): its stored engine reports and
+    # the profiles they made are kept but count for nothing until a hello is accepted.
+    refused: Mapped[bool | None] = mapped_column(Boolean)
     ops: Mapped[list[str] | None] = mapped_column(JSON)
     os: Mapped[str | None] = mapped_column(String(100))
     # {tier name: {path, present, reached, why, free, total}} as the agent last reported

@@ -8,7 +8,7 @@ Placeholders: `<service-user>` is the service account and `<service-group>` its 
 
 ## Roots, not model folders
 
-Each tier's value in `agent.yml` is the tier's **root** on this machine: a local folder, or the mount point of a share. The service adds the tier's folder (`models` by default, shown on the Tiers page), so the **model folder** is, for example, `/mnt/models-flash/models`. The agent writes only below the model folder: the tier marker, the write probe, download staging and the library folders. The root need only exist; the model folder is what the service account must be able to write.
+Each tier's value in `agent.yml` is the tier's **root** on this machine: a local folder, or the mount point of a share. The service adds the tier's folder (`models` by default, shown on the Tiers page), so the **model folder** is, for example, `/mnt/models-flash/models`. The agent writes only below the model folder: the tier marker, the write probe, download staging and the library folders. The root need only exist; the model folder is what the service account must be able to write. When the model folder is not there yet, `init-tier --execute` makes it, which needs write access to the root; without it, `init-tier` refuses and names the folder and the reason. Then make the model folder yourself and give it to the service account.
 
 ## One account
 
