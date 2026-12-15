@@ -92,6 +92,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # except a short, listed set (api/auth.py).
     app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(admin_rule)])
+    # An agent below the minimum protocol is refused on every agent route but hello and ping.
+    app.add_exception_handler(agent.ProtocolRefused, agent.refused_response)
     app.state.settings = settings
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)
@@ -127,10 +129,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-def main() -> None:
-    import uvicorn
-
-    p = argparse.ArgumentParser(description="Run the ModelHarbor API")
+def build_parser() -> argparse.ArgumentParser:
+    """The command's grammar (also read by scripts/gen_reference.py for docs/reference)."""
+    p = argparse.ArgumentParser(prog="modelharbor", description="Run the ModelHarbor API")
     p.add_argument("--host", default=os.environ.get("MODELHARBOR_HOST") or "127.0.0.1",
                    help="listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any "
                         "non-loopback address needs MODELHARBOR_ADMIN_TOKEN or "
@@ -141,6 +142,13 @@ def main() -> None:
                    help=f"level of ModelHarbor's own log lines (env {LEVEL_ENV}; default "
                         "info); uvicorn's lines keep their own level")
     p.add_argument("--reload", action="store_true")
+    return p
+
+
+def main() -> None:
+    import uvicorn
+
+    p = build_parser()
     a = p.parse_args()
     try:
         level = a.log_level or default_level()

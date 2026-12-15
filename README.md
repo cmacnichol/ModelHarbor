@@ -28,7 +28,7 @@ npm run dev
 
 Open http://localhost:5173. The API listens on http://localhost:8765 (`/docs` for OpenAPI).
 
-Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when set, every API call that changes something needs it, and the UI asks for it once; [plan](docs/plan.md), "Known gaps", "Access control"), `MODELHARBOR_LLM_API_KEY` (LLM gateway), `MODELHARBOR_CONFIG` (config path), `MODELHARBOR_HOME` (the folder holding `config/harbor.yml` and the SQLite database under `data/`), `MODELHARBOR_DATABASE_URL` (a database URL that overrides `database_url`), `PGPASSWORD` (the PostgreSQL password), `MODELHARBOR_HOST` and `MODELHARBOR_PORT` (listen address and port, also `--host` and `--port`), `MODELHARBOR_LOG_LEVEL` (`debug`, `info`, `warning`, `error` or `critical`; the level of ModelHarbor's own log lines on stderr, default `info`, also `--log-level`; uvicorn's lines keep their own level).
+Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when set, every API call that changes something needs it, and the UI asks for it once; [plan](docs/plan.md), "Known gaps", "Access control"), `MODELHARBOR_LLM_API_KEY` (LLM gateway), `MODELHARBOR_CONFIG` (config path), `MODELHARBOR_HOME` (the folder holding `config/harbor.yml` and the SQLite database under `data/`), `MODELHARBOR_DATABASE_URL` (a database URL that overrides `database_url`), `PGPASSWORD` (the PostgreSQL password), `MODELHARBOR_HOST` and `MODELHARBOR_PORT` (listen address and port, also `--host` and `--port`), `MODELHARBOR_LOG_LEVEL` (`debug`, `info`, `warning`, `error` or `critical`; the level of ModelHarbor's own log lines on stderr, default `info`, also `--log-level`; uvicorn's lines keep their own level). Every variable the package reads: [docs/reference/environment.md](docs/reference/environment.md); the `harbor.yml` keys: [docs/reference/config.md](docs/reference/config.md).
 
 The service listens on `127.0.0.1` by default. It refuses to start on any other address unless `MODELHARBOR_ADMIN_TOKEN` is set (the UI then asks for it) or `MODELHARBOR_BEHIND_SSO_PROXY=true` says a reverse proxy with single sign-on is the only way to reach it; with the proxy setting and no token every route is open to whoever reaches the port.
 
@@ -61,6 +61,8 @@ The database is SQLite by default. To use PostgreSQL instead, install the `postg
 
 | Doc | Contents |
 |---|---|
+| [docs/guides/](docs/guides/README.md) | How to use it: each page, supported engines, llama-swap |
+| [docs/reference/](docs/reference/README.md) | Generated from the code: configuration keys, environment variables, HTTP API, MCP tools, command line |
 | [CONTEXT.md](CONTEXT.md) | Vocabulary |
 | [docs/plan.md](docs/plan.md) | Decisions, phases, open questions |
 | [docs/architecture.md](docs/architecture.md) | Components and data flow |

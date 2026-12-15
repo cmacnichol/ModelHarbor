@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, model_validator
@@ -103,6 +105,36 @@ class SourceGated(SourceError):
 
 class SourceUnavailable(SourceError):
     """The source could not be reached, or failed for a reason other than the above."""
+
+
+class SourceRateLimited(SourceUnavailable):
+    """The source refused a read for too many requests (HTTP 429), inside `no_waiting`.
+    `retry_after`: the seconds it asked the caller to wait, or None when it said nothing."""
+
+    def __init__(self, message: str, retry_after: float | None = None,
+                 repo: str | None = None, revision: str | None = None):
+        super().__init__(message, repo, revision)
+        self.retry_after = retry_after
+
+
+_NO_WAITING: ContextVar[bool] = ContextVar("modelharbor_source_no_waiting", default=False)
+
+
+@contextmanager
+def no_waiting() -> Iterator[None]:
+    """Reads in this block do not wait out a rate limit: a source raises
+    `SourceRateLimited` at the first 429 in place of sleeping and retrying. The worker pass
+    reads this way so that one rate limit cannot hold it (issue 155); Discover does not."""
+    token = _NO_WAITING.set(True)
+    try:
+        yield
+    finally:
+        _NO_WAITING.reset(token)
+
+
+def waits_on_rate_limit() -> bool:
+    """False inside `no_waiting`."""
+    return not _NO_WAITING.get()
 
 
 class Source(Protocol):

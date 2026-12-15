@@ -16,7 +16,7 @@ import logging
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog import limits
@@ -333,11 +333,20 @@ def status(seen: dt.datetime | None, reachable: bool, now: dt.datetime,
     return "reachable" if reachable else "not reachable"
 
 
+def counted(agent_id: ColumnElement) -> ColumnElement[bool]:
+    """Rows (EngineState, EngineProfile) whose reports count: the local agent's, hand-written
+    ones, and those of every agent whose last hello was not refused for its protocol. A
+    refused agent's are kept but ignored (issue 153), so the in-use guard never rests on the
+    word of an agent the service refuses; a quiet agent's still count (fail safe)."""
+    return or_(agent_id.is_(None),
+               agent_id.not_in(select(Agent.id).where(Agent.refused.is_(True))))
+
+
 def loaded_ids(session: Session) -> set[int]:
-    """Artifacts an engine reports loaded, by any agent, including reports from agents
-    that have gone quiet (fail safe)."""
+    """Artifacts an engine reports loaded, by any agent not refused for its protocol,
+    including reports from agents that have gone quiet (fail safe)."""
     return {i for i in session.scalars(select(EngineState.artifact_id).where(
-        EngineState.loaded.is_(True))) if i is not None}
+        EngineState.loaded.is_(True), counted(EngineState.agent_id))) if i is not None}
 
 
 def requests_since(session: Session, since: dt.datetime) -> dict[int, int]:

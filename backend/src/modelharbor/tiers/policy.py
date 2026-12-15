@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -193,9 +194,13 @@ class Proposal:
 class _Planner:
     def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
                  now: dt.datetime, idle_days: int,
-                 no_copy: Mapping[tuple[str, str], str] | None = None):
+                 no_copy: Mapping[tuple[str, str], str] | None = None,
+                 copy_routes: AbstractSet[tuple[str, str]] | None = None):
         # (source tier, destination tier) -> why no configured agent copies between them.
         self.no_copy = dict(no_copy or {})
+        # (source tier, destination tier) pairs some configured agent copies between. None:
+        # not given, and any pair `no_copy` does not list counts as one.
+        self.copy_routes = None if copy_routes is None else frozenset(copy_routes)
         self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
         serving = [t.name for t in self.tiers if t.role == "serving"]
@@ -706,9 +711,10 @@ class _Planner:
     def take_off(self, alias: str, rule: str, reason: str) -> bool:
         """Take an automatic artifact off the serving tier (rules 3 and 4). With no archive
         tier, or for a superseded artifact, that is removing the serving copy. Otherwise:
-        remove it when a ready tier holds a verified copy; else copy it to the hottest ready
-        tier with room first, and the serving copy goes on a later pass, once that copy is
-        verified. With no room on a ready tier, it waits. True when it is leaving."""
+        remove it when a ready tier holds a verified copy; else copy it first to the hottest
+        ready tier with room that an agent copies to (else the hottest with room), and the
+        serving copy goes on a later pass, once that copy is verified. With no room on a ready
+        tier, it waits. True when it is leaving."""
         a = self.arts[alias]
         if self.archive is None or a.superseded or self._ready_copy(a) is not None:
             return self.remove(alias, self.hot, rule, reason)
@@ -719,7 +725,11 @@ class _Planner:
         if why:
             self._block("remove", alias, self.hot, rule, why)
             return False
-        land = next((t for t in ready if self._fits(t, a) is None), None)
+        # The hottest ready tier with room that a configured agent copies to from a verified
+        # copy; with none, the hottest with room, where the copy becomes a proposed download
+        # (docs/tiering.md, "Several ready tiers"; issue 90).
+        rooms = [t for t in ready if self._fits(t, a) is None]
+        land = next((t for t in rooms if self._routed(alias, t)), rooms[0] if rooms else None)
         if land is None:
             self._block("remove", alias, self.hot, rule,
                         f"waiting: no room on a ready tier to take it off {self.hot}" if ready
@@ -727,6 +737,19 @@ class _Planner:
             return False
         self._copy_to(a, land, rule, f"to take it off {self.hot}: {reason}")
         return (alias, land) in self.adding
+
+    def _routed(self, alias: str, tier: str) -> bool:
+        """Some configured agent copies `alias` to `tier` from a verified copy this proposal
+        keeps, so a copy there can run. `no_copy` alone cannot say so: it leaves out a pair
+        whose destination no agent writes, where no download could run either."""
+        return any(t.name != tier and self._state(alias, t.name) == "verified"
+                   and alias in self.present[t.name] and self._route(t.name, tier)
+                   for t in self.tiers)
+
+    def _route(self, source: str, dest: str) -> bool:
+        if self.copy_routes is not None:
+            return (source, dest) in self.copy_routes
+        return (source, dest) not in self.no_copy
 
     def _current(self, a: ArtifactView) -> bool:
         """An artifact the archive keeps a copy of: not superseded and not removed."""
@@ -931,16 +954,19 @@ def evaluate(
     now: dt.datetime | None = None,
     idle_days: int = 14,
     no_copy: Mapping[tuple[str, str], str] | None = None,
+    copy_routes: AbstractSet[tuple[str, str]] | None = None,
 ) -> Proposal:
     """Return the proposal for one trigger. See docs/tiering.md for rule order.
 
     `no_copy` maps (source tier, destination tier) to why no configured agent copies between
     them; a copy to a colder tier that only such pairs could make becomes a proposed
-    download from the source (rule `redownload`) or, with no source, waits."""
+    download from the source (rule `redownload`) or, with no source, waits. `copy_routes`
+    lists the pairs some configured agent does copy between; taking an artifact off the
+    serving tier lands where one does (docs/tiering.md, "Several ready tiers")."""
     if not tiers:
         raise ValueError("at least one tier is required")
     pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days,
-                  no_copy)
+                  no_copy, copy_routes)
     k = trigger.kind
     if k == "manual" and trigger.aliases:
         pl.manual(trigger)

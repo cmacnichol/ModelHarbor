@@ -35,7 +35,7 @@ from modelharbor.catalog.models import (
     utcnow,
 )
 from modelharbor.catalog.registry import EntryError, check_held, resolve_entry
-from modelharbor.sources.base import Source, SourceError
+from modelharbor.sources.base import Source, SourceError, SourceRateLimited, no_waiting
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import UPDATE
@@ -209,13 +209,19 @@ def _withdraw(job: TransferJob, why: str, now: dt.datetime) -> None:
 
 
 def run(session: Session, source: Source, now: dt.datetime | None = None,
-        clock: dt.datetime | None = None) -> list[TransferJob]:
+        clock: dt.datetime | None = None, read_source: bool = True) -> list[TransferJob]:
     """Rule 11 on a worker pass. For each current artifact with an update available (not
     held, retired or removed): automatic (inside the housekeeping window when one is set)
     applies it; propose leaves a proposed update job. Proposed jobs nobody wants any more
     (the rule switched off, the update gone or moved on) are withdrawn. `clock` is the
     local time for the window (tests); `now` the UTC time. Commits. Returns the jobs it
-    queued or proposed."""
+    queued or proposed.
+
+    Applying reads the source, without waiting out a rate limit (issue 155). With
+    `read_source` False (the source is resting after a 429) applications wait for a later
+    pass; proposals, which read nothing, are still made. A 429 while applying rolls that
+    application back, records nothing, and raises `SourceRateLimited` after committing what
+    was done, so the worker rests the source and the update is applied after the rest."""
     now = now or utcnow()
     settings = auto.load(session)
     mode = settings.update
@@ -262,10 +268,16 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
             session.commit()
             out.append(job)
             continue
+        if not read_source:
+            continue   # applied on a pass after the source's rest
         try:
-            _, job = apply(session, source, art,
-                           f"Update to {_short(commit)}: the update rule is automatic",
-                           pending)
+            with no_waiting():
+                _, job = apply(session, source, art,
+                               f"Update to {_short(commit)}: the update rule is automatic",
+                               pending)
+        except SourceRateLimited:
+            session.rollback()
+            raise
         except (UpdateError, SourceError) as e:
             session.rollback()
             log.warning("update of %s to %s not applied: %s", art.label, _short(commit), e)

@@ -11,6 +11,10 @@ When neither connects it fails at once with a reason, in place of a long wait.
 downloads alike. A request that a proxy from the environment (HTTPS_PROXY, ALL_PROXY)
 carries still goes through that proxy and is not checked here. Large files fetched
 through Xet use that library's own client, which this does not change.
+
+The same transport ends a read inside `sources.base.no_waiting` at its first `429` with
+`SourceRateLimited`, where `huggingface_hub` would sleep out the delay (issue 155). A
+request through a proxy is not checked, so it still waits.
 """
 
 from __future__ import annotations
@@ -20,9 +24,11 @@ import logging
 import socket
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import httpx2
+
+from modelharbor.sources.base import SourceRateLimited, waits_on_rate_limit
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +57,24 @@ def _connect(address: Address, timeout: float) -> bool:
         return True
     except OSError:
         return False
+
+
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """The seconds a 429 answer asks to wait: its `RateLimit` header's reset (the Hub's),
+    else a `Retry-After` given in seconds, else None."""
+    try:
+        from huggingface_hub.utils._http import parse_ratelimit_headers
+
+        info = parse_ratelimit_headers(headers)
+        if info is not None:
+            return float(info.reset_in_seconds)
+    except (ImportError, ValueError):  # pragma: no cover - another huggingface_hub
+        pass
+    try:
+        wait = float(headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return wait if wait >= 0 else None
 
 
 def _is_literal(host: str) -> bool:
@@ -118,7 +142,16 @@ class FamilyFallback(httpx2.BaseTransport):
         except httpx2.ConnectError as e:
             e.request = request
             raise
-        return (self._ipv4 if ipv4 else self._default).handle_request(request)
+        response = (self._ipv4 if ipv4 else self._default).handle_request(request)
+        if response.status_code == 429 and not waits_on_rate_limit():
+            # `huggingface_hub` would sleep out the delay and retry, holding the caller for
+            # minutes (issue 155); inside `no_waiting` the caller hears of it at once.
+            wait = retry_after(response.headers)
+            response.close()
+            raise SourceRateLimited(
+                f"the source answered 429 Too Many Requests for {url.path}"
+                + (f"; it asks to wait {wait:g} seconds" if wait is not None else ""), wait)
+        return response
 
     def close(self) -> None:
         self._default.close()
