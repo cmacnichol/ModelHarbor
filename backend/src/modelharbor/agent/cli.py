@@ -357,10 +357,10 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
     from modelharbor.agent.config import parse_listen
 
     if not command:
-        print("modelharbor-agent ready: give the engine command after --", file=sys.stderr)
+        rd.say("give the engine command after --")
         return rd.EXIT_USAGE
     if not a.health_path.startswith("/"):
-        print("modelharbor-agent ready: --health-path must start with /", file=sys.stderr)
+        rd.say("--health-path must start with /")
         return rd.EXIT_USAGE
     try:
         if a.daemon:
@@ -368,18 +368,20 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
         else:
             cfg = load_config(Path(a.config) if a.config else None)
             if cfg.ready_listen is None:
-                print(f"modelharbor-agent ready: `ready_listen` is not set in {cfg.source}: "
-                      "the agent daemon does not listen for ready requests", file=sys.stderr)
+                rd.say(f"`ready_listen` is not set in {cfg.source}: the agent daemon does not "
+                       "listen for ready requests")
                 return rd.EXIT_DAEMON
             address = cfg.ready_listen
     except ConfigError as e:
-        print(f"modelharbor-agent ready: {e}", file=sys.stderr)
+        rd.say(str(e))
         return rd.EXIT_USAGE
     opts = rd.Options(alias=a.alias, command=command, port=a.port, host=a.host,
                       health_path=a.health_path, timeout_s=a.timeout, poll_s=a.poll)
     stop, codes = threading.Event(), {}
     rd.install_stop(stop, codes)
     code = rd.ready(opts, rd.Daemon(address), stop)
+    # A stream llama-swap no longer reads must not turn the code into 120 at exit.
+    rd.settle_streams()
     return codes.get("signal", code)
 
 
