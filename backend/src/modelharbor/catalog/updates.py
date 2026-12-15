@@ -27,7 +27,9 @@ from modelharbor.sources.base import (
     Source,
     SourceError,
     SourceNotFound,
+    SourceRateLimited,
     VariantInfo,
+    no_waiting,
 )
 
 log = logging.getLogger("modelharbor.updates")
@@ -231,7 +233,9 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
     """Check these artifacts (those `checkable`) now and record the result on each. One
     source request per repository at its latest commit; a source error is recorded on
     every artifact of that repository. Flushes; the caller commits. Returns the artifacts
-    checked."""
+    checked. A rate limit (`SourceRateLimited`, only inside `no_waiting`) is not an answer:
+    nothing is recorded for the artifact it stopped at, and it is raised after flushing the
+    results of those checked before it."""
     by_repo: dict[str, list[Artifact]] = {}
     for art in artifacts:
         if checkable(art):
@@ -240,12 +244,19 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
     for repo, arts in by_repo.items():
         try:
             latest = repo_detail(source, repo, None)
+        except SourceRateLimited:
+            session.flush()
+            raise
         except SourceError as e:
             for art in arts:
                 _record_error(art, str(e), now)
             done += arts
             continue
-        check_detail(source, arts, latest, now)
+        try:
+            check_detail(source, arts, latest, now)
+        except SourceRateLimited:
+            session.flush()
+            raise
         done += arts
     session.flush()
     return done
@@ -259,6 +270,8 @@ def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
     for art in arts:
         try:
             _check_one(art, latest, source, at_commit, now)
+        except SourceRateLimited:
+            raise
         except SourceError as e:
             _record_error(art, str(e), now)
 
@@ -286,10 +299,19 @@ def due(session: Session, settings: Settings, automation: Any,
 
 def check_due(session: Session, source: Source, settings: Settings, automation: Any,
               now: dt.datetime) -> list[Artifact]:
-    """Check the artifacts that are due (a worker pass) and commit."""
+    """Check the artifacts that are due (a worker pass) and commit. Reads never wait out a
+    rate limit: at the first 429 the results so far are committed and `SourceRateLimited`
+    is raised; the artifact it stopped at, and those after it, stay due (issue 155). The
+    Check now route (`POST /api/catalog/updates/check`, the model page's per-repository
+    check) is a user's request outside the worker pass and reads as before."""
     rows = due(session, settings, automation, now)
     if not rows:
         return []
-    done = check(session, source, rows, now)
+    try:
+        with no_waiting():
+            done = check(session, source, rows, now)
+    except SourceRateLimited:
+        session.commit()
+        raise
     session.commit()
     return done
