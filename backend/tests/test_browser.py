@@ -224,6 +224,36 @@ def test_pinned_revision_and_unquantized_repos_stay_single():
     assert src.detail("org/M-big", None, 96).repos == ["org/M-big"]
 
 
+class AdapterHub(FakeHub):
+    """Issue 176: the repository with no suffix holds only a LoRA adapter."""
+
+    sizes = {"org/M-MLX": 0, "org/M-MLX-4bit": 20, "org/M-MLX-8bit": 40}
+
+    def model_info(self, repo, revision=None, files_metadata=False):
+        info = super().model_info(repo, revision, files_metadata)
+        if repo == "org/M-MLX":
+            info.siblings = [SimpleNamespace(rfilename=f, size=s, lfs=None) for f, s in
+                             [("adapter_config.json", 1_000), ("adapters.safetensors", 2_628_104)]]
+        return info
+
+
+def test_an_adapter_only_repo_is_not_a_variant_of_its_family():
+    src = HuggingFaceSource()
+    src.api = AdapterHub()
+    d = src.detail("org/M-MLX-4bit", None, 96)
+    assert [(v.repo, v.quantization) for v in d.variants] == [
+        ("org/M-MLX-4bit", "4bit"), ("org/M-MLX-8bit", "8bit")]
+    assert d.repos == ["org/M-MLX-4bit", "org/M-MLX-8bit"] == d.summary.members
+    assert d.best_fit == "org/M-MLX-8bit#default"
+
+
+def test_an_adapter_only_repo_opened_on_its_own_has_no_variant():
+    src = HuggingFaceSource()
+    src.api = AdapterHub()
+    d = src.detail("org/M-MLX", None, 96)
+    assert d.variants == [] and d.best_fit is None and d.repos == ["org/M-MLX"]
+
+
 # ------------------------------------------------------------------ memory budget
 def test_memory_budget_setting_changes_the_fit_badge(client):
     out = client.get("/api/settings").json()

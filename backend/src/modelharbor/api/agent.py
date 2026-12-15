@@ -45,7 +45,9 @@ from modelharbor.tiers.policy import MovePhase, MoveStatus
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
-AgentDep = Annotated[Agent, Depends(current_agent)]
+# `hello` and `ping` take any agent with a valid token; every other route takes only an
+# agent whose last hello gave a protocol the service accepts (accepted_agent).
+AnyAgentDep = Annotated[Agent, Depends(current_agent)]
 
 
 class TierIn(BaseModel):
@@ -148,6 +150,32 @@ def _too_old(agent: Agent, cfg: Settings) -> JSONResponse | None:
     return None
 
 
+class ProtocolRefused(Exception):
+    """An agent below the minimum protocol called a route that keeps what it reports or
+    gives it work: answered `426` (refused_response)."""
+
+    def __init__(self, response: JSONResponse) -> None:
+        super().__init__(response.status_code)
+        self.response = response
+
+
+async def refused_response(_request: Request, exc: ProtocolRefused) -> JSONResponse:
+    return exc.response
+
+
+def accepted_agent(agent: AnyAgentDep, cfg: SettingsDep) -> Agent:
+    """The calling agent, refused (`426`) when its last hello gave a protocol below the
+    minimum (issue 153): nothing it reports is kept and nothing is given to it. An agent that
+    has not said hello yet is not refused here (`modelharbor-agent check` and `init-tier`
+    read `GET /api/agent/tiers` before any hello); the routes that need a hello say so."""
+    if dispatch.too_old(agent, cfg) and (old := _too_old(agent, cfg)) is not None:
+        raise ProtocolRefused(old)
+    return agent
+
+
+AgentDep = Annotated[Agent, Depends(accepted_agent)]
+
+
 def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
                   now) -> dict[str, Tier]:
     """Store what the agent reports per tier: presence, reach, free space and the read and
@@ -194,7 +222,7 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
 
 
 @router.post("/hello")
-def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep):
+def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsDep):
     now = utcnow()
     # Display text, cut to the column sizes: PostgreSQL refuses a longer value, where
     # SQLite kept it (catalog/limits.py).
@@ -203,6 +231,7 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"
     old = _too_old(agent, cfg)
+    agent.refused = old is not None
     if old is not None:
         # An older agent reads each tier's root as the model folder: nothing it reports is
         # kept, and it is never connected (dispatch.connected), so it is given nothing.
@@ -304,14 +333,18 @@ def alias_info(agent: AgentDep, session: SessionDep,
 
 
 @router.post("/ping")
-def ping(body: PingIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
-    """The health ping: marks the agent active and extends the running job's lease."""
+def ping(body: PingIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
+    """The health ping: marks the agent active and extends the running job's lease. An agent
+    below the minimum protocol is still seen alive (the Agents page asks to upgrade it), but
+    no lease of its is extended: it is not connected, and its results are refused."""
     now = utcnow()
     agent.last_ping, agent.ping_job_id = now, body.job
     agent.ping_state = limits.cut(body.state, Agent.ping_state)
     if not agent.active:
         agent.active, agent.changed = True, now
     cancel = False
+    if dispatch.too_old(agent, cfg):
+        body = body.model_copy(update={"job": None, "scan": None})
     if body.job is not None and body.claim:
         job = session.get(TransferJob, body.job)
         if job is not None and job.agent_id == agent.id and job.claim_id == body.claim:
@@ -347,9 +380,6 @@ def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     dispatch.cleaned(session, body.cleaned)
     if agent.last_hello is None:
         raise HTTPException(409, "send hello first")
-    old = _too_old(agent, cfg)
-    if old is not None:
-        return old
     claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS_V2))
     if claimed is None:
         return Response(status_code=204)
@@ -366,9 +396,6 @@ def claim_scan(agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     agent that did not list `scan` (an older agent is never given one)."""
     if agent.last_hello is None:
         raise HTTPException(409, "send hello first")
-    old = _too_old(agent, cfg)
-    if old is not None:
-        return old
     if not dispatch.supports(agent, SCAN):
         return Response(status_code=204)
     scan = dispatch.claim_scan(session, cfg, agent)

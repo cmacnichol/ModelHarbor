@@ -7,7 +7,9 @@ proposes. Agents re-check guards when they execute an approved action.
 from __future__ import annotations
 
 import datetime as dt
+import math
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -192,9 +194,13 @@ class Proposal:
 class _Planner:
     def __init__(self, tiers: list[TierSpec], artifacts: list[ArtifactView], trigger: Trigger,
                  now: dt.datetime, idle_days: int,
-                 no_copy: Mapping[tuple[str, str], str] | None = None):
+                 no_copy: Mapping[tuple[str, str], str] | None = None,
+                 copy_routes: AbstractSet[tuple[str, str]] | None = None):
         # (source tier, destination tier) -> why no configured agent copies between them.
         self.no_copy = dict(no_copy or {})
+        # (source tier, destination tier) pairs some configured agent copies between. None:
+        # not given, and any pair `no_copy` does not list counts as one.
+        self.copy_routes = None if copy_routes is None else frozenset(copy_routes)
         self.tiers = sorted(tiers, key=lambda t: t.level)
         self.tier = {t.name: t for t in self.tiers}
         serving = [t.name for t in self.tiers if t.role == "serving"]
@@ -220,6 +226,10 @@ class _Planner:
         # Bytes of serving-tier promotions this evaluation wanted but could not fit. With an
         # archive tier, pressure counts them as if they were planned (rule 4).
         self.wanted_room = 0
+        # The artifacts the demand rule wants on the serving tier and that fit there (with
+        # their dependencies): no promotion, pressure or idleness takes them off it in the
+        # same evaluation (rule 2, issue 158).
+        self.hot_keep: set[str] = set()
         self.p.usage_before = self._usage_all()
 
     def _in_use_closure(self) -> set[str]:
@@ -328,6 +338,7 @@ class _Planner:
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+            and not (tier == self.hot and a in self.hot_keep)
             # With an archive tier, a current artifact leaves the serving tier only for a
             # verified copy on a ready tier: never to live on the archive alone.
             and (tier != self.hot or self.archive is None or self.arts[a].superseded
@@ -428,6 +439,8 @@ class _Planner:
             return why
         if (alias, tier) in self.adding:
             return "being copied there in this evaluation"
+        if tier == self.hot and alias in self.hot_keep:
+            return "wanted there by the demand rule"
         if a.policy != "cached" and not a.superseded:
             return f"policy is {a.policy}"
         if tier == self.hot and self.archive is not None and not a.superseded \
@@ -458,6 +471,7 @@ class _Planner:
                 self.promote(a.alias, self.hot, "pinned", "pinned artifact not on the hot tier")
 
     def rule_demand(self, aliases: tuple[str, ...]) -> None:
+        wanted: list[str] = []
         for alias in aliases:
             a = self.arts.get(alias)
             if a is None:
@@ -468,7 +482,87 @@ class _Planner:
                 self._block("copy", alias, self.hot, "demand",
                             "archived; promote with a manual trigger")
             else:
+                wanted.append(alias)
+        ranked = sorted(wanted, key=self._demand_rank)
+        chosen = self._plan_serving(ranked)
+        for i, alias in enumerate(ranked):
+            if alias in chosen or not self._promotable(alias):
+                # A promotion that cannot happen says why without making any room.
                 self.promote(alias, self.hot, "demand", "requested")
+            elif alias not in self.present[self.hot]:
+                # It waits, and nothing is taken off for it (no `wanted_room`): until it is
+                # used again, or what is ahead of it leaves.
+                ahead = [x for x in ranked[:i] if x in chosen]
+                why = (f"beside the models used more recently: {', '.join(ahead)}" if ahead
+                       else self._no_room(self.hot, set(self._with_deps(alias))))
+                self._block("copy", alias, self.hot, "demand",
+                            f"not enough room on {self.hot} below the high-water mark; {why}")
+
+    def _demand_rank(self, alias: str) -> tuple[float, bool, str]:
+        """The demand rule's order: most recently used first; at a tie, a copy already on
+        the serving tier first, so equal use moves nothing."""
+        a = self.arts[alias]
+        used = -a.last_used.timestamp() if a.last_used is not None else math.inf
+        return used, alias not in self.present[self.hot], alias
+
+    def _with_deps(self, alias: str) -> list[str]:
+        """An artifact and everything it depends on, transitively."""
+        out: list[str] = []
+        stack = [alias]
+        while stack:
+            x = stack.pop()
+            if x in out or x not in self.arts:
+                continue
+            out.append(x)
+            stack.extend(self.arts[x].deps)
+        return out
+
+    def _promotable(self, alias: str) -> bool:
+        """Whether a promotion of `alias` to the serving tier could be planned at all,
+        room aside (`promote`'s other checks), for it and every dependency it brings."""
+        for x in self._with_deps(alias):
+            a = self.arts[x]
+            if a.removed or a.superseded:
+                return False
+            if x in self.present[self.hot]:
+                continue
+            if self._transferring(x) or not self._verified_colder(x, self.hot):
+                return False
+        # A dependency missing from the catalog makes `promote` refuse too.
+        return all(d in self.arts for x in self._with_deps(alias) for d in self.arts[x].deps)
+
+    def _stays_hot(self, alias: str) -> bool:
+        """A copy on the serving tier that no rule takes off in this evaluation."""
+        a = self.arts[alias]
+        return ((alias, self.hot) in self.adding
+                or (a.policy != "cached" and not a.superseded)
+                or self._held(alias, self.hot) is not None
+                or self._required(alias, self.hot) is not None)
+
+    def _plan_serving(self, ranked: list[str]) -> set[str]:
+        """Which of the artifacts the demand rule wants belong on the serving tier: in the
+        demand order, each that fits below the high-water mark beside what stays there and
+        the ones before it (issue 158). Those and their dependencies are kept there
+        (`hot_keep`); the others are neither promoted nor made room for. With no budget, or
+        while a promotion may not push other artifacts out, every one is tried as before."""
+        high = self._limit(self.hot, "high_water")
+        if high is None or not self.may_evict:
+            return set(ranked)
+        counted = {x for x in self.present[self.hot] if self._stays_hot(x)}
+        used = sum(self.arts[x].bytes for x in counted)
+        chosen: set[str] = set()
+        for alias in ranked:
+            if not self._promotable(alias):
+                continue
+            need = [x for x in self._with_deps(alias) if x not in counted]
+            size = sum(self.arts[x].bytes for x in need)
+            if used + size > high:
+                continue
+            counted.update(need)
+            used += size
+            chosen.add(alias)
+            self.hot_keep.update(self._with_deps(alias))
+        return chosen
 
     def _assigned_tier(self, a: ArtifactView) -> str | None:
         """The tier an artifact assigned colder than the serving tier is to live on, when
@@ -494,8 +588,8 @@ class _Planner:
             idle_eligible = a.policy == "cached" or a.superseded
             if not idle_eligible or a.alias not in self.present[self.hot]:
                 continue
-            if (a.alias, self.hot) in self.adding:
-                continue
+            if (a.alias, self.hot) in self.adding or a.alias in self.hot_keep:
+                continue   # being promoted, or wanted there by the demand rule
             since = self._last_active(a)
             if since is None:
                 self.take_off(a.alias, "idle", "never used")
@@ -580,7 +674,7 @@ class _Planner:
         cands = [
             self.arts[a] for a in self.present[self.hot]
             if (self.arts[a].policy == "cached" or self.arts[a].superseded)
-            and (a, self.hot) not in self.adding
+            and (a, self.hot) not in self.adding and a not in self.hot_keep
             and self._held(a, self.hot) is None and self._required(a, self.hot) is None
         ]
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)
@@ -617,9 +711,10 @@ class _Planner:
     def take_off(self, alias: str, rule: str, reason: str) -> bool:
         """Take an automatic artifact off the serving tier (rules 3 and 4). With no archive
         tier, or for a superseded artifact, that is removing the serving copy. Otherwise:
-        remove it when a ready tier holds a verified copy; else copy it to the hottest ready
-        tier with room first, and the serving copy goes on a later pass, once that copy is
-        verified. With no room on a ready tier, it waits. True when it is leaving."""
+        remove it when a ready tier holds a verified copy; else copy it first to the hottest
+        ready tier with room that an agent copies to (else the hottest with room), and the
+        serving copy goes on a later pass, once that copy is verified. With no room on a ready
+        tier, it waits. True when it is leaving."""
         a = self.arts[alias]
         if self.archive is None or a.superseded or self._ready_copy(a) is not None:
             return self.remove(alias, self.hot, rule, reason)
@@ -630,7 +725,11 @@ class _Planner:
         if why:
             self._block("remove", alias, self.hot, rule, why)
             return False
-        land = next((t for t in ready if self._fits(t, a) is None), None)
+        # The hottest ready tier with room that a configured agent copies to from a verified
+        # copy; with none, the hottest with room, where the copy becomes a proposed download
+        # (docs/tiering.md, "Several ready tiers"; issue 90).
+        rooms = [t for t in ready if self._fits(t, a) is None]
+        land = next((t for t in rooms if self._routed(alias, t)), rooms[0] if rooms else None)
         if land is None:
             self._block("remove", alias, self.hot, rule,
                         f"waiting: no room on a ready tier to take it off {self.hot}" if ready
@@ -638,6 +737,19 @@ class _Planner:
             return False
         self._copy_to(a, land, rule, f"to take it off {self.hot}: {reason}")
         return (alias, land) in self.adding
+
+    def _routed(self, alias: str, tier: str) -> bool:
+        """Some configured agent copies `alias` to `tier` from a verified copy this proposal
+        keeps, so a copy there can run. `no_copy` alone cannot say so: it leaves out a pair
+        whose destination no agent writes, where no download could run either."""
+        return any(t.name != tier and self._state(alias, t.name) == "verified"
+                   and alias in self.present[t.name] and self._route(t.name, tier)
+                   for t in self.tiers)
+
+    def _route(self, source: str, dest: str) -> bool:
+        if self.copy_routes is not None:
+            return (source, dest) in self.copy_routes
+        return (source, dest) not in self.no_copy
 
     def _current(self, a: ArtifactView) -> bool:
         """An artifact the archive keeps a copy of: not superseded and not removed."""
@@ -842,16 +954,19 @@ def evaluate(
     now: dt.datetime | None = None,
     idle_days: int = 14,
     no_copy: Mapping[tuple[str, str], str] | None = None,
+    copy_routes: AbstractSet[tuple[str, str]] | None = None,
 ) -> Proposal:
     """Return the proposal for one trigger. See docs/tiering.md for rule order.
 
     `no_copy` maps (source tier, destination tier) to why no configured agent copies between
     them; a copy to a colder tier that only such pairs could make becomes a proposed
-    download from the source (rule `redownload`) or, with no source, waits."""
+    download from the source (rule `redownload`) or, with no source, waits. `copy_routes`
+    lists the pairs some configured agent does copy between; taking an artifact off the
+    serving tier lands where one does (docs/tiering.md, "Several ready tiers")."""
     if not tiers:
         raise ValueError("at least one tier is required")
     pl = _Planner(tiers, artifacts, trigger, now or dt.datetime.now(dt.UTC), idle_days,
-                  no_copy)
+                  no_copy, copy_routes)
     k = trigger.kind
     if k == "manual" and trigger.aliases:
         pl.manual(trigger)

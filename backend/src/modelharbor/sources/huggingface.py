@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import contextvars
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice, zip_longest
@@ -27,6 +28,7 @@ from modelharbor.sources.base import (
     SourceError,
     SourceGated,
     SourceNotFound,
+    SourceRateLimited,
     SourceUnavailable,
     VariantInfo,
 )
@@ -52,6 +54,13 @@ try:
     from modelharbor.agent import hubnet
 except ImportError:  # pragma: no cover - needs huggingface_hub's own HTTP client
     hubnet = None
+
+
+def _carried[T](fn: Callable[[str], T]) -> Callable[[str], T]:
+    """`fn`, run in a copy of the calling thread's context: a pool thread starts with its
+    own, so a read inside `no_waiting` would otherwise wait out a rate limit there."""
+    ctx = contextvars.copy_context()
+    return lambda arg: ctx.copy().run(fn, arg)
 
 
 def _reason(e: Exception) -> str:
@@ -279,15 +288,18 @@ class HuggingFaceSource:
         def load(other: str) -> ModelDetail | None:
             try:
                 return self._single(other, None, memory_budget_gb)
+            except SourceRateLimited:  # the rest would be refused too: the caller decides
+                raise
             except Exception:  # a gated or broken sibling must not hide the page
                 return None
 
         with ThreadPoolExecutor(max_workers=6) as pool:
-            loaded = [d for d in pool.map(load, others) if d is not None]
+            loaded = [d for d in pool.map(_carried(load), others) if d is not None]
         variants = sorted((v for d in [own, *loaded] for v in d.variants),
                           key=lambda v: v.total_bytes)
         own.variants = variants
-        own.repos = [own.summary.repo, *(d.summary.repo for d in loaded)]
+        # A sibling with no variant (an adapter, issue 176) is not part of the family.
+        own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family, own.summary.members = family(repo), list(own.repos)
         own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
         return own

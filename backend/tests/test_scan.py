@@ -46,6 +46,14 @@ def test_a_loose_file_and_a_single_folder_have_no_repository():
     assert found[("mine", "default")].format == "safetensors"
 
 
+def test_a_folder_holding_only_an_adapter_is_not_a_found_model():
+    # Issue 176: an adapter is not a variant, so it is not a found model either.
+    found = _found([("hf/mlx-community/M/adapters.safetensors", 2_628_104),
+                    ("hf/mlx-community/M/adapter_config.json", 1_000),
+                    ("hf/mlx-community/M-4bit/model.safetensors", GB)])
+    assert list(found) == [("hf/mlx-community/M-4bit", "default")]
+
+
 def test_shards_are_one_found_model_and_each_quantization_is_its_own():
     found = _found([
         ("hf/org/m-GGUF/m-Q4_K_M-00001-of-00002.gguf", GB),
