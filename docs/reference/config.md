@@ -33,6 +33,7 @@ The keys `harbor.yml` takes, with their defaults. Where the file is read from, a
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `jobs.interval_s` | `float` | `30` | how often assignments are re-checked and local jobs run |
+| `jobs.match_per_pass` | `int` | `5` | Found models matched per worker pass, at most; the rest wait for the next pass, so a scan that finds thousands neither holds the pass nor floods the source (issue 155). |
 
 ## `hardware`
 

@@ -92,7 +92,7 @@ Answers: `200` dict[str, any] (application/json).
 
 Access: agent token.
 
-The health ping: marks the agent active and extends the running job's lease.
+The health ping: marks the agent active and extends the running job's lease. An agent below the minimum protocol is still seen alive (the Agents page asks to upgrade it), but no lease of its is extended: it is not connected, and its results are refused.
 
 Body (application/json): [PingIn](#pingin)
 
