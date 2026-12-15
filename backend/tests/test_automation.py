@@ -466,8 +466,62 @@ def test_cancelling_an_approved_request_withdraws_its_queued_job(tmp_path):
     worker.tick()
     assert _jobs(client) == [("copy", "m", "ssd", "request", "queued")]   # no agent there
     client.post(f"/api/moves/{move}/cancel")
+    # At once, not at the next worker pass (issue 106).
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "cancelled")]
     worker.tick()
     assert _jobs(client) == [("copy", "m", "ssd", "request", "cancelled")]
+
+
+def _job(job_id: int | None = None) -> TransferJob:
+    with new_session() as session:
+        q = select(TransferJob).order_by(TransferJob.id)
+        job = session.get(TransferJob, job_id) if job_id else session.scalars(q).one()
+        session.expunge(job)
+        return job
+
+
+def test_a_replaced_request_takes_its_queued_job_with_it(env):
+    """Issue 106: the replacing request does not want the job, so it goes at once."""
+    client, _, _ = env
+    _add("m")
+    first = _move(client, "m", "ssd").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "queued")]
+    assert _move(client, "m", "flash", assign=True).json()["state"] == "done"
+    assert client.get(f"/api/moves/{first}").json()["state"] == "cancelled"
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "cancelled")]
+    assert _job().detail == "its move request was replaced by a newer request"
+
+
+def test_a_replacing_request_that_wants_the_same_copy_keeps_its_job(env):
+    """Issue 106's case: both requests ask for the same tier. The queued copy is the one the
+    newer request needs, so it stays queued and carries the newer request's reason."""
+    client, worker, _ = env
+    _add("m")
+    first = _move(client, "m", "ssd", source="api").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+    second = _move(client, "m", "ssd", source="agent").json()["id"]
+    states = {m["id"]: m["state"] for m in client.get("/api/moves").json()}
+    assert states == {first: "cancelled", second: "approved"}
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "queued")]
+    assert _job().reason == "move requested by agent"
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "done")]
+    assert _status(client, second)["state"] == "done"
+
+
+def test_a_cancelled_request_leaves_its_running_job_to_finish(env):
+    client, _, _ = env
+    _add("m")
+    move = _move(client, "m", "ssd").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+        session.scalars(select(TransferJob)).one().state = JobState.running
+        session.commit()
+    client.post(f"/api/moves/{move}/cancel")
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "running")]
 
 
 def test_requests_from_a_source_can_be_turned_off(env):
@@ -826,3 +880,34 @@ def test_approving_a_pending_request_replaces_the_approved_one(env):
     assert client.post(f"/api/moves/{theirs}/approve").json()["state"] == "approved"
     states = {m["id"]: m["state"] for m in client.get("/api/moves").json()}
     assert states == {mine: "cancelled", theirs: "approved"}
+
+
+def test_a_job_claimed_while_its_request_is_cancelled_keeps_running(env, monkeypatch):
+    """Review of PR 165: an agent claims the job after the request's jobs were read and
+    before they are withdrawn. The withdrawal is conditional on `queued`, so the claim wins
+    and the job is left to finish."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import object_session
+
+    from modelharbor.tiers import moves
+
+    client, _, _ = env
+    _add("m")
+    move = _move(client, "m", "ssd").json()["id"]
+    with new_session() as session:
+        jobq.reconcile(session)
+    needs = moves._needs
+
+    def claimed_meanwhile(new, job):
+        # What dispatch.claim does, on the row only: this session's job still reads queued.
+        session = object_session(job)
+        session.execute(update(TransferJob).where(TransferJob.id == job.id)
+                        .values(state=JobState.running, claim_id="c1")
+                        .execution_options(synchronize_session=False))
+        return needs(new, job)
+
+    monkeypatch.setattr(moves, "_needs", claimed_meanwhile)
+    assert client.post(f"/api/moves/{move}/cancel").json()["state"] == "cancelled"
+    assert _jobs(client) == [("copy", "m", "ssd", "request", "running")]
+    job = _job()
+    assert (job.claim_id, job.detail) == ("c1", None)
