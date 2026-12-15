@@ -115,6 +115,8 @@ def group_variants(
 
     if fmt != "gguf":
         payload = [f for f in visible if not f.path.lower().endswith(_DOC_SUFFIXES)]
+        if not has_weights(payload):  # an adapter, or no weights at all: nothing to serve
+            return []
         return [Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
 
     projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
@@ -171,5 +173,13 @@ def capabilities(pipeline_tag: str | None, tags: list[str], chat_template: str,
     return found
 
 
+def is_adapter(path: str) -> bool:
+    """An adapter's weights or config (``adapters.safetensors``, ``adapter_model.bin``): a
+    dependency of a model, never the model."""
+    return "adapter" in path.rsplit("/", 1)[-1].lower()
+
+
 def has_weights(files: list[RepoFile]) -> bool:
-    return any(f.path.lower().endswith(_WEIGHT_SUFFIXES) for f in files)
+    """Whether the files hold a model's own weights, not only an adapter's."""
+    return any(f.path.lower().endswith(_WEIGHT_SUFFIXES) and not is_adapter(f.path)
+               for f in files)
