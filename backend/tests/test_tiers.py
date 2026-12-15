@@ -108,6 +108,24 @@ def test_budget_can_be_cleared(client):
     assert r.json()["budget_gb"] is None and r.json()["budget_bytes"] is None
 
 
+def test_budget_null_clears_it_and_absent_keeps_it(client):
+    """Issue 107: an explicit null clears the budget; leaving the field out changes nothing."""
+    tid = _tiers(client)["nas-flash"]["id"]
+    assert client.patch(f"/api/tiers/{tid}", json={"budget_gb": 0.05}).json()["budget_gb"] == 0.05
+    r = client.patch(f"/api/tiers/{tid}", json={"name": "nas-fast"})
+    assert r.status_code == 200 and r.json()["budget_gb"] == 0.05
+    r = client.patch(f"/api/tiers/{tid}", json={"budget_gb": None})
+    assert r.status_code == 200
+    assert r.json()["budget_gb"] is None and r.json()["budget_bytes"] is None
+    assert _tiers(client)["nas-fast"]["budget_gb"] is None
+    # A null budget with a value elsewhere in the body still clears only the budget.
+    client.patch(f"/api/tiers/{tid}", json={"budget_gb": 3})
+    r = client.patch(f"/api/tiers/{tid}", json={"budget_gb": None, "high_water": 0.95})
+    assert r.json()["budget_gb"] is None and r.json()["high_water"] == 0.95
+    # Zero and negative budgets are still refused, not read as "clear".
+    assert client.patch(f"/api/tiers/{tid}", json={"budget_gb": 0}).status_code == 422
+
+
 def test_remove_rules(client):
     t = _tiers(client)
     session = next(get_session())
