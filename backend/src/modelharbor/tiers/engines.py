@@ -271,6 +271,36 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     session.commit()
 
 
+def listed(engines: object) -> set[str]:
+    """The names of the engines an agent's config lists (`engines` in its hello, or in
+    harbor.yml for the local agent)."""
+    return {str(e["name"]) for e in engines or () if isinstance(e, dict) and e.get("name")}
+
+
+def forget(session: Session, agent: Agent | None, keep: set[str]) -> list[str]:
+    """Drop what an agent's engines reported for every engine its config no longer lists
+    (issue 178): their loaded models, their status and the engine profiles their reports
+    made. Such an engine is not watched any more, so no report would ever replace its last
+    one. An engine still listed keeps its last report whether it answers or not (fail safe);
+    hand-written profiles (no agent) are left as they are. Returns the engines dropped;
+    the caller commits."""
+    agent_id = agent.id if agent else None
+
+    def mine(column):
+        return column.is_(None) if agent_id is None else column == agent_id
+
+    dropped: set[str] = set()
+    for model in (EngineState, EngineStatus) + ((EngineProfile,) if agent_id else ()):
+        for row in session.scalars(select(model).where(mine(model.agent_id))):
+            if row.engine not in keep:
+                dropped.add(row.engine)
+                session.delete(row)
+    if dropped:
+        log.info("%s no longer lists %s: its last engine report is dropped",
+                 agent.name if agent else "the local agent", ", ".join(sorted(dropped)))
+    return sorted(dropped)
+
+
 def _status(session: Session, agent_id: int | None, report: EngineReport,
             now: dt.datetime) -> None:
     """Keep how the engine is reached and whether it answered, reachable or not: the

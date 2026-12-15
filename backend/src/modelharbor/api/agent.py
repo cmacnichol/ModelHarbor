@@ -211,6 +211,9 @@ def hello(body: HelloIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
         return old
     agent.ops = [op for op in body.ops if op in OPS]
     agent.engines = body.engines or None
+    # An engine no longer in its agent.yml is not watched any more: its last report would
+    # guard its model forever (issue 178). One still listed keeps it (fail safe).
+    engines.forget(session, agent, engines.listed(body.engines))
     tiers = _record_tiers(session, agent, body.tiers, now)
     dispatch.cleaned(session, body.cleaned)
     session.commit()

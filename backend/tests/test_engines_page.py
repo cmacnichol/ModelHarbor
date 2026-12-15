@@ -218,6 +218,127 @@ def test_the_local_agents_engines_are_their_own_host(tmp_path):
     assert e["ui_url"] == "http://127.0.0.1:1234" and page["hosts"][0]["agent_id"] is None
 
 
+# ------------------------------------------------- an engine its agent no longer lists
+OMLX = {"name": "omlx", "type": "omlx", "url": "http://127.0.0.1:8001", "activity": "api",
+        "models": []}
+LISTED = [{"name": "omlx", "type": "omlx"}, {"name": "llama", "type": "llama-server"}]
+
+
+def _guarded(art: int) -> bool:
+    from modelharbor.tiers.state import in_use_ids
+    with new_session() as session:
+        return art in in_use_ids(session)
+
+
+def _refusals(client, art: int) -> list:
+    r = client.get(f"/api/catalog/artifacts/{art}/removal")
+    assert r.status_code == 200, r.text
+    return r.json()["refusals"]
+
+
+def test_an_engine_removed_from_agent_yml_stops_guarding(client):
+    """Issue 178: an engine taken out of agent.yml kept its last report, and its model
+    stayed in use forever. The agent's next hello no longer lists it: its report goes."""
+    from modelharbor.catalog.models import EngineProfile, EngineState
+    art = _artifact()
+    token = _agent(client, "ai-01", engines=LISTED)
+    _report(client, token, OMLX, LLAMA)
+    assert _guarded(art) and _refusals(client, art)
+
+    # llama stopped and taken out of agent.yml; the agent restarts, says hello, reports.
+    _report(client, token, OMLX, {"name": "llama", "type": "llama-server",
+                                  "reachable": False})
+    assert _guarded(art)   # still listed: not answering keeps guarding (fail safe)
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": PROTOCOL, "engines": LISTED[:1]})
+    assert r.status_code == 200, r.text
+    _report(client, token, OMLX)
+
+    assert not _guarded(art)
+    assert _refusals(client, art) == []
+    a = next(x for x in client.get("/api/catalog/artifacts").json() if x["id"] == art)
+    assert not a["loaded_on"] and not a["in_use"]
+    page = _page(client)
+    assert [e["name"] for e in page["hosts"][0]["engines"]] == ["omlx"]
+    assert client.get("/api/agents").json()["agents"][0]["engines"] == []
+    with new_session() as session:
+        assert {r.engine for r in session.scalars(select(EngineStatus))} == {"omlx"}
+        assert not session.scalars(select(EngineState).where(
+            EngineState.engine == "llama")).all()
+        assert not session.scalars(select(EngineProfile).where(
+            EngineProfile.engine == "llama")).all()
+
+
+def test_a_hello_that_still_lists_a_silent_engine_keeps_its_report(client):
+    """The fail-safe rule stands: an engine its agent still lists keeps guarding while it
+    does not answer, across a restart of the agent."""
+    art = _artifact()
+    token = _agent(client, "ai-01", engines=LISTED)
+    _report(client, token, OMLX, LLAMA)
+    _report(client, token, OMLX, {"name": "llama", "type": "llama-server",
+                                  "reachable": False})
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": PROTOCOL, "engines": LISTED})
+    assert r.status_code == 200, r.text
+    assert _guarded(art) and _refusals(client, art)
+    assert _engine(_page(client), "ai-01", "llama")["status"] == "not reachable"
+
+
+def test_a_hello_with_no_engines_drops_every_engine_report(client):
+    art = _artifact()
+    token = _agent(client, "ai-01", engines=LISTED[1:])
+    _report(client, token, LLAMA)
+    assert _guarded(art)
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": PROTOCOL, "engines": []})
+    assert r.status_code == 200, r.text
+    assert not _guarded(art) and _page(client)["hosts"] == []
+
+
+def test_a_refused_hello_drops_no_engine_report(client):
+    """A hello the service refuses for its protocol keeps nothing it says, so it does not
+    say which engines the agent watches either."""
+    from modelharbor.catalog.models import EngineState
+    _artifact()
+    token = _agent(client, "ai-01", engines=LISTED[1:])
+    _report(client, token, LLAMA)
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": 4, "engines": []})
+    assert r.status_code == 426
+    # Kept; whether a refused agent's reports count is issue 153's rule, not this one's.
+    with new_session() as session:
+        assert session.scalars(select(EngineState)).all()
+
+
+def test_an_engine_removed_from_harbor_yml_stops_guarding_for_the_local_agent(tmp_path):
+    """The local agent's engines are `engines` in harbor.yml: an engine no longer there
+    loses its last report on the worker's next pass, as for a host agent's hello."""
+    from modelharbor.agent.local import Worker
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="ai-01",
+                                   root="/opt/ai/models", budget_gb=1)],
+                 engines=[EngineConfig(name="omlx", type="omlx", url="http://127.0.0.1:1")])
+    s.llm.enabled = False
+    client = TestClient(create_app(s))
+    art = _artifact()
+    with new_session() as session:
+        engines.record(session, None, "local", [engines.EngineReport.from_dict(LLAMA)], 15)
+    assert _guarded(art)
+    worker = Worker(s)
+    with new_session() as session:
+        worker.watch_engines(session)
+    assert not _guarded(art)
+    assert [e["name"] for e in _page(client)["hosts"][0]["engines"]] == ["omlx"]
+
+    # With no engine configured at all, the last ones go too.
+    with new_session() as session:
+        engines.record(session, None, "local", [engines.EngineReport.from_dict(LLAMA)], 15)
+    s.engines = []
+    with new_session() as session:
+        Worker(s).watch_engines(session)
+    assert not _guarded(art) and _page(client)["hosts"] == []
+
+
 # ------------------------------------------------------------------ the agent side
 def test_the_agent_reports_the_engine_endpoint():
     def down(request: httpx.Request) -> httpx.Response:
