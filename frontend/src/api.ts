@@ -481,7 +481,7 @@ export interface Engine {
 export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 
 // The Engines page (issue 139): what agents reported of each engine they watch.
-export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported";
+export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported" | "needs upgrade";
 
 export interface MonitoredEngine {
   name: string;
