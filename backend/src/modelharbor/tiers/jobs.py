@@ -55,7 +55,7 @@ from modelharbor.tiers.policy import (
     evaluate,
     size_text,
 )
-from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
+from modelharbor.tiers.state import artifact_views, copy_routing, tier_specs
 
 
 @dataclass
@@ -232,9 +232,10 @@ def current_proposal(session: Session, idle_days: int = 14,
         moves=tuple(m for _, m in moves.approved_moves(session)),
         evict=settings.may_evict(),
     )
+    routes, no_copy = copy_routing(session)
     return evaluate(specs, artifact_views(session), trigger, now=now,
                     idle_days=settings.idle_days or idle_days,
-                    no_copy=no_copy_routes(session))
+                    no_copy=no_copy, copy_routes=routes)
 
 
 def _ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
