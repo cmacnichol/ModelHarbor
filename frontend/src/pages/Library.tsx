@@ -19,6 +19,7 @@ import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactC
 import LibraryFilters from "../components/LibraryFilters";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
+import { downloadAgainHref } from "../modelLink";
 import { apply, emptyFilters, fromQuery, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import FoundPanel from "./FoundPanel";
 
@@ -531,7 +532,11 @@ export default function Library() {
                     </span>
                   )}
                   {a.removed === "removed" && !a.superseded && !a.repo.startsWith("local/") && (
-                    <a className="small download-again" href={modelHref(a)} title="Open the model page to download it again under this alias">
+                    <a
+                      className="small download-again"
+                      href={downloadAgainHref(a)}
+                      title="Open the model page at this model's commit and variant to download it again under this alias"
+                    >
                       Download again
                     </a>
                   )}
