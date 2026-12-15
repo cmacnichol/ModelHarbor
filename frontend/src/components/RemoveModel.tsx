@@ -3,8 +3,10 @@
 // reasons, and a confirmation that names every copy and the dependencies that go with it.
 import { useEffect, useState } from "react";
 import { api, gb, type Artifact, type RemovalPreview } from "../api";
+import { downloadAgainHref } from "../modelLink";
 
-// Where Download again happens: the model page of its repository. A local artifact has no source.
+// The model page of its repository, at the newest commit. Download again opens it at the removed
+// model's own commit and variant instead (`downloadAgainHref`). A local artifact has no source.
 export const modelHref = (a: Artifact) => `#model/${a.repo}`;
 const isLocal = (a: Artifact) => a.repo.startsWith("local/");
 
@@ -27,7 +29,7 @@ export function RemovedState({ artifact: a }: { artifact: Artifact }) {
         "It has no source to download from: scan a tier and import its files to bring it back."
       ) : (
         <>
-          <a href={modelHref(a)}>Download again</a> to bring it back under the same alias.
+          <a href={downloadAgainHref(a)}>Download again</a> to bring it back under the same alias.
         </>
       )}
     </p>
