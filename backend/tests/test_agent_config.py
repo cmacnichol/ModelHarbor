@@ -114,9 +114,10 @@ def test_the_installed_command_exits_2_without_a_traceback(tmp_path, text):
 def test_a_token_file_that_is_not_utf8_is_a_warning_without_its_bytes(tmp_path, monkeypatch):
     f = tmp_path / "agent.env"
     f.write_bytes(b"tok\xff\xfesecret\n")
+    f.chmod(0o600)   # POSIX: under umask 022 it would be 0644 and get a permissions warning
     monkeypatch.delenv("MODELHARBOR_AGENT_TOKEN", raising=False)
     monkeypatch.setenv("MODELHARBOR_AGENT_TOKEN_FILE", str(f))
     s = load_secrets()
     assert s.token is None
-    assert len(s.warnings) == 1 and "UTF-8" in s.warnings[0]
-    assert "secret" not in s.warnings[0] and "0xff" not in s.warnings[0]
+    assert len([w for w in s.warnings if "UTF-8" in w]) == 1, s.warnings
+    assert not any("secret" in w or "0xff" in w for w in s.warnings), s.warnings
