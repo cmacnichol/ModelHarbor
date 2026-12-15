@@ -306,7 +306,13 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
     if found is not None:
         print(f"{path} holds another tier's marker; nothing written")
         return 1
-    if folders and not any((path / f).is_dir() for f in folders):
+    try:
+        none_there = bool(folders) and not any((path / f).is_dir() for f in folders)
+    except OSError as e:
+        print(f"cannot look for the copies' folders in {path}: {runner._reason(e)}; "
+              "nothing written")
+        return 1
+    if none_there:
         print(f"the service lists {len(folders)} verified copies on {name} and none of their "
               f"folders is under {path}: wrong root, or the share is not mounted. "
               "Nothing written")
@@ -323,11 +329,40 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
         what = f"make the folder {path} and " if make else ""
         print(f"dry run: would {what}write the marker of {name} in {path}; add --execute")
         return 0
-    if make:
-        path.mkdir(parents=True)
-    executor.write_marker(path, marker_id, name)
+    # The account may not be allowed to make the folder or write the marker (issue 180):
+    # the operating system's reason in one line, and nothing left behind.
+    made: list[Path] = []
+    try:
+        if make:
+            # Only below the root, which is there (locate checked it).
+            below = [path, *(p for p in path.parents if tier.root in p.parents)]
+            for folder in reversed(below):
+                if not folder.is_dir():
+                    folder.mkdir()
+                    made.append(folder)
+    except OSError as e:
+        _unmake(made)
+        print(f"cannot make {path}: {runner._reason(e)}; nothing written")
+        return 1
+    try:
+        executor.write_marker(path, marker_id, name)
+    except OSError as e:
+        _unmake(made)
+        print(f"cannot write the marker of {name} in {path}: {runner._reason(e)}; nothing "
+              "written")
+        return 1
     print(f"wrote the marker of {name} in {path}")
     return 0
+
+
+def _unmake(made: list[Path]) -> None:
+    """Remove the folders init-tier made, newest first; each is empty (rmdir refuses
+    anything else). Best effort: one that stays is left as it is."""
+    for folder in reversed(made):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
 
 
 def cmd_run(cfg, secrets, execute: bool) -> int:
