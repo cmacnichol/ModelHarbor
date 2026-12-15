@@ -668,6 +668,46 @@ def test_a_move_no_agent_can_run_waits_for_an_agent(tmp_path):
     assert st["phase"] == "waiting_agent" and "no agent reads flash and writes ssd" in st["reason"]
 
 
+def test_a_move_to_a_tier_no_agent_works_on_says_what_to_do(tmp_path):
+    """Issue 108: with no agent for the ready tier, the move waits (no download is proposed:
+    none could run there either) and its reason names the tier and the two ways out."""
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="local",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="ready-a", level=2, host="local",
+                                   root=str(tmp_path / "ready-a"))])
+    s.llm.enabled = False
+    s.tiers[0].local_agent = True   # nothing works on ready-a
+    client, worker = TestClient(create_app(s)), Worker(s)
+    _add("m", on=("ssd",))
+    move = _move(client, "m", "ready-a").json()["id"]
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "ready-a", "request", "queued")]
+    st = _status(client, move)
+    assert (st["phase"], st["reason"]) == ("waiting_agent", (
+        "waiting: no agent reads ssd and writes ready-a: no agent works on ready-a, so "
+        "choose an agent for ready-a on the Tiers page, or tick Local agent for ready-a if "
+        "this service reaches it"))
+
+
+def test_a_removal_on_a_tier_no_agent_works_on_says_what_to_do(tmp_path):
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="local",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="flash", level=2, host="local",
+                                   root=str(tmp_path / "flash"))])
+    s.llm.enabled = False
+    s.tiers[1].local_agent = True   # nothing works on ssd
+    client, worker = TestClient(create_app(s)), Worker(s)
+    _add("m", on=("ssd", "flash"))
+    move = _move(client, "m", "flash").json()["id"]   # colder: removes the ssd copy
+    worker.tick()
+    assert _jobs(client) == [("remove", "m", "ssd", "request", "queued")]
+    assert _status(client, move)["reason"] == (
+        "waiting: no agent works on ssd: choose an agent for ssd on the Tiers page, or tick "
+        "Local agent for ssd if this service reaches it")
+
+
 def test_a_request_waiting_for_the_user_then_approved(env):
     client, worker, _ = env
     _add("m")
