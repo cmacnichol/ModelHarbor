@@ -11,6 +11,7 @@ import {
   type SearchFilters,
   type Sort,
 } from "../api";
+import type { ModelAt } from "../modelLink";
 import ModelPage from "./ModelPage";
 
 const FORMATS: { value: Format; label: string }[] = [
@@ -34,8 +35,17 @@ const sizeValue = (text: string) => {
   return text.trim() && n > 0 ? n : null;
 };
 
-// `repo` is the model whose detail page is open (from the URL), or null for the results.
-export default function Discover({ repo, onOpen }: { repo: string | null; onOpen: (repo: string | null) => void }) {
+// `repo` is the model whose detail page is open (from the URL), or null for the results; `at` is
+// the commit and variant the URL asks the page to open at.
+export default function Discover({
+  repo,
+  at,
+  onOpen,
+}: {
+  repo: string | null;
+  at: ModelAt;
+  onOpen: (repo: string | null) => void;
+}) {
   const [query, setQuery] = useState("");
   const [formats, setFormats] = useState<Format[]>(DEFAULT_FORMATS);
   const [sort, setSort] = useState<Sort>("downloads");
@@ -98,7 +108,7 @@ export default function Discover({ repo, onOpen }: { repo: string | null; onOpen
     <div className="discover">
       {repo && (
         <section className="detail-pane">
-          <ModelPage repo={repo} onBack={() => onOpen(null)} />
+          <ModelPage repo={repo} at={at} onBack={() => onOpen(null)} />
         </section>
       )}
       {/* Kept mounted while a model page is open, so the search and scroll position survive. */}

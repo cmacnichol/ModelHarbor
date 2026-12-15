@@ -8,10 +8,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-# Longest tokens first so IQ3_XXS wins over IQ3 and Q4_K_M over Q4_K.
+# Longest tokens first so IQ3_XXS wins over IQ3, Q4_K_M over Q4_K and the ARM repacks
+# Q4_0_4_4, Q4_0_4_8 and Q4_0_8_8 (whole quantizations of their own, never shards) over Q4_0.
 _GGUF_QUANT = re.compile(
     r"(?<![A-Za-z0-9])("
     r"IQ[1-4]_(?:XXS|XS|S|M|NL)|IQ[1-4]|"
+    r"Q4_0_(?:4_4|4_8|8_8)|"
     r"Q[2-8]_K_(?:XL|L|M|S)|Q[2-8]_K|Q[2-8]_[01]|Q[2-8]|"
     r"TQ[12]_0|MXFP4|BF16|F16|F32|FP16|FP8"
     r")(?![A-Za-z0-9])",
