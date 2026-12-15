@@ -7,15 +7,19 @@ The `--help` of each command the package installs. Environment variables: [envir
 ## modelharbor
 
 ```text
-usage: modelharbor [-h] [--host HOST] [--port PORT] [--reload]
+usage: modelharbor [-h] [--host HOST] [--port PORT]
+                   [--log-level {debug,info,warning,error,critical}] [--reload]
 
 Run the ModelHarbor API
 
 options:
-  -h, --help   show this help message and exit
-  --host HOST  listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any non-loopback address
-               needs MODELHARBOR_ADMIN_TOKEN or MODELHARBOR_BEHIND_SSO_PROXY
-  --port PORT  listen port (env MODELHARBOR_PORT; default 8765)
+  -h, --help            show this help message and exit
+  --host HOST           listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any non-loopback
+                        address needs MODELHARBOR_ADMIN_TOKEN or MODELHARBOR_BEHIND_SSO_PROXY
+  --port PORT           listen port (env MODELHARBOR_PORT; default 8765)
+  --log-level {debug,info,warning,error,critical}
+                        level of ModelHarbor's own log lines (env MODELHARBOR_LOG_LEVEL; default
+                        info); uvicorn's lines keep their own level
   --reload
 ```
 
