@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { noModelAt, parseModelAt, type ModelAt } from "./modelLink";
 import AgentsPage from "./pages/Agents";
 import Discover from "./pages/Discover";
 import EnginesPage from "./pages/Engines";
@@ -17,11 +18,14 @@ const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
-function parse(hash: string): { page: Page; repo: string | null } {
-  // A page may keep its own state after a "?" (the Library's filters): the route is what precedes it.
-  const h = decodeURIComponent(hash.replace(/^#/, "").split("?")[0]);
-  if (h.startsWith("model/") && h.split("/").length === 3) return { page: "discover", repo: h.slice(6) };
-  return { page: PAGES.some((p) => p.id === h) ? (h as Page) : "discover", repo: null };
+function parse(hash: string): { page: Page; repo: string | null; at: ModelAt } {
+  // A page may keep its own state after a "?" (the Library's filters, the model page's commit and
+  // variant): the route is what precedes it.
+  const [path, query = ""] = hash.replace(/^#/, "").split("?");
+  const h = decodeURIComponent(path);
+  if (h.startsWith("model/") && h.split("/").length === 3)
+    return { page: "discover", repo: h.slice(6), at: parseModelAt(query) };
+  return { page: PAGES.some((p) => p.id === h) ? (h as Page) : "discover", repo: null, at: noModelAt() };
 }
 
 export default function App() {
@@ -65,7 +69,7 @@ export default function App() {
       <main>
         {/* Discover stays mounted so its search survives a visit to another page. */}
         <div hidden={page !== "discover"} className="route">
-          <Discover repo={route.repo} onOpen={openModel} />
+          <Discover repo={route.repo} at={route.at} onOpen={openModel} />
         </div>
         {page === "library" && <Library />}
         {page === "tiers" && <Tiers />}
