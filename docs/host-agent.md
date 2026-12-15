@@ -427,6 +427,12 @@ Second entry point of the same package (plan, "Agent packaging"); it imports onl
   ```
 
   `state` is `reached`, `not there: <why>`, `no marker: run modelharbor-agent init-tier <name> --execute`, or `not reached:` the read check failed, the folder holds another tier's marker, or the service has no tier of that name. Free space is shown in MB below 1 GB.
+
+  A service that does not answer gets a line naming the address tried and what failed, in plain words (issue 156): connection refused, timed out connecting, connected but no answer in time, the name does not resolve, no route to host, or a TLS failure with its reason; `check` then exits 1. The agent's own logs give the same words, and no reason holds the token. A token that cannot be sent in a header (non-ASCII, a control character, whitespace at either end) gets the fixed sentence "the token holds a character that cannot be sent in a header", never a traceback: `check` exits 1, the other commands exit 2. Every `modelharbor-agent` command logs only its own lines: the HTTP client's per-request log lines appear only with `-v`.
+
+  ```text
+  service: the service at https://modelharbor.example.lan does not answer: connection refused
+  ```
 - **llama-swap engines in `check`** (issue 97, item 5, built 2026-12-13): after the tiers, one block per engine of type `llama-swap`; other engine types get none. llama-swap's config is written by hand until the config writer exists, so it can drift from the registry: a model whose `cmd` runs `modelharbor-agent ready <alias>` with an alias the service has no current, non-removed artifact for cannot start (`ready` is refused) and, without a folder in its command, is not in use for the guard while it runs. `check` reads the aliases from llama-swap's config file (`config` in the engine's entry) and from the `cmd` of each running model where `GET /running` gives one; llama-swap's API documents no call that lists every configured model with its `cmd`, so without `config` only running models are checked, and the block says so. It asks the service which aliases it knows (`GET /api/agent/aliases`) and prints a `warning:` line per unknown alias. It reaches llama-swap with the same two calls as the adapter (step 10), so a scoped key is enough. `reached` says whether llama-swap answered; one that does not is reported and is not a failure by itself.
 
   ```text
