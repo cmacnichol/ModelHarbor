@@ -28,7 +28,7 @@ from modelharbor.catalog.models import (
     utcnow,
 )
 from modelharbor.config import Settings
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import Source, SourceRateLimited, no_waiting
 from modelharbor.sources.variants import _DOC_SUFFIXES
 
 
@@ -197,14 +197,37 @@ def _token(text: object) -> str | None:
     return out or None
 
 
-def match_new(session: Session, src: Source) -> int:
-    """Match the found models no matching has looked at yet. Metadata calls only."""
-    rows = session.scalars(select(FoundModel).where(
-        FoundModel.state == FoundState.new.value, FoundModel.candidates.is_(None))).all()
-    for row in rows:
-        row.candidates = match.candidates(row, src)
+def _unmatched():
+    return (FoundModel.state == FoundState.new.value, FoundModel.candidates.is_(None))
+
+
+def match_new(session: Session, src: Source, limit: int) -> int:
+    """Match at most `limit` of the found models no matching has looked at yet, oldest
+    first; the rest wait for the next pass (issue 155). Returns how many were matched.
+
+    Metadata calls only, and none waits out a rate limit: the source's first 429 raises
+    `SourceRateLimited` and ends matching for this pass, with the matches made so far kept
+    and the found model it was on left unmatched. Each found model is read again just
+    before it is matched, so one the user ignored or imported, or a rescan dropped, since
+    the pass began is skipped."""
+    ids = session.scalars(select(FoundModel.id).where(*_unmatched())
+                          .order_by(FoundModel.id).limit(max(limit, 0))).all()
+    done = 0
+    for found_id in ids:
+        row = session.scalars(select(FoundModel).where(
+            FoundModel.id == found_id, *_unmatched())).first()
+        if row is None:
+            continue
+        try:
+            with no_waiting():
+                cands = match.candidates(row, src)
+        except SourceRateLimited:
+            session.rollback()
+            raise
+        row.candidates = cands
         session.commit()
-    return len(rows)
+        done += 1
+    return done
 
 
 def rematch(session: Session, row: FoundModel, src: Source, repo: str | None = None,
@@ -337,7 +360,8 @@ def check_hashes(session: Session, src: Source) -> int:
     None: the match says no commit checked agrees, or that commits could not be checked
     because the source lists no sha256 for these files, so Import is not offered; the user
     sets the match by hand or imports a local artifact. A source error leaves the match as it was
-    and says why; the user searches again."""
+    and says why; the user searches again. A rate limit raises `SourceRateLimited`, as in
+    `match_new`, and the search waits."""
     rows = session.scalars(select(FoundModel).where(
         FoundModel.state == FoundState.new.value, FoundModel.hash_check.is_not(None))).all()
     done = 0
@@ -347,8 +371,12 @@ def check_hashes(session: Session, src: Source) -> int:
             continue
         repo = check["repo"]
         try:
-            search = match.by_hash(row, src, repo, row.hashes, check.get("failed"),
-                                   check.get("variant"))
+            with no_waiting():
+                search = match.by_hash(row, src, repo, row.hashes, check.get("failed"),
+                                       check.get("variant"))
+        except SourceRateLimited:  # still searching: the next pass after the rest tries again
+            session.rollback()
+            raise
         except Exception as e:  # unreachable, gated, gone: the match stays as it was
             row.hash_check = {**check, "state": ERROR,
                               "reason": f"{repo} could not be read at the source: {e}"[:300]}

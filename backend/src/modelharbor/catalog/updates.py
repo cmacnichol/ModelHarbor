@@ -17,17 +17,19 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Literal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from modelharbor.catalog import limits
-from modelharbor.catalog.models import Artifact, ArtifactFile, TierRole
+from modelharbor.catalog.models import Artifact, ArtifactFile, JobState, TierRole, TransferJob
 from modelharbor.config import Settings
 from modelharbor.sources.base import (
     ModelDetail,
     Source,
     SourceError,
     SourceNotFound,
+    SourceRateLimited,
     VariantInfo,
+    no_waiting,
 )
 
 log = logging.getLogger("modelharbor.updates")
@@ -68,9 +70,24 @@ def _differs(a: Any, b: Any) -> bool:
 # ------------------------------------------------------------------ which artifacts
 def checkable(art: Artifact) -> bool:
     """Whether the update check looks at this artifact: a current one with a source and a
-    commit. Superseded, removed and local artifacts are not checked."""
+    commit. Superseded, removed and local artifacts are not checked, nor one whose first
+    download a client asked for and the user has not approved (`awaiting_approval`)."""
     return (not art.superseded and not art.removed and art.source != "local"
-            and bool(art.repo) and bool(art.revision))
+            and bool(art.repo) and bool(art.revision) and not awaiting_approval(art))
+
+
+def awaiting_approval(art: Artifact) -> bool:
+    """A download request (rule `download-request`) for this artifact still waits for the
+    user, and the artifact has no copy yet: the user has approved nothing for it, so no
+    rule checks, supersedes or downloads it (issue 140)."""
+    from modelharbor.tiers.jobs import DOWNLOAD_REQUEST
+
+    session = object_session(art)
+    if session is None or art.id is None or art.copies:
+        return False
+    return session.scalars(select(TransferJob.id).where(
+        TransferJob.artifact_id == art.id, TransferJob.rule == DOWNLOAD_REQUEST,
+        TransferJob.state == JobState.proposed).limit(1)).first() is not None
 
 
 def why_not(art: Artifact) -> str | None:
@@ -83,6 +100,8 @@ def why_not(art: Artifact) -> str | None:
         return f"{art.label} is a local artifact: it has no source to update from"
     if not art.revision:
         return f"{art.label} is not locked to a commit"
+    if awaiting_approval(art):
+        return f"{art.label} waits for your approval of its download"
     return None
 
 
@@ -231,7 +250,9 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
     """Check these artifacts (those `checkable`) now and record the result on each. One
     source request per repository at its latest commit; a source error is recorded on
     every artifact of that repository. Flushes; the caller commits. Returns the artifacts
-    checked."""
+    checked. A rate limit (`SourceRateLimited`, only inside `no_waiting`) is not an answer:
+    nothing is recorded for the artifact it stopped at, and it is raised after flushing the
+    results of those checked before it."""
     by_repo: dict[str, list[Artifact]] = {}
     for art in artifacts:
         if checkable(art):
@@ -240,12 +261,19 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
     for repo, arts in by_repo.items():
         try:
             latest = repo_detail(source, repo, None)
+        except SourceRateLimited:
+            session.flush()
+            raise
         except SourceError as e:
             for art in arts:
                 _record_error(art, str(e), now)
             done += arts
             continue
-        check_detail(source, arts, latest, now)
+        try:
+            check_detail(source, arts, latest, now)
+        except SourceRateLimited:
+            session.flush()
+            raise
         done += arts
     session.flush()
     return done
@@ -259,6 +287,8 @@ def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
     for art in arts:
         try:
             _check_one(art, latest, source, at_commit, now)
+        except SourceRateLimited:
+            raise
         except SourceError as e:
             _record_error(art, str(e), now)
 
@@ -286,10 +316,19 @@ def due(session: Session, settings: Settings, automation: Any,
 
 def check_due(session: Session, source: Source, settings: Settings, automation: Any,
               now: dt.datetime) -> list[Artifact]:
-    """Check the artifacts that are due (a worker pass) and commit."""
+    """Check the artifacts that are due (a worker pass) and commit. Reads never wait out a
+    rate limit: at the first 429 the results so far are committed and `SourceRateLimited`
+    is raised; the artifact it stopped at, and those after it, stay due (issue 155). The
+    Check now route (`POST /api/catalog/updates/check`, the model page's per-repository
+    check) is a user's request outside the worker pass and reads as before."""
     rows = due(session, settings, automation, now)
     if not rows:
         return []
-    done = check(session, source, rows, now)
+    try:
+        with no_waiting():
+            done = check(session, source, rows, now)
+    except SourceRateLimited:
+        session.commit()
+        raise
     session.commit()
     return done

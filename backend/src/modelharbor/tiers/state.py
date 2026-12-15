@@ -21,6 +21,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import GB
 from modelharbor.tiers import access
+from modelharbor.tiers.engines import counted
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
 
@@ -86,12 +87,15 @@ def in_use_reasons(session: Session,
 
     for i in loaded_ids or ():
         add(i, InUse("loaded", "an engine"))
-    # Engines' reports (docs/host-agent.md, step 10), by any agent, quiet ones included.
-    for row in session.scalars(select(EngineState).where(EngineState.loaded.is_(True))):
+    # Engines' reports (docs/host-agent.md, step 10), by any agent, quiet ones included;
+    # not those of an agent refused for its protocol (engines.counted).
+    for row in session.scalars(select(EngineState).where(
+            EngineState.loaded.is_(True), counted(EngineState.agent_id))):
         add(row.artifact_id, InUse("loaded", row.engine))
     for w in session.scalars(select(Workload)):
         add(w.artifact_id, InUse("workload", w.name))
-    for p in session.scalars(select(EngineProfile).where(EngineProfile.active.is_(True))):
+    for p in session.scalars(select(EngineProfile).where(
+            EngineProfile.active.is_(True), counted(EngineProfile.agent_id))):
         add(p.artifact_id, InUse("profile", f"{p.engine}/{p.name}"))
     return out
 

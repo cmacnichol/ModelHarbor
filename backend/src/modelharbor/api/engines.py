@@ -54,7 +54,9 @@ class ProfileOut(BaseModel):
 class EngineOut(BaseModel):
     name: str
     type: str | None
-    status: str                 # reachable | not reachable | stale | not reported
+    # reachable | not reachable | stale | not reported | needs upgrade (its agent is refused
+    # for its protocol: the last report is kept but counts for nothing; issue 153)
+    status: str
     seen: str | None            # the last report, ISO 8601
     answered: str | None        # the last report in which it answered
     error: str | None           # why it did not answer, by the last report
@@ -86,6 +88,9 @@ def _iso(value: dt.datetime | None) -> str | None:
 
 def _text(value: Any) -> str | None:
     return None if value is None or value == "" else str(value)
+
+
+NEEDS_UPGRADE = "needs upgrade"
 
 
 def _engines(session: Session, agent: Agent | None, configured: list[dict[str, Any]],
@@ -126,7 +131,8 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
         out.append(EngineOut(
             name=name,
             type=row.type if row else _text(conf.get("type")),
-            status=engines.status(seen, reachable, now, interval_s),
+            status=NEEDS_UPGRADE if agent is not None and agent.refused
+            else engines.status(seen, reachable, now, interval_s),
             seen=_iso(seen), answered=_iso(row.answered if row else None),
             error=row.error if row else None,
             url=row.url if row and row.url else _text(conf.get("url")),
