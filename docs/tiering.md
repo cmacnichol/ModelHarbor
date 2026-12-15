@@ -20,6 +20,8 @@ The rules and guards below name the default tiers: read `mac-ssd` as the serving
 
 Budgets are soft limits for weights only; the values below are the template defaults. Engine caches (for example Splash's persistent KV cache) are budgeted separately and are never a tier.
 
+A budget is optional. Clearing it (an empty Budget field on the Tiers page, or `PATCH /api/tiers/{id}` with `"budget_gb": null`; leaving the field out changes nothing) leaves the tier with no high-water limit: the budget guard lets every promotion and download to it through, and the pressure rule takes nothing off it. Only the archive tier is still limited, by the free space an agent reports ("Archive space"); the drive-space warning still shows on every tier.
+
 | Tier | Budget | High / low water |
 |---|---:|---|
 | `mac-ssd` | 300 GB | 90% / 75% |
