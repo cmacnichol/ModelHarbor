@@ -208,7 +208,17 @@ def _may_download(dest: Tier) -> bool:
 
 
 def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
-    """(source tier, destination tier) -> why no configured agent copies between them, for
+    """`copy_routing`'s second half: the pairs no configured agent copies between."""
+    return copy_routing(session)[1]
+
+
+def copy_routing(session: Session) -> tuple[frozenset[tuple[str, str]],
+                                            dict[tuple[str, str], str]]:
+    """The pairs of tiers (source, destination) some configured agent copies between, and
+    for the other pairs where a download could run (below), why none does. A pair in
+    neither has no configured agent that writes its destination.
+
+    The second: (source tier, destination tier) -> why no configured agent copies between them, for
     every ordered pair of tiers where none does (issue 33; docs/tiering.md, "Copy routing").
 
     The candidates are those `dispatch.runner` tries for a copy: the destination tier's
@@ -222,6 +232,7 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
     a download could run there."""
     tiers = list_tiers(session)
     out: dict[tuple[str, str], str] = {}
+    routes: set[tuple[str, str]] = set()
     for dest in tiers:
         for source in tiers:
             if source.id == dest.id:
@@ -239,6 +250,8 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
                     routed = True
                 else:
                     notes.append(f"{agent.name} {lacks}")
+            if routed:
+                routes.add((source.name, dest.name))
             if routed or not _may_download(dest):
                 # A copy that can run, or a destination no configured agent writes, where a
                 # download could not run either: the copy stays, and waits with its reason.
@@ -259,4 +272,4 @@ def no_copy_routes(session: Session) -> dict[tuple[str, str], str]:
                              "(`read_only: true` is enough)")
             head = f"no agent reads {source.name} and writes {dest.name}"
             out[(source.name, dest.name)] = head + (": " + "; ".join(notes) if notes else "")
-    return out
+    return frozenset(routes), out
