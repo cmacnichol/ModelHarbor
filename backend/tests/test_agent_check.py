@@ -6,10 +6,14 @@ drive-letter hint; the exit code."""
 from __future__ import annotations
 
 import errno
+import logging
 import os
+import socket
+import ssl
 import string
 from pathlib import Path
 
+import httpx
 import pytest
 from test_read_only import (  # noqa: F401  (world is a fixture)
     _add_agent,
@@ -21,7 +25,7 @@ from test_read_only import (  # noqa: F401  (world is a fixture)
 
 from modelharbor.agent import cli, runner
 from modelharbor.agent.cli import cmd_check, drive_letter_hint
-from modelharbor.agent.client import ServiceClient, Unreachable
+from modelharbor.agent.client import HEADER_TOKEN, ServiceClient, Unreachable, explain
 from modelharbor.agent.config import AgentConfig, Secrets, TierPath
 from modelharbor.agent.executor import write_marker
 from modelharbor.agent.spec import MARKER_FILE
@@ -229,9 +233,200 @@ def test_the_service_down_fails_the_check(tmp_path, capsys, monkeypatch):
     _no_probe(monkeypatch)
     code, out = _check(capsys, _cfg(tmp_path), FakeService(down=True))
     assert code == 1
-    assert "service: connection refused" in out
+    assert ("service: the service at http://testserver does not answer: connection refused"
+            in out.splitlines())
     assert _line(out, "model folder").startswith("(not known")
     assert _line(out, "write") == "skipped: the tier is not reached"
+
+
+# ------------------------------------------------------------------ a service that does not
+# answer (issue 156): the address tried and what failed, in plain words
+def _failing(exc: Exception):
+    def handler(request):
+        raise exc
+    return httpx.MockTransport(handler)
+
+
+def _connect_error(cause: BaseException) -> httpx.ConnectError:
+    """As httpx raises it: its ConnectError, from its transport's (httpcore's), from the
+    socket's error."""
+    class TransportConnectError(Exception):
+        pass
+
+    try:
+        try:
+            raise cause
+        except BaseException as inner:
+            raise TransportConnectError(str(inner)) from inner
+    except TransportConnectError as mid:
+        try:
+            raise httpx.ConnectError(str(mid)) from mid
+        except httpx.ConnectError as outer:
+            return outer
+
+
+@pytest.mark.parametrize("exc,words", [
+    (_connect_error(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")),
+     "connection refused"),
+    (_connect_error(socket.gaierror(socket.EAI_NONAME, "Name or service not known")),
+     "the name harbor.example.lan does not resolve"),
+    (_connect_error(ssl.SSLCertVerificationError(
+        1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed "
+           "certificate")),
+     "TLS failure: certificate verify failed: self-signed certificate"),
+    (httpx.ConnectTimeout("timed out"), "timed out connecting"),
+    (httpx.ReadTimeout("timed out"), "connected, but no answer came in time"),
+    (_connect_error(OSError(errno.EHOSTUNREACH, "No route to host")),
+     "no route to host"),
+])
+def test_check_names_the_address_and_says_what_failed(tmp_path, capsys, monkeypatch, exc,
+                                                      words):
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    cfg = AgentConfig(service="https://harbor.example.lan:8765", name="ai-01",
+                      tiers={"flash": TierPath(tmp_path / "root")})
+    client = ServiceClient(cfg.service, "secret-token-value",
+                           http=httpx.Client(transport=_failing(exc)))
+    code, out = _check(capsys, cfg, client)
+    assert code == 1
+    line = ("service: the service at https://harbor.example.lan:8765 does not answer: "
+            + words)
+    assert line in out.splitlines(), out
+    assert type(exc).__name__ not in out
+    assert "secret-token-value" not in out
+
+
+def test_a_token_that_cannot_go_in_a_header_is_never_printed(tmp_path, capsys, monkeypatch):
+    """h11 refuses a header value with a newline and quotes the whole header in its
+    message: the reason gets fixed words, never that text."""
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    token = "secret-token-value\n"
+    exc = httpx.LocalProtocolError(f"Illegal header value {('Bearer ' + token).encode()!r}")
+    cfg = AgentConfig(service="https://harbor.example.lan:8765", name="ai-01",
+                      tiers={"flash": TierPath(tmp_path / "root")})
+    client = ServiceClient(cfg.service, token, http=httpx.Client(transport=_failing(exc)))
+    code, out = _check(capsys, cfg, client)
+    assert code == 1
+    assert "secret-token-value" not in out and "Bearer" not in out
+    assert ("service: the service at https://harbor.example.lan:8765 does not answer: the "
+            "token holds a character that cannot be sent in a header") in out.splitlines()
+
+
+@pytest.mark.parametrize("token", ["tokén-secret", "tok中-secret", "tok-secret\n",
+                                   "tok\x00-secret"])
+def test_check_with_a_token_that_cannot_be_sent_says_so_without_a_traceback(
+        tmp_path, capsys, monkeypatch, token):
+    """httpx raises UnicodeEncodeError (not an httpx error) for a non-ASCII header value,
+    and h11 refuses a newline: either gets the same fixed sentence, never the token."""
+    _tier(tmp_path)
+    _no_probe(monkeypatch)
+    cfg = _cfg(tmp_path)
+    code = cmd_check(cfg, Secrets(token=token, origin="MODELHARBOR_AGENT_TOKEN"))
+    out = capsys.readouterr().out
+    assert code == 1
+    assert f"service: {HEADER_TOKEN}" in "\n".join(out.splitlines()), out
+    assert "secret" not in out
+
+
+def test_run_with_a_token_that_cannot_be_sent_exits_2_without_a_traceback(
+        tmp_path, capsys, monkeypatch):
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    monkeypatch.delenv("MODELHARBOR_AGENT_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("MODELHARBOR_AGENT_TOKEN", "tokén-secret")
+    assert cli.main(["--config", str(cfg), "run"]) == 2
+    err = capsys.readouterr().err
+    assert HEADER_TOKEN in err and "secret" not in err and "Traceback" not in err
+
+
+def test_the_client_itself_words_an_unencodable_token():
+    """The second defence, for a client built without `_client`'s check."""
+    client = ServiceClient("http://testserver", "tokén-secret",
+                           http=httpx.Client(transport=_failing(AssertionError("sent"))))
+    with pytest.raises(Unreachable) as e:
+        client.tiers(["flash"])
+    assert str(e.value) == HEADER_TOKEN
+
+
+def test_the_unknown_error_fallback_redacts_the_token_and_any_bearer_value():
+    class Odd(httpx.TransportError):
+        pass
+
+    reason = explain(Odd("broke while sending Authorization: Bearer abc.def and tok-123"),
+                     secret="tok-123")
+    assert "abc.def" not in reason and "tok-123" not in reason
+    assert reason.startswith("no answer: ")
+
+
+def test_an_unknown_failure_still_says_more_than_a_class_name():
+    class Odd(httpx.TransportError):
+        pass
+
+    reason = explain(Odd(""))
+    assert reason != "Odd" and reason
+
+
+# ------------------------------------------------------------------ logging (issue 156)
+@pytest.fixture
+def _http_loggers():
+    names = ("httpx", "httpcore")
+    levels = {n: logging.getLogger(n).level for n in names}
+    yield names
+    for n, level in levels.items():
+        logging.getLogger(n).setLevel(level)
+
+
+def _main_check(tmp_path, monkeypatch, *flags) -> dict:
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    seen: dict = {}
+
+    def stub(cfg, secrets, *a, **k):
+        seen.update({n: logging.getLogger(n).isEnabledFor(logging.INFO)
+                     for n in ("httpx", "httpcore")})
+        return 0
+    monkeypatch.setattr(cli, "cmd_check", stub)
+    assert cli.main([*flags, "--config", str(cfg), "check"]) == 0
+    return seen
+
+
+def test_check_keeps_httpx_request_lines_out_unless_verbose(tmp_path, monkeypatch,
+                                                            _http_loggers):
+    assert _main_check(tmp_path, monkeypatch) == {"httpx": False, "httpcore": False}
+    assert _main_check(tmp_path, monkeypatch, "-v") == {"httpx": True, "httpcore": True}
+
+
+@pytest.mark.parametrize("args,stubbed", [
+    (["run"], "cmd_run"), (["run", "--execute"], "cmd_run"),
+    (["init-tier", "flash"], "cmd_init_tier"), (["ready", "m", "--", "engine"], "cmd_ready"),
+])
+def test_every_subcommand_keeps_httpx_lines_out_unless_verbose_and_its_own_info_lines(
+        tmp_path, monkeypatch, request, _http_loggers, args, stubbed):
+    """Decided 2026-12-14 (issue 156): `run` too, and every other subcommand; the agent's
+    own INFO lines stay."""
+    cfg = tmp_path / "agent.yml"
+    cfg.write_text("service: http://127.0.0.1:1\n", "utf-8")
+    # Under pytest the root logger already has handlers, so main's basicConfig does not
+    # set its level: set INFO as basicConfig would outside tests.
+    root = logging.getLogger()
+    before = root.level
+    root.setLevel(logging.INFO)     # setLevel, not setattr: it clears the loggers' caches
+    request.addfinalizer(lambda: root.setLevel(before))
+
+    def go(*flags) -> dict:
+        seen: dict = {}
+
+        def stub(*a, **k):
+            seen.update({n: logging.getLogger(n).isEnabledFor(logging.INFO)
+                         for n in ("httpx", "httpcore", "modelharbor.agent")})
+            return 0
+        monkeypatch.setattr(cli, stubbed, stub)
+        assert cli.main([*flags, "--config", str(cfg), *args]) == 0
+        return seen
+
+    assert go() == {"httpx": False, "httpcore": False, "modelharbor.agent": True}
+    assert go("-v") == {"httpx": True, "httpcore": True, "modelharbor.agent": True}
 
 
 def test_one_failing_tier_fails_the_check(tmp_path, capsys):
