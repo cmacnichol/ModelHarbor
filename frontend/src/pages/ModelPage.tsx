@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
+import { pickVariant, type ModelAt } from "../modelLink";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
@@ -28,7 +29,10 @@ function tokens(n: number | null): string | null {
   return n >= 1024 ? `${Math.round(n / 1024)}K tokens` : `${n} tokens`;
 }
 
-export default function ModelPage({ repo, onBack }: { repo: string; onBack: () => void }) {
+// `at`: the commit and variant the address asks for (the Library's Download again of a removed
+// model). The page then shows that commit of this repository alone, with that variant selected;
+// nothing downloads until the user clicks Download.
+export default function ModelPage({ repo, at, onBack }: { repo: string; at: ModelAt; onBack: () => void }) {
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [card, setCard] = useState<string | null>(null);
   const [library, setLibrary] = useState<Artifact[]>([]);
@@ -56,10 +60,12 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
     setAdvice(null);
     setSummary(null);
     api
-      .detail(repo)
+      .detail(repo, at.revision)
       .then((d) => {
         setDetail(d);
-        setChosen(d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null));
+        setChosen(
+          pickVariant(d.variants, repo, at)?.id ?? d.best_fit ?? (d.variants.length === 1 ? d.variants[0].id : null),
+        );
         loadLibrary(d.repos);
         // Opening the page refreshes the update check of its library models (docs/tiering.md,
         // "Update check"); the page's own read changes nothing, so it asks for it.
@@ -69,8 +75,10 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
           .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-    api.card(repo).then(setCard).catch(() => setCard(""));
-  }, [repo]);
+    api.card(repo, at.revision).then(setCard).catch(() => setCard(""));
+    // `at` is a new object on every address change: its fields are what count.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repo, at.revision, at.format, at.quantization]);
 
   // The library box covers every repository on the page.
   function loadLibrary(repos: string[]) {
@@ -105,6 +113,12 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
       <div className="model-page">
         {back}
         <div className="error">{error}</div>
+        {at.revision && (
+          <p className="small">
+            The page was asked for commit <span className="mono">{at.revision.slice(0, 10)}</span>.{" "}
+            <a href={`#model/${repo}`}>Open the newest commit</a> instead.
+          </p>
+        )}
       </div>
     );
   if (!detail)
@@ -201,6 +215,14 @@ export default function ModelPage({ repo, onBack }: { repo: string; onBack: () =
                 {busy === "recommend" ? "Thinking…" : "Ask the assistant"}
               </button>
             </div>
+            {at.revision && (
+              <p className="note small">
+                Showing commit <span className="mono">{at.revision.slice(0, 10)}</span>, the commit of the model you
+                came from, not necessarily the newest.{" "}
+                {at.format && !pickVariant(detail.variants, repo, at) && "Its variant is not at this commit. "}
+                <a href={`#model/${repo}`}>Open the newest commit</a>.
+              </p>
+            )}
             {advice && <div className="note">{advice}</div>}
             {detail.variants.length === 0 && <p className="muted">This repository has no downloadable weights.</p>}
             <VariantPicker
