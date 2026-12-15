@@ -45,6 +45,8 @@ From an elevated PowerShell, in this order.
 
    **Restarts.** The task starts at boot and has a second trigger every 5 minutes; while the agent runs, that start is ignored (`MultipleInstances IgnoreNew`), so an agent that exited is running again within 5 minutes. The task's restart-on-failure setting (every minute, up to 999 times) covers a start that fails. The task has no time limit.
 
+   **Not verified on a host:** a boot with nobody logged on (the Windows run started the task by hand, with an administrator logged on), and a start that fails, so whether restart-on-failure starts it again. Microsoft's documentation does not say which failures it counts (a start that fails, or also an agent that exits with a non-zero code); until a run shows it, count on the 5-minute trigger.
+
 4. **Write `agent.env`** with an editor running as an administrator (Notepad from an elevated prompt), never with a command that puts the token on a command line:
 
    ```text
@@ -66,7 +68,7 @@ From an elevated PowerShell, in this order.
 
 - **A tier's value is its root, not its model folder.** The service adds the tier's folder (`models` by default), so give `'\\nas.example.lan\models-flash'`, not `'\\nas.example.lan\models-flash\models'`. A value that still names the model folder makes the agent report the tier not present, with the fix in the reason.
 - **Use network (UNC) paths** for the NAS tiers. A drive letter mapped in a desktop session (Explorer, `net use` in your own prompt) belongs to that logon session; the task runs in its own session, where the letter does not exist. `check` says so: for a drive-letter root that is not there it adds a hint to give the network path instead. The installer's task maps no drive.
-- **Credentials for the share** are the service account's own: a domain account the NAS trusts, or for a local account a NAS user the NAS accepts for it. The Windows run reached its share this way and needed no stored credential. A credential saved with `cmdkey` would have to be saved in the service account's own profile; that is not tested. Verify on the host after a reboot with nobody logged in.
+- **Credentials for the share** are the service account's own: a domain account the NAS trusts, or for a local account a NAS user the NAS accepts for it. The Windows run reached its share this way and needed no stored credential, so no `cmdkey` line is needed then. A saved credential is needed only when the NAS does not accept the service account itself: a local account with no NAS user of the same name and password, or a share that must be reached as another NAS user. It would have to be saved with `cmdkey` in the service account's own profile (run as that account); that is not tested. Verify on the host after a reboot with nobody logged in.
 - **Long paths.** The agent opens every path under a tier root in extended-length form (`\\?\`, `\\?\UNC\`), so model folders deep in a share work past 260 characters; one name over 255 characters still fails, with a reason that says so. Other tools (Explorer, some backup tools) may still fail on them; setting `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled` to 1 helps those that support it. ModelHarbor does not change it.
 - **Files in use.** A file another program has open (an engine, an antivirus scan, an Explorer preview) cannot be replaced or deleted; that job fails with the reason and the rest of the artifact is left as it was. Retry it from the Jobs list.
 
@@ -98,7 +100,7 @@ It asks for the password, checks the batch logon right, registers a task with th
 
 `Stop-ScheduledTask -TaskName 'ModelHarbor agent'` (End in Task Scheduler) ends the agent; the Windows run found no agent process left afterwards. Within 5 minutes the repeating trigger starts it again unless the task is disabled: `Disable-ScheduledTask -TaskName 'ModelHarbor agent'` keeps it stopped (seen in the same run: no restart for 5.5 minutes).
 
-**Not verified:** what End does to a job that is running. The agent releases its job between chunks on a console stop event (`CTRL_BREAK`, `CTRL_CLOSE`), but whether End sends one or ends the process outright has not been shown: the agent was idle when it was ended. If it ends the process, the job's lease runs out and the service queues the job again ([docs/host-agent.md](../../../docs/host-agent.md), "Claims and leases").
+**Not verified:** what End does to a job that is running. The agent releases its job between chunks on a console stop event (`CTRL_BREAK`, `CTRL_CLOSE`), but whether End sends one or ends the process outright has not been shown: the agent was idle when it was ended. Microsoft's documentation of the stop call (`RegisteredTask.Stop`) says only that it "stops all instances of the task", not how; documented, not verified here. To settle it on the host: start a large transfer job, End the task while the job runs, then read `agent.log` for the agent's own stop line (`stopping: the running job is released between chunks`), check that no `modelharbor-agent` process is left, and read the Jobs list for whether the job was released at once or only when its lease ran out. If it ends the process, the job's lease runs out and the service queues the job again ([docs/host-agent.md](../../../docs/host-agent.md), "Claims and leases").
 
 ## Upgrading
 
