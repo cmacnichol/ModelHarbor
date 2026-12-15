@@ -319,7 +319,9 @@ def test_engine_reports_of_an_agent_refused_later_count_for_nothing(world):
     client, _, roots = world
     _, token = _add_agent(client)
     art = _artifact(roots, on="ssd")
-    assert client.post("/api/agent/hello", json={"protocol": 5},
+    # Its agent.yml lists the engine: a hello names the engines it watches (issue 178).
+    listed = [{"name": "llama", "type": "llama-server"}]
+    assert client.post("/api/agent/hello", json={"protocol": 5, "engines": listed},
                        headers=_auth(token)).status_code == 200
     report = {"engines": [{"name": "llama", "type": "llama-server", "models": [
         {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True, "requests": 3}]}]}
@@ -328,7 +330,8 @@ def test_engine_reports_of_an_agent_refused_later_count_for_nothing(world):
     with new_session() as session:
         assert art in in_use_ids(session)
 
-    assert client.post("/api/agent/hello", json={"protocol": 4},
+    # A refused hello keeps nothing it says, the engines it lists included: it drops none.
+    assert client.post("/api/agent/hello", json={"protocol": 4, "engines": []},
                        headers=_auth(token)).status_code == 426
     with new_session() as session:
         assert art not in in_use_ids(session)
@@ -342,12 +345,20 @@ def test_engine_reports_of_an_agent_refused_later_count_for_nothing(world):
     r = client.get(f"/api/catalog/artifacts/{art}/removal")
     assert r.status_code == 200 and r.json()["refusals"] == [], r.text
 
-    # Upgraded: its stored report counts again until its next report replaces it.
-    assert client.post("/api/agent/hello", json={"protocol": 5},
+    # Upgraded, still listing the engine: its stored report counts again until its next
+    # report replaces it.
+    assert client.post("/api/agent/hello", json={"protocol": 5, "engines": listed},
                        headers=_auth(token)).status_code == 200
     with new_session() as session:
         assert art in in_use_ids(session)
     assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["status"] == "reachable"
+
+    # An accepted hello that no longer lists it drops its report (issue 178).
+    assert client.post("/api/agent/hello", json={"protocol": 5, "engines": []},
+                       headers=_auth(token)).status_code == 200
+    with new_session() as session:
+        assert art not in in_use_ids(session)
+        assert not session.scalars(select(EngineState)).all()
 
 
 def test_a_ping_from_an_agent_below_protocol_5_extends_no_lease(world):

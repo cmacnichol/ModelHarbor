@@ -522,8 +522,12 @@ class Worker:
         """Read the engines on this machine (`engines` in harbor.yml) at most once per
         engine interval, as the local agent (docs/host-agent.md, step 10)."""
         from modelharbor.agent import engines as engine_io
-        from modelharbor.tiers.engines import EngineReport, record
+        from modelharbor.tiers.engines import EngineReport, forget, listed, record
 
+        # An engine no longer in harbor.yml is not watched any more (issue 178).
+        configured = [e.model_dump() for e in self.settings.engines]
+        if forget(session, None, listed(configured)):
+            session.commit()
         if not self.settings.engines:
             return
         interval = self.settings.agents.engine_interval_s
@@ -533,7 +537,7 @@ class Worker:
         self._engines_read = now
         folders = {t.name: f for t in session.scalars(select(Tier)) if t.local_agent
                    and (f := roots.local_folder(t, self.settings)) is not None}
-        reports = engine_io.read_all([e.model_dump() for e in self.settings.engines], folders)
+        reports = engine_io.read_all(configured, folders)
         record(session, None, "local", [EngineReport.from_dict(r) for r in reports], interval)
 
     def _loop(self) -> None:

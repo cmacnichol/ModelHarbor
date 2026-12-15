@@ -31,6 +31,7 @@ from test_import import Q4, Source, _found, _import, _make, _put, _scan, _tree
 from modelharbor.agent import executor
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
+    Agent,
     Artifact,
     Dependency,
     DependencyKind,
@@ -999,8 +1000,15 @@ def test_a_model_is_not_restored_while_a_dependency_of_it_is_still_being_removed
     _downloaded(env, "Q4", "Q8")
     _db(lambda s: _draft_of(s, "m-gguf-q4", "m-gguf-q8"))
     assert _remove(client, "m-gguf-q4").status_code == 200
-    _db(lambda s: s.add(EngineState(engine="e", model="m", loaded=True,
-                                    artifact_id=_art_id(s, "m-gguf-q8"))))
+    # A host agent's report: the local agent drops reports of engines harbor.yml does not
+    # list on each pass (issue 178), and this one lists none.
+    def reported(s):
+        agent = Agent(name="ai-01", token_sha256="0" * 64)
+        s.add(agent)
+        s.flush()
+        s.add(EngineState(agent_id=agent.id, engine="e", model="m", loaded=True,
+                          artifact_id=_art_id(s, "m-gguf-q8")))
+    _db(reported)
     worker.tick()
     assert _artifact(client, "m-gguf-q4")["removed"] == "removed"
     assert _artifact(client, "m-gguf-q8")["removed"] == "removing"
