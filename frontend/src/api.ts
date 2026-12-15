@@ -677,7 +677,12 @@ export const api = {
     req<ModelDetail>(
       `/api/sources/hf/models/${enc(repo)}` + (revision ? `?${new URLSearchParams({ revision })}` : ""),
     ),
-  card: (repo: string) => req<string>(`/api/sources/hf/card/${enc(repo)}`, undefined, true),
+  card: (repo: string, revision?: string | null) =>
+    req<string>(
+      `/api/sources/hf/card/${enc(repo)}` + (revision ? `?${new URLSearchParams({ revision })}` : ""),
+      undefined,
+      true,
+    ),
   lookup: (repos: string[]) =>
     req<Record<string, LibraryEntry[]>>(
       `/api/catalog/lookup?${new URLSearchParams({ repos: repos.join(",") })}`,
