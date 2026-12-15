@@ -101,6 +101,26 @@ def test_gguf_variants_group_shards_and_attach_projector():
     assert "mmproj-m-F16.gguf" in q8.include
 
 
+def test_arm_q4_0_repacks_are_their_own_quantization():
+    assert gguf_quant("m-Q4_0_4_4.gguf") == "Q4_0_4_4"
+    assert gguf_quant("m-Q4_0_4_8.gguf") == "Q4_0_4_8"
+    assert gguf_quant("m-q4_0_8_8.gguf") == "Q4_0_8_8"
+    assert gguf_quant("Q4_0_8_8/m-Q4_0_8_8-00001-of-00002.gguf") == "Q4_0_8_8"
+    assert gguf_quant("m-Q4_0.gguf") == "Q4_0"
+    assert gguf_quant("m-Q4_0-00001-of-00002.gguf") == "Q4_0"
+
+
+def test_arm_q4_0_files_are_separate_variants_with_one_file_each():
+    # Issue 102: each of these is a whole model, never a shard of Q4_0.
+    names = ["Q4_0", "Q4_0_4_4", "Q4_0_4_8", "Q4_0_8_8"]
+    files = [RepoFile(f"SmolLM2-135M-Instruct-{n}.gguf", 90 + i) for i, n in enumerate(names)]
+    vs = group_variants("bartowski/SmolLM2-135M-Instruct-GGUF", files)
+    assert sorted(v.key for v in vs) == sorted(names)
+    for v in vs:
+        assert [f.path for f in v.files] == [f"SmolLM2-135M-Instruct-{v.key}.gguf"]
+        assert v.quantization == v.key
+
+
 def test_mlx_repo_is_one_variant_without_docs():
     files = [RepoFile("README.md", 1), RepoFile("model.safetensors", 100),
              RepoFile("config.json", 1), RepoFile(".gitattributes", 1)]

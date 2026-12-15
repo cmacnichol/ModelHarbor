@@ -20,6 +20,8 @@ The rules and guards below name the default tiers: read `mac-ssd` as the serving
 
 Budgets are soft limits for weights only; the values below are the template defaults. Engine caches (for example Splash's persistent KV cache) are budgeted separately and are never a tier.
 
+A budget is optional. Clearing it (an empty Budget field on the Tiers page, or `PATCH /api/tiers/{id}` with `"budget_gb": null`; leaving the field out changes nothing) leaves the tier with no high-water limit: the budget guard lets every promotion and download to it through, and the pressure rule takes nothing off it. Only the archive tier is still limited, by the free space an agent reports ("Archive space"); the drive-space warning still shows on every tier.
+
 | Tier | Budget | High / low water |
 |---|---:|---|
 | `mac-ssd` | 300 GB | 90% / 75% |
@@ -182,7 +184,7 @@ A move request asks for one artifact to be moved to one tier. Every caller uses 
 - A **one-time move** (`assign: false`) copies the artifact to the tier. If the tier is colder than a tier that holds it, those hotter copies are removed after the new copy verifies. It applies only to automatic artifacts, and never targets the archive tier. Rules may move the artifact again later.
 - With `assign: true` the request assigns the artifact to the tier, which lasts.
 - Each source has a mode: **automatic** (approved at once), **propose** (waits as `pending` for the user) or **off** (refused). `mcp` defaults to propose because the client is usually a model, and a model does not approve a transfer. The others default to automatic.
-- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved. A request that cannot work (turned off, unknown, superseded, removed, retired or otherwise assigned, a dependency, already there) is refused with the reason and not stored.
+- States: `pending`, `approved` (its transfer jobs are running or waiting on a guard), `done`, `cancelled`. An approved request replaces every other open request for the artifact; a request that is still pending replaces only other pending ones, so it cannot undo a move the user approved. An approved request that is cancelled or replaced takes its queued jobs with it at once (its copy to the tier, the copies of the dependencies it brings, the removals of hotter copies); a running job finishes. A job the replacing request wants too (a copy to the same tier, or a removal of a copy hotter than the tier it moves or assigns the artifact to) stays queued and carries the newer request's reason, as does a dependency's copy another approved request still brings (issue 106). A request that cannot work (turned off, unknown, superseded, removed, retired or otherwise assigned, a dependency, already there) is refused with the reason and not stored.
 
 ### Following a request
 
