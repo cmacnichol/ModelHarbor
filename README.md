@@ -22,9 +22,11 @@ uv run modelharbor
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
+
+`npm ci` installs exactly what `package-lock.json` says and never rewrites it. Run `npm install` only to change dependencies, and then with npm 10 (the npm of Node.js 22 LTS, which CI uses): npm 11 writes `libc` fields for the packages it resolves, and npm 10 removes them again.
 
 Open http://localhost:5173. The API listens on http://localhost:8765 (`/docs` for OpenAPI).
 
