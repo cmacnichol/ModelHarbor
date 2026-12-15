@@ -136,3 +136,27 @@ def test_capabilities_from_metadata():
     assert capabilities("text-generation", [], "", True) == ["vision"]
     assert capabilities("feature-extraction", [], "", False) == ["embedding"]
     assert capabilities("text-generation", ["conversational"], "plain", False) == []
+
+
+def test_a_repo_with_adapter_files_only_has_no_variant():
+    # Issue 176: mlx-community/Qwen3-0.6B holds a LoRA adapter, not the model.
+    mlx_lm = [RepoFile("README.md", 1), RepoFile("adapter_config.json", 1_000),
+              RepoFile("adapters.safetensors", 2_628_104)]
+    assert group_variants("mlx-community/Qwen3-0.6B", mlx_lm, ["mlx"]) == []
+    peft = [RepoFile("adapter_config.json", 1), RepoFile("adapter_model.safetensors", 9),
+            RepoFile("adapter_model.bin", 9)]
+    assert group_variants("org/Model-lora", peft) == []
+
+
+def test_a_repo_with_no_weight_files_has_no_variant():
+    files = [RepoFile("README.md", 1), RepoFile("config.json", 1), RepoFile("tokenizer.json", 1)]
+    assert group_variants("mlx-community/Model-4bit", files, ["mlx"]) == []
+    assert group_variants("org/Model", files) == []
+
+
+def test_a_model_with_an_adapter_beside_it_is_still_one_variant():
+    files = [RepoFile("model.safetensors", 100), RepoFile("config.json", 1),
+             RepoFile("adapters.safetensors", 2)]
+    [v] = group_variants("mlx-community/Model-4bit", files, ["mlx"])
+    assert {f.path for f in v.files} == {"model.safetensors", "config.json",
+                                         "adapters.safetensors"}

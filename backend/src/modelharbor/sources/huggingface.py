@@ -287,7 +287,8 @@ class HuggingFaceSource:
         variants = sorted((v for d in [own, *loaded] for v in d.variants),
                           key=lambda v: v.total_bytes)
         own.variants = variants
-        own.repos = [own.summary.repo, *(d.summary.repo for d in loaded)]
+        # A sibling with no variant (an adapter, issue 176) is not part of the family.
+        own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family, own.summary.members = family(repo), list(own.repos)
         own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
         return own
