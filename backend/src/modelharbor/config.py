@@ -188,6 +188,23 @@ def config_path() -> Path:
     return REPO_ROOT / "config" / "harbor.example.yml"
 
 
+def config_source() -> str:
+    """One line for the start-up log (issue 99): the locations checked, in order, and the
+    file read or that the defaults are used. Paths only, never the file's content."""
+    path = config_path()
+    if os.environ.get(CONFIG_ENV):
+        if path.exists():
+            return f"config: reading {path} (named by {CONFIG_ENV})"
+        return f"config: no file at {path} (named by {CONFIG_ENV}); using the defaults"
+    local = home_dir() / "config" / "harbor.yml"
+    if path == local and path.exists():
+        return f"config: reading {path} ({CONFIG_ENV} is not set)"
+    looked = f"{CONFIG_ENV} is not set and there is no file at {local}"
+    if path != local:
+        return f"config: {looked}; reading the example {path}"
+    return f"config: {looked}; using the defaults"
+
+
 def load_settings(path: Path | None = None) -> Settings:
     path = path or config_path()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
