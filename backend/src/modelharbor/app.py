@@ -28,10 +28,11 @@ from modelharbor.api import (
 )
 from modelharbor.api import settings as settings_api
 from modelharbor.api.auth import admin_rule
-from modelharbor.config import REPO_ROOT, Settings, get_settings
+from modelharbor.config import REPO_ROOT, Settings, config_source, get_settings
 from modelharbor.db import init_db, new_session
 from modelharbor.listen import ListenRefused, is_loopback
 from modelharbor.llm.client import LLMClient
+from modelharbor.logs import LEVEL_ENV, LEVELS, configure_logging, default_level
 from modelharbor.sources.huggingface import HuggingFaceSource
 from modelharbor.tiers.store import seed_from_config
 
@@ -136,14 +137,24 @@ def main() -> None:
                         "MODELHARBOR_BEHIND_SSO_PROXY")
     p.add_argument("--port", type=int, default=int(os.environ.get("MODELHARBOR_PORT") or 8765),
                    help="listen port (env MODELHARBOR_PORT; default 8765)")
+    p.add_argument("--log-level", choices=LEVELS,
+                   help=f"level of ModelHarbor's own log lines (env {LEVEL_ENV}; default "
+                        "info); uvicorn's lines keep their own level")
     p.add_argument("--reload", action="store_true")
     a = p.parse_args()
+    try:
+        level = a.log_level or default_level()
+    except ValueError as e:
+        p.error(str(e))
+    # Before anything logs: the upgrade and database lines come from create_app below.
+    log_config = configure_logging(level)
+    log.info(config_source())
     check_listen(a.host, get_settings())
     if a.reload:
         uvicorn.run("modelharbor.app:create_app", factory=True, host=a.host, port=a.port,
-                    reload=True)
+                    reload=True, log_config=log_config)
     else:
-        uvicorn.run(create_app(), host=a.host, port=a.port)
+        uvicorn.run(create_app(), host=a.host, port=a.port, log_config=log_config)
 
 
 if __name__ == "__main__":
