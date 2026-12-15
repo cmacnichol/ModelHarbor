@@ -101,6 +101,60 @@ class Daemon:
         return self._call("GET", params=params)
 
 
+# ------------------------------------------------------------------ standard streams
+def _to_null(name: str) -> None:
+    """Point sys.stdout or sys.stderr at the null device, so later writes and the
+    interpreter's flush at exit succeed. The file descriptor itself is redirected where it
+    can be, so the logging handler, which holds the same stream object, goes there too."""
+    stream = getattr(sys, name)
+    try:
+        fd = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, fd)
+        finally:
+            os.close(null)
+        stream.flush()      # what the failed write left in the buffer goes to the null device
+        return
+    except (OSError, ValueError, AttributeError):
+        pass
+    setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115
+
+
+def _dead(e: BaseException) -> bool:
+    """A write that failed because nobody reads the stream any more: a pipe without a
+    reader (BrokenPipeError on POSIX; EINVAL or EPIPE on Windows) or a closed file."""
+    return isinstance(e, (OSError, ValueError)) and not isinstance(e, UnicodeError)
+
+
+def say(text: str) -> None:
+    """One line on standard error, which llama-swap reads through a pipe. When llama-swap
+    has been killed the pipe has no reader: the line is lost, and the stream is pointed at
+    the null device, so neither this write nor the flush at interpreter exit (which makes
+    Python exit with 120) changes `ready`'s exit code (issue 179)."""
+    try:
+        print(f"modelharbor-agent ready: {text}", file=sys.stderr, flush=True)
+    except Exception as e:
+        if not _dead(e):
+            raise
+        _to_null("stderr")
+
+
+def settle_streams() -> None:
+    """Flush stdout and stderr before `ready` returns its exit code; a stream nobody reads
+    any more is pointed at the null device instead of failing the exit (issue 179)."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            continue
+        try:
+            stream.flush()
+        except Exception as e:
+            if not _dead(e):
+                raise
+            _to_null(name)
+
+
 # ------------------------------------------------------------------ the health answer
 @dataclass
 class State:
@@ -487,7 +541,7 @@ def wait_ready(opts: Options, daemon: Daemon, stop: threading.Event, state: Stat
         message = _message(opts.alias, out)
         state.set(float(progress) if progress is not None else state.progress, message)
         if phase != last_phase:
-            print(f"modelharbor-agent ready: {message}", file=sys.stderr, flush=True)
+            say(message)
             last_phase = phase
         if opts.timeout_s is not None and clock() - started >= opts.timeout_s:
             raise Stop(EXIT_TIMEOUT, f"{opts.alias}: not ready after {opts.timeout_s:g} s "
@@ -579,7 +633,7 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
     try:
         proc = subprocess.Popen(command, env=env)
     except OSError as e:
-        print(f"modelharbor-agent ready: cannot run {command[0]}: {e}", file=sys.stderr)
+        say(f"cannot run {command[0]}: {e}")
         return 127
     if os.name == "nt":
         try:
@@ -608,8 +662,7 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
         watch.on_gone(end_command)
     code = proc.wait()
     if watch is not None and watch.gone.is_set():
-        print(f"modelharbor-agent ready: the process that started `ready` has gone; "
-              f"{command[0]} was stopped", file=sys.stderr, flush=True)
+        say(f"the process that started `ready` has gone; {command[0]} was stopped")
         return EXIT_PARENT
     return exit_code(code)
 
@@ -620,14 +673,13 @@ def run_command(command: list[str], watch: ParentWatch | None = None) -> int:
     watcher goes with the exec), spawn-and-wait on Windows, where `watch` stops the command
     when the parent has gone."""
     env = command_env()
-    sys.stdout.flush()
-    sys.stderr.flush()
+    settle_streams()
     if os.name == "nt":
         return spawn_and_wait(command, env, watch)
     try:
         os.execvpe(command[0], command, env)
     except OSError as e:
-        print(f"modelharbor-agent ready: cannot run {command[0]}: {e}", file=sys.stderr)
+        say(f"cannot run {command[0]}: {e}")
         return 127
     return 0  # not reached
 
@@ -676,7 +728,7 @@ def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
         if listener is not None:
             with contextlib.suppress(OSError):
                 listener.close()
-        print(f"modelharbor-agent ready: {PARENT_GONE}", file=sys.stderr, flush=True)
+        say(PARENT_GONE)
         abandon(EXIT_PARENT)
 
     if watch is not None:
@@ -695,23 +747,21 @@ def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
                                           f"{e}") from e
             wait_ready(opts, daemon, stop, state, first, parent_gone=gone)
     except Stop as e:
-        print(f"modelharbor-agent ready: {e}", file=sys.stderr, flush=True)
+        say(str(e))
         return e.code
     finally:
         waited.set()
         if health is not None:
             health.close()
     if opts.port is not None and not wait_free(opts.host, opts.port):
-        print(f"modelharbor-agent ready: {opts.host}:{opts.port} is not free; the command "
-              "was not run", file=sys.stderr, flush=True)
+        say(f"{opts.host}:{opts.port} is not free; the command was not run")
         return EXIT_PORT
     if gone is not None and gone.is_set():
-        print(f"modelharbor-agent ready: {PARENT_GONE}", file=sys.stderr, flush=True)
+        say(PARENT_GONE)
         return EXIT_PARENT
     if stop.is_set():
         return EXIT_REFUSED
-    print(f"modelharbor-agent ready: {opts.alias} is on the serving tier; running "
-          f"{opts.command[0]}", file=sys.stderr, flush=True)
+    say(f"{opts.alias} is on the serving tier; running {opts.command[0]}")
     return run(opts.command, watch)
 
 

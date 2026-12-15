@@ -125,6 +125,11 @@ def _iso(value) -> str | None:
 
 
 def _engines(session: Session, agent_id: int | None) -> list[EngineOut]:
+    """The models its engines last reported. None for an agent refused for its protocol:
+    those reports are kept but count for nothing (issue 153); `needs_upgrade` says why."""
+    if agent_id is not None and session.scalar(
+            select(Agent.refused).where(Agent.id == agent_id)):
+        return []
     rows = session.scalars(select(EngineState).where(
         EngineState.agent_id.is_(None) if agent_id is None else
         EngineState.agent_id == agent_id).order_by(EngineState.engine, EngineState.model))

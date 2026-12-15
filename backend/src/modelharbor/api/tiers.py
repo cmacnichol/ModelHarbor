@@ -22,7 +22,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import access, dispatch, roots, space
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
-from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_spec, tier_specs
+from modelharbor.tiers.state import artifact_views, copy_routing, tier_spec, tier_specs
 from modelharbor.tiers.store import (
     TierChange,
     TierError,
@@ -469,6 +469,7 @@ def evaluate_trigger(body: EvaluateIn, session: SessionDep, cfg: SettingsDep) ->
     # engines report loaded in phase 1.
     # The same routing input the worker gives the engine, so Evaluate shows a download in
     # place of a copy no configured agent can make, as the worker would propose it.
+    routes, no_copy = copy_routing(session)
     prop = evaluate(specs, artifact_views(session), trig, idle_days=cfg.policy.idle_days,
-                    no_copy=no_copy_routes(session))
+                    no_copy=no_copy, copy_routes=routes)
     return asdict(prop)

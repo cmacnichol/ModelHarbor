@@ -79,6 +79,7 @@ downloads:
 
 jobs:
   interval_s: 30                 # how often assignments are re-checked
+  match_per_pass: 5              # found models matched per pass, at most; the rest wait
 
 registry:
   # Provisioning repo holding storage/models.yml and storage/models.lock.json.

@@ -1,0 +1,68 @@
+# Using ModelHarbor
+
+The UI has six pages, linked in the navigation bar. Each section below says what the page is for and where its rules are written down. The same actions are open to scripts through the [HTTP API](../reference/http-api.md), and the reads and requests to MCP clients through the [MCP tools](../reference/mcp-tools.md).
+
+When the service has an admin token, the UI asks for it the first time an action needs it ([plan](../plan.md), "Known gaps", "Access control").
+
+## Discover
+
+Search Hugging Face, open a model's page, pick a variant and download it.
+
+- Search, model families, the model page and the fit badge: [model-browser.md](../model-browser.md) ("Model families", "Model detail page", "Fit badge").
+- **Download** writes the registry entry, locks the commit and queues a download job to the tier you choose. The click is the approval for that one download: [model-browser.md](../model-browser.md), "Download". A held model offers **Add as a new alias** instead: [tiering.md](../tiering.md), "Held revisions".
+- The fit badge reads the memory budget set on the Settings page.
+
+## Library
+
+Every artifact in the registry, with its copies on each tier.
+
+- **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
+- **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
+- **Updates**: [model-browser.md](../model-browser.md), "Updates in the Library", and [tiering.md](../tiering.md), "Updates".
+- **Filters**: [model-browser.md](../model-browser.md), "Filtering the Library".
+- **Transfers** lists the jobs: approve or dismiss a proposed one, cancel or retry the others. Who approves what: [tiering.md](../tiering.md), "Automation" and "Move requests".
+- **Remove model** deletes every copy after you type the alias: [tiering.md](../tiering.md), "Removing a model".
+- **Found models** are files a scan found on a tier that no copy covers; import or ignore them: [tiering.md](../tiering.md), "Importing models already on a tier".
+
+## Tiers
+
+The storage tiers, hottest first: add, rename, re-level or remove a tier, set its budget and water marks, choose its agent, and tick **Local agent** for a tier the service itself works on.
+
+- What a tier is, its roles and its budget: [tiering.md](../tiering.md), "Tiers and budgets", and the archive sections after it.
+- The folder and the root on each machine: [host-agent.md](../host-agent.md), "Tier paths".
+- Drive space and its warnings: [tiering.md](../tiering.md), "Drive space".
+- **Evaluate a trigger** shows the proposal the policy engine makes now, and changes nothing: [tiering.md](../tiering.md), "Rules" and "Guards".
+- Seeding tiers from `harbor.yml`: the `tiers[]` keys in the [configuration reference](../reference/config.md#tiers).
+
+## Agents
+
+The local agent and every host agent: their state, tiers, access and engines, and an **Install an agent** panel.
+
+- The page itself: [host-agent.md](../host-agent.md), "Agents page".
+- Installing and running an agent on macOS, Windows or Linux: [deploy/agent/README.md](../../deploy/agent/README.md). Its command line: [`modelharbor-agent`](../reference/cli.md#modelharbor-agent).
+- How a tier picks the agent that does its file work: [host-agent.md](../host-agent.md), "Each tier chooses its agent".
+
+## Engines
+
+The inference engines the agents watch, grouped by host, with what each has loaded. Read only: nothing on it starts, stops or changes an engine.
+
+- The page: [host-agent.md](../host-agent.md), "Engines page".
+- Which engines are supported and how to list one: [Supported engines](engines.md).
+
+## Settings
+
+- **Automation**: the mode of each automation rule (off, propose, automatic), the housekeeping window and the update check interval: [tiering.md](../tiering.md), "Automation" and "Update check".
+- **Move requests**: for each kind of requester (the UI, an API client, an agent, an MCP client), whether a request is approved at once or waits for you: [tiering.md](../tiering.md), "Move requests".
+- **Inference host memory**: the memory budget the fit badge reads: [model-browser.md](../model-browser.md), "Fit badge".
+- **Assistant provider**: where the assistant's LLM calls go: [architecture.md](../architecture.md), "The assistant's provider".
+- **MCP clients and the assistant**: whether notes reach MCP clients and the assistant, and whether MCP clients may report usage: [tiering.md](../tiering.md), "Move requests".
+
+A value saved here overrides `harbor.yml` until you reset it ([ADR 0005](../adr/0005-ui-settings-override-harbor-yml.md)). The file's keys and defaults: [configuration reference](../reference/config.md).
+
+## MCP clients
+
+`modelharbor-mcp` lets an MCP client (usually a model) read the library, tiers, engines, jobs and the model source, and ask for a move or a download. A request from it waits for your approval: a move request by default, and a download request always. No tool removes, approves or deletes anything.
+
+- Starting it and its options: [`modelharbor-mcp`](../reference/cli.md#modelharbor-mcp).
+- Its tools: [MCP tools](../reference/mcp-tools.md).
+- Tokens, access and the rules for its requests: [tiering.md](../tiering.md), "Move requests".

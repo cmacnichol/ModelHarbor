@@ -1109,8 +1109,7 @@ def test_mcp_has_no_way_to_remove_and_leaves_removed_models_out(env):
     _downloaded(env, "Q4", "Q8")
     server = build(client)
     tools = asyncio.run(server.list_tools())
-    assert sorted(t.name for t in tools) == [
-        "list_models", "list_moves", "list_tiers", "report_usage", "request_move"]
+    assert not any("remov" in t.name or "delete" in t.name for t in tools)
     for t in tools:
         params = set((t.input_schema or {}).get("properties", {}))
         assert not any("remov" in p or "delete" in p for p in params), (t.name, params)

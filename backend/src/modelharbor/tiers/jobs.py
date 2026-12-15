@@ -55,7 +55,7 @@ from modelharbor.tiers.policy import (
     evaluate,
     size_text,
 )
-from modelharbor.tiers.state import artifact_views, no_copy_routes, tier_specs
+from modelharbor.tiers.state import artifact_views, copy_routing, tier_specs
 
 
 @dataclass
@@ -76,6 +76,9 @@ DOWNLOAD = "download"
 # where they are, then moves them into the library layout on the same tier.
 IMPORT = "import"
 USER_OPS = (DOWNLOAD, IMPORT)
+# A download an MCP or API client asked for (POST /api/downloads/requests): only ever
+# proposed, and the user's approval of it is the Download click.
+DOWNLOAD_REQUEST = "download-request"
 
 
 def _room(session: Session, tier: Tier,
@@ -183,6 +186,19 @@ def queue_download(session: Session, artifact: Artifact, tier: Tier,
     return job
 
 
+def propose_download(session: Session, artifact: Artifact, tier: Tier, reason: str,
+                     wrote_entry: bool) -> TransferJob:
+    """Leave a proposed download of `artifact` to `tier` (rule `download-request`) for the
+    user to approve or dismiss. No copy is marked and nothing is fetched until approval.
+    `wrote_entry`: the request added the registry entry, so a dismissal takes it away."""
+    job = TransferJob(op=DOWNLOAD, artifact=artifact, tier=tier, rule=DOWNLOAD_REQUEST,
+                      state=JobState.proposed, reason=limits.cut(reason, TransferJob.reason),
+                      bytes_total=artifact.total_bytes or 0, wrote_entry=wrote_entry)
+    session.add(job)
+    session.flush()
+    return job
+
+
 def demand_aliases(session: Session, settings: auto.Automation,
                    now: dt.datetime | None = None) -> tuple[str, ...]:
     """Automatic artifacts used often enough lately to be wanted on the serving tier."""
@@ -216,9 +232,10 @@ def current_proposal(session: Session, idle_days: int = 14,
         moves=tuple(m for _, m in moves.approved_moves(session)),
         evict=settings.may_evict(),
     )
+    routes, no_copy = copy_routing(session)
     return evaluate(specs, artifact_views(session), trigger, now=now,
                     idle_days=settings.idle_days or idle_days,
-                    no_copy=no_copy_routes(session))
+                    no_copy=no_copy, copy_routes=routes)
 
 
 def _ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
@@ -399,6 +416,12 @@ def drop_import_entry(session: Session, job: TransferJob) -> bool:
     what a failed import read (`hashes`, `import_error`). True when the entry went."""
     if job.op != IMPORT or not job.wrote_entry:
         return False
+    return _drop_entry(session, job)
+
+
+def _drop_entry(session: Session, job: TransferJob) -> bool:
+    """Delete the registry entry `job` wrote, and the job, unless anything else refers to
+    the entry or it was removed. True when it went."""
     art = job.artifact
     session.flush()
     if art.removed or _in_use_elsewhere(session, art.id, job.id):
@@ -429,11 +452,36 @@ def approve(session: Session, job: TransferJob) -> None:
     if job.rule == UPDATE and job.op == DOWNLOAD:
         # It moves the alias: approved through apply_update.approve, which reads the source.
         raise ValueError("an update is approved with POST /api/jobs/<id>/approve")
-    if job.op == DOWNLOAD:
+    if job.op == DOWNLOAD and job.rule == DOWNLOAD_REQUEST:
+        _check_request(session, job)
+        _mark_transferring(session, job.artifact, job.tier, _copy_row(session, job))
+        archive = session.scalars(select(Tier).where(Tier.role == TierRole.archive)).first()
+        if archive is not None and job.tier_id != archive.id:
+            # Approving it is the Download click, which also approves the copy to the
+            # archive tier once the download verifies (docs/tiering.md, rule 9).
+            job.artifact.archive_approved = True
+    elif job.op == DOWNLOAD:
         _check_redownload(session, job)
         _mark_transferring(session, job.artifact, job.tier, _copy_row(session, job))
     job.state, job.detail = JobState.queued, None
     session.commit()
+
+
+def _check_request(session: Session, job: TransferJob) -> None:
+    """A requested download is still one a Download click could start: its artifact is
+    current, no other download of the alias is open and the tier has no copy of it."""
+    art = job.artifact
+    if art.superseded:
+        raise ValueError(f"{art.label} is superseded by a newer revision")
+    busy = session.scalars(select(TransferJob).join(
+        Artifact, TransferJob.artifact_id == Artifact.id).where(
+        Artifact.alias == art.alias, TransferJob.op == DOWNLOAD,
+        TransferJob.state.in_(OPEN_JOB_STATES))).first()
+    if busy is not None:
+        raise ValueError(f"{art.alias} is already downloading to {busy.tier.name}")
+    row = _copy_row(session, job)
+    if row is not None and row.state != CopyState.missing:
+        raise ValueError(f"{job.tier.name} already has a copy of {art.label} ({row.state.value})")
 
 
 def _check_redownload(session: Session, job: TransferJob) -> None:
@@ -488,8 +536,10 @@ def cancel(session: Session, job: TransferJob) -> None:
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
     proposed_update = job.rule == UPDATE and job.state == JobState.proposed
-    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD and not proposed_update) or (
-            job.op == "copy" and job.rule == "download"):
+    # A proposed download request approved nothing, so dismissing it revokes nothing.
+    proposed_request = job.rule == DOWNLOAD_REQUEST and job.state == JobState.proposed
+    if (job.op == DOWNLOAD and job.rule != REDOWNLOAD and not proposed_update
+            and not proposed_request) or (job.op == "copy" and job.rule == "download"):
         # The user gave up the download, or the archive copy its click approved: from now on
         # the archive rule proposes that copy, by its own mode. A cancelled archive copy
         # also counts as a dismissal of it. (A proposed update is on the older revision,
@@ -522,6 +572,10 @@ def cancel(session: Session, job: TransferJob) -> None:
     job.state, job.finished = JobState.cancelled, utcnow()
     job.detail = "dismissed by the user" if dismissed else "cancelled by the user"
     drop_import_entry(session, job)
+    if dismissed and job.rule == DOWNLOAD_REQUEST and job.wrote_entry:
+        # A dismissed download request leaves no registry entry behind, as an import that
+        # ends with no copy does.
+        _drop_entry(session, job)
     session.commit()
 
 

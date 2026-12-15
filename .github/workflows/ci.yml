@@ -36,6 +36,11 @@ jobs:
         run: uv run ruff check
       - name: Test
         run: uv run pytest -q
+      # docs/reference/ is generated from the code (issue 141): regenerate it and fail on any
+      # difference, or on a page holding anything that is not a placeholder. On every OS, so
+      # the output is the same on each.
+      - name: Reference docs are current
+        run: uv run python scripts/gen_reference.py --check
 
   # The same suite against PostgreSQL (docs/adr/0002), at the major version the homelab
   # deployment uses. The container lives only for this job; its password is a throwaway.

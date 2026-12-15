@@ -136,10 +136,11 @@ class Usage:
     @classmethod
     def read(cls, session) -> Usage:
         from modelharbor.catalog.models import EngineState
-        from modelharbor.tiers.engines import requests_since
+        from modelharbor.tiers.engines import counted, requests_since
 
         loaded: dict[int, list[str]] = {}
-        for row in session.scalars(select(EngineState).where(EngineState.loaded.is_(True))):
+        for row in session.scalars(select(EngineState).where(
+                EngineState.loaded.is_(True), counted(EngineState.agent_id))):
             if row.artifact_id is not None:
                 loaded.setdefault(row.artifact_id, []).append(row.engine)
         since = utcnow() - dt.timedelta(days=30)

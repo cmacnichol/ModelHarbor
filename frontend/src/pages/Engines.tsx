@@ -8,6 +8,7 @@ const STATUS_CLASS: Record<EngineStatus, string> = {
   "not reachable": "copy copy-missing",
   stale: "badge warn",
   "not reported": "badge",
+  "needs upgrade": "badge warn",
 };
 
 function statusHint(e: MonitoredEngine, staleAfter: number): string {
@@ -20,6 +21,8 @@ function statusHint(e: MonitoredEngine, staleAfter: number): string {
       return `no report for more than ${Math.round(staleAfter)}s: its agent stopped reporting; its last report still counts`;
     case "not reported":
       return "its agent lists it but has not reported it yet";
+    case "needs upgrade":
+      return "its agent speaks an older protocol and is refused: its last report is kept but counts for nothing until the agent is upgraded";
   }
 }
 
