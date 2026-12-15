@@ -316,6 +316,43 @@ def test_demand_evicts_only_when_pressure_is_automatic(env):
     assert _copies(client, "old") == {"flash": "verified"}
 
 
+def test_demand_and_pressure_both_automatic_settle(env):
+    """Issue 158: three used models on the serving tier and a fourth, used last, that does not
+    fit beside all three. Worker passes reach a state with no new job, and no copy or removal
+    of the same model on the same tier runs twice."""
+    client, worker, _ = env
+    _set(client, demand="auto", pressure="auto", idle="off", demand_uses=1)
+    day_ago = utcnow() - dt.timedelta(days=1)
+    for alias, size in (("big", 6400), ("small-a", 800), ("small-b", 800)):
+        _add(alias, on=("ssd", "flash"), size=size, hot_since=day_ago)   # 8000 of 9000
+    _add("fourth", size=1500)
+    for hours, alias in enumerate(("big", "small-a", "small-b", "fourth")):
+        client.post("/api/usage", json={"artifact": alias})
+        with new_session() as session:   # in this order, an hour apart
+            art = session.scalars(select(Artifact).where(Artifact.alias == alias)).one()
+            art.last_used = day_ago + dt.timedelta(hours=hours + 1)
+            session.commit()
+
+    for _ in range(20):   # worker passes, one job at a time, with a bound in case it loops
+        with new_session() as session:
+            jobq.reconcile(session)
+            claimed = worker.agent.next_job(session)
+            if claimed is None:
+                break
+            worker.agent.run_claimed(session, *claimed)
+    else:
+        pytest.fail(f"the tier does not settle: {_jobs(client)}")
+
+    done = [j[:3] for j in _jobs(client) if j[-1] == "done"]
+    assert sorted(done) == [("copy", "fourth", "ssd"), ("remove", "big", "ssd")]
+    assert not [j for j in _jobs(client) if j[-1] in ("queued", "proposed", "cancelled")]
+    for alias in ("fourth", "small-a", "small-b"):
+        assert _copies(client, alias) == {"ssd": "verified", "flash": "verified"}
+    assert _copies(client, "big") == {"flash": "verified"}
+    worker.tick()   # a full pass changes nothing more
+    assert sorted(j[:3] for j in _jobs(client)) == sorted(done)
+
+
 def test_the_archive_rule_copies_every_model_hardest_to_replace_first(env):
     client, worker, _ = env
     _add("plain", size=1000)
@@ -631,6 +668,46 @@ def test_a_move_no_agent_can_run_waits_for_an_agent(tmp_path):
     assert st["phase"] == "waiting_agent" and "no agent reads flash and writes ssd" in st["reason"]
 
 
+def test_a_move_to_a_tier_no_agent_works_on_says_what_to_do(tmp_path):
+    """Issue 108: with no agent for the ready tier, the move waits (no download is proposed:
+    none could run there either) and its reason names the tier and the two ways out."""
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="local",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="ready-a", level=2, host="local",
+                                   root=str(tmp_path / "ready-a"))])
+    s.llm.enabled = False
+    s.tiers[0].local_agent = True   # nothing works on ready-a
+    client, worker = TestClient(create_app(s)), Worker(s)
+    _add("m", on=("ssd",))
+    move = _move(client, "m", "ready-a").json()["id"]
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "ready-a", "request", "queued")]
+    st = _status(client, move)
+    assert (st["phase"], st["reason"]) == ("waiting_agent", (
+        "waiting: no agent reads ssd and writes ready-a: no agent works on ready-a, so "
+        "choose an agent for ready-a on the Tiers page, or tick Local agent for ready-a if "
+        "this service reaches it"))
+
+
+def test_a_removal_on_a_tier_no_agent_works_on_says_what_to_do(tmp_path):
+    s = Settings(database_url=database_url(tmp_path),
+                 tiers=[TierConfig(name="ssd", level=1, role="serving", host="local",
+                                   root=str(tmp_path / "ssd")),
+                        TierConfig(name="flash", level=2, host="local",
+                                   root=str(tmp_path / "flash"))])
+    s.llm.enabled = False
+    s.tiers[1].local_agent = True   # nothing works on ssd
+    client, worker = TestClient(create_app(s)), Worker(s)
+    _add("m", on=("ssd", "flash"))
+    move = _move(client, "m", "flash").json()["id"]   # colder: removes the ssd copy
+    worker.tick()
+    assert _jobs(client) == [("remove", "m", "ssd", "request", "queued")]
+    assert _status(client, move)["reason"] == (
+        "waiting: no agent works on ssd: choose an agent for ssd on the Tiers page, or tick "
+        "Local agent for ssd if this service reaches it")
+
+
 def test_a_request_waiting_for_the_user_then_approved(env):
     client, worker, _ = env
     _add("m")
@@ -695,7 +772,8 @@ def test_mcp_tools_list_and_request_moves_that_wait_for_approval(env):
     _add("m")
     server = build(client)
     names = sorted(t.name for t in asyncio.run(server.list_tools()))
-    assert names == ["list_models", "list_moves", "list_tiers", "report_usage", "request_move"]
+    assert {"list_models", "list_moves", "list_tiers", "report_usage",
+            "request_move"} <= set(names)   # the full list: test_mcp_tools.py
 
     assert [t["name"] for t in _call(server, "list_tiers")] == ["ssd", "flash", "archive"]
     models = _call(server, "list_models", query="M")

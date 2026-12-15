@@ -270,6 +270,38 @@ def test_a_folder_changed_on_the_service_reaches_the_agent(world):  # noqa: F811
     assert t["why"] == f"the folder 'weights' is not there under the root {roots_['ssd'].parent}"
 
 
+def test_an_agent_that_reported_the_old_folder_does_not_reach_the_tier(world):  # noqa: F811
+    """Issue 154: after the tier's folder changes, the agent's last report names the old
+    folder, so it does not count as reaching the tier until it reports the new one: no scan
+    or job goes to it in between."""
+    client, _, roots_ = world
+    _, token = _add_agent(client, tiers=("ssd",))
+    _markers(client, token, {"ssd": roots_["ssd"]})
+    agent = _host(client, token, {"ssd": roots_["ssd"]})
+    agent.hello()
+    assert _reported(client)["ssd"]["reached"] and _tiers(client)["ssd"]["can_scan"]
+    tier_id = _tier_id(client, "ssd")
+    assert client.patch(f"/api/tiers/{tier_id}", json={"folder": "models2"}).status_code == 200
+
+    t = _reported(client)["ssd"]
+    assert t["folder"] == "models" and not t["reached"]
+    assert t["why"] == ("it used the folder 'models', and the tier's folder is 'models2': it "
+                        "uses the new one after its next hello")
+    tier = _tiers(client)["ssd"]
+    assert not tier["has_agent"] and not tier["can_scan"] and tier["agent_warning"]
+    row = next(a for a in tier["agents"] if a["name"] == "ai-01")
+    assert row["access"] != "reads and writes" and row["error"]
+    client.post("/api/scans", json={"tier_id": tier_id})
+    r = client.post("/api/agent/scans/claim", headers=_auth(token))
+    assert r.status_code == 204, r.text
+
+    # Its next hello reports the new folder: reached again once that folder holds the marker.
+    (roots_["ssd"].parent / "models2").mkdir()
+    _markers(client, token, {"ssd": roots_["ssd"].parent / "models2"})
+    agent.hello()
+    assert _reported(client)["ssd"]["reached"] and _tiers(client)["ssd"]["can_scan"]
+
+
 def test_agents_that_report_different_folders_are_flagged(world):  # noqa: F811
     client, _, roots_ = world
     _, ai = _add_agent(client)

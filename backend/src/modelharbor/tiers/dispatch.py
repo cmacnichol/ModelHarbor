@@ -212,6 +212,17 @@ def _said(f: tuple[str, str] | None, tier: Tier, need: str) -> str | None:
     return f"cannot {f[0]} {tier.name} ({f[1]})"
 
 
+def ways_out(tier: Tier) -> str:
+    """What the user does about a tier no agent works on (issue 108)."""
+    return (f"choose an agent for {tier.name} on the Tiers page, or tick Local agent for "
+            f"{tier.name} if this service reaches it")
+
+
+def nobody_works(tier: Tier) -> bool:
+    """No agent is chosen for the tier and the local agent is not ticked for it."""
+    return tier.agent is None and not tier.local_agent
+
+
 def local_lack(tier: Tier, need: str, settings: Settings) -> str | None:
     """What keeps the local agent from `need` on a tier it works, in words, or None."""
     f = local_denied(tier, need, settings)
@@ -305,8 +316,7 @@ def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
             f"; {local}" if local else "")
     if local:
         return None, f"waiting: {local}"
-    return None, (f"waiting: no agent works on {tier.name}: choose its agent on the Tiers "
-                  f"page, or tick Local agent for {tier.name} if this service reaches it")
+    return None, f"waiting: no agent works on {tier.name}: {ways_out(tier)}"
 
 
 def scan_runner(scan: Scan, settings: Settings,
@@ -345,7 +355,7 @@ def runner(job: TransferJob, settings: Settings,
         return None, f"waiting for agent {agent.name}, which {why}"
     if local_may(tier, settings, now):
         return None, f"waiting: the local agent {local_lack(tier, WRITE, settings)}"
-    return None, f"waiting: no agent works on {tier.name}"
+    return None, f"waiting: no agent works on {tier.name}: {ways_out(tier)}"
 
 
 def _copy_wait(tier: Tier, source: Tier, settings: Settings,
@@ -364,9 +374,12 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
         lacks = [x for x in (_lack(agent, source, READ), _lack(agent, tier, WRITE)) if x]
         if lacks:
             notes.append(f"{agent.name} " + " and ".join(lacks))
+    nobody = [t for t in (source, tier) if nobody_works(t)]
     if tier.local_agent or source.local_agent:
         lacks = []
         for t, need in ((source, READ), (tier, WRITE)):
+            if t in nobody:
+                continue   # said below, with what to do
             if not local_may(t, settings, now):
                 lacks.append(f"does not work {t.name}")
             elif (lack := local_lack(t, need, settings)) is not None:
@@ -378,8 +391,9 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
             and source.name not in (dest.tiers or {}):
         what = f"the serving tier {source.name}" if source.role == "serving" else source.name
         notes.append(f"map {what} on {dest.name}'s agent (`read_only: true` is enough)")
-    elif dest is None and not tier.local_agent:
-        notes.append(f"choose an agent for {tier.name} on the Tiers page")
+    # A tier no agent works on: what to do about it. An agent that is chosen but not
+    # connected is said above instead ("<agent> is not connected").
+    notes.extend(f"no agent works on {t.name}, so {ways_out(t)}" for t in nobody)
     head = f"waiting: no agent reads {source.name} and writes {tier.name}"
     return head + (": " + "; ".join(notes) if notes else "")
 

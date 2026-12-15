@@ -306,7 +306,13 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
     if found is not None:
         print(f"{path} holds another tier's marker; nothing written")
         return 1
-    if folders and not any((path / f).is_dir() for f in folders):
+    try:
+        none_there = bool(folders) and not any((path / f).is_dir() for f in folders)
+    except OSError as e:
+        print(f"cannot look for the copies' folders in {path}: {runner._reason(e)}; "
+              "nothing written")
+        return 1
+    if none_there:
         print(f"the service lists {len(folders)} verified copies on {name} and none of their "
               f"folders is under {path}: wrong root, or the share is not mounted. "
               "Nothing written")
@@ -323,11 +329,40 @@ def cmd_init_tier(cfg, secrets, name: str, execute: bool,
         what = f"make the folder {path} and " if make else ""
         print(f"dry run: would {what}write the marker of {name} in {path}; add --execute")
         return 0
-    if make:
-        path.mkdir(parents=True)
-    executor.write_marker(path, marker_id, name)
+    # The account may not be allowed to make the folder or write the marker (issue 180):
+    # the operating system's reason in one line, and nothing left behind.
+    made: list[Path] = []
+    try:
+        if make:
+            # Only below the root, which is there (locate checked it).
+            below = [path, *(p for p in path.parents if tier.root in p.parents)]
+            for folder in reversed(below):
+                if not folder.is_dir():
+                    folder.mkdir()
+                    made.append(folder)
+    except OSError as e:
+        _unmake(made)
+        print(f"cannot make {path}: {runner._reason(e)}; nothing written")
+        return 1
+    try:
+        executor.write_marker(path, marker_id, name)
+    except OSError as e:
+        _unmake(made)
+        print(f"cannot write the marker of {name} in {path}: {runner._reason(e)}; nothing "
+              "written")
+        return 1
     print(f"wrote the marker of {name} in {path}")
     return 0
+
+
+def _unmake(made: list[Path]) -> None:
+    """Remove the folders init-tier made, newest first; each is empty (rmdir refuses
+    anything else). Best effort: one that stays is left as it is."""
+    for folder in reversed(made):
+        try:
+            folder.rmdir()
+        except OSError:
+            return
 
 
 def cmd_run(cfg, secrets, execute: bool) -> int:
@@ -370,10 +405,10 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
     from modelharbor.agent.config import parse_listen
 
     if not command:
-        print("modelharbor-agent ready: give the engine command after --", file=sys.stderr)
+        rd.say("give the engine command after --")
         return rd.EXIT_USAGE
     if not a.health_path.startswith("/"):
-        print("modelharbor-agent ready: --health-path must start with /", file=sys.stderr)
+        rd.say("--health-path must start with /")
         return rd.EXIT_USAGE
     try:
         if a.daemon:
@@ -381,18 +416,20 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
         else:
             cfg = load_config(Path(a.config) if a.config else None)
             if cfg.ready_listen is None:
-                print(f"modelharbor-agent ready: `ready_listen` is not set in {cfg.source}: "
-                      "the agent daemon does not listen for ready requests", file=sys.stderr)
+                rd.say(f"`ready_listen` is not set in {cfg.source}: the agent daemon does not "
+                       "listen for ready requests")
                 return rd.EXIT_DAEMON
             address = cfg.ready_listen
     except ConfigError as e:
-        print(f"modelharbor-agent ready: {e}", file=sys.stderr)
+        rd.say(str(e))
         return rd.EXIT_USAGE
     opts = rd.Options(alias=a.alias, command=command, port=a.port, host=a.host,
                       health_path=a.health_path, timeout_s=a.timeout, poll_s=a.poll)
     stop, codes = threading.Event(), {}
     rd.install_stop(stop, codes)
     code = rd.ready(opts, rd.Daemon(address), stop)
+    # A stream llama-swap no longer reads must not turn the code into 120 at exit.
+    rd.settle_streams()
     return codes.get("signal", code)
 
 

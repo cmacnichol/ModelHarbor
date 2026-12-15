@@ -63,6 +63,30 @@ def _blob_id(value: object) -> str | None:
     return None
 
 
+def _too_long(alias: str, entry: dict, lk: dict | None) -> limits.TooLong | None:
+    """Why an alias cannot be stored: the first name or identifier its registry entry or
+    lock gives that is longer than the column that stores it (issue 112). These name and find
+    the artifact and its files, so they are refused, never cut (catalog/limits.py); the
+    licence and the registry's notes, display text, are cut instead."""
+    checks: list[tuple[str, str | None, object]] = [
+        ("the alias", alias, Artifact.alias),
+        ("the repository name", entry.get("repo"), Artifact.repo),
+        ("the format", entry.get("format"), Artifact.format),
+        ("the role", entry.get("role"), Artifact.role),
+        ("the quantization", _quant(entry), Artifact.quantization),
+    ]
+    if lk:
+        checks.append(("the commit", lk.get("revision"), Artifact.revision))
+        for f in lk.get("files", []):
+            checks += [("a file name", f.get("path"), ArtifactFile.path),
+                       (f"the sha256 of {f.get('path')}", f.get("sha256"), ArtifactFile.sha256)]
+    for what, value, column in checks:
+        err = limits.problem(what, value if value is None else str(value), column)
+        if err is not None:
+            return err
+    return None
+
+
 def _current_of(session: Session, art: Artifact) -> Artifact:
     """The alias's current artifact: `art`, or the end of its chain of newer revisions."""
     seen: set[int] = set()
@@ -162,8 +186,18 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         a.alias: a
         for a in session.scalars(select(Artifact).where(Artifact.superseded_by_id.is_(None)))
     }
+    too_long: set[str] = set()
+    skipped: set[str] = set()   # entries skipped below: a skipped entry changes nothing
     for alias, entry in registry.get("models", {}).items():
         lk = locked.get(alias)
+        err = _too_long(alias, entry, lk)
+        if err is not None:
+            # A name that does not fit its column is never cut: the alias is skipped and
+            # reported, like a held or removed one, and the rest of the registry applies.
+            report.skipped.append(f"{limits.shown(alias)}: {err}")
+            too_long.add(alias)
+            skipped.add(alias)
+            continue
         art = existing.get(alias)
         new_rev = lk.get("revision") if lk else None
         is_new = art is None
@@ -172,6 +206,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             if clash is not None:
                 # Its folder is another artifact's but for case (issue 120): never written.
                 report.skipped.append(f"{alias}: {clash}")
+                skipped.add(alias)
                 continue
             art = Artifact(alias=alias)
             session.add(art)
@@ -181,6 +216,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             # Removed from the library by the user: a registry import never brings it back.
             report.skipped.append(f"{alias}: removed from the library; download it again "
                                   "to restore it")
+            skipped.add(alias)
             continue
         elif art.revision and new_rev and art.revision != new_rev and art.held:
             # Held: the alias keeps its revision and every field. Skipped and reported,
@@ -188,6 +224,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.skipped.append(
                 f"{alias}: held at {art.revision[:8]}; the lock has {new_rev[:8]}. Untick "
                 "Hold revision and import again to update it")
+            skipped.add(alias)
             continue
         elif art.revision and new_rev and art.revision != new_rev:
             report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
@@ -204,12 +241,15 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         art.format = entry.get("format", "unknown")
         art.role = entry.get("role", "target")
         art.quantization = _quant(entry)
-        art.license = str(entry.get("license")) if entry.get("license") else None
+        # Display text: cut to its column, never refused.
+        art.license = limits.cut(str(entry["license"]) if entry.get("license") else None,
+                                 Artifact.license)
         art.personal_use = bool(entry.get("personal_use", False))
         art.include = entry.get("include")
         art.engines = list(entry.get("engines") or [])
         art.purpose = list(entry.get("purpose") or [])
-        art.notes = entry.get("notes")
+        art.notes = limits.cut(str(entry["notes"]) if entry.get("notes") else None,
+                               Artifact.notes)
         art.validation = entry.get("validation")
         if is_new:
             # The registry's storage_policy only places a new artifact. After that the
@@ -241,7 +281,11 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
     # Drafts are dependencies of their targets.
     for alias, entry in registry.get("models", {}).items():
         draft = entry.get("draft")
-        if not draft or alias not in existing:   # skipped above: not in the registry
+        if not draft or alias not in existing or alias in skipped:
+            continue   # skipped above: its draft link stays as it was too
+        if draft in too_long:
+            report.warnings.append(f"{alias}: draft {limits.shown(draft)} was skipped "
+                                   "(see skipped)")
             continue
         if draft not in existing:
             report.warnings.append(f"{alias}: draft {draft} is not in the registry")

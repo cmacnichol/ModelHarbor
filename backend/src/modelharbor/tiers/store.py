@@ -11,6 +11,7 @@ from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     OPEN_SCAN_STATES,
     TIER_LEVELS,
+    Agent,
     Artifact,
     Copy,
     FoundModel,
@@ -151,6 +152,19 @@ def create_tier(session: Session, change: TierChange) -> Tier:
     return tier
 
 
+def _forget_reach(session: Session, name: str, folder: str) -> None:
+    """The tier's folder changed: an agent whose last report used another folder no longer
+    reaches the tier (issue 154), as if that report had come in now, so no job or scan goes
+    to it until its next hello reports the new folder (the next ping asks for one)."""
+    for agent in session.scalars(select(Agent)):
+        info = (agent.tiers or {}).get(name)
+        if not info or not info.get("reached") or info.get("folder") == folder:
+            continue
+        why = (f"it used the folder {info.get('folder')!r}, and the tier's folder is "
+               f"{folder!r}: it uses the new one after its next hello")
+        agent.tiers = {**agent.tiers, name: {**info, "reached": False, "why": why}}
+
+
 def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
     """Rename, re-level or re-budget a tier. Copies follow the tier, so renaming is safe.
     The folder changes only while the tier holds no copies: every copy's path is relative to
@@ -166,6 +180,7 @@ def update_tier(session: Session, tier: Tier, change: TierChange) -> Tier:
                 tier.folder = folder
                 tier.marker_written = None   # agents look for the marker in the new folder
                 tier.local_access = None
+                _forget_reach(session, tier.name, folder)
         old_level = tier.level
         if change.swap and change.level is not None and change.level != old_level:
             other = session.scalar(select(Tier).where(Tier.level == change.level))

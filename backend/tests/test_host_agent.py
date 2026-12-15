@@ -247,6 +247,129 @@ def test_a_protocol_4_agent_is_refused_and_counts_as_not_connected(world, tmp_pa
         "ai-01 speaks protocol 4; the service needs 5 or later: upgrade it")
 
 
+# Every agent route but hello and ping, with a body it would take from a current agent.
+REFUSED_BELOW_5 = {
+    ("POST", "/api/agent/access"): {"tiers": {}},
+    ("GET", "/api/agent/tiers"): None,
+    ("GET", "/api/agent/aliases"): None,
+    ("GET", "/api/agent/jobs/next"): None,
+    ("POST", "/api/agent/jobs/claim"): {},
+    ("POST", "/api/agent/scans/claim"): None,
+    ("POST", "/api/agent/scans/{scan_id}/progress"): {"claim": "c"},
+    ("POST", "/api/agent/scans/{scan_id}/report"): {"claim": "c", "page": 0, "final": True},
+    ("POST", "/api/agent/jobs/{job_id}/progress"): {"claim": "c", "bytes_done": 1},
+    ("POST", "/api/agent/jobs/{job_id}/finish"): {"claim": "c", "result": {"status": "done"}},
+    ("POST", "/api/agent/engines"): {"engines": []},
+    ("POST", "/api/agent/ready"): {"artifact": "m"},
+    ("GET", "/api/agent/ready"): None,
+}
+
+
+def test_an_agent_below_protocol_5_is_refused_on_every_route_but_hello_and_ping(world):
+    """Issue 153: nothing an agent below protocol 5 reports is kept. Its engine report was
+    kept, so the in-use guard took its word for a loaded model."""
+    from modelharbor.api import agent as agent_api
+    from modelharbor.catalog.models import UsageHour
+    client, _, roots = world
+    routes = {(m, r.path) for r in agent_api.router.routes for m in r.methods}
+    assert routes - set(REFUSED_BELOW_5) == {("POST", "/api/agent/hello"),
+                                             ("POST", "/api/agent/ping")}
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    assert client.post("/api/agent/hello", json={"protocol": 4},
+                       headers=_auth(token)).status_code == 426
+    for (method, path), body in REFUSED_BELOW_5.items():
+        url = path.replace("{scan_id}", "1").replace("{job_id}", "1")
+        r = client.request(method, url, json=body, headers=_auth(token),
+                           params={"artifact": "m", "name": "m"} if method == "GET" else None)
+        assert r.status_code == 426, (method, path, r.status_code, r.text)
+        assert r.json()["min_protocol"] == 5
+        assert "speaks protocol 4; the service needs 5" in r.json()["detail"]
+
+    report = {"engines": [{"name": "llama-old", "type": "llama-server", "models": [
+        {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True,
+         "requests": 3, "tokens_in": 10, "tokens_out": 20}]}]}
+    assert client.post("/api/agent/engines", json=report,
+                       headers=_auth(token)).status_code == 426
+    assert client.get("/api/agents").json()["agents"][0]["engines"] == []
+    a = next(x for x in client.get("/api/catalog/artifacts").json() if x["id"] == art)
+    assert not a["loaded_on"] and not a["requests_30d"]
+    with new_session() as session:
+        from modelharbor.tiers.state import in_use_ids
+        assert art not in in_use_ids(session)
+        assert not session.scalars(select(EngineState)).all()
+        assert not session.scalars(select(EngineProfile)).all()
+        assert not session.scalars(select(UsageHour)).all()
+
+    # The ping still shows it alive (the Agents page asks to upgrade it); after an upgraded
+    # agent's hello every route takes it again.
+    assert client.post("/api/agent/ping", json={}, headers=_auth(token)).status_code == 200
+    assert client.post("/api/agent/hello", json={"protocol": 5},
+                       headers=_auth(token)).status_code == 200
+    assert client.post("/api/agent/engines", json=report,
+                       headers=_auth(token)).status_code == 204
+
+
+def test_engine_reports_of_an_agent_refused_later_count_for_nothing(world):
+    """Issue 153, maintainer decision 2026-12-14: an agent that reported engines at protocol
+    5 and then says hello at 4 is refused; its stored reports are kept but ignored while it
+    is refused, so they neither mark a model in use nor block its removal. Its next report
+    after an accepted hello counts as usual."""
+    from modelharbor.tiers.state import in_use_ids
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    assert client.post("/api/agent/hello", json={"protocol": 5},
+                       headers=_auth(token)).status_code == 200
+    report = {"engines": [{"name": "llama", "type": "llama-server", "models": [
+        {"model": "m", "tier": "ssd", "dir": "hf/org/m", "loaded": True, "requests": 3}]}]}
+    assert client.post("/api/agent/engines", json=report,
+                       headers=_auth(token)).status_code == 204
+    with new_session() as session:
+        assert art in in_use_ids(session)
+
+    assert client.post("/api/agent/hello", json={"protocol": 4},
+                       headers=_auth(token)).status_code == 426
+    with new_session() as session:
+        assert art not in in_use_ids(session)
+        assert session.scalars(select(EngineState)).all()       # kept, not deleted
+        assert session.scalars(select(EngineProfile)).all()
+    a = next(x for x in client.get("/api/catalog/artifacts").json() if x["id"] == art)
+    assert not a["loaded_on"] and not a["in_use"]
+    assert client.get("/api/agents").json()["agents"][0]["engines"] == []
+    host = client.get("/api/engines").json()["hosts"][0]
+    assert [e["status"] for e in host["engines"]] == ["needs upgrade"]
+    r = client.get(f"/api/catalog/artifacts/{art}/removal")
+    assert r.status_code == 200 and r.json()["refusals"] == [], r.text
+
+    # Upgraded: its stored report counts again until its next report replaces it.
+    assert client.post("/api/agent/hello", json={"protocol": 5},
+                       headers=_auth(token)).status_code == 200
+    with new_session() as session:
+        assert art in in_use_ids(session)
+    assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["status"] == "reachable"
+
+
+def test_a_ping_from_an_agent_below_protocol_5_extends_no_lease(world):
+    """It can no longer report the job's result, so its ping must not keep the job running
+    past its lease."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    soon = utcnow() + dt.timedelta(seconds=5)
+    with new_session() as session:
+        session.get(TransferJob, spec["job"]).lease_until = soon
+        session.commit()
+        before = session.get(TransferJob, spec["job"]).lease_until
+    assert client.post("/api/agent/hello", json={"protocol": 4},
+                       headers=_auth(token)).status_code == 426
+    r = client.post("/api/agent/ping", headers=_auth(token),
+                    json={"state": "running", "job": spec["job"], "claim": spec["claim"]})
+    assert r.status_code == 200
+    with new_session() as session:
+        assert session.get(TransferJob, spec["job"]).lease_until == before
+
+
 def test_a_hello_with_a_long_version_and_os_is_stored_cut_to_size(world):
     """PostgreSQL refuses a value longer than its column, where SQLite kept it."""
     client, _, _ = world
@@ -1141,8 +1264,8 @@ def test_with_no_agent_connected_scans_and_imports_wait_and_say_why(world):
     scan = _scan(client)  # no agent, no local agent
     s = _scan_now(client, scan["id"])
     assert s["state"] == "waiting" and s["detail"] == (
-        "waiting: no agent works on flash: choose its agent on the Tiers page, or tick "
-        "Local agent for flash if this service reaches it")
+        "waiting: no agent works on flash: choose an agent for flash on the Tiers page, or "
+        "tick Local agent for flash if this service reaches it")
 
     agent = _ready(client, roots)
     assert _scan_now(client, scan["id"])["state"] == "queued"
