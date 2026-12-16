@@ -485,6 +485,7 @@ export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported" | "needs upgrade";
 
 export interface MonitoredEngine {
+  pending_refresh?: { engine_id: number; change: string; approved: boolean } | null;
   name: string;
   type: string | null;
   status: EngineStatus;
@@ -797,6 +798,8 @@ export const api = {
   agents: () => req<Agents>("/api/agents"),
   agentInstall: () => req<AgentInstall>("/api/agents/install"),
   engines: () => req<EnginesPage>("/api/engines"),
+  refreshEngine: (engine_id: number, change: string) =>
+    req<void>("/api/engines/refresh", post({ engine_id, change, confirm_unload: true })),
   addAgent: (name: string, token: string | null) =>
     req<AgentCreated>("/api/agents", post(token ? { name, token } : { name })),
   replaceToken: (id: number, token: string | null) =>

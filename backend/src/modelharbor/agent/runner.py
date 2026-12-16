@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from modelharbor import __version__
 from modelharbor.agent import engines as engine_io
 from modelharbor.agent import executor
@@ -605,14 +607,27 @@ class Agent:
                               "valid token")
                 self.refused.set()
 
-    def engine_reports(self) -> list[dict]:
-        return engine_io.read_all(self.cfg.engines, self.model_folders())
+    def engine_reports(self, http: httpx.Client | None = None) -> list[dict]:
+        return engine_io.read_all(self.cfg.engines, self.model_folders(), http)
+
+    def poll_engines(self, http: httpx.Client | None = None) -> None:
+        self.client.engines(self.engine_reports(http), self.engine_s)
+        if self.execute:
+            for config in self.cfg.engines:
+                if config["type"] != "omlx":
+                    continue
+                engine = engine_io.Engine.from_dict(config)
+                task = self.client.claim_refresh(engine.name, engine.url)
+                if task:
+                    ok = engine_io.refresh_omlx(engine, immediate=task["immediate"] is True,
+                                                http=http)
+                    self.client.finish_refresh(task["claim"], task["change"], ok)
 
     def _engine_loop(self) -> None:
         while not self.stop.is_set():
             if self.cfg.engines:
                 try:
-                    self.client.engines(self.engine_reports(), self.engine_s)
+                    self.poll_engines()
                 except (Unreachable, Refused) as e:
                     log.debug("engine report not sent: %s", e)
             self.stop.wait(self.engine_s)

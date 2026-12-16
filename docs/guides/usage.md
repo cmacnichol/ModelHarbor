@@ -44,7 +44,7 @@ The local agent and every host agent: their state, tiers, access and engines, an
 
 ## Engines
 
-The inference engines the agents watch, grouped by host, with what each has loaded. Read only: nothing on it starts, stops or changes an engine.
+The inference engines the agents watch, grouped by host, with what each has loaded. For a pending oMLX refresh, **Refresh now** asks for confirmation before unloading all loaded models.
 
 - The page: [host-agent.md](../host-agent.md), "Engines page".
 - Which engines are supported and how to list one: [Supported engines](engines.md).

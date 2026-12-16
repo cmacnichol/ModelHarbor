@@ -295,7 +295,7 @@ The local agent has one row: built in, no token, the tiers it works on or is the
 
 ### Engines page
 
-Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /api/engines`. It lists every engine an agent watches, grouped by host (the local agent first, as "This machine", then each host agent by name; a host with no engine is left out), from what the agents reported on their engine poll (step 10). **Read only:** the service never polls an engine and never connects in to an agent, and the page has no start, stop or restart control.
+Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /api/engines`. It lists every engine an agent watches, grouped by host (the local agent first, as "This machine", then each host agent by name; a host with no engine is left out), from what the agents reported on their engine poll (step 10). The service never polls an engine or connects in to an agent. The page can approve an immediate [oMLX refresh](#omlx-on-macos-researched-2026-12-11).
 
 | For each engine | |
 |---|---|
@@ -819,12 +819,16 @@ From the [oMLX repository](https://github.com/jundot/omlx): its README, `docs/ad
 | Callers and admin | `--api-key`; listening on the network requires a main key. The admin calls take the main key as a bearer token |
 | Disk cache | A paged cache on the SSD (`--paged-ssd-cache-dir`, default size half the free disk). It is not a tier and is budgeted apart from weights |
 
-Planned integration, informed by the macOS run below (2026-12-16 decision):
+Integration based on the macOS run below (2026-12-16 decision, issue 203).
 
 1. **Model folder.** Point oMLX at `<model folder>/hf` under the serving tier, for example `/opt/ai/models/hf`. A verified copy can still be waiting for discovery.
-2. **Pending refresh.** After a verified addition or a removal, show a pending refresh in the UI. Automatically call `POST /admin/api/reload` only when a fresh report confirms no models are loaded. Otherwise wait or let the user explicitly approve an immediate refresh after warning that it unloads every loaded model. A transfer never authorizes an unload. Refresh approval does not bypass [transfer guards](tiering.md#guards).
+2. **Pending refresh.** A verified addition, replacement or removal on the serving tier marks each monitored oMLX engine as pending on the Engines page. The agent automatically calls `POST /admin/api/reload` only when fresh activity and model responses confirm that nothing is loaded or busy. Unknown or conflicting state defers the refresh. **Refresh now** warns that every loaded model will unload. Confirming allows one immediate attempt on the next agent poll, for this engine and change only. A transfer never authorizes an unload. Refresh approval does not bypass [transfer guards](tiering.md#guards).
 3. **oMLX is left running on its own**; llama-swap does not start it. Unlike LM Studio, its value is the pool of several loaded models and its cache, and one process per model under llama-swap would give both up.
 4. **Monitoring and usage** (steps 10 and 11) read `/admin/api/activity` and `/admin/api/stats`; the agent sends the differences between polls.
+
+The service stores the latest serving change on the tier and the last acknowledged refresh per engine. This coalesces changes and keeps newer work pending when an earlier refresh finishes. Upgrade both the service and the agent. After an engine report the executing host agent claims pending work through `POST /api/agent/engines/refresh` and acknowledges it through `POST /api/agent/engines/refreshed`. The local agent uses the same rules in process. Dry runs never reload. The engine URL and admin key come from the agent's configuration and environment.
+
+The explicit approval expires after one minute and is consumed on claim, even if the call fails. A claim also expires after one minute. A failed or lost refresh remains pending for an idle check or another confirmation. The idle check and reload are separate calls, so a new request can still arrive between them.
 
 A request for a missing model fails at oMLX until the copy is verified and oMLX has discovered it. A future proxy could hold the request through promotion and any pending refresh, subject to the same refresh policy.
 

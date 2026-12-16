@@ -155,6 +155,52 @@ def read_all(engines: list[dict], roots: Mapping[str, Path],
     return [read(Engine.from_dict(e), roots, http, counters) for e in engines]
 
 
+def _idle(models: object, activity: object) -> bool:
+    """Positive evidence only. The monitoring adapter tolerates missing fields, but
+    an unreadable or unfamiliar response must never authorize an unload."""
+    rows = models.get("models") if isinstance(models, dict) else models
+    if not isinstance(rows, list) or not isinstance(activity, dict):
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("loaded") is not False:
+            return False
+        if any(row.get(key, False) is not False for key in ("is_loaded", "is_loading", "busy")):
+            return False
+        if any(row.get(key, "unloaded") != "unloaded" for key in ("state", "status")):
+            return False
+    if any(activity.get(key, []) != [] for key in (
+        "loaded_models", "loaded", "running", "active", "requests", "in_flight"
+    )):
+        return False
+    active = activity.get("active_models")
+    if isinstance(active, dict):
+        count = active.get("total_active_requests", 0)
+        return active.get("models") == [] and type(count) is int and count == 0
+    return "active_models" not in activity and activity.get("loaded_models") == []
+
+
+def refresh_omlx(engine: Engine, *, immediate: bool, http: httpx.Client | None = None) -> bool:
+    """Only the operator's one-shot approval allows a reload without a fresh idle check."""
+    if engine.type != "omlx":
+        return False
+    client = http or httpx.Client(timeout=5)
+    headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
+    base = engine.url + "/admin/api/"
+    try:
+        if not immediate:
+            activity = client.get(base + "activity", headers=headers).raise_for_status().json()
+            models = client.get(base + "models", headers=headers).raise_for_status().json()
+            if not _idle(models, activity):
+                return False
+        client.post(base + "reload", headers=headers).raise_for_status()
+        return True
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return False
+    finally:
+        if http is None:
+            client.close()
+
+
 def loaded_under(reports: list[dict], tier: str, folder: str,
                  alias: str | None = None) -> bool:
     """True when a fresh report has a model loaded whose files are in `folder` on `tier`,
