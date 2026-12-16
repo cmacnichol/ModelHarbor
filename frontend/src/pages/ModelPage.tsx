@@ -35,7 +35,7 @@ function tokens(n: number | null): string | null {
 export default function ModelPage({ repo, at, onBack }: { repo: string; at: ModelAt; onBack: () => void }) {
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [card, setCard] = useState<string | null>(null);
-  const [library, setLibrary] = useState<Artifact[]>([]);
+  const [library, setLibrary] = useState<Artifact[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [advice, setAdvice] = useState<string | null>(null);
@@ -54,7 +54,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   useEffect(() => {
     setDetail(null);
     setCard(null);
-    setLibrary([]);
+    setLibrary(null);
     setError(null);
     setChosen(null);
     setAdvice(null);
@@ -134,7 +134,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   const [author, name] = (combined ? s.family || repo : repo).split("/");
   // A family page spans repositories: the header shows the selected variant's commit.
   const commit = combined ? chosenVariant?.revision : detail.revision;
-  const current = library.filter((a) => !a.superseded);
+  const current = library?.filter((a) => !a.superseded) ?? [];
   const perRepo = (r: string) => detail.variants.filter((v) => v.repo === r).length;
   // A variant can have more than one entry when a commit was added as a new alias beside a held
   // one: the entry at the variant's commit, else the one a new commit goes to (the service's order).
@@ -257,7 +257,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need.
             </p>
 
-            {chosenVariant && (
+            {/* Wait for the Library alias before asking for a new download suggestion. */}
+            {chosenVariant && library !== null && (
               <div className="add-panel">
                 <div className="row">
                   <strong className="mono">{chosenVariant.quantization ?? chosenVariant.key}</strong>
@@ -343,8 +344,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
           </section>
           <section className="side-box">
             <h4>In your library</h4>
-            {library.length === 0 && <p className="muted small">Not in the catalog yet.</p>}
-            {library.map((a) => (
+            {library?.length === 0 && <p className="muted small">Not in the catalog yet.</p>}
+            {library?.map((a) => (
               <div key={a.label} className="lib-entry">
                 <div className="mono">
                   {a.label}
