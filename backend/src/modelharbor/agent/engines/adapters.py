@@ -1,8 +1,7 @@
 """Engine adapters, one per engine type. Each reads its engine over localhost and returns
 the `models` part of a report (see modelharbor.agent.engines).
 
-Every endpoint and field used here comes from the engines' documentation (docs/host-agent.md,
-step 10 and the research sections); none has been checked against a live engine. Parsing
+See docs/host-agent.md for the versions checked against live engines. Parsing
 is lenient: a missing field falls back to a default, but an engine that did not answer
 raises, so that the caller reports it as not reachable rather than as "nothing loaded".
 """
@@ -139,16 +138,17 @@ def _items(data: Any, *keys: str) -> list[dict]:
 
 def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | None,
            loaded: bool, busy: bool, requests: int | None = None,
-           tokens_in: int | None = None, tokens_out: int | None = None) -> dict:
+           tokens_in: int | None = None, tokens_out: int | None = None,
+           *, directory: bool = False) -> dict:
     """One model of a report: located by its path where the engine gives one under a tier
     root, else by the id map in agent.yml."""
     tier = folder = file = None
-    found = locate(path, roots)
+    found = locate(path, roots, directory=directory)
     if found:
         tier, folder, file = found
     else:
         tier, folder = by_id(engine, model)
-        if path and folder is None:
+        if path and folder is None and not directory:
             file = PurePath(path).name
     r, ti, to = _delta(engine, model, requests, tokens_in, tokens_out)
     return {"model": model, "tier": tier, "dir": folder, "file": file,
@@ -351,8 +351,8 @@ def _omlx_ids(entries: Iterable[Any]) -> set[str]:
 
 @adapter("omlx")
 def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
-    """oMLX's admin API, with the main key as a bearer token. From the repository's
-    docs/admin-api.md; unverified against a live engine.
+    """oMLX's admin API, with the main key as a bearer token. On 0.8.6rc2 model_path is
+    the model folder and active_models.models contains per-model activity (issue 181).
 
     GET /admin/api/models: a list (or {"models": [...]}) of {"id", "path"?, "loaded" |
     "state" | "status"}. GET /admin/api/activity: `loaded`/`loaded_models` (adds to the
@@ -371,8 +371,20 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
             loaded_ids = _omlx_ids(_first(act, "loaded_models", "loaded") or [])
             busy_ids = _omlx_ids(_first(act, "running", "active", "requests",
                                         "in_flight") or [])
+            for item in _items(act.get("active_models"), "models"):
+                mid = str(_first(item, "id", "model_id", "name") or "")
+                if not mid:
+                    continue
+                loaded_ids.add(mid)
+                if (item.get("is_loading") or (_int(item.get("active_requests")) or 0) > 0
+                        or (_int(item.get("waiting_requests")) or 0) > 0):
+                    busy_ids.add(mid)
     except (httpx.HTTPStatusError, ValueError):
         pass
+    # A model may have appeared since the models call. Keep the activity in the report
+    # even without a path, so an unknown load still guards the serving tier.
+    listed = {str(_first(m, "id", "model_id", "name")) for m in rows}
+    rows.extend({"id": mid} for mid in sorted((loaded_ids | busy_ids) - listed))
     models = []
     for m in rows:
         mid = str(_first(m, "id", "model_id", "name") or "")
@@ -393,8 +405,9 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
                                    "total_completion_tokens"))
         except (httpx.HTTPStatusError, ValueError):
             pass
-        models.append(_entry(engine, roots, mid, _first(m, "path", "model_path"),
-                             loaded or mid in busy_ids, mid in busy_ids, req, tin, tout))
+        models.append(_entry(engine, roots, mid, m.get("model_path") or m.get("path"),
+                             loaded or mid in busy_ids, mid in busy_ids, req, tin, tout,
+                             directory=bool(m.get("model_path"))))
     return {"models": models}
 
 

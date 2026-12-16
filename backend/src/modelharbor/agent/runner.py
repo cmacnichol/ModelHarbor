@@ -618,11 +618,18 @@ class Agent:
             self.stop.wait(self.engine_s)
 
     def _in_use(self, folder: Path) -> bool:
-        """A fresh read of this host's engines just before a removal (step 10)."""
-        if not self.cfg.engines or self.job is None:
+        """A fresh engine read before a removal or serving replacement (step 10)."""
+        if self.job is None or (not self.cfg.engines and not self.job.guard_serving):
             return False
         reports = engine_io.read_all(self.cfg.engines, self.model_folders(self.job.folders),
                                      counters=False)
+        if self.job.guard_serving:
+            try:
+                reason = self.client.serving_guard(self.job.job, self.job.claim, reports)
+            except (Unreachable, Refused) as e:
+                raise executor.Released("cannot confirm the serving guard") from e
+            if reason:
+                raise executor.Released(reason)
         return engine_io.loaded_under(reports, self.job.dest.tier,
                                       self.job.dest.dir, self.job.alias)
 

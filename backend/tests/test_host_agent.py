@@ -594,6 +594,143 @@ def test_engine_reports_mark_a_model_loaded_and_count_its_use(world):
         assert art in in_use_ids(session)
 
 
+def test_omlx_folder_ties_usage_and_removal_guard_to_the_artifact(world):
+    from test_engines import client as engine_client
+    from test_engines import engine
+
+    from modelharbor.agent import engines
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots, on="ssd")
+    routes = {
+        "/admin/api/models": {"models": [
+            {"id": "m", "model_path": str(roots["ssd"] / "hf/org/m"), "loaded": True}]},
+        "/admin/api/activity": {"active_models": {"models": [
+            {"id": "m", "active_requests": 1}]}},
+    }
+    for total in (4, 7):
+        routes["/admin/api/stats?scope=session&model=m"] = {"total_requests": total}
+        report = engines.read(engine("omlx", name="mlx-live-shape"), roots, engine_client(routes))
+        assert client.post("/api/agent/engines", headers=_auth(token),
+                           json={"engines": [report]}).status_code == 204
+    model = client.get("/api/catalog/artifacts").json()[0]
+    assert model["id"] == art and model["loaded_on"] == ["mlx-live-shape"]
+    assert model["requests_30d"] == 3
+    assert client.get(f"/api/catalog/artifacts/{art}/removal").json()["refusals"]
+
+
+def test_ambiguous_engine_folder_guards_both_variants_until_identified(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    first = _artifact(roots, on="ssd", alias="shared")
+    second = _artifact(roots, on="ssd", alias="other")
+    with new_session() as session:
+        variant = session.get(Artifact, second)
+        variant.repo = "org/shared"
+        variant.copies[0].path = "hf/org/shared"
+        variant.files.append(ArtifactFile(path="other.gguf", size=1))
+        session.commit()
+
+    model = {"model": "shared", "tier": "ssd", "dir": "hf/org/shared", "loaded": True}
+    report = {"name": "mlx", "type": "omlx", "models": [model]}
+    fresh = client.post(f"/api/agent/jobs/{spec['job']}/progress", headers=_auth(token),
+                        json={"claim": spec["claim"], "guard_reports": [report]})
+    assert "unknown loaded model" in fresh.json()["guard"]
+    model["alias"] = "m"  # an unrelated alias cannot disambiguate the shared folder
+    assert client.post("/api/agent/engines", headers=_auth(token),
+                       json={"engines": [report]}).status_code == 204
+    for art in (first, second):
+        preview = client.get(f"/api/catalog/artifacts/{art}/removal").json()
+        assert any("unknown loaded model" in r for r in preview["refusals"])
+
+    model["file"] = "other.gguf"
+    assert client.post("/api/agent/engines", headers=_auth(token),
+                       json={"engines": [report]}).status_code == 204
+    loaded = [a["id"] for a in client.get("/api/catalog/artifacts").json() if a["loaded_on"]]
+    assert loaded == [second]
+
+
+def test_fresh_guard_checks_other_agents_reports_received_after_claim(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _, other = _add_agent(client, name="watcher", tiers=())
+    spec = _claimed(client, token, roots)
+    engine = {"name": "swap", "type": "llama-swap", "models": [
+        {"model": "chat", "alias": "m", "loaded": True}]}
+    assert client.post("/api/agent/engines", headers=_auth(other),
+                       json={"engines": [engine]}).status_code == 204
+    fresh = client.post(f"/api/agent/jobs/{spec['job']}/progress", headers=_auth(token),
+                        json={"claim": spec["claim"], "guard_reports": []})
+    assert fresh.json()["guard"] == "swap has m loaded"
+
+
+def test_unidentified_load_blocks_serving_removal_until_unloaded(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    art = _artifact(roots, on="ssd")
+
+    def report(loaded):
+        engine = {"name": "mlx", "type": "omlx", "models": [
+            {"model": "mystery", "tier": "ssd", "dir": "hf/org/missing", "loaded": loaded}]}
+        assert client.post("/api/agent/engines", headers=_auth(token),
+                           json={"engines": [engine]}).status_code == 204
+
+    report(True)
+    preview = client.get(f"/api/catalog/artifacts/{art}/removal").json()
+    assert any("mlx" in why and "unknown loaded model" in why for why in preview["refusals"])
+    _assign(client, art, "flash")
+    assert agent.once()  # copying out is safe
+    _assign(client, art, "flash")
+    waiting = client.get("/api/jobs").json()["waiting"]
+    assert any(w["op"] == "remove" and "mlx" in w["reason"] for w in waiting)
+    assert not agent.once()
+    assert _copies(client) == {"ssd": "verified", "flash": "verified"}
+
+    report(False)
+    _assign(client, art, "flash")
+    assert agent.once()
+    assert _copies(client) == {"flash": "verified"}
+
+
+def test_unknown_load_blocks_replacement_but_not_new_copy(world):
+    from modelharbor.tiers import jobs
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    old = _artifact(roots, on="ssd")
+    new = _artifact(roots, on="flash", alias="new")
+    other = _artifact(roots, on="flash", alias="other")
+    with new_session() as session:
+        previous, current = session.get(Artifact, old), session.get(Artifact, new)
+        previous.superseded_by_id = new
+        session.flush()
+        current.alias, current.repo, current.revision = "m", "org/m", "b" * 40
+        session.commit()
+    report = {"name": "mlx", "type": "omlx", "models": [{"model": "?", "loaded": True}]}
+    assert client.post("/api/agent/engines", headers=_auth(token),
+                       json={"engines": [report]}).status_code == 204
+    with new_session() as session:
+        tier = session.get(Artifact, old).copies[0].tier
+        for op in ("copy", "download", "import"):
+            job = TransferJob(artifact_id=new, tier_id=tier.id, op=op, state="queued",
+                              rule="assign", reason="test")
+            session.add(job)
+            session.flush()
+            reason = jobs.blocked(session, job)
+            assert reason and "mlx" in reason and "unknown loaded model" in reason
+            session.rollback()
+        job = TransferJob(artifact_id=other, tier_id=tier.id, op="copy", state="queued",
+                          rule="assign", reason="test")
+        session.add(job)
+        session.flush()
+        assert jobs.blocked(session, job) is None
+
+
 def _usage_rows(art):
     from modelharbor.catalog.models import UsageHour
     with new_session() as session:

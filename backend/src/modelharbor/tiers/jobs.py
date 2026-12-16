@@ -125,7 +125,7 @@ def replaced_copies(session: Session, artifact: Artifact, tier: Tier) -> list[Co
 
 
 def blocked(session: Session, job: TransferJob) -> str | None:
-    """Why a queued download or copy must wait, or None when it may start."""
+    """Why a queued transfer must wait, or None when it may start."""
     w = wait(session, job)
     return w[1] if w is not None else None
 
@@ -134,12 +134,20 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     """`blocked` with what kind of wait it is (policy.JobWait): "room" only while removals
     on the tier are queued or running, which is what the job then waits for; "guard" when
     nothing queued clears it."""
-    from modelharbor.tiers.state import in_use_ids
+    from modelharbor.tiers.state import in_use_ids, unknown_load
 
-    busy = in_use_ids(session)
-    if any(c.artifact_id in busy for c in replaced_copies(session, job.artifact, job.tier)):
+    replaced = replaced_copies(session, job.artifact, job.tier) if job.op != "remove" else []
+    if (job.tier.role == TierRole.serving and (job.op == "remove" or replaced)
+            and (why := unknown_load(session))):
+        return "guard", f"waiting: {why}"
+    if job.op == "remove":
+        return None  # the planner checks the remaining removal guards at claim time
+    busy = in_use_ids(session) if replaced else set()
+    if any(c.artifact_id in busy for c in replaced):
         return "guard", (f"waiting: the older revision on {job.tier.name} is in use, and "
                          f"this {job.op} replaces it in place")
+    if job.op == IMPORT:
+        return None
     making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
         TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
         TransferJob.artifact_id != job.artifact_id,

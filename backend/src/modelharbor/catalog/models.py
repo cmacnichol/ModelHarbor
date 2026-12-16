@@ -549,7 +549,7 @@ class UsageEvent(Base):
 
 class EngineState(Base):
     """What one engine an agent watches reported last: one row per model it holds.
-    A model that matched no copy keeps artifact_id unset and guards nothing."""
+    A model that matched no copy keeps artifact_id unset and guards the serving tier."""
 
     __tablename__ = "engine_state"
 

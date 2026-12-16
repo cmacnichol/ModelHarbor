@@ -346,6 +346,23 @@ def test_a_wrapper_engine_started_through_ready_is_in_use(world, tmp_path, fake_
     assert _artifact_view(client, art)["loaded_on"] == []
 
 
+def test_unidentified_fresh_load_releases_removal(world, tmp_path, fake_swap,  # noqa: F811
+                                                  monkeypatch):
+    client, _, roots = world
+    agent, _ = _wrapper_world(client, roots, tmp_path, fake_swap, monkeypatch,
+                              {"ghost": "no-such-alias"})
+    art = _artifact(roots, on="ssd")
+    _assign(client, art, "flash")
+    assert agent.once()
+    _assign(client, art, "flash")
+    # No report has reached the service yet. The pre-removal read sees the unknown load.
+    fake_swap.running = [{"model": "ghost", "state": "ready"}]
+    assert agent.once()
+    remove = next(j for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "remove")
+    assert remove["state"] == "queued" and "unknown loaded model" in remove["detail"]
+    assert (roots["ssd"] / "hf/org/m/model.safetensors").is_file()
+
+
 def test_an_unknown_alias_adds_nothing_and_is_no_error(world, tmp_path, fake_swap,  # noqa: F811
                                                        monkeypatch):
     client, _, roots = world

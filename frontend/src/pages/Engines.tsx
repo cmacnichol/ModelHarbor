@@ -98,7 +98,9 @@ function EngineCard({ e, staleAfter }: { e: MonitoredEngine; staleAfter: number 
               {m.artifact ? (
                 <span className="muted">→ {m.artifact}</span>
               ) : (
-                <span className="muted" title="Matched no copy in the library: it guards nothing">→ unknown model</span>
+                <span className="warn-text">
+                  → unknown model{m.loaded && " · serving tier removals and replacements blocked"}
+                </span>
               )}{" "}
               {m.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
               {m.busy && <span className="badge warn">busy</span>}

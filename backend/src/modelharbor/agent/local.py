@@ -278,9 +278,9 @@ class LocalAgent:
     def next_job(self, session: Session) -> tuple[TransferJob, JobSpec] | None:
         return dispatch.claim(session, self.settings, None)
 
-    def _in_use(self, spec: JobSpec, folders: dict[str, Path]):
-        """A fresh read of this machine's engines just before a removal (step 10)."""
-        if not self.settings.engines:
+    def _in_use(self, session: Session, spec: JobSpec, folders: dict[str, Path]):
+        """A fresh engine read before a removal or serving replacement (step 10)."""
+        if not self.settings.engines and not spec.guard_serving:
             return None
 
         def check(_folder: Path) -> bool:
@@ -288,6 +288,12 @@ class LocalAgent:
 
             reports = engine_io.read_all([e.model_dump() for e in self.settings.engines],
                                          folders, counters=False)
+            if spec.guard_serving:
+                from modelharbor.tiers.engines import fresh_guard
+
+                session.commit()  # read the latest reports after a long transfer
+                if reason := fresh_guard(session, spec.alias or "", reports):
+                    raise executor.Released(reason)
             return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir,
                                           spec.alias)
         return check
@@ -300,7 +306,7 @@ class LocalAgent:
         else:
             folders = self.model_folders(session, spec.tiers)
             result = executor.run(spec, folders, LocalReport(session, job), self.fetch,
-                                  in_use=self._in_use(spec, folders), stop=self.stop)
+                                  in_use=self._in_use(session, spec, folders), stop=self.stop)
             session.refresh(job)
         if result.status == "failed":
             log.warning("job %s failed: %s", job.id, result.reason)

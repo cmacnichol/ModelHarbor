@@ -45,6 +45,7 @@ from modelharbor.catalog.models import (
     ScanState,
     StagingCleanup,
     Tier,
+    TierRole,
     TransferJob,
     utcnow,
 )
@@ -547,10 +548,8 @@ def hand_out_wait(session: Session, job: TransferJob,
         return "guard", job.detail or "waiting: no verified source"
     if job.not_before is not None and job.not_before > now:
         return "turn", job.detail or "waiting after a release"
-    if job.op not in ("remove", jobq.IMPORT):
-        w = jobq.wait(session, job)
-        if w:
-            return w
+    if w := jobq.wait(session, job):
+        return w
     for t in [job.tier] + ([job.source_tier] if job.source_tier else []):
         row = _copy_row(session, job.artifact_id, t.id)
         if row is not None and row.path_mismatch:
@@ -677,7 +676,8 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         own = [s for s in _specs(artifact) if _same(s.path) not in shared]
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
-                       markers=markers, folders=folders, alias=artifact.alias)
+                       markers=markers, folders=folders, alias=artifact.alias,
+                       guard_serving=tier.role == TierRole.serving)
     if not artifact.files:
         raise _Fail("the artifact has no locked file list")
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
@@ -685,6 +685,9 @@ def describe(session: Session, job: TransferJob, settings: Settings,
                    staging=job.staging, markers=markers, folders=folders,
                    delete_after=[] if job.op == IMPORT and artifact.superseded
                    else stale_after(session, artifact, tier, folder))
+    if tier.role == TierRole.serving and jobq.replaced_copies(session, artifact, tier):
+        spec.guard_serving = True
+        spec.alias = artifact.alias
     if job.op == IMPORT:
         from modelharbor.catalog.found import file_map
 

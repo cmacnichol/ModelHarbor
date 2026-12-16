@@ -150,7 +150,7 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 
 | Guard | Blocks |
 |---|---|
-| Unknown loaded model (planned, issue 181) | Block removals and replacements on the affected serving tier while any loaded model there is unidentified. Show the engine and the reason. Unrelated downloads, new copies and inventory may continue. |
+| Unknown loaded model (issue 181) | Block removals and replacements on the affected serving tier while any loaded model there is unidentified. Show the engine and the reason. Unrelated downloads, new copies and inventory may continue. |
 | In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow. The Library shows the same reasons per artifact (`in_use` on `GET /api/catalog/artifacts`, read from the rows this guard reads) |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |

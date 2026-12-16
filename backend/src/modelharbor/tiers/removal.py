@@ -25,10 +25,11 @@ from modelharbor.catalog.models import (
     JobState,
     MoveRequest,
     MoveState,
+    TierRole,
     TransferJob,
     utcnow,
 )
-from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
+from modelharbor.tiers.state import InUse, in_use_reasons, unknown_load, with_dependencies
 
 USER_OPS = ("download", "import")
 
@@ -108,6 +109,9 @@ def plan(session: Session, art: Artifact) -> Plan:
         p.going.append(dep)
         stack.extend(d.requires for d in dep.dependencies)
 
+    serving = any(c.tier.role == TierRole.serving for g in p.going for c in g.copies)
+    if serving and (why := unknown_load(session)):
+        p.refusals.append(why)
     reasons = with_dependencies(session, in_use_reasons(session))
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
