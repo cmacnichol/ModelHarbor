@@ -44,7 +44,7 @@ A newer commit of a current artifact's variant whose files differ from the lock:
 _Avoid_: "new version" for a commit whose files did not change
 
 **Held**:
-An artifact whose revision the user has fixed with the Hold revision checkbox. A download, import or registry import of another commit of it is refused. A download or import offers that commit as a new alias instead, with its files in a folder of its own; a registry import skips the alias and reports it.
+An artifact fixed at a commit by the user or by a registry import that restores a superseded revision. A different commit requires releasing the hold or adding a new alias through Download or Import.
 _Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
 
 **Alias**:
@@ -58,7 +58,13 @@ Each alias in the registry resolved to an exact commit and file list with sizes 
 _Avoid_: pin file
 
 **Provisioning repo**:
-A separate Git repo that provisions the inference host. Its registry and lock (`storage/models.yml`, `storage/models.lock.json`) came before ModelHarbor's: ModelHarbor reads them once, as a registry import, and never writes them back.
+A separate Git repo that provisions the inference host. Its registry and lock can supply a registry import.
+
+**Registry import**:
+A user-initiated, repeatable reading of the provisioning repo’s registry and lock into ModelHarbor. ModelHarbor owns the resulting registry and never synchronizes automatically or writes back.
+
+**Unknown loaded model**:
+A model an engine reports as loaded that ModelHarbor cannot match to an artifact.
 
 **Scan**:
 An agent reads a tier's folders and reports the model files it finds, with what each GGUF file's header says it is (a hint for the match, never proof). It reads no weight content: names, sizes and, per GGUF variant, the header's metadata plus at most 24 bytes per tensor of the tensor list that follows it (names and shapes, never tensor data), within a fixed bound. A scan changes no file.
