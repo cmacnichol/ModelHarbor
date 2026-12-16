@@ -620,6 +620,52 @@ def test_omlx_folder_ties_usage_and_removal_guard_to_the_artifact(world):
     assert client.get(f"/api/catalog/artifacts/{art}/removal").json()["refusals"]
 
 
+def test_ambiguous_engine_folder_guards_both_variants_until_identified(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    spec = _claimed(client, token, roots)
+    first = _artifact(roots, on="ssd", alias="shared")
+    second = _artifact(roots, on="ssd", alias="other")
+    with new_session() as session:
+        variant = session.get(Artifact, second)
+        variant.repo = "org/shared"
+        variant.copies[0].path = "hf/org/shared"
+        variant.files.append(ArtifactFile(path="other.gguf", size=1))
+        session.commit()
+
+    model = {"model": "shared", "tier": "ssd", "dir": "hf/org/shared", "loaded": True}
+    report = {"name": "mlx", "type": "omlx", "models": [model]}
+    fresh = client.post(f"/api/agent/jobs/{spec['job']}/progress", headers=_auth(token),
+                        json={"claim": spec["claim"], "guard_reports": [report]})
+    assert "unknown loaded model" in fresh.json()["guard"]
+    model["alias"] = "m"  # an unrelated alias cannot disambiguate the shared folder
+    assert client.post("/api/agent/engines", headers=_auth(token),
+                       json={"engines": [report]}).status_code == 204
+    for art in (first, second):
+        preview = client.get(f"/api/catalog/artifacts/{art}/removal").json()
+        assert any("unknown loaded model" in r for r in preview["refusals"])
+
+    model["file"] = "other.gguf"
+    assert client.post("/api/agent/engines", headers=_auth(token),
+                       json={"engines": [report]}).status_code == 204
+    loaded = [a["id"] for a in client.get("/api/catalog/artifacts").json() if a["loaded_on"]]
+    assert loaded == [second]
+
+
+def test_fresh_guard_checks_other_agents_reports_received_after_claim(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _, other = _add_agent(client, name="watcher", tiers=())
+    spec = _claimed(client, token, roots)
+    engine = {"name": "swap", "type": "llama-swap", "models": [
+        {"model": "chat", "alias": "m", "loaded": True}]}
+    assert client.post("/api/agent/engines", headers=_auth(other),
+                       json={"engines": [engine]}).status_code == 204
+    fresh = client.post(f"/api/agent/jobs/{spec['job']}/progress", headers=_auth(token),
+                        json={"claim": spec["claim"], "guard_reports": []})
+    assert fresh.json()["guard"] == "swap has m loaded"
+
+
 def test_unidentified_load_blocks_serving_removal_until_unloaded(world):
     client, _, roots = world
     _, token = _add_agent(client)

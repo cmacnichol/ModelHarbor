@@ -133,24 +133,23 @@ def check(reports: list[EngineReport]) -> None:
             raise err
 
 
-def match(session: Session, tier_name: str | None, folder: str | None,
-          file: str | None = None) -> Artifact | None:
-    """The artifact whose copy on `tier_name` is in `folder`. Variants of one repository
+def matching_copies(session: Session, tier_name: str | None, folder: str | None,
+                    file: str | None = None) -> list[Artifact]:
+    """Artifacts with a copy on `tier_name` in `folder`. Variants of one repository
     share a folder; the file names the variant when there is more than one."""
     from modelharbor.tiers.dispatch import folder_of
 
     if not tier_name or folder is None:
-        return None
+        return []
     tier = session.scalar(select(Tier).where(Tier.name == tier_name))
     if tier is None:
-        return None
+        return []
     hits = [c.artifact for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
             if (folder_of(c) or "").lower() == folder.strip("/").lower()]
     if file and len(hits) > 1:
         named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
         hits = named or hits
-    current = [a for a in hits if not a.superseded]
-    return (current or hits or [None])[0]
+    return hits
 
 
 def by_alias(session: Session, alias: object) -> Artifact | None:
@@ -175,6 +174,20 @@ def older_revisions(session: Session, artifact: Artifact) -> list[Artifact]:
         Artifact.id.in_(select(Copy.artifact_id)))).unique())
 
 
+def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None, bool]:
+    """Prefer an unambiguous copy. The flag indicates an alias-only match, where the
+    engine could still be using files from an older revision."""
+    hits = matching_copies(session, model.tier, model.dir, model.file)
+    if len(hits) == 1:
+        return hits[0], False
+    # Multiple owners of a shared folder or file need a matching alias. Otherwise
+    # the unknown-load guard must cover every possible owner.
+    if hits and not any(a.alias == model.alias for a in hits):
+        return None, False
+    artifact = by_alias(session, model.alias)
+    return artifact, artifact is not None
+
+
 def fresh_guard(session: Session, alias: str, reports: list[dict]) -> str | None:
     """Read-only check before changing serving files. An engine may have loaded a model
     since the claim. Only the service knows which folders and aliases match its catalog."""
@@ -195,7 +208,7 @@ def fresh_guard(session: Session, alias: str, reports: list[dict]) -> str | None
         for m in report.models:
             if not m.loaded:
                 continue
-            art = match(session, m.tier, m.dir, m.file) or by_alias(session, m.alias)
+            art, _ = resolve_model(session, m)
             if art is None:
                 return f"{report.name} has an unknown loaded model ({m.model})"
             if art.alias == alias:
@@ -262,13 +275,11 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
             session.delete(row)
         served: Artifact | None = None
         for m in report.models:
-            # The folder wins; the alias only where the folder names no copy.
-            artifact = match(session, m.tier, m.dir, m.file)
-            if artifact is None:
-                artifact = by_alias(session, m.alias)
+            artifact, alias_only = resolve_model(session, m)
+            if alias_only and artifact is not None:
                 # An alias says nothing of the revision: the older ones that still have a
                 # copy stay guarded too (no usage is counted for them).
-                for older in older_revisions(session, artifact) if artifact else ():
+                for older in older_revisions(session, artifact):
                     session.add(EngineState(
                         agent_id=agent_id, engine=report.name,
                         model=limits.cut(m.model, EngineState.model), artifact=older,
