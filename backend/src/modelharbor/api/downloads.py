@@ -106,13 +106,17 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
 def _variant(src: Source, body: DownloadIn) -> tuple[VariantInfo, str, str | None]:
     with reading_source():
         detail = src.detail(body.repo, body.revision, 0)
-    v = next((x for x in detail.variants
-              if x.key == body.variant and x.repo in ("", body.repo)), None)
+    # The source may correct the spelling. Only its own variants qualify, even
+    # when the model page includes a sibling with the same variant key.
+    repo = detail.summary.repo
+    if repo.casefold() != body.repo.casefold():
+        raise HTTPException(409, f"the source identifies this repository as {repo}")
+    v = next((x for x in detail.variants if x.key == body.variant and x.repo == repo), None)
     if v is None:
-        raise HTTPException(404, f"variant {body.variant} not in {body.repo}")
+        raise HTTPException(404, f"variant {body.variant} not in {repo}")
     revision = v.revision or detail.revision
     if not revision:
-        raise HTTPException(502, f"the source gave no commit for {body.repo}")
+        raise HTTPException(502, f"the source gave no commit for {repo}")
     return v, revision, detail.license
 
 
@@ -132,7 +136,7 @@ def _tier(session: Session, tier_id: int | None) -> Tier:
 def _entry(session: Session, body: DownloadIn, v: VariantInfo, revision: str,
            license_: str | None) -> Artifact:
     try:
-        return resolve_entry(session, body.repo, v, revision, license_, body.alias,
+        return resolve_entry(session, v.repo, v, revision, license_, body.alias,
                              new_alias=body.new_alias)
     except EntryError as e:   # a held entry answers with what Add as a new alias needs
         raise HTTPException(e.status, e.payload()) from e
@@ -152,7 +156,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     # The current entry this download moves to another commit, if any: then it is an update,
     # and the click approves replacing the older revision on every tier (rule 12).
     try:
-        before = None if body.new_alias else pick_entry(session, body.repo, v, revision,
+        before = None if body.new_alias else pick_entry(session, v.repo, v, revision,
                                                         body.alias)
     except EntryError:
         before = None   # _entry answers with the same error
@@ -234,7 +238,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
                       alias=body.alias)
     v, revision, license_ = _variant(src, want)
     try:
-        before = pick_entry(session, body.repo, v, revision, body.alias)
+        before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:
         raise HTTPException(e.status, e.payload()) from e
     if before is not None and before.removed:
@@ -246,7 +250,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
                                  "lock")
     asked_by = _ASKED_BY[body.source]
     try:
-        art = resolve_entry(session, body.repo, v, revision, license_, body.alias,
+        art = resolve_entry(session, v.repo, v, revision, license_, body.alias,
                             note=f"Requested by {asked_by}.")
     except EntryError as e:
         session.rollback()
