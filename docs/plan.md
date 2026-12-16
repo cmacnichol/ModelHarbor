@@ -100,7 +100,7 @@ One interface to:
 
 ## Open questions
 
-7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. Issue 84 (`ready --hold`) still depends on testing LM Studio on macOS with nobody logged in, command completion relative to loading, and discovery of a new copy without restarting.
+7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. Specify and test `ready --hold` with llama-swap next.
 
 ## Still unverified
 
@@ -109,7 +109,7 @@ One interface to:
 - `sources/huggingface.py` was checked live against `huggingface_hub` 2.6.0 only (search with `expand`, `model_info(files_metadata=True)`, README fetch). `mlx-community/Qwen3-8B-4bit` resolved to 4.62 GB, matching the provisioning repo's lock. Gated repos are untested.
 - GGUF repos with several projectors (for example F16 and Q8_0 `mmproj`) attach all of them to every variant, which overstates size; pick one projector per variant later.
 - Transfer speeds between tiers (handoff numbers are calculations, not measurements).
-- Assistant replies (issue 188, 2026-12-16) — unusable model suggestions return HTTP 502 with a reason, including malformed search filters and blank explanations. Verified against a mock gateway. Recheck with a live model in issue 94, section 13.1. The provider Test button is still verified only against a mock gateway.
+- Assistant replies (issue 188, 2026-12-16) — unusable model suggestions return HTTP 502 with a reason, including malformed search filters and blank explanations. Verified against a mock gateway. [Section 13.1](https://github.com/cmacnichol/ModelHarbor/issues/94#issuecomment-7784466614) passed with a local 7B model on macOS. The provider Test button is still verified only against a mock gateway.
 - Schema changes: startup adds a newly declared column to an existing database when the column is nullable or has a default (`db.add_missing_columns`; tested on SQLite and PostgreSQL 18). A foreign key, index or new enum type declared on an added column is not created. Any other change (a dropped, renamed or retyped column, a new constraint or index on an existing table) still needs a manual step or a fresh database. Add Alembic before the first such change to data that can't be re-imported; a user's notes are already such data.
 
 ## Known gaps and implementation notes
