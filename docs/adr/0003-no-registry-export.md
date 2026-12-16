@@ -2,6 +2,8 @@
 
 ADR 0001 made ModelHarbor's catalog the registry of record and had it export `models.yml` and the lock into the provisioning repo, for two reasons: the provisioning scripts read those files until ModelHarbor's agents replace them, and the Git history was the only offline record of what was locked. Neither reason holds any more, so we decided ModelHarbor does not export the registry. It still owns the registry (ADR 0001 stands on that), and the registry import stays as a one-way, read-only migration of the provisioning repo's entries.
 
+**Clarification (2026-12-16, issue 192).** The user may repeat the registry import, including after a rollback in the provisioning repo. Each run is explicit. There is no background synchronization. See [registry import](../tiering.md#registry-import) for revision handling.
+
 - Download writes the registry entry and lock and runs the download itself, which covers the provisioning repo's download script, the only script that reads the registry.
 - The staging and verify scripts read model manifests, not the registry; the host agent replaces them (promotion with a sha256 check).
 - Scan and import bring in files that reach a tier any other way (the provisioning repo's download script, a copy by hand, a conversion), so the two can run side by side during the changeover without ModelHarbor writing back.
