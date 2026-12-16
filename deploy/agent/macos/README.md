@@ -107,7 +107,7 @@ sudo -u <service-user> -H env \
   /Users/<service-user>/.local/bin/modelharbor-agent check
 ```
 
-`check` prints where the token came from (and whether `agent.env` is too open), whether the service answers, and one block per tier: root, folder, model folder, mount, state, free space, read, read-only and write (output: `docs/host-agent.md`, step 5). On every reached tier that is not read-only it creates and deletes the probe `.modelharbor-probe-<agent name>` in the model folder; it changes nothing else. Exit code 0 means the install is right; 1 means something in the output failed.
+`check` prints where the token came from (and whether `agent.env` is too open), whether the service answers, and one block per tier: root, folder, model folder, mount, state, free space, read, read-only and write (output: `docs/host-agent.md`, step 5). On every reached tier that is not read-only it creates and deletes the probe `.modelharbor-probe-<agent name>` in the model folder; it changes nothing else. Exit code 0 means the checks passed in this shell. Exit code 1 means a check failed. Verify [daemon access](#full-disk-access) separately.
 
 For each tier whose state is `no marker`, write its marker (dry run first, then `--execute`), then run `check` again:
 
@@ -126,19 +126,27 @@ sudo -u <service-user> -H /opt/homebrew/bin/uv tool upgrade modelharbor
 sudo launchctl kickstart -k system/com.example.modelharbor-agent
 ```
 
+After the restart, follow the [Full Disk Access checks](#full-disk-access) for each network or external tier. A successful SSH check alone cannot confirm daemon access.
+
 From an agent before protocol 5, change each tier in `agent.yml` to its root first (`/opt/ai`, not `/opt/ai/models`), then run `check`.
 
 ## Full Disk Access
 
-**Needed for every tier on a network share or an external drive.** macOS refuses a LaunchDaemon access to network volumes and removable volumes until a grant is made: the agent starts, reaches the service, and reports each such tier not reached ("Operation not permitted"), while `check` run through `sudo` from a terminal passes, because the terminal's own grant covers it. Not needed for a tier in a system folder such as `/opt/ai`.
+**Needed for every tier on a network share or an external drive.** macOS refuses a LaunchDaemon access to network volumes and removable volumes until a grant is made: the agent starts, reaches the service, and reports each such tier not reached ("Operation not permitted"), while `check` run through `sudo` from a terminal passes, because the terminal's own grant covers it. An engine daemon that reads a share needs its own grant. No grant is needed for a tier in a system folder such as `/opt/ai`.
 
-Grant it once, at the console (it cannot be done over SSH): System Settings, Privacy & Security, Full Disk Access, add the Python the tool runs and switch it on. That is the interpreter, not the `modelharbor-agent` script:
+1. Resolve the interpreter that runs the installed agent under the service account.
 
-```sh
-readlink -f "$(sudo -u <service-user> -H /opt/homebrew/bin/uv tool dir)/modelharbor/bin/python"
-```
+   ```sh
+   readlink -f "$(sudo -u <service-user> -H /opt/homebrew/bin/uv tool dir)/modelharbor/bin/python"
+   ```
 
-Then `sudo launchctl kickstart -k system/com.example.modelharbor-agent`. After an upgrade, check the daemon’s own read and write results on the Agents page. If macOS refuses access, resolve the interpreter path again and check its grant at the console. In [issue 182](https://github.com/cmacnichol/ModelHarbor/issues/182), a single grant covered multiple uv Python versions and paths on macOS 27.2.1. A LaunchDaemon using the upgraded tool environment passed the agent’s write probe on both NFS shares after a change from Python 3.14.11 to 3.15.3. A separate shell daemon was still denied. A tier under another protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`) needs the same grant or, better, a move.
+2. At the Mac console, open System Settings → Privacy & Security → Full Disk Access. Add or enable the resolved Python executable. Selecting the `modelharbor-agent` script does not grant access to the interpreter. A managed privacy profile is another option.
+3. After changing the grant, restart the daemon with `sudo launchctl kickstart -k system/com.example.modelharbor-agent`.
+4. On the Agents page, wait for a fresh report from the restarted daemon. Check that each expected tier is reached and readable, and that the write probe passes on writable tiers. If the daemon reports `Operation not permitted`, resolve the interpreter again and check its grant at the console.
+
+**Repeat the verification after upgrades and reinstalls.** In [issue 182](https://github.com/cmacnichol/ModelHarbor/issues/182), an initial upgrade passed. On retest, the agent write probe passed on both shares with the granted interpreter, while a byte-identical Python 3.15.3 installed at a different path was denied.
+
+Other protected locations include another account’s home, `~/Desktop`, `~/Documents` and `~/Downloads`. Prefer a system folder for local tiers.
 
 ## A tier on an external drive
 
