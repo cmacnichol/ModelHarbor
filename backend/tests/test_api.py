@@ -167,6 +167,89 @@ def test_new_revision_supersedes_and_keeps_one_current(client, provisioning_repo
     assert rep["superseded"] == [] and "big" in rep["updated"]
 
 
+def test_registry_rollback_revives_the_same_artifact_and_holds_it(client, provisioning_repo):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    [original] = [a for a in client.get("/api/catalog/artifacts").json() if a["alias"] == "big"]
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+    _relock(provisioning_repo, "big", "b" * 40)
+    report = client.post(url).json()
+    assert report["restored_held"] == ["big: " + "b" * 40]
+    rows = client.get("/api/catalog/artifacts").json()
+    [current] = [a for a in rows if a["alias"] == "big" and not a["superseded"]]
+    assert current["id"] == original["id"]
+    assert current["held"] and current["dependencies"] == ["big-draft"]
+    assert [a["label"] for a in rows if a["superseded"]] == ["big@dddddddd"]
+    assert client.post(url).json()["restored_held"] == []
+    _relock(provisioning_repo, "big", "d" * 40)
+    assert "held" in client.post(url).json()["skipped"][0]
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["rollback", "held"])
+@pytest.mark.parametrize(("field", "replacement"), [
+    ("repo: mlx-community/Big-4bit", "repo: other/Big-4bit"),
+    ("format: mlx", "format: gguf"),
+    ("format: mlx", "format: mlx\n    include: [different.safetensors]"),
+])
+def test_registry_rejects_identity_changes_before_reusing_a_lock(
+        client, provisioning_repo, repeat, field, replacement):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+    _relock(provisioning_repo, "big", "b" * 40)
+    if repeat:
+        assert client.post(url).json()["restored_held"]
+    before = client.get("/api/catalog/artifacts").json()
+    path = provisioning_repo / "storage" / "models.yml"
+    path.write_text(path.read_text(encoding="utf-8").replace(field, replacement, 1),
+                    encoding="utf-8")
+    report = client.post(url).json()
+    assert len(report["skipped"]) == 1 and report["skipped"][0].startswith("big:")
+    assert report["updated"] == ["big-draft"] and not report["restored_held"]
+    assert client.get("/api/catalog/artifacts").json() == before
+
+
+def test_registry_rollback_keeps_the_library_lock_on_repeat_import(client, provisioning_repo):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+
+    # The provisioning lock has lost the digest and size of the original file.
+    path = provisioning_repo / "storage" / "models.lock.json"
+    lock = json.loads(path.read_text(encoding="utf-8"))
+    lock["models"]["big"].update(revision="b" * 40, files=[], total_bytes=0)
+    path.write_text(json.dumps(lock), encoding="utf-8")
+    for _ in range(2):
+        assert client.post(url).status_code == 200
+        [art] = [a for a in client.get("/api/catalog/artifacts").json() if a["label"] == "big"]
+        assert art["files"] == [
+            {"path": "model.safetensors", "size": 30 * 10**9, "sha256": "c" * 64}]
+        assert art["total_bytes"] == 30 * 10**9 and art["held"]
+
+
+def test_registry_rollback_does_not_link_a_removed_draft(client, provisioning_repo):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    rows = client.get("/api/catalog/artifacts").json()
+    [draft] = [a for a in rows if a["alias"] == "big-draft"]
+    path = provisioning_repo / "storage" / "models.yml"
+    original = path.read_text(encoding="utf-8")
+    path.write_text(original.replace("big-draft", "other-draft"), encoding="utf-8")
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+    response = client.post(f"/api/catalog/artifacts/{draft['id']}/remove",
+                           json={"confirm": "big-draft"})
+    assert response.status_code == 200
+    path.write_text(original, encoding="utf-8")
+    _relock(provisioning_repo, "big", "b" * 40)
+    assert client.post(url).json()["warnings"]
+    [art] = [a for a in client.get("/api/catalog/artifacts").json() if a["label"] == "big"]
+    assert art["dependencies"] == ["other-draft"]
+
+
 def test_only_one_current_artifact_per_alias(client):
     from sqlalchemy.exc import IntegrityError
 

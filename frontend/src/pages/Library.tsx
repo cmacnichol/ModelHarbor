@@ -410,6 +410,7 @@ export default function Library() {
         `Created ${r.created.length}, updated ${r.updated.length}` +
           (r.unlocked.length ? `; not locked yet: ${r.unlocked.join(", ")}` : "") +
           (r.superseded.length ? `; new revisions: ${r.superseded.join(", ")}` : "") +
+          (r.restored_held.length ? `; restored with Hold revision: ${r.restored_held.join(", ")}` : "") +
           (r.skipped.length ? `; skipped: ${r.skipped.join("; ")}` : "") +
           (r.warnings.length ? `; warnings: ${r.warnings.join("; ")}` : ""),
       );

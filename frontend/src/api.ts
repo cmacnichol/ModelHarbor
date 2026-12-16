@@ -694,6 +694,7 @@ export const api = {
       updated: string[];
       unlocked: string[];
       superseded: string[];
+      restored_held: string[];
       skipped: string[]; // held aliases the lock has at another commit
       warnings: string[];
     }>(
