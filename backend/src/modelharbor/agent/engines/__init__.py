@@ -155,14 +155,25 @@ def read_all(engines: list[dict], roots: Mapping[str, Path],
     return [read(Engine.from_dict(e), roots, http, counters) for e in engines]
 
 
+def _no_requests(data: dict) -> bool:
+    for key in ("active_requests", "waiting_requests", "total_active_requests",
+                "total_waiting_requests"):
+        count = data.get(key, 0)
+        if type(count) is not int or count != 0:
+            return False
+    return True
+
+
 def _idle(models: object, activity: object) -> bool:
     """Positive evidence only. The monitoring adapter tolerates missing fields, but
     an unreadable or unfamiliar response must never authorize an unload."""
     rows = models.get("models") if isinstance(models, dict) else models
     if not isinstance(rows, list) or not isinstance(activity, dict):
         return False
+    if not _no_requests(activity) or (isinstance(models, dict) and not _no_requests(models)):
+        return False
     for row in rows:
-        if not isinstance(row, dict) or row.get("loaded") is not False:
+        if not isinstance(row, dict) or row.get("loaded") is not False or not _no_requests(row):
             return False
         if any(row.get(key, False) is not False for key in ("is_loaded", "is_loading", "busy")):
             return False
@@ -174,8 +185,7 @@ def _idle(models: object, activity: object) -> bool:
         return False
     active = activity.get("active_models")
     if isinstance(active, dict):
-        count = active.get("total_active_requests", 0)
-        return active.get("models") == [] and type(count) is int and count == 0
+        return active.get("models") == [] and _no_requests(active)
     return "active_models" not in activity and activity.get("loaded_models") == []
 
 

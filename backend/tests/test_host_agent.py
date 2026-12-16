@@ -252,6 +252,11 @@ def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_co
         worker.watch_engines(session, http)
         assert calls == []
         activity["active_models"]["models"] = []
+        models["models"][0].update(active_requests=0, waiting_requests=1)
+        worker.watch_engines(session, http)
+        assert calls == []
+        assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["pending_refresh"]
+        models["models"][0]["waiting_requests"] = 0
         worker.watch_engines(session, http)
         worker.watch_engines(session, http)
         assert calls == ["POST"]

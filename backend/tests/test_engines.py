@@ -290,6 +290,12 @@ def test_omlx_reports_model_folder_and_nested_activity(roots):
 
 
 @pytest.mark.parametrize(("model", "activity"), [
+    ({"loaded": False, "active_requests": 1}, {"active_models": {"models": []}}),
+    ({"loaded": False, "waiting_requests": 1}, {"active_models": {"models": []}}),
+    ({"loaded": False, "active_requests": False}, {"loaded_models": []}),
+    ({"loaded": False, "waiting_requests": "0"}, {"loaded_models": []}),
+    ({"loaded": False}, {"active_models": {"models": [], "total_waiting_requests": 1}}),
+    ({"loaded": False}, {"loaded_models": [], "active_requests": None}),
     ({"loaded": False, "is_loading": True}, {"active_models": {"models": []}}),
     ({"loaded": False, "is_loaded": True}, {"active_models": {"models": []}}),
     ({"loaded": False}, {"active_models": {"models": [], "total_active_requests": False}}),
