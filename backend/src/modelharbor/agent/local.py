@@ -243,8 +243,9 @@ class LocalAgent:
 
     @staticmethod
     def _unchanged(tier: Tier, root: Path) -> bool:
-        """The tier's folder and marker are as its last check found them. A failed read
-        check is left to the scheduled checks."""
+        """The folder, read access and marker agree with the last check."""
+        from modelharbor.agent.runner import read_root
+
         info = tier.local_access or {}
         try:
             present = root.is_dir()
@@ -254,8 +255,12 @@ class LocalAgent:
             return info.get("read") is None and info.get("reached") is False
         if info.get("read") is None:
             return False  # it was not there and is now
+        try:
+            read_root(root)
+        except OSError:
+            return info.get("read") is False
         if info.get("read") is False:
-            return True
+            return False
         was = info.get("reached") is not False
         if tier.marker_written is None:
             return was
