@@ -2,8 +2,11 @@
 # Build: docker build -t modelharbor .   Run: see README.md, "Run with Docker".
 # No secret is passed at build time or baked in: secrets come from the environment at run time.
 
+# CI can pull the same Docker Official Images from another registry.
+ARG OFFICIAL_IMAGES=docker.io/library
+
 # 1. The UI.
-FROM node:22-bookworm-slim AS ui
+FROM ${OFFICIAL_IMAGES}/node:22-bookworm-slim AS ui
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -12,7 +15,7 @@ RUN npm run build
 
 # 2. The Python package, with the UI inside the wheel (backend/hatch_build.py), and its
 #    locked dependencies plus the postgres extra in a virtual environment.
-FROM python:3.12-slim-bookworm AS build
+FROM ${OFFICIAL_IMAGES}/python:3.12-slim-bookworm AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11.18 /uv /usr/local/bin/uv
 ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
 WORKDIR /src/backend
@@ -25,7 +28,7 @@ RUN uv venv /opt/modelharbor \
  && uv pip install --python /opt/modelharbor/bin/python --no-deps /tmp/wheel/*.whl
 
 # 3. The runtime: no build tools, no source tree.
-FROM python:3.12-slim-bookworm
+FROM ${OFFICIAL_IMAGES}/python:3.12-slim-bookworm
 COPY --from=build /opt/modelharbor /opt/modelharbor
 # App files are root-owned and world-readable; the home folder (config/harbor.yml and the
 # SQLite database under data/) and /tiers are writable by any user id, so the container runs
