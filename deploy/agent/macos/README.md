@@ -130,10 +130,23 @@ From an agent before protocol 5, change each tier in `agent.yml` to its root fir
 
 ## Full Disk Access
 
-Not needed for a tier in a system folder (such as `/opt/ai`) or on the NFS mounts under `/nas`. If a tier is placed under a protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`, removable volumes), grant Full Disk Access to the `modelharbor-agent` executable and the Python it runs (System Settings, Privacy & Security, Full Disk Access) or, better, move the tier.
+**Needed for every tier on a network share or an external drive.** macOS refuses a LaunchDaemon access to network volumes and removable volumes until a grant is made: the agent starts, reaches the service, and reports each such tier not reached ("Operation not permitted"), while `check` run through `sudo` from a terminal passes, because the terminal's own grant covers it. Not needed for a tier in a system folder such as `/opt/ai`.
+
+Grant it once, at the console (it cannot be done over SSH): System Settings, Privacy & Security, Full Disk Access, add the Python the tool runs and switch it on. That is the interpreter, not the `modelharbor-agent` script:
+
+```sh
+readlink -f "$(sudo -u <service-user> -H /opt/homebrew/bin/uv tool dir)/modelharbor/bin/python"
+```
+
+Then `sudo launchctl kickstart -k system/com.example.modelharbor-agent`. The grant names one binary by path: after `uv` installs another Python version (an upgrade can), grant the new one. A tier under another protected location (another account's home, `~/Desktop`, `~/Documents`, `~/Downloads`) needs the same grant or, better, a move.
+
+## A tier on an external drive
+
+macOS mounts an external volume when someone logs in at the console, not at boot. On a host that restarts with nobody logged in, the tier stays not reached ("the root /Volumes/<name> is not there") until the volume is mounted; no copy is marked missing meanwhile. To have it at boot the administrator mounts it for the whole system, for example with an `/etc/fstab` entry by volume UUID (`sudo vifs`); that entry has not been run here.
 
 ## What has been run on a real Mac
 
 - **Run** (issue 94, commit `9b3192c`, before protocol 5, with a scratch configuration and an existing service account): this daemon installed from the template; `check` and `init-tier` as the service account; `bootstrap` and `kickstart`; launchd starting it again after a kill; `bootout` leaving no process; and the daemon running after a restart with nobody logged in. All output was in the standard error file, which is why both streams now go to one file.
 - **Run** on the inference host (2026-12-13): the NFS mounts at `/nas/models-flash` and `/nas/models-archive` (`vers=3`, `resvport`) both mount, and an account with the NAS account's user ID could read and write both (an access check only, under the earlier two-account setup).
-- **Not run**: the one-account setup on the inference host (one account with the NAS user ID, owning `/opt/ai`); a real write and a copy job through the mounts; the daemon reaching the shares at boot with nobody logged in, and after sleep, a network change or a NAS restart; this template with one log file and the `/opt/ai` serving tier; the `check` with a write probe.
+- **Run** on the inference host (issue 94, second run, commit `1f58af4`, 2026-12-14, scratch tiers, one service account with the NAS user ID): this template with one log file, installed as written; `check` with its write probe and `init-tier` as the service account; the daemon refused both NFS shares until Full Disk Access was granted to its Python (issue 182), and reading and writing them afterwards; copy jobs to and from a share and scans, run by the daemon and verified; after a restart with nobody logged in, both shares read and written 21 seconds after boot with no login; a share unmounted mid-run (not reached within a minute, reached again after, no copy marked missing); a tier on an external drive, which was not mounted after the restart until `diskutil mount`.
+- **Not run**: the daemon after sleep, a network change or a NAS restart; a read-only NFS export; `uv tool upgrade` as written above; an `/etc/fstab` entry for an external drive. With the NAS unreachable (packets dropped, not unmounted) tier state went stale until the agent was restarted: issue 117.
