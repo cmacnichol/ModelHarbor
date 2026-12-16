@@ -15,10 +15,8 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     EngineProfile,
-    JobState,
     Tier,
     TierRole,
-    TransferJob,
     Workload,
 )
 from modelharbor.config import GB
@@ -135,6 +133,20 @@ def with_dependencies(session: Session,
     return out
 
 
+def _pending_copies(session: Session) -> dict[int, set[str]]:
+    """Destinations still waiting on a proposal or an approved copy."""
+    from modelharbor.catalog.models import JobState, TransferJob
+
+    pending: dict[int, set[str]] = {}
+    for art_id, dest in session.execute(
+        select(TransferJob.artifact_id, Tier.name).join(Tier, Tier.id == TransferJob.tier_id)
+        .where(TransferJob.op == "copy", TransferJob.state.in_(
+            (JobState.proposed, JobState.queued)))
+    ):
+        pending.setdefault(art_id, set()).add(dest)
+    return pending
+
+
 def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list[ArtifactView]:
     """`loaded_ids` are artifacts engines report as loaded (agents, phase 1)."""
     rows = session.scalars(
@@ -149,13 +161,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     ).all()
     labels = {a.id: a.label for a in rows}
     busy = in_use_ids(session, loaded_ids)
-    pending: dict[int, set[str]] = {}
-    for art_id, dest in session.execute(
-        select(TransferJob.artifact_id, Tier.name).join(Tier, Tier.id == TransferJob.tier_id)
-        .where(TransferJob.op == "copy", TransferJob.state.in_(
-            (JobState.proposed, JobState.queued)))
-    ):
-        pending.setdefault(art_id, set()).add(dest)
+    pending = _pending_copies(session)
     # Where an older revision of each alias has a verified copy: what a copy of the current
     # artifact there replaces in place (jobs.replaced_copies; rule 12).
     older: dict[tuple[str, str], set[str]] = {}
