@@ -28,6 +28,7 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
+from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
 
 USER_OPS = ("download", "import")
@@ -111,6 +112,9 @@ def plan(session: Session, art: Artifact) -> Plan:
     reasons = with_dependencies(session, in_use_reasons(session))
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
+        for copy in g.copies:
+            if problem := copy_filename_problem(copy):
+                p.refusals.append(f"cannot safely remove {who} on {copy.tier.name}: {problem}")
         if g.protected:
             p.refusals.append(f"{who} is protected: clear Protected first")
         for r in reasons.get(g.id, []):

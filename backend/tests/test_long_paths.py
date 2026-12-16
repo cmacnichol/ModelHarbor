@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from modelharbor.agent import executor
-from modelharbor.agent.spec import IMPORT, JobSpec, Place
+from modelharbor.agent.spec import IMPORT, FetchFrom, JobSpec, Place
 from modelharbor.agent.transfer import (
     FileSpec,
     TransferError,
@@ -161,6 +161,22 @@ def test_a_path_too_long_for_the_system_gets_a_reason_naming_its_length(error):
     assert "too long for this system" in str(reason)
     assert "longest name in it 300)" in str(reason)
     assert executor._too_long(OSError(errno.ENOENT, "gone", "/x")) is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_agent_checks_all_names_before_a_download_including_old_files(tmp_path, legacy):
+    """A previous service may have accepted a bad lock. No fetch or staging is safe."""
+    bad = "sub/aux.txt"
+    files = [FileSpec("model.gguf", 1)]
+    if not legacy:
+        files.append(FileSpec(bad, 1))
+    spec = JobSpec(job=1, claim="c1", op="download", dest=Place("ssd", "hf/org/m"),
+                   files=files, staging="staging/1", fetch=FetchFrom("org/m", "a" * 40),
+                   delete_after=[bad] if legacy else [])
+    result = executor.run(spec, {"ssd": tmp_path}, Report(),
+                          fetch=lambda *args: pytest.fail("started downloading"))
+    assert result.status == "failed" and bad in result.reason
+    assert not result.touched and list(tmp_path.iterdir()) == []
 
 
 def test_a_name_past_the_system_limit_fails_the_job_naming_the_length(tmp_path):

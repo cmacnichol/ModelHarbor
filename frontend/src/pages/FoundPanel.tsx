@@ -286,7 +286,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
             {shown.map((f) => {
               const m = f.match;
               const hasAgent = agentOn(f.tier_id);
-              const ready = f.state === "new" && m?.confidence === "likely" && hasAgent;
+              const ready = f.state === "new" && m?.confidence === "likely" && hasAgent && !f.filename_problem;
               return (
                 <>
                   <tr key={f.id}>
@@ -332,6 +332,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {m.alias && <span className="muted"> · in the registry as {m.alias}</span>}
                         </span>
                       )}
+                      {f.filename_problem && (
+                        <div className="warn-text small">Cannot import — {f.filename_problem}</div>
+                      )}
                       {f.state === "new" && f.import_error && (
                         <div className="error small">The last import failed: {f.import_error}</div>
                       )}
@@ -352,7 +355,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                             </button>
                           )}
                           {!hasAgent && <span className="muted small">no agent on that host </span>}
-                          <button onClick={() => edit(f)}>{editing === f.id ? "Close" : "Options"}</button>
+                          <button disabled={!!f.filename_problem} onClick={() => edit(f)}>
+                            {editing === f.id ? "Close" : "Options"}
+                          </button>
                           <button onClick={() => run(api.ignoreFound(f.id))}>Ignore</button>
                         </>
                       )}

@@ -44,6 +44,7 @@ from modelharbor.catalog.registry import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
+from modelharbor.filenames import model_path_problem
 from modelharbor.sources.base import Source, SourceError
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import removal
@@ -142,6 +143,7 @@ class FoundOut(BaseModel):
     match: CandidateOut | None      # the best candidate; None until matching has run
     candidates: list[CandidateOut]
     hash_check: HashCheckOut | None = None  # None unless an import failed on a hash mismatch
+    filename_problem: str | None = None
     import_error: str | None = None  # why the last import failed or was refused
 
 
@@ -168,6 +170,10 @@ def _scan_out(scan: Scan, cfg: Settings) -> ScanOut:
                    detail=detail, found=scan.found)
 
 
+def _filename_problem(row: FoundModel) -> str | None:
+    return model_path_problem(row.path, (f["path"] for f in (*row.files, *row.extras)))
+
+
 def _found_out(session: Session, row: FoundModel) -> FoundOut:
     cands = [CandidateOut(**c) for c in row.candidates or []]
     for c in cands:
@@ -187,7 +193,7 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
         hint=HintOut(**row.hint) if row.hint else None,
         local_name=local_name, local_quantization=local_quant,
         id=row.id, tier=row.tier.name, tier_id=row.tier_id, path=row.path, key=row.key,
-        display_path=row.path,
+        display_path=row.path, filename_problem=_filename_problem(row),
         layout=row.layout, format=row.format, quantization=row.quantization, repo=row.repo,
         revision=row.revision, total_bytes=row.total_bytes,
         files=[FoundFileOut(**f) for f in row.files], state=row.state,
@@ -416,6 +422,8 @@ def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> T
     rolls back."""
     if row.state != FoundState.new.value:
         raise EntryError(409, f"this found model is {row.state}")
+    if problem := _filename_problem(row):
+        raise EntryError(422, problem)
     assign: Tier | None = None
     if isinstance(body.assignment, int):
         assign = session.get(Tier, body.assignment)
@@ -424,6 +432,8 @@ def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> T
     known = {a.id for a in session.scalars(select(Artifact))}
     art = _local_entry(session, row, body) if body.local else \
         _matched_entry(session, row, body, src)
+    if problem := model_path_problem(art.library_folder, (f.path for f in art.files)):
+        raise EntryError(422, problem)
     session.flush()
     try:
         # Importing the files of a removed model restores it under its alias, as Download

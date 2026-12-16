@@ -15,7 +15,9 @@ import shutil
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from modelharbor.filenames import filename_problem
 
 CHUNK = 8 * 1024 * 1024
 WINDOWS = os.name == "nt"
@@ -81,13 +83,20 @@ class FileSpec:
     sha256: str | None = None
 
 
-def safe_relative(path: str) -> Path:
-    """A lock's file path as a relative path, refusing anything that could leave the folder."""
+def checked_relative(path: str) -> PurePosixPath:
+    """Scan reports may flag nonportable names, but paths must stay in the tier."""
     pure = PurePosixPath(path.replace("\\", "/"))
     if pure.is_absolute() or not pure.parts or any(p in ("..", "") for p in pure.parts) \
-            or ":" in pure.parts[0]:
+            or PureWindowsPath(path).is_absolute() or "\x00" in path:
         raise TransferError(f"unsafe file path in the lock: {path!r}")
-    return Path(*pure.parts)
+    return pure
+
+
+def safe_relative(path: str) -> Path:
+    """Only translate a checked, portable path to a native file operation."""
+    if problem := filename_problem(path):
+        raise TransferError(problem)
+    return Path(*checked_relative(path).parts)
 
 
 # Open flags for a file created at a predictable name: never through a link (where the

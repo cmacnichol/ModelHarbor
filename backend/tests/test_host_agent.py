@@ -1676,6 +1676,27 @@ def _page(name: str) -> dict:
             "files": [[f"{name}-Q4.gguf", 10]]}
 
 
+def test_scan_flags_nonportable_paths_and_import_refuses_them_individually(world):
+    client, _, roots = world
+    token, desc = _claimed_scan(client, roots)
+    rows = [_page("valid"), _page("aux"), _page("bad") | {"extras": [["file:stream", 5]]}]
+    report = client.post(f"/api/agent/scans/{desc['scan']}/report", headers=_auth(token),
+                         json={"claim": desc["claim"], "page": 0, "found": rows, "final": True})
+    assert report.status_code == 200, report.text
+    found = {f["path"]: f for f in _found(client)}
+    assert not found["org/valid"]["filename_problem"]
+    for path, bad in [("org/aux", "org/aux"), ("org/bad", "file:stream")]:
+        f = found[path]
+        assert bad in f["filename_problem"]
+        for choice in ({}, {"local": True}):
+            refused = client.post(f"/api/found/{f['id']}/import", json=choice)
+            assert refused.status_code == 422 and bad in refused.json()["detail"]
+    refused = client.post(f"/api/found/{found['org/valid']['id']}/import",
+                          json={"local": True, "name": "COM1.bin"})
+    assert refused.status_code == 422 and "reserved" in refused.json()["detail"]
+    assert not client.get("/api/catalog/artifacts").json()
+
+
 def test_a_repeated_scan_page_is_kept_once_and_a_skipped_one_is_refused(world):
     client, _, roots = world
     token, desc = _claimed_scan(client, roots)

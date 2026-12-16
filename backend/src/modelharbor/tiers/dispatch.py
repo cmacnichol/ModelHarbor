@@ -49,6 +49,7 @@ from modelharbor.catalog.models import (
     utcnow,
 )
 from modelharbor.config import Settings
+from modelharbor.filenames import filename_problem, model_path_problem
 from modelharbor.tiers import access, roots
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
@@ -431,6 +432,11 @@ def folder_of(row: Copy) -> str | None:
     return None if base is None else relative_under(base, row.path)
 
 
+def copy_filename_problem(row: Copy) -> str | None:
+    """A legacy copy may predate portable naming. Keep the original lock and state."""
+    return model_path_problem(folder_of(row) or "", (f.path for f in row.artifact.files))
+
+
 def _copy_row(session: Session, artifact_id: int, tier_id: int) -> Copy | None:
     return session.scalars(select(Copy).where(Copy.artifact_id == artifact_id,
                                               Copy.tier_id == tier_id)).first()
@@ -543,12 +549,22 @@ def hand_out_wait(session: Session, job: TransferJob,
     (policy.JobWait), or None. The move state reads the kind (moves.status)."""
     if job.not_before is not None and job.not_before > now:
         return "turn", job.detail or "waiting after a release"
+    # Guard old locks here too, before even an older agent can touch the files.
+    art = job.artifact
+    if problem := model_path_problem(art.library_folder, (f.path for f in art.files)):
+        return "guard", f"waiting: {problem}"
+    if job.op != "remove":
+        for old in jobq.replaced_copies(session, art, job.tier):
+            if problem := copy_filename_problem(old):
+                return "guard", f"waiting: older revision contains an {problem}"
     if job.op not in ("remove", jobq.IMPORT):
         w = jobq.wait(session, job)
         if w:
             return w
     for t in [job.tier] + ([job.source_tier] if job.source_tier else []):
         row = _copy_row(session, job.artifact_id, t.id)
+        if row is not None and (problem := filename_problem(folder_of(row) or "")):
+            return "guard", f"waiting: {problem}"
         if row is not None and row.path_mismatch:
             return "guard", (f"waiting: the copy on {t.name} is recorded at a path outside "
                              "the tier root; fix the tier root or remove the record")
@@ -1063,7 +1079,7 @@ def scan_progress(session: Session, scan: Scan, claim_id: str, settings: Setting
 
 
 def _checked_page(found: list[dict]) -> list[Found]:
-    from modelharbor.agent.transfer import TransferError, safe_relative
+    from modelharbor.agent.transfer import TransferError, checked_relative
 
     if len(found) > SCAN_PAGE_MODELS:
         raise TooLarge(f"a page holds at most {SCAN_PAGE_MODELS} found models")
@@ -1073,9 +1089,9 @@ def _checked_page(found: list[dict]) -> list[Found]:
     try:
         for f in items:
             if f.path:
-                safe_relative(f.path)
+                checked_relative(f.path)
             for x in (*f.files, *f.extras):
-                safe_relative(x.path)
+                checked_relative(x.path)
     except TransferError as e:
         raise ValueError(str(e)) from e
     return items

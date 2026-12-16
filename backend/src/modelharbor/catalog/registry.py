@@ -20,6 +20,7 @@ from modelharbor.catalog import limits
 from modelharbor.catalog.folders import folder_clash
 from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.filenames import model_path_problem
 from modelharbor.sources.base import VariantInfo
 from modelharbor.tiers.paths import commit_folder, copy_folder
 
@@ -204,14 +205,17 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
 
 
 def check_source(repo: str, v: VariantInfo, revision: str) -> None:
-    """Raise EntryError (422) when a name the source gives is longer than the column that
-    stores it. These name and find the artifact and its files, so they are refused, never
+    """Raise EntryError (422) for nonportable model paths or a name too long for its
+    column. These name and find the artifact and its files, so they are refused, never
     cut (catalog/limits.py); the licence, display text, is cut instead (`_fill`)."""
+    files = [*v.files, *v.dependencies]
+    if problem := model_path_problem(copy_folder(repo), (f.path for f in files)):
+        raise EntryError(422, problem)
     checks = [("the repository name", repo, Artifact.repo),
               ("the commit", revision, Artifact.revision),
               ("the format", v.format, Artifact.format),
               ("the quantization", v.quantization, Artifact.quantization)]
-    for f in [*v.files, *v.dependencies]:
+    for f in files:
         checks += [("a file name", f.path, ArtifactFile.path),
                    (f"the sha256 of {f.path}", f.sha256, ArtifactFile.sha256),
                    (f"the blob id of {f.path}", f.blob_id, ArtifactFile.blob_id)]

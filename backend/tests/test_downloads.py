@@ -212,6 +212,32 @@ def test_the_model_is_usable_before_its_archive_copy_verifies(env):
     assert _copies(client, "m-gguf-q4") == {"flash": "verified", "ssd": "verified"}
 
 
+def test_a_legacy_nonportable_copy_is_flagged_and_not_archived(env):
+    client, worker, _, root = env
+    archive = _tier_id(client, "archive")
+    client.patch(f"/api/tiers/{archive}", json={"local_agent": False})
+    _start(client)
+    worker.tick()
+    with new_session() as session:  # a lock written by a previous version
+        session.scalar(select(ArtifactFile).where(
+            ArtifactFile.path == "mmproj.gguf")).path = "sub/mm:proj.gguf"
+        session.commit()
+    client.patch(f"/api/tiers/{archive}", json={"local_agent": True})
+    worker.tick()
+    [copy] = _artifact(client, "m-gguf-q4")["copies"]
+    assert copy["state"] == "verified" and copy["tier"] == "flash"
+    assert "sub/mm:proj.gguf" in copy["filename_problem"]
+    assert "forbidden" in copy["filename_problem"]
+    job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "copy")
+    assert job["state"] == "queued" and "sub/mm:proj.gguf" in job["detail"]
+    # Refuse upfront instead of permanently marking an unremovable model "removing".
+    art = _artifact(client, "m-gguf-q4")
+    preview = client.get(f"/api/catalog/artifacts/{art['id']}/removal").json()
+    assert not preview["allowed"] and "sub/mm:proj.gguf" in str(preview["refusals"])
+    assert (root / "flash").joinpath(*FOLDER, "m-Q4.gguf").read_bytes() == WEIGHTS
+    assert not (root / "archive").joinpath(*FOLDER).exists()
+
+
 def test_cancelling_the_archive_copy_leaves_it_to_the_archive_rule(env):
     client, worker, _, _ = env
     archive = _tier_id(client, "archive")
@@ -275,6 +301,26 @@ def test_retry_resumes_the_files_already_fetched(env):
     assert _job(client, job["id"])["state"] == "done"
     assert hub.fetched == ["mmproj.gguf"]
     assert _copies(client, "m-gguf-q4") == {"flash": "verified", "archive": "verified"}
+
+
+@pytest.mark.parametrize(("path", "reason"), [
+    ("CON/Model-Q4_K_M.gguf", "reserved"),
+    ("nul.Q3_K_M.gguf", "reserved"),
+    ("sub/LpT9.bin", "reserved"),
+    ("trail./Model-Q5_K_M.gguf", "trailing"),
+    ("trail /Model-Q6_K.gguf", "trailing"),
+    ("sub/Model:Q8_0.gguf", "forbidden"),
+    ("sub/Model?.gguf", "forbidden"),
+])
+def test_nonportable_download_is_refused_before_registry_or_file_changes(env, path, reason):
+    client, worker, hub, _ = env
+    hub.lock_path = path
+    response = _start(client)
+    assert response.status_code == 422
+    assert path in response.json()["detail"] and reason in response.json()["detail"]
+    worker.tick()
+    assert not hub.fetched and not _jobs(client)
+    assert client.get("/api/catalog/artifacts").json() == []
 
 
 def test_an_unsafe_path_in_the_lock_writes_nothing(env):

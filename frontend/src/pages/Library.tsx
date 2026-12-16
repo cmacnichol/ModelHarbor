@@ -580,6 +580,9 @@ export default function Library() {
                       in use · {inUseShort(a.in_use)}
                     </span>
                   )}
+                  {a.copies.some((c) => c.filename_problem) && (
+                    <span className="badge warn" title="See copy details for the affected paths">incompatible filename</span>
+                  )}
                   {a.copies.some((c) => c.path_mismatch) && (
                     <span className="badge warn" title={PATH_MISMATCH}>path outside tier</span>
                   )}
@@ -758,6 +761,7 @@ export default function Library() {
                               </td>
                               <td className="mono small path">
                                 {c?.path ?? <span className="muted">—</span>}
+                                {c?.filename_problem && <div className="warn-text">{c.filename_problem}</div>}
                                 {c?.path_mismatch && <div className="warn-text">{PATH_MISMATCH}</div>}
                               </td>
                               <td className="small">

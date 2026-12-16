@@ -136,7 +136,7 @@ export interface Artifact {
   personal_use: boolean;
   engines: string[];
   purpose: string[];
-  copies: { tier: string; state: string; path: string; path_mismatch: boolean }[];
+  copies: { tier: string; state: string; path: string; path_mismatch: boolean; filename_problem?: string | null }[];
   dependencies: string[];
   follows: string[]; // a dependency takes the tier of these models; empty otherwise
   note: string | null; // the user's own text; read-only on a superseded artifact
@@ -334,6 +334,7 @@ export interface FoundModel {
   match: Candidate | null;
   candidates: Candidate[];
   hash_check: HashCheck | null; // null unless an import failed on a hash mismatch
+  filename_problem?: string | null;
   import_error?: string | null; // why the last import failed or was refused
 }
 

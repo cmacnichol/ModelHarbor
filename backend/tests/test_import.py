@@ -28,6 +28,7 @@ from test_gguf import STR, U32, header, model
 
 from modelharbor.agent import scan as scanner
 from modelharbor.agent.local import Worker
+from modelharbor.agent.transfer import long_path
 from modelharbor.app import create_app
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.config import Settings
@@ -155,6 +156,23 @@ def test_a_scan_lists_a_model_found_on_the_tier_and_changes_no_file(env):
     assert f["total_bytes"] == len(WEIGHTS) + len(PROJECTOR)
     assert sorted(x["path"] for x in f["files"]) == ["m-Q4.gguf", "mmproj.gguf"]
     assert _tree(root) == before
+
+
+def test_scan_preserves_and_flags_an_existing_nonportable_folder(env):
+    client, worker, _, root = env
+    # Older agents could create this directory through an extended Windows path.
+    folder = long_path(root) / "flash" / "trail."
+    folder.mkdir(parents=True)
+    file = folder / "m-Q4.gguf"
+    file.write_bytes(WEIGHTS)
+    try:
+        assert _scan(client, worker)["found"] == 1
+        [found] = _found(client)
+        assert found["path"] == "trail." and "trailing" in found["filename_problem"]
+        assert file.read_bytes() == WEIGHTS
+    finally:
+        file.unlink()
+        folder.rmdir()
 
 
 def test_a_scan_skips_copies_the_catalog_knows_and_download_staging(env):
