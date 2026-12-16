@@ -5,6 +5,11 @@ test_host_agent.py."""
 from __future__ import annotations
 
 import datetime as dt
+import errno
+import os
+import threading
+import time
+from pathlib import Path
 
 from sqlalchemy import select
 from test_host_agent import (  # noqa: F401  (world is a fixture)
@@ -91,6 +96,100 @@ def test_a_job_released_because_the_folder_went_reports_the_tier_once(world):  #
     assert _copies(client) == {"flash": "verified", "ssd": "verified"}
 
 
+def test_timed_out_staging_write_releases_copy_for_automatic_retry(world, monkeypatch):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _assign(client, _artifact(roots), "ssd")
+    original = Path.mkdir
+
+    def unavailable(path, *args, **kwargs):
+        if ".modelharbor-staging" in path.parts:
+            raise TimeoutError(errno.ETIMEDOUT, "Operation timed out", str(path))
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "mkdir", unavailable)
+        assert agent.once()
+    assert _jobs(client) == [("copy", "ssd", "queued", None)]
+    assert "timed out" in client.get("/api/jobs").json()["jobs"][0]["detail"]
+    assert _copies(client) == {"flash": "verified"}
+    _no_back_off()
+    assert agent.once()
+    assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+
+
+def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    agent.probe_timeout_s = 0.2
+    original = os.scandir
+    release = threading.Event()
+    done = threading.Event()
+    calls = []
+
+    def stalled(path):
+        if path == roots["ssd"]:
+            calls.append(path)
+            release.wait(2)
+            done.set()
+        return original(path)
+
+    marker = roots["flash"] / MARKER_FILE
+    kept = marker.read_bytes()
+    marker.unlink()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", stalled)
+            assert agent.access_pass()
+            assert not done.is_set()
+            tiers = _reported(client)
+            assert not tiers["ssd"]["reached"] and "timed out" in tiers["ssd"]["why"]
+            assert not tiers["flash"]["reached"]
+            marker.write_bytes(kept)
+            assert agent.access_pass()
+            assert _reported(client)["flash"]["reached"]
+            assert len(calls) == 1  # never stack probes on a blocked share
+    finally:
+        release.set()
+    assert done.wait(2)
+    # The old probe may still be unwinding. Only a new probe can restore reach.
+    deadline = time.monotonic() + 2
+    while not agent.access_pass():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert _reported(client)["ssd"]["reached"]
+
+
+def test_directory_timeout_and_recovery_with_marker_still_visible(world, monkeypatch):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    original = os.scandir
+
+    def unavailable(path):
+        if path == roots["ssd"]:
+            raise TimeoutError(errno.ETIMEDOUT, "Operation timed out")
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", unavailable)
+        assert agent.access_pass()
+        tiers = _reported(client)
+        assert not tiers["ssd"]["reached"] and "timed out" in tiers["ssd"]["why"]
+        assert tiers["flash"]["reached"]
+        assert not agent.access_pass()
+    assert agent.access_pass()
+    assert _reported(client)["ssd"]["reached"]
+
+
 def test_a_removed_marker_is_reported_after_a_look_with_no_job(world):  # noqa: F811
     client, _, roots = world
     _, token = _add_agent(client)
@@ -148,6 +247,32 @@ def test_a_scan_failed_because_the_folder_went_reports_the_tier(world):  # noqa:
     assert len(sent) == 1 and _reported(client)["flash"]["reached"] is False
 
 
+def test_lost_answer_and_recovery_before_next_pass(world):  # noqa: F811
+    from modelharbor.agent.client import Unreachable
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    real = agent.client.access
+
+    def lose_answer(tiers):
+        real(tiers)
+        raise Unreachable("answer lost")
+
+    agent.client.access = lose_answer
+    marker = roots["ssd"] / MARKER_FILE
+    kept = marker.read_bytes()
+    marker.unlink()
+    agent.recheck(["ssd"])
+    assert not _reported(client)["ssd"]["reached"]
+    agent.client.access = real
+    marker.write_bytes(kept)
+    assert agent.access_pass()
+    assert _reported(client)["ssd"]["reached"]
+
+
 def test_a_report_the_service_did_not_take_is_sent_at_the_next_look(world):  # noqa: F811
     from modelharbor.agent.client import Unreachable
 
@@ -199,6 +324,28 @@ def _local_rows(client) -> dict[str, dict]:
 def _local_access_text(client, tier) -> str:
     row = next(t for t in client.get("/api/tiers").json() if t["name"] == tier)
     return next(a for a in row["agents"] if a["agent_id"] is None)["access"]
+
+
+def test_local_agent_rechecks_timed_out_directory_on_short_interval(
+        world, tmp_path, monkeypatch):  # noqa: F811
+    client, settings, _ = world
+    local, agent = _local_world(client, settings, tmp_path)
+    agent.reach_s = 0
+    original = os.scandir
+
+    def unavailable(path):
+        if path == local["flash"]:
+            raise TimeoutError(errno.ETIMEDOUT, "Share timed out")
+        return original(path)
+
+    with new_session() as session:
+        agent.check_access(session)
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", unavailable)
+            assert agent.check_access(session) == ["flash"]
+            assert not _local_rows(client)["flash"]["reached"]
+        assert agent.check_access(session) == ["flash"]
+        assert _local_rows(client)["flash"]["reached"]
 
 
 def test_the_local_agent_records_a_tier_it_no_longer_reaches(world, tmp_path):  # noqa: F811

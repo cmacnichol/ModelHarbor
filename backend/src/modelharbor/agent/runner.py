@@ -14,6 +14,7 @@ import secrets
 import shutil
 import threading
 import time
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,34 +132,30 @@ def locate(name: str, tier: TierPath, folder: str | None) -> Located:
     return out
 
 
+def _tier_info(name: str, tier: TierPath, loc: Located) -> dict:
+    info: dict = {"root": str(loc.root), "folder": loc.folder,
+                  "path": str(loc.path) if loc.path is not None else None,
+                  "mount": loc.mount, "mount_source": loc.mount_source,
+                  "present": loc.present, "marker": None, "storage": None,
+                  "why": loc.why,
+                  "free": None, "total": None, "read_only": tier.read_only}
+    if loc.present and loc.path is not None:
+        info["marker"] = executor.read_marker(loc.path)
+        info["storage"] = executor.read_storage(loc.path)
+        try:
+            usage = shutil.disk_usage(loc.path)
+            info["free"], info["total"] = usage.free, usage.total
+        except OSError as e:
+            # Not fatal for the report, but never silent (issue 125).
+            log.warning("free space of %s not read at %s: %s", name, loc.path, e)
+    return info
+
+
 def tier_report(cfg: AgentConfig, folders: dict[str, str] | None = None,
                 access: dict[str, dict] | None = None) -> dict[str, dict]:
-    """Each tier in the map: its root, the folder and the model folder they make, whether
-    the root is a mount point and the mount's source (`mount: true` only), present, the
-    marker found, free and total bytes, and, when `access` is given, the last read and
-    write checks. `folders` is what the service gave for each tier."""
-    out: dict[str, dict] = {}
-    for name, tier in cfg.tiers.items():
-        loc = locate(name, tier, (folders or {}).get(name))
-        info: dict = {"root": str(loc.root), "folder": loc.folder,
-                      "path": str(loc.path) if loc.path is not None else None,
-                      "mount": loc.mount, "mount_source": loc.mount_source,
-                      "present": loc.present, "marker": None, "storage": None,
-                      "why": loc.why,
-                      "free": None, "total": None, "read_only": tier.read_only}
-        if loc.present and loc.path is not None:
-            info["marker"] = executor.read_marker(loc.path)
-            info["storage"] = executor.read_storage(loc.path)
-            try:
-                usage = shutil.disk_usage(loc.path)
-                info["free"], info["total"] = usage.free, usage.total
-            except OSError as e:
-                # Not fatal for the report, but never silent (issue 125).
-                log.warning("free space of %s not read at %s: %s", name, loc.path, e)
-        if access is not None:
-            info.update(access.get(name) or {})
-        out[name] = info
-    return out
+    """One-shot report for the CLI. The running agent bounds its probes per tier."""
+    return {n: {**_tier_info(n, t, locate(n, t, (folders or {}).get(n))),
+                **((access or {}).get(n) or {})} for n, t in cfg.tiers.items()}
 
 
 def reach_key(info: dict) -> tuple:
@@ -236,7 +233,7 @@ def write_probe(root: Path, name: str) -> None:
 
 
 def check_access(root: Path, probe: str, read_only: bool = False,
-                 write: bool = True) -> dict:
+                 write: bool = True, *, deadline: float | None = None) -> dict:
     """Run the read check and, unless the tier is read-only for this agent or `write` is
     off (a dry run, which changes no file), the write check on a tier root that is there.
     True, False with the operating system's reason, or None when not checked."""
@@ -248,6 +245,8 @@ def check_access(root: Path, probe: str, read_only: bool = False,
         out["read"], out["read_why"] = False, _reason(e)
     if read_only:
         out["write_why"] = "read-only for this agent"
+    elif deadline is not None and time.monotonic() >= deadline:
+        out["write_why"] = "not checked: tier access check timed out"
     elif not write:
         out["write_why"] = "not checked: a dry run writes no file"
     else:
@@ -344,6 +343,9 @@ class Agent:
         self.access_s = access_s
         self.access: dict[str, dict] = {}
         self._checked: dict[str, float] = {}
+        self._reports: dict[str, dict] = {}
+        self.probe_timeout_s = 10.0
+        self._probing: dict[str, Future[dict]] = {}
         self._access_lock = threading.Lock()
         self.access_wake = threading.Event()   # a job ended: suspended checks may be due
         # Tiers the user set read-only for this agent on the Tiers page (issue 32), as the
@@ -359,6 +361,7 @@ class Agent:
         self.reach_s = reach_s
         self._sent: dict[str, tuple] = {}
         self._down: set[str] = set()
+        self._resend = False
         self._report_lock = threading.RLock()
 
     def read_only(self, name: str) -> bool:
@@ -428,72 +431,116 @@ class Agent:
         return time.monotonic() - self._answered
 
     # ------------------------------------------------------------ access checks
-    def run_checks(self, force: bool = False, names: list[str] | None = None) -> list[str]:
-        """Check the tiers whose last check is older than the interval (all of them with
-        `force`; only `names` when given), skipping tiers that are not there and the tiers
-        of the running job: a job suspends its tiers' checks until it ends. Returns the
-        tiers checked."""
-        busy = set(self.job.tiers) if self.job else set()
-        if self.scan:
-            busy.add(self.scan["tier"])
+    def _probe(self, name: str, folder: str | None, due: bool,
+               deadline: float, result: Future[dict]) -> None:
+        """Produce one self-contained observation. Only the caller updates shared state."""
+        try:
+            tier = self.cfg.tiers[name]
+            loc = locate(name, tier, folder)
+            info = _tier_info(name, tier, loc)
+            if not loc.present or loc.path is None:
+                info.update(read=None, read_why=f"not checked: {loc.why}",
+                            write=None, write_why=None)
+            else:
+                info.update(self.access.get(name, {}))
+                if not due:
+                    # Cached stat and marker reads can outlive an outage. Test the
+                    # directory even if its marker and mount look unchanged.
+                    try:
+                        read_root(loc.path)
+                        info.update(read=True, read_why=None)
+                    except OSError as e:
+                        info.update(read=False, read_why=_reason(e))
+                if time.monotonic() < deadline and (
+                        due or reach_key(info) != self._sent.get(name)):
+                    info.update(check_access(loc.path, probe_name(self.cfg.name),
+                                             self.read_only(name), write=self.execute,
+                                             deadline=deadline))
+            if time.monotonic() >= deadline:
+                raise TimeoutError("tier access check timed out")
+            result.set_result(info)
+        except Exception as exc:
+            result.set_exception(exc)
+
+    def run_checks(self, force: bool = False, names: list[str] | None = None,
+                   *, look: bool = False) -> list[str]:
+        """Run due checks, also checking for reach changes on a short pass. A blocked
+        kernel call cannot be cancelled. Keep at most one daemon probe per tier,
+        discard late results and let the other tiers report under one deadline."""
+        job, scan = self.job, self.scan
+        busy = set(job.tiers) if job else set()
+        if scan:
+            busy.add(scan["tier"])
+        now = time.monotonic()
+        deadline = now + self.probe_timeout_s
         ran = []
         with self._access_lock:
-            for name, tier in self.cfg.tiers.items():
+            pending: dict[str, bool] = {}
+            started: list[Future[dict]] = []
+            for name in self.cfg.tiers:
                 if name in busy or (names is not None and name not in names):
                     continue
-                now = time.monotonic()
                 last = self._checked.get(name)
-                if not force and last is not None and now - last < self.access_s:
+                due = force or last is None or now - last >= self.access_s
+                if not due and not look:
                     continue
-                loc = locate(name, tier, self.folders.get(name))
-                if loc.present and loc.path is not None:
-                    # A dry run (no --execute) changes no file: read check only.
-                    self.access[name] = check_access(loc.path, probe_name(self.cfg.name),
-                                                     self.read_only(name), write=self.execute)
-                else:
-                    self.access[name] = {"read": None, "read_why": f"not checked: {loc.why}",
-                                         "write": None, "write_why": None}
-                self._checked[name] = now
-                ran.append(name)
+                pending[name] = due
+                if name in self._probing and not self._probing[name].done():
+                    continue
+                future = self._probing[name] = Future()
+                started.append(future)
+                threading.Thread(target=self._probe, daemon=True, name=f"probe-{name}",
+                                 args=(name, self.folders.get(name), due, deadline, future)).start()
+
+            # Never accept an old probe that happens to finish during this pass.
+            done, _ = wait(started, timeout=max(0, deadline - time.monotonic()))
+            for name, due in pending.items():
+                future = self._probing[name]
+                try:
+                    if future not in done:
+                        raise TimeoutError("tier access check timed out")
+                    info = future.result()
+                except OSError as e:
+                    tier = self.cfg.tiers[name]
+                    folder = self.folders.get(name)
+                    path = model_folder(tier.root, folder) if folder is not None else None
+                    info = _tier_info(name, tier, Located(tier.root, folder, path, False,
+                                                          _reason(e)))
+                if due or reach_key(info) != self._sent.get(name):
+                    ran.append(name)
+                    self._checked[name] = now
+                self.access[name] = {k: info.get(k) for k in
+                                     ("read", "read_why", "write", "write_why")}
+                self._reports[name] = info
         return ran
 
     def _taken(self, report: dict[str, dict]) -> None:
         """The service took this tier report: remember what it says per tier."""
+        self._resend = False
         self._sent = {name: reach_key(info) for name, info in report.items()}
         self._down = {name for name, info in report.items()
                       if not reached(info, self.markers.get(name))}
 
     def report_access(self) -> bool:
-        """The scheduled report: run the checks that are due and, when any ran, send the
-        tier report. True when it was sent."""
-        with self._report_lock:
-            if not self.run_checks():
-                return False
-            report = tier_report(self.cfg, self.folders, self.access)
-            self.client.access(report)
-            self.answered()
-            self._taken(report)
-            return True
+        """Send a scheduled report only if full checks are due."""
+        return self._report_checks(look=False)
 
     def report_reach(self, names: list[str] | None = None) -> bool:
-        """Look at the named tiers again (every mapped tier by default): where one's root,
-        mount, folder or marker changed since the service last took a tier report, check
-        it again and send the report at once (issue 117). One report per change of a
-        tier's state, however many jobs are released meanwhile; a report the service did
-        not take is sent at the next look. True when it was sent."""
+        """Send a report on a reach change or when full checks are due."""
+        return self._report_checks(look=True, names=names)
+
+    def _report_checks(self, look: bool, names: list[str] | None = None) -> bool:
         with self._report_lock:
-            wanted = [n for n in (names if names is not None else self.cfg.tiers)
-                      if n in self.cfg.tiers]
-            report = tier_report(self.cfg, self.folders, self.access)
-            changed = [n for n in wanted if reach_key(report[n]) != self._sent.get(n)]
-            if not changed:
+            checked = self.run_checks(names=names, look=look)
+            if not checked and not self._resend:
                 return False
-            self.run_checks(force=True, names=changed)
-            report = tier_report(self.cfg, self.folders, self.access)
+            report = self._reports.copy()
+            # A lost answer does not tell us whether the service took the report.
+            self._resend = True
             self.client.access(report)
             self.answered()
             self._taken(report)
-            for name in changed:
+            for name in checked:
                 log.info("tier %s: %s", name, "reached" if name not in self._down else
                          f"not reached ({report[name].get('why') or 'see the tier report'})")
             return True
@@ -510,7 +557,7 @@ class Agent:
         """One pass of the access loop: the scheduled checks when due, otherwise a look at
         each tier's root, mount, folder and marker (no file written), with a report only
         when one changed. True when a report was sent."""
-        return self.report_access() or self.report_reach()
+        return self.report_reach()
 
     def _access_loop(self) -> None:
         while not self.stop.is_set():
@@ -533,7 +580,7 @@ class Agent:
             self.run_checks(force=True)
             body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
                     "os": f"{platform.system()} {platform.release()}",
-                    "tiers": tier_report(self.cfg, self.folders, self.access),
+                    "tiers": self._reports.copy(),
                     "running": [self.job.job] if self.job else [],
                     "cleaned": self.cleaned, "engines": self.cfg.engines}
             out = self.client.hello(body)

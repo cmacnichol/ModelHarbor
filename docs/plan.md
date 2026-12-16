@@ -75,7 +75,7 @@ One interface to:
 | 4. Triggers | Automation rules: idle, pressure, demand, archive and update, each off, proposing or automatic; move requests from the UI, API, agents and MCP; benchmark records | Rules and move requests built. See Known gaps for measured free space. Benchmark records outstanding |
 | Later | Applying workload and engine-profile changes; playground | Not started |
 
-**Platform checks.** [Test plan #92](https://github.com/cmacnichol/ModelHarbor/issues/92) tracks [Windows #93](https://github.com/cmacnichol/ModelHarbor/issues/93), [macOS #94](https://github.com/cmacnichol/ModelHarbor/issues/94) and [Linux #95](https://github.com/cmacnichol/ModelHarbor/issues/95). Use the run comments for individual passes and failures. Windows stop behavior (#129), NAS timeout recovery (#117) and macOS grants after a Python change (#182) still need follow-up.
+**Platform checks.** [Test plan #92](https://github.com/cmacnichol/ModelHarbor/issues/92) tracks [Windows #93](https://github.com/cmacnichol/ModelHarbor/issues/93), [macOS #94](https://github.com/cmacnichol/ModelHarbor/issues/94) and [Linux #95](https://github.com/cmacnichol/ModelHarbor/issues/95). Use the run comments for individual passes and failures. Windows stop behavior (#129), live NAS timeout recovery (#117, simulated outages and copy retries tested on Windows 2026-12-16) and macOS grants after a Python change (#182) still need follow-up.
 
 ## Phase 0 checklist
 

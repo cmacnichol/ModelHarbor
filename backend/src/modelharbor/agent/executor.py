@@ -320,5 +320,11 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         return JobResult("lost", "the service no longer confirms this claim",
                          touched=touched, bytes_done=done)
     except (TransferError, OSError) as e:
+        # A network timeout during copy staging leaves the target unchanged. Use
+        # the normal release/back-off path. Once placement began we cannot assume
+        # the previous copy is intact. Downloads may time out at the source instead.
+        if spec.op == "copy" and not touched and isinstance(e, OSError) and (
+                isinstance(e, TimeoutError) or getattr(e, "winerror", None) in (53, 64, 121)):
+            return JobResult("released", str(e)[:500], bytes_done=done)
         reason = (_too_long(e) if isinstance(e, OSError) else None) or e
         return JobResult("failed", str(reason)[:500], touched=touched, bytes_done=done)
