@@ -1,5 +1,4 @@
-// Engines: every engine the agents watch, grouped by host (issue 139). Read only: it shows
-// what agents reported; the service never polls an engine, and nothing here starts or stops one.
+// Agents report engine state and perform oMLX refreshes on their own machines.
 import { useEffect, useState } from "react";
 import { api, since, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
 
@@ -28,7 +27,48 @@ function statusHint(e: MonitoredEngine, staleAfter: number): string {
 
 const ACTIVITY: Record<string, string> = { api: "API", log: "log file" };
 
-function EngineCard({ e, staleAfter }: { e: MonitoredEngine; staleAfter: number }) {
+function RefreshControl({ e, host }: { e: MonitoredEngine; host: string }) {
+  const [sending, setSending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = e.pending_refresh;
+  if (!pending) return null;
+
+  async function refresh() {
+    if (!pending || !confirm(
+      `Refresh ${e.name} on ${host} now? This unloads every model loaded in this engine and can interrupt requests.`
+    )) return;
+    setSending(true);
+    setError(null);
+    try {
+      await api.refreshEngine(pending.engine_id, pending.change);
+      setSubmitted(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div>
+      <span className="badge warn">Refresh pending</span>{" "}
+      <span className="small">
+        {pending.approved || submitted
+          ? "Immediate refresh approved for the next agent check."
+          : "The agent will refresh when it confirms no models are loaded."}
+      </span>
+      {!pending.approved && !submitted && (
+        <button disabled={sending || !e.configured || e.status !== "reachable"} onClick={refresh}>
+          Refresh now…
+        </button>
+      )}
+      {error && <div className="error">{error}</div>}
+    </div>
+  );
+}
+
+function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: number; host: string }) {
   const loaded = e.models.filter((m) => m.loaded);
   return (
     <section className="side-box agent">
@@ -48,6 +88,7 @@ function EngineCard({ e, staleAfter }: { e: MonitoredEngine; staleAfter: number 
           </a>
         )}
       </div>
+      <RefreshControl key={`${e.pending_refresh?.change}/${e.seen}`} e={e} host={host} />
       <dl className="facts">
         <div>
           <dt>Last report</dt>
@@ -123,7 +164,7 @@ function HostGroup({ h, staleAfter }: { h: EngineHost; staleAfter: number }) {
         </span>
       </h3>
       {h.engines.map((e) => (
-        <EngineCard key={e.name} e={e} staleAfter={staleAfter} />
+        <EngineCard key={e.name} e={e} host={h.host} staleAfter={staleAfter} />
       ))}
     </div>
   );

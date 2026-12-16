@@ -210,6 +210,13 @@ class ServiceClient:
             params["move"] = move
         return self._call("GET", "/api/agent/ready", params=params)[1]
 
+    def claim_refresh(self, name: str, url: str) -> dict | None:
+        return self._call("POST", "/api/agent/engines/refresh", {"name": name, "url": url})[1]
+
+    def finish_refresh(self, claim: str, change: str, ok: bool) -> None:
+        self._call("POST", "/api/agent/engines/refreshed",
+                   {"claim": claim, "change": change, "ok": ok})
+
     def engines(self, reports: list[dict], interval_s: float) -> None:
         self._call("POST", "/api/agent/engines",
                    {"engines": reports, "interval_s": interval_s})

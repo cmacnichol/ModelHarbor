@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
@@ -153,6 +154,138 @@ def test_a_host_agent_runs_a_copy_job_end_to_end(world):
     assert agent.once() is False  # nothing left
 
 
+@pytest.fixture
+def mlx_copy(world):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.cfg.engines = [{"name": "mlx", "type": "omlx", "url": "http://testserver"}]
+    agent.hello()
+    agent.client.engines([{"name": "mlx", "type": "omlx", "url": "http://testserver",
+                           "models": []}], 15)
+    _assign(client, _artifact(roots), "ssd")
+    assert agent.once()
+    engine = client.get("/api/engines").json()["hosts"][0]["engines"][0]
+    assert engine["pending_refresh"]
+    return client, agent, engine["pending_refresh"]
+
+
+def test_omlx_refresh_waits_for_a_fresh_idle_check(mlx_copy):
+    client, agent, _ = mlx_copy
+    loaded = [False, True, False, False]
+    calls = []
+
+    def endpoint(req):
+        if req.url.path == "/admin/api/models":
+            return httpx.Response(200, json={"models": [{"id": "chat",
+                                                          "loaded": loaded.pop(0)}]})
+        if req.url.path == "/admin/api/activity":
+            return httpx.Response(200, json={"active_models": {"models": []}})
+        if req.url.path == "/admin/api/reload":
+            calls.append(req.method)
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(endpoint)) as http:
+        agent.poll_engines(http)
+        assert calls == []  # a model loaded after the ordinary report
+        agent.poll_engines(http)
+    assert calls == ["POST"]
+    assert not client.get("/api/engines").json()["hosts"][0]["engines"][0]["pending_refresh"]
+
+
+def test_omlx_refresh_requires_explicit_single_use_approval_for_a_loaded_engine(mlx_copy):
+    client, agent, pending = mlx_copy
+    path = "/api/engines/refresh"
+    assert client.post(path, json=pending).status_code == 422
+    confirm = {**pending, "confirm_unload": True}
+    assert client.post(path, json={**confirm, "change": "old"}).status_code == 409
+    assert client.post(path, json=confirm).status_code == 204
+    calls = []
+
+    def endpoint(req):
+        if req.url.path == "/admin/api/models":
+            return httpx.Response(200, json={"models": [{"id": "chat", "loaded": True}]})
+        if req.url.path == "/admin/api/activity":
+            return httpx.Response(200, json={"active_models": {"models": []}})
+        if req.url.path == "/admin/api/reload":
+            calls.append(req.method)
+            return httpx.Response(503)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(endpoint)) as http:
+        agent.poll_engines(http)
+        agent.poll_engines(http)
+    assert calls == ["POST"]   # the failed explicit attempt did not grant a second unload
+    engine = client.get("/api/engines").json()["hosts"][0]["engines"][0]
+    assert engine["pending_refresh"] and not engine["pending_refresh"]["approved"]
+
+
+def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_copy):
+    from modelharbor.agent.local import Worker
+    from modelharbor.config import EngineConfig
+
+    client, agent, _ = mlx_copy
+    s = client.app.state.settings
+    s.engines = [EngineConfig(name="local-mlx", type="omlx", url="http://localhost")]
+    s.agents.engine_interval_s = 0
+    worker = Worker(s)
+    calls = []
+    models = {"models": [{"id": "m"}]}
+    activity = {"active_models": {"models": []}}
+
+    def endpoint(req):
+        if req.url.path == "/admin/api/models":
+            return httpx.Response(200, json=models)
+        if req.url.path == "/admin/api/activity":
+            return httpx.Response(200, json=activity)
+        if req.url.path == "/admin/api/reload":
+            calls.append(req.method)
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(endpoint)) as http, new_session() as session:
+        worker.watch_engines(session, http)
+        models["models"] = [{"id": "m", "loaded": False}]
+        activity["active_models"]["models"] = [{"id": "other", "is_loading": True}]
+        worker.watch_engines(session, http)
+        assert calls == []
+        activity["active_models"]["models"] = []
+        models["models"][0].update(active_requests=0, waiting_requests=1)
+        worker.watch_engines(session, http)
+        assert calls == []
+        assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["pending_refresh"]
+        models["models"][0]["waiting_requests"] = 0
+        worker.watch_engines(session, http)
+        worker.watch_engines(session, http)
+        assert calls == ["POST"]
+        artifact = client.get("/api/catalog/artifacts").json()[0]
+        _assign(client, artifact["id"], "flash")
+        assert agent.once()
+        assert _copies(client) == {"flash": "verified"}
+        worker.watch_engines(session, http)
+        assert calls == ["POST", "POST"]
+
+
+def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy):
+    client, agent, pending = mlx_copy
+    approve = {**pending, "confirm_unload": True}
+    assert client.post("/api/engines/refresh", json=approve).status_code == 204
+    url = "http://testserver"
+    assert agent.client.claim_refresh("mlx", "http://another") is None
+    task = agent.client.claim_refresh("mlx", url)
+    assert task["immediate"]
+    assert agent.client.claim_refresh("mlx", url) is None
+    art = client.get("/api/catalog/artifacts").json()[0]
+    _assign(client, art["id"], "flash")
+    assert agent.once()
+    agent.client.finish_refresh(task["claim"], task["change"], True)
+    assert client.post("/api/engines/refresh", json=approve).status_code == 409
+    next_task = agent.client.claim_refresh("mlx", url)
+    assert next_task["change"] != task["change"] and not next_task["immediate"]
+
+
 def test_a_dry_run_claims_nothing(world):
     client, _, roots = world
     _, token = _add_agent(client)
@@ -259,6 +392,8 @@ REFUSED_BELOW_5 = {
     ("POST", "/api/agent/scans/{scan_id}/report"): {"claim": "c", "page": 0, "final": True},
     ("POST", "/api/agent/jobs/{job_id}/progress"): {"claim": "c", "bytes_done": 1},
     ("POST", "/api/agent/jobs/{job_id}/finish"): {"claim": "c", "result": {"status": "done"}},
+    ("POST", "/api/agent/engines/refresh"): {"name": "mlx", "url": "http://testserver"},
+    ("POST", "/api/agent/engines/refreshed"): {"claim": "c", "change": "v", "ok": True},
     ("POST", "/api/agent/engines"): {"engines": []},
     ("POST", "/api/agent/ready"): {"artifact": "m"},
     ("GET", "/api/agent/ready"): None,

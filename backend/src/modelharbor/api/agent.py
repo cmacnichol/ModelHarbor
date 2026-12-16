@@ -38,7 +38,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import access as tier_access
-from modelharbor.tiers import dispatch, engines, moves, roots
+from modelharbor.tiers import dispatch, engines, moves, refresh, roots
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import MovePhase, MoveStatus
 
@@ -507,6 +507,29 @@ def report_engines(body: EnginesIn, agent: AgentDep, session: SessionDep,
         raise HTTPException(422, f"unreadable engine report: {e}") from e
     engines.record(session, agent, agent.name, reports,
                    body.interval_s or cfg.agents.engine_interval_s)
+
+
+class RefreshIn(BaseModel):
+    name: str
+    url: str
+
+
+class RefreshResult(BaseModel):
+    claim: str
+    change: str
+    ok: bool
+
+
+@router.post("/engines/refresh")
+def claim_refresh(body: RefreshIn, agent: AgentDep, session: SessionDep) -> refresh.Refresh | None:
+    """Claim a pending refresh of an oMLX engine on this agent."""
+    return refresh.claim(session, agent.id, body.name, body.url)
+
+
+@router.post("/engines/refreshed", status_code=204)
+def finish_refresh(body: RefreshResult, agent: AgentDep, session: SessionDep) -> None:
+    """Acknowledge the serving change this agent reloaded, or release it to retry."""
+    refresh.finish(session, agent.id, body.claim, body.change, body.ok)
 
 
 def claimed_count(session: Session, agent: Agent) -> int:

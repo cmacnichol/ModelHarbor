@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -524,10 +525,11 @@ class Worker:
             session.rollback()
             log.exception("applying updates failed")
 
-    def watch_engines(self, session: Session) -> None:
+    def watch_engines(self, session: Session, http: httpx.Client | None = None) -> None:
         """Read the engines on this machine (`engines` in harbor.yml) at most once per
         engine interval, as the local agent (docs/host-agent.md, step 10)."""
         from modelharbor.agent import engines as engine_io
+        from modelharbor.tiers import refresh
         from modelharbor.tiers.engines import EngineReport, forget, listed, record
 
         # An engine no longer in harbor.yml is not watched any more (issue 178).
@@ -543,8 +545,15 @@ class Worker:
         self._engines_read = now
         folders = {t.name: f for t in session.scalars(select(Tier)) if t.local_agent
                    and (f := roots.local_folder(t, self.settings)) is not None}
-        reports = engine_io.read_all(configured, folders)
+        reports = engine_io.read_all(configured, folders, http)
         record(session, None, "local", [EngineReport.from_dict(r) for r in reports], interval)
+        for config in configured:
+            if config["type"] != "omlx":
+                continue
+            engine = engine_io.Engine.from_dict(config)
+            if task := refresh.claim(session, None, engine.name, engine.url):
+                ok = engine_io.refresh_omlx(engine, immediate=task.immediate, http=http)
+                refresh.finish(session, None, task.claim, task.change, ok)
 
     def _loop(self) -> None:
         while not self._stop.is_set():

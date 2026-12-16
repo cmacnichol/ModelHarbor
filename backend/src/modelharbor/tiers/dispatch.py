@@ -799,6 +799,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     row = _copy_row(session, artifact.id, tier.id)
     cancelling = job.state == JobState.cancelling or late_cancel
     status = result.status
+    if status == "done" and tier.role == TierRole.serving:
+        tier.serving_change = secrets.token_hex(16)
 
     # An import ends through its own cleanup, also when an agent stopping during a cancel
     # reports `released`; only an ordinary release queues it again below.

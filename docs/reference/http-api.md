@@ -40,6 +40,26 @@ Body (application/json): [EnginesIn](#enginesin)
 
 Answers: `204` no body.
 
+### `POST /api/agent/engines/refresh`
+
+Access: agent token.
+
+Claim a pending refresh of an oMLX engine on this agent.
+
+Body (application/json): [RefreshIn](#refreshin)
+
+Answers: `200` [Refresh](#refresh) | null (application/json).
+
+### `POST /api/agent/engines/refreshed`
+
+Access: agent token.
+
+Acknowledge the serving change this agent reloaded, or release it to retry.
+
+Body (application/json): [RefreshResult](#refreshresult)
+
+Answers: `204` no body.
+
 ### `POST /api/agent/hello`
 
 Access: agent token.
@@ -503,6 +523,16 @@ Access: open (a read).
 Every monitored engine, grouped by host: the local agent first, then each host agent by name. A host with no engine is left out.
 
 Answers: `200` [EnginesOut](#enginesout) (application/json).
+
+### `POST /api/engines/refresh`
+
+Access: admin token, when one is set.
+
+Approve a single immediate oMLX reload, which unloads every loaded model.
+
+Body (application/json): [RefreshApproval](#refreshapproval)
+
+Answers: `204` no body.
 
 ## found
 
@@ -1422,6 +1452,14 @@ What notes leave ModelHarbor through, and whether an MCP client may report usage
 | `alias` | string | yes |  |
 | `tiers` | list[[TierChoice](#tierchoice)] | yes |  |
 
+### PendingRefresh
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `engine_id` | integer | yes |  |
+| `change` | string | yes |  |
+| `approved` | boolean | yes |  |
+
 ### PingIn
 
 | Field | Type | Required | Default |
@@ -1491,6 +1529,37 @@ Only an alias: the tier is always the serving tier, the request a one-time move 
 | `phase` | "pending" \| "queued" \| "running" \| "waiting_room" \| "waiting_agent" \| "blocked" \| "failed" \| "done" \| "cancelled" | yes |  |
 | `reason` | string \| null | yes |  |
 | `progress` | number \| null | yes |  |
+
+### Refresh
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `claim` | string | yes |  |
+| `change` | string | yes |  |
+| `immediate` | boolean | yes |  |
+
+### RefreshApproval
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `engine_id` | integer | yes |  |
+| `change` | string | yes |  |
+| `confirm_unload` | boolean | yes |  |
+
+### RefreshIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `url` | string | yes |  |
+
+### RefreshResult
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `claim` | string | yes |  |
+| `change` | string | yes |  |
+| `ok` | boolean | yes |  |
 
 ### RemovalCopyOut
 
@@ -1833,6 +1902,7 @@ The last update check (docs/tiering.md, "Updates").
 
 | Field | Type | Required | Default |
 |---|---|---|---|
+| `pending_refresh` | [PendingRefresh](#pendingrefresh) \| null | no |  |
 | `name` | string | yes |  |
 | `type` | string \| null | yes |  |
 | `status` | string | yes |  |

@@ -289,6 +289,29 @@ def test_omlx_reports_model_folder_and_nested_activity(roots):
     assert {k for k, m in by.items() if m["busy"]} == {"chat", "queued", "loading"}
 
 
+@pytest.mark.parametrize(("model", "activity"), [
+    ({"loaded": False, "active_requests": 1}, {"active_models": {"models": []}}),
+    ({"loaded": False, "waiting_requests": 1}, {"active_models": {"models": []}}),
+    ({"loaded": False, "active_requests": False}, {"loaded_models": []}),
+    ({"loaded": False, "waiting_requests": "0"}, {"loaded_models": []}),
+    ({"loaded": False}, {"active_models": {"models": [], "total_waiting_requests": 1}}),
+    ({"loaded": False}, {"loaded_models": [], "active_requests": None}),
+    ({"loaded": False, "is_loading": True}, {"active_models": {"models": []}}),
+    ({"loaded": False, "is_loaded": True}, {"active_models": {"models": []}}),
+    ({"loaded": False}, {"active_models": {"models": [], "total_active_requests": False}}),
+    ({"loaded": False}, {"active_models": {"models": []}, "running": {}}),
+    ({"loaded": False}, {}),
+    ({"loaded": None}, {"active_models": {"models": []}}),
+])
+def test_uncertain_engine_status_cannot_approve_a_refresh(model, activity):
+    seen = []
+    http = client({"/admin/api/models": {"models": [{"id": "m", **model}]},
+                   "/admin/api/activity": activity,
+                   "/admin/api/reload": {}}, seen)
+    assert not engines.refresh_omlx(engine("omlx"), immediate=False, http=http)
+    assert all(r.method == "GET" for r in seen)
+
+
 def test_omlx_without_activity_or_stats(roots):
     routes = {"/admin/api/models": [{"id": "a", "status": "loaded"},
                                     {"id": "b", "loaded": False}]}

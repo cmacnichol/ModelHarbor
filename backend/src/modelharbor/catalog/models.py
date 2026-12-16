@@ -131,6 +131,8 @@ class Tier(Base):
     agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
     # The id written in <root>/.modelharbor-tier: a random UUID, never the database id.
     marker_id: Mapped[str | None] = mapped_column(String(36), default=lambda: str(uuid.uuid4()))
+    # A successful serving transfer invalidates each oMLX engine’s last refresh.
+    serving_change: Mapped[str | None] = mapped_column(String(32))
     marker_written: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     # The local agent's last read and write checks of `root`: {read, read_why, write,
     # write_why, checked}. None until it first checks (docs/host-agent.md, "Read and write
@@ -567,7 +569,7 @@ class EngineState(Base):
 
 class EngineStatus(Base):
     """One engine endpoint an agent watches, as its last report described it: how it is
-    reached and whether it answered (issue 139, the Engines page). Display only: the
+    reached and whether it answered, plus oMLX refresh state (issues 139 and 203). The
     in-use guard reads EngineState, never this. One row per agent and engine; the local
     agent's rows have no agent_id."""
 
@@ -584,6 +586,11 @@ class EngineStatus(Base):
     reachable: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report
+    refresh_approval: Mapped[str | None] = mapped_column(String(32))
+    approval_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    refresh_claim: Mapped[str | None] = mapped_column(String(32))
+    refresh_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    refreshed_change: Mapped[str | None] = mapped_column(String(32))
     answered: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)       # last reachable
 
 

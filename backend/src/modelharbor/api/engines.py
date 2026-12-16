@@ -1,10 +1,8 @@
 """The Engines page: every engine the agents watch, grouped by host (issue 139).
 
-Read only. It shows what agents already reported through `POST /api/agent/engines` (and
-the local agent through its own engine reads): the service never polls an engine and never
-connects in to an agent, and nothing here starts, stops or changes an engine. The loaded
-models are the in-use guard's own rows (EngineState); this page reads them and decides
-nothing about them.
+GET shows agent reports, including the guard's own EngineState rows. The user's
+confirmation records a single-use oMLX refresh approval. Only the agent contacts the
+engine (issue 203).
 """
 
 from __future__ import annotations
@@ -12,8 +10,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -28,7 +26,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import engines
+from modelharbor.tiers import engines, refresh
 
 router = APIRouter(prefix="/api/engines", tags=["engines"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -51,7 +49,30 @@ class ProfileOut(BaseModel):
     artifact: str | None
 
 
+class RefreshTarget(BaseModel):
+    engine_id: int
+    change: str
+
+
+class PendingRefresh(RefreshTarget):
+    approved: bool
+
+
+class RefreshApproval(RefreshTarget):
+    confirm_unload: StrictBool
+
+
+@router.post("/refresh", status_code=204)
+def approve_refresh(body: RefreshApproval, session: SessionDep) -> None:
+    """Approve a single immediate oMLX reload, which unloads every loaded model."""
+    if not body.confirm_unload:
+        raise HTTPException(422, "Confirm unloading all models before refreshing.")
+    if not refresh.approve(session, body.engine_id, body.change):
+        raise HTTPException(409, "Refresh already running or changed. Check the Engines page.")
+
+
 class EngineOut(BaseModel):
+    pending_refresh: PendingRefresh | None = None
     name: str
     type: str | None
     # reachable | not reachable | stale | not reported | needs upgrade (its agent is refused
@@ -118,6 +139,7 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             profiles.setdefault(p.engine, p)
     config = {str(c["name"]): c for c in configured if isinstance(c, dict) and c.get("name")}
 
+    change = refresh.serving_change(session)
     out: list[EngineOut] = []
     for name in sorted(set(rows) | set(states) | set(config)):
         row, conf, held = rows.get(name), config.get(name, {}), states.get(name, [])
@@ -128,8 +150,12 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
         else:
             seen, reachable = None, True
         profile = profiles.get(name)
+        pending = None
+        if row and (token := refresh.pending(row, change)):
+            pending = PendingRefresh(engine_id=row.id, change=token,
+                                     approved=refresh.approved(row, token, now))
         out.append(EngineOut(
-            name=name,
+            name=name, pending_refresh=pending,
             type=row.type if row else _text(conf.get("type")),
             status=NEEDS_UPGRADE if agent is not None and agent.refused
             else engines.status(seen, reachable, now, interval_s),
