@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_hubnet import V4, Net
 
-from modelharbor.agent import local
+from modelharbor.agent import local, scan
 from modelharbor.agent.hubnet import FamilyFallback
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
@@ -60,13 +60,17 @@ class Source:
 
 
 @pytest.fixture
-def settings(tmp_path):
+def client(tmp_path):
     s = Settings(database_url=database_url(tmp_path),
                  tiers=[TierConfig(name="flash", level=1, role="serving", host="nas",
                                    root="/volume1/models", budget_gb=1)])
     s.llm.enabled = False
-    TestClient(create_app(s))   # creates and seeds the database
-    return s
+    return TestClient(create_app(s))
+
+
+@pytest.fixture
+def settings(client):
+    return client.app.state.settings
 
 
 def _add(n: int) -> list[int]:
@@ -141,6 +145,60 @@ def test_a_found_model_ignored_since_the_pass_began_is_not_searched_for(settings
         assert found.match_new(session, src, limit=10) == 2
     assert len(src.queries) == 2
     assert _matched() == {ids[0]: True, ids[1]: True, ids[2]: False}
+
+
+def _rescan(*listing: tuple[str, int]):
+    # A second session records the agent's scan while the worker awaits the source.
+    with new_session() as session:
+        tier = session.scalars(select(Tier)).one()
+        found.record(session, tier, scan.recognise(list(listing), set()))
+        session.commit()
+
+
+def test_rescan_drops_model_during_search_and_worker_matches_next(client, settings):
+    keep = ("second/model2-Q4_K_M.gguf", 1002)
+    _rescan(("first/model1-Q4_K_M.gguf", 1001), keep)
+    src = Source()
+    src.during = lambda query: _rescan(keep)
+    Worker(settings, source=src).tick()
+    [remaining] = client.get("/api/found").json()
+    assert remaining["path"] == "second"
+    assert remaining["match"] is not None
+    assert len(src.queries) == 2
+
+
+@pytest.mark.parametrize("drop_first", [False, True], ids=["same-row", "reused-id"])
+def test_rescan_replaces_files_during_search_and_old_match_is_discarded(
+        client, settings, drop_first):
+    path = "first/model1-Q4_K_M.gguf"
+    _rescan((path, 1001))
+    src = Source()
+
+    def replace_files(query):
+        if drop_first:
+            _rescan()  # SQLite can give the next scan the deleted model's id.
+        _rescan((path, 2002))
+
+    src.during = replace_files
+    worker = Worker(settings, source=src)
+    worker.tick()
+    [replacement] = client.get("/api/found").json()
+    assert replacement["total_bytes"] == 2002
+    assert replacement["match"] is None
+    src.during = lambda query: None
+    worker.tick()
+    assert client.get("/api/found").json()[0]["match"] is not None
+
+
+def test_ignore_during_search_keeps_the_found_model_unmatched(client, settings):
+    _rescan(("first/model1-Q4_K_M.gguf", 1001))
+    [model] = client.get("/api/found").json()
+    src = Source()
+    src.during = lambda query: client.post(f"/api/found/{model['id']}/ignore")
+    Worker(settings, source=src).tick()
+    [ignored] = client.get("/api/found").json()
+    assert ignored["state"] == "ignored"
+    assert ignored["match"] is None
 
 
 def test_a_rate_limited_pass_goes_on_and_the_source_rests(settings, monkeypatch):
