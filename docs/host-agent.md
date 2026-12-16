@@ -469,7 +469,7 @@ Every OS's service template lives in `deploy/agent/<os>/`, with placeholders, ru
 - The plist holds no secret: it sets `MODELHARBOR_AGENT_CONFIG` and `MODELHARBOR_AGENT_TOKEN_FILE`, the second to `/Library/Application Support/ModelHarbor/agent.env` (owned by the service account, mode 600), which holds the agent token, `HF_TOKEN` and engine admin keys. That file is written at install, by hand or from the secret manager, and is never in the provisioning repo; the plist kept there stays free of secrets.
 - **Shares for the service account.** A volume mounted in a desktop login belongs to that login and is not seen by a daemon. The administrator mounts the network shares at a path a daemon can see, as described in "Network shares are mounted by the administrator, not by the agent" above. The tier root in `agent.yml` is that mount point.
 - **No sleep, no App Nap**: the plist sets `ProcessType` to `Standard`; a headless inference host already has sleep off.
-- **Full Disk Access** is not needed for a serving tier in a system folder (`/opt/ai`) or for network mounts; the README says what to grant if a tier is placed under a protected folder.
+- **Full Disk Access** is needed for the agent's Python before the daemon can use a tier on a network share or an external drive (found on the inference host, issue 182); a serving tier in a system folder (`/opt/ai`) needs none. The README says what to grant.
 
 ### 9. Checks on the inference host (macOS)
 
@@ -828,7 +828,17 @@ Plan for the Mac, to check when the inference host is commissioned:
 
 What this leaves: a request for a model that is not on the serving tier fails at oMLX until the model is moved there. Holding such a request needs the small proxy of our own, the same one LM Studio on Windows waits for. With the proxy, oMLX is the simplest case: make ready, `reload`, pass the request on.
 
-To check on the Mac: whether a request for a model not loaded loads it; the answer for a model it does not have; whether `reload` disturbs loaded models; whether it serves models from the Hugging Face cache or LM Studio's folders that ModelHarbor does not know about; the name it gives a model against the library folder name; whether its own downloader can be kept from writing into the serving tier.
+Checked on the Mac (issue 94, second run, 2026-12-14, oMLX 0.8.6rc2 on a scratch folder):
+
+- A request for a model it has but has not loaded loads it and is answered.
+- A model it does not have: `404`, `{"error": {"type": "not_found_error", "message": "Model '...' not found. Available models: ..."}}`.
+- A copy written to the folder is not seen until `POST /admin/api/reload` (a request for it gets the 404).
+- `reload` unloads every loaded model (`loaded: false`); the next request loads it again. So step 2's reload after each copy interrupts whatever is loaded, and wants a quiet moment or a per-model call instead.
+- The name it gives a model is the repository's last part (`<repo>` of `hf/<owner>/<repo>`).
+- `GET /v1/models/status` and `/admin/api/models` give `model_path` as the model's folder, not a file; `/admin/api/activity` lists loaded models under `active_models.models[]`. The agent's adapter expects a file path and another shape, so it ties a loaded model to no artifact and the in-use guard does not hold: issue 181.
+- The admin routes need the main key on loopback too.
+
+Still to check: whether it serves models from the Hugging Face cache or LM Studio's folders that ModelHarbor does not know about; whether its own downloader can be kept from writing into the serving tier.
 
 ### Fallback: the agent in the path
 
