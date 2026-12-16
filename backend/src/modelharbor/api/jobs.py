@@ -148,7 +148,7 @@ def approve(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep
         wake(request)
         return _out(job, cfg)
     try:
-        jobq.approve(session, job)
+        jobq.approve(session, job, cfg.policy.idle_days)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     wake(request)
@@ -159,7 +159,7 @@ def approve(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep
 def retry(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep) -> JobOut:
     job = _get(session, job_id)
     try:
-        jobq.retry(session, job)
+        jobq.retry(session, job, cfg.policy.idle_days)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
     wake(request)

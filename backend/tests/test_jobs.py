@@ -23,6 +23,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
+from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.policy import ArtifactView, TierSpec, Trigger, evaluate
 
 GB = 1_000_000_000
@@ -82,6 +83,158 @@ def _jobs(client) -> list[tuple[str, str, str, str]]:
 
 
 # ------------------------------------------------------------------ end to end
+def _archive_proposal(client, worker):
+    _add("m", on="ssd")
+    settings = client.get("/api/automation").json()["settings"]
+    settings.update(archive="propose", idle="off")
+    assert client.put("/api/automation", json=settings).status_code == 200
+    worker.tick()
+    job, = client.get("/api/jobs").json()["jobs"]
+    assert (job["source_tier"], job["tier"], job["state"]) == ("ssd", "archive", "proposed")
+    return job["id"]
+
+
+def _move_to_flash(client, worker):
+    moved = client.post("/api/moves", json={"artifact": "m", "tier": "flash", "source": "ui"})
+    assert moved.json()["state"] == "approved"
+    worker.tick()
+    assert _copies(client, "m") == {"flash": "verified"}
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_archive_proposal_follows_the_verified_copy_after_a_move(local, automatic):
+    client, worker, root = local
+    job_id = _archive_proposal(client, worker)
+    _move_to_flash(client, worker)
+    if automatic:
+        settings = client.get("/api/automation").json()["settings"] | {"archive": "auto"}
+        assert client.put("/api/automation", json=settings).status_code == 200
+    else:
+        approved = client.post(f"/api/jobs/{job_id}/approve").json()
+        assert approved["source_tier"] == "flash"
+    worker.tick()
+    job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == job_id)
+    assert (job["source_tier"], job["state"], job["attempts"]) == ("flash", "done", 1)
+    assert (root / "archive/hf/org/m/model.safetensors").read_bytes() == b"w" * 2048
+
+
+def test_retry_reselects_the_source_of_a_failed_copy(local):
+    client, worker, root = local
+    job_id = _archive_proposal(client, worker)
+    source = root / "ssd/hf/org/m/model.safetensors"
+    source.write_bytes(b"!" * 2048)
+    client.post(f"/api/jobs/{job_id}/approve").raise_for_status()
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "archive", "failed")]
+
+    source.write_bytes(b"w" * 2048)
+    _move_to_flash(client, worker)
+    retry = client.post(f"/api/jobs/{job_id}/retry").json()
+    assert (retry["source_tier"], retry["state"]) == ("flash", "queued")
+    worker.tick()
+    assert _copies(client, "m") == {"flash": "verified", "archive": "verified"}
+
+
+def _report_only_copy(state):
+    # Simulate inventory loss and recovery outside the worker.
+    with new_session() as session:
+        session.scalars(select(Copy)).one().state = state
+        session.commit()
+
+
+def test_approved_copy_waits_for_verification_and_resumes_without_another_approval(local):
+    client, worker, root = local
+    job_id = _archive_proposal(client, worker)
+    client.post(f"/api/jobs/{job_id}/approve").raise_for_status()
+    _report_only_copy(CopyState.missing)
+    worker.tick()
+    job, = client.get("/api/jobs").json()["jobs"]
+    assert (job["id"], job["state"], job["attempts"]) == (job_id, "queued", 0)
+    assert "no verified source" in job["detail"]
+    assert job["source_tier"] is None
+    assert not (root / "archive/hf").exists()
+
+    # Verification may take multiple passes. The in-progress copy is not a source.
+    _report_only_copy(CopyState.transferring)
+    with new_session() as session:
+        reconcile(session)
+        assert worker.agent.next_job(session) is None
+    assert _jobs(client) == [("copy", "m", "archive", "queued")]
+    _report_only_copy(CopyState.verified)
+    worker.tick()
+    job, = client.get("/api/jobs").json()["jobs"]
+    assert (job["id"], job["state"], job["attempts"]) == (job_id, "done", 1)
+    assert _copies(client, "m") == {"ssd": "verified", "archive": "verified"}
+
+
+def test_copy_approval_while_missing_a_source_does_not_outlive_its_rule(local):
+    client, worker, _ = local
+    job_id = _archive_proposal(client, worker)
+    _report_only_copy(CopyState.missing)
+    approved = client.post(f"/api/jobs/{job_id}/approve").json()
+    assert (approved["state"], approved["source_tier"]) == ("queued", None)
+    with new_session() as session:
+        assert worker.agent.next_job(session) is None
+    settings = client.get("/api/automation").json()["settings"] | {"archive": "off"}
+    client.put("/api/automation", json=settings).raise_for_status()
+    worker.tick()
+    _report_only_copy(CopyState.verified)
+    worker.tick()
+    assert _jobs(client) == [("copy", "m", "archive", "cancelled")]
+
+
+def test_waiting_copy_cannot_use_a_new_revision_with_the_same_alias(local):
+    from modelharbor.catalog.importer import supersede
+
+    client, worker, root = local
+    job_id = _archive_proposal(client, worker)
+    client.post(f"/api/jobs/{job_id}/approve").raise_for_status()
+    _report_only_copy(CopyState.missing)
+    worker.tick()
+    with new_session() as session:
+        old = session.scalars(select(Artifact)).one()
+        new = supersede(session, old)
+        new.revision, new.total_bytes = "b" * 40, 3
+        new.files.append(ArtifactFile(path="model.safetensors", size=3,
+                                      sha256=hashlib.sha256(b"new").hexdigest()))
+        flash = session.scalars(select(Tier).where(Tier.name == "flash")).one()
+        folder = copy_dir(flash, new)
+        folder.mkdir(parents=True)
+        (folder / "model.safetensors").write_bytes(b"new")
+        session.add(Copy(artifact=new, tier=flash, path=str(folder), state=CopyState.verified))
+        session.commit()
+    worker.tick()
+    proposed, old_job = client.get("/api/jobs").json()["jobs"]
+    assert (old_job["id"], old_job["state"]) == (job_id, "cancelled")
+    assert proposed["state"] == "proposed"
+    assert proposed["artifact_id"] != old_job["artifact_id"]
+    assert not (root / "archive/hf").exists()
+
+
+def test_agent_claim_rechecks_the_source_after_approval_before_the_next_pass(local):
+    client, worker, root = local
+    job_id = _archive_proposal(client, worker)
+    client.post(f"/api/jobs/{job_id}/approve").raise_for_status()
+
+    # Inventory changes after the last policy pass, before the agent polls.
+    with new_session() as session:
+        row = session.scalars(select(Copy)).one()
+        dest = session.scalars(select(Tier).where(Tier.name == "flash")).one()
+        folder = copy_dir(dest, row.artifact)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        (root / "ssd/hf/org/m").rename(folder)
+        row.tier, row.path = dest, str(folder)
+        session.commit()
+
+    with new_session() as session:
+        claimed = worker.agent.next_job(session)
+        assert claimed is not None
+        job, spec = claimed
+        assert spec.source.tier == "flash"
+        worker.agent.run_claimed(session, job, spec)
+    assert _copies(client, "m") == {"flash": "verified", "archive": "verified"}
+
+
 def test_assign_hotter_copies_and_keeps_the_colder_copy(local):
     client, worker, root = local
     art = _add("m")

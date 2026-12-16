@@ -332,7 +332,9 @@ def runner(job: TransferJob, settings: Settings,
         session = object_session(job)
         keeps = session is not None and bool(import_keep(session, job))
         return tier_runner(tier, WRITE, IMPORT_KEEP if keeps else IMPORT, settings, now)
-    if job.op == "copy" and source is not None:
+    if job.op == "copy":
+        if source is None:
+            return None, job.detail or "waiting: no verified source"
         # Reads the source, writes the destination: the destination tier's agent first,
         # then the source tier's, then the local agent.
         for own in (tier, source):
@@ -541,6 +543,8 @@ def hand_out_wait(session: Session, job: TransferJob,
                   now: dt.datetime) -> tuple[JobWait, str] | None:
     """Why a queued job is not handed out now and what kind of wait that is
     (policy.JobWait), or None. The move state reads the kind (moves.status)."""
+    if job.op == "copy" and job.source_tier is None:
+        return "guard", job.detail or "waiting: no verified source"
     if job.not_before is not None and job.not_before > now:
         return "turn", job.detail or "waiting after a release"
     if job.op not in ("remove", jobq.IMPORT):
@@ -561,10 +565,20 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
     jobs in back-off, blocked jobs and jobs whose folders are held."""
     held, scanning = held_folders(session)
     out = []
+    plan = None
     for job in session.scalars(select(TransferJob).where(
             TransferJob.state == JobState.queued).order_by(TransferJob.id)):
         if ops is not None and job.op not in ops:
             continue
+        if job.op == "copy":
+            # A host may poll between worker passes. Pick the route before testing
+            # agent access, held folders or scans, which all depend on the source.
+            if plan is None:
+                plan = jobq.wanted(session, settings.policy.idle_days)
+            actions, proposal = plan
+            action = actions.get((job.op, job.artifact_id, job.tier_id))
+            if jobq.refresh_source(session, job, action, proposal):
+                continue
         who, _ = runner(job, settings, now)
         if who is None or who.agent_id != (agent.id if agent else None):
             continue
@@ -591,7 +605,11 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
     for job in candidates(session, settings, agent, ops, now):
         if job.op not in jobq.USER_OPS:
             actions, _ = jobq.wanted(session, settings.policy.idle_days)
-            if (job.op, job.artifact_id, job.tier_id) not in actions:
+            action = actions.get((job.op, job.artifact_id, job.tier_id))
+            if job.op == "copy" and (action is None or job.source_tier is None or
+                                     action.source_tier != job.source_tier.name):
+                continue  # recheck the route and guards on the next pass
+            if action is None:
                 job.state, job.finished = JobState.cancelled, now
                 job.detail = "no longer needed, or blocked by a guard"
                 session.commit()
@@ -601,7 +619,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
         previous = job.staging
         got = session.execute(
             update(TransferJob)
-            .where(TransferJob.id == job.id, TransferJob.state == JobState.queued)
+            .where(TransferJob.id == job.id, TransferJob.state == JobState.queued,
+                   TransferJob.source_tier_id == job.source_tier_id)
             .values(state=JobState.running, claim_id=claim_id,
                     agent_id=agent.id if agent else None,
                     lease_until=now + dt.timedelta(seconds=settings.agents.lease_s),

@@ -133,6 +133,9 @@ class ArtifactView:
     # Tiers where a superseded revision of the same alias and repository has a verified copy
     # (the copies a copy of this artifact there replaces in place).
     older_on: list[str] = field(default_factory=list)
+    # An existing copy job can lose its last source. Keep evaluating its destination
+    # without creating work for a model that has never had a verified copy.
+    pending_copies: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,10 @@ class Blocked:
     tier: str
     rule: str
     reason: str
+
+
+class SourceWait(Blocked):
+    """A copy still wanted but without an eligible source. Keep its approval."""
 
 
 @dataclass
@@ -283,9 +290,11 @@ class _Planner:
             if alias in a.deps and a.alias in self.present[tier]
         )
 
-    def _block(self, op: Op, alias: str, tier: str, rule: str, reason: str) -> None:
+    def _block(self, op: Op, alias: str, tier: str, rule: str, reason: str,
+               *, source_wait: bool = False) -> None:
         if not any(b.op == op and b.alias == alias and b.tier == tier for b in self.p.blocked):
-            self.p.blocked.append(Blocked(op, alias, tier, rule, reason))
+            kind = SourceWait if source_wait else Blocked
+            self.p.blocked.append(kind(op, alias, tier, rule, reason))
 
     # ------------------------------------------------------------ guards
     def _held(self, alias: str, tier: str) -> str | None:
@@ -399,7 +408,8 @@ class _Planner:
             return False
         sources = self._verified_colder(alias, tier)
         if not sources:
-            self._block("copy", alias, tier, rule, "no verified source copy on a colder tier")
+            self._block("copy", alias, tier, rule, "no verified source copy on a colder tier",
+                        source_wait=True)
             return False
         high = self._limit(tier, "high_water")
         if high is not None:
@@ -756,12 +766,12 @@ class _Planner:
         return not a.superseded and not a.removed
 
     def _needs_archive(self, a: ArtifactView) -> bool:
-        """Current, with a verified copy to take one from, and none on the archive yet."""
+        """Current, ready to archive or already pending, and not on the archive yet."""
         archive = self.archive
         return (archive is not None and self._current(a)
                 and self._state(a.alias, archive) in (None, "missing")
                 and (a.alias, archive) not in self.adding
-                and any(s == "verified" for s in a.copies.values()))
+                and (archive in a.pending_copies or "verified" in a.copies.values()))
 
     def rule_retire(self) -> None:
         """Rule 5: an artifact assigned to the archive tier keeps only its archive copy.
@@ -788,7 +798,8 @@ class _Planner:
         if self.archive is None:
             return
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
-            if a.archive_approved and self._needs_archive(a) and not self._transferring(a.alias):
+            if (a.archive_approved and self._needs_archive(a)
+                    and (self.archive in a.pending_copies or not self._transferring(a.alias))):
                 self._copy_to(a, self.archive, "download", "archive copy of a download")
 
     def rule_update_copies(self) -> None:
@@ -801,11 +812,12 @@ class _Planner:
         on the older revision holds the job when it runs (jobs.wait)."""
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if (not a.update_approved or not a.older_on or not self._current(a)
-                    or a.policy == "archived"
-                    or not any(s == "verified" for s in a.copies.values())):
+                    or a.policy == "archived"):
                 continue
             home = self.tier.get(a.home) if a.policy == "nas-only" and a.home else None
             for t in self.tiers:
+                if t.name not in a.pending_copies and "verified" not in a.copies.values():
+                    continue
                 if t.name not in a.older_on or (a.alias, t.name) in self.adding:
                     continue
                 if home is not None and t.level < home.level:
@@ -852,7 +864,7 @@ class _Planner:
             key=lambda t: abs(t.level - level),
         )
         if not src:
-            self._block("copy", a.alias, tier, rule, "no verified source")
+            self._block("copy", a.alias, tier, rule, "no verified source", source_wait=True)
             return
         why = self._fits(tier, a)
         if why:
@@ -888,7 +900,7 @@ class _Planner:
         (rule `redownload`, which only the user approves), or, with no source, wait."""
         no = self._no_source(a)
         if no:
-            self._block("copy", a.alias, tier, rule, f"waiting: {why}; {no}")
+            self._block("copy", a.alias, tier, rule, f"waiting: {why}; {no}", source_wait=True)
             return
         self.present[tier].add(a.alias)
         self.adding.add((a.alias, tier))

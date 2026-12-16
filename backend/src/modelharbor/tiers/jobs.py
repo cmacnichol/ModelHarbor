@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
@@ -42,12 +42,14 @@ from modelharbor.tiers.policy import (
     OCCUPYING,
     REDOWNLOAD,
     REMOVE_MODEL,
+    TRANSFERRING,
     UPDATE,
     UPDATE_COPY,
     Action,
     Blocked,
     JobWait,
     Proposal,
+    SourceWait,
     TierSpec,
     Trigger,
     archive_room,
@@ -281,9 +283,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         return out
     out.waiting, out.warnings = proposal.blocked, proposal.warnings
     settings = auto.load(session)
-    _, tiers = _ids(session)
-
-    arts, _ = _ids(session)
+    arts, tiers = _ids(session)
     jobs = session.scalars(select(TransferJob).order_by(TransferJob.id)).all()
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
 
@@ -306,13 +306,16 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
             # The user's click (or approval of a download in place of a copy) stands.
             continue
         action = actions.get((job.op, job.artifact_id, job.tier_id))
+        if job.op == "copy" and refresh_source(session, job, action, proposal):
+            continue  # still wanted, but no verified source
         decision = decide(action) if action is not None else None
         if action is None or (action.enables is not None and decision == "hold"):
             job.state, job.finished = JobState.cancelled, utcnow()
             job.detail = ("no longer needed, or blocked by a guard" if action is None else
                           f"the promotion of {action.enables} it made room for is not going ahead")
             out.cancelled.append(job)
-        elif job.state == JobState.proposed and decision == "queue":
+            continue
+        if job.state == JobState.proposed and decision == "queue":
             job.state = JobState.queued  # the rule is now automatic, or the promotion approved
             out.queued.append(job)
 
@@ -442,7 +445,52 @@ def _not_removed(job: TransferJob) -> None:
                          "again to restore it")
 
 
-def approve(session: Session, job: TransferJob) -> None:
+def refresh_source(session: Session, job: TransferJob, action: Action | None,
+                   proposal: Proposal | None) -> bool:
+    """Use the current policy route before choosing an agent. True if waiting for a source.
+    A policy pass may race a claim, so never rewrite a running job's source."""
+    detail = None
+    if action is not None and action.source_tier:
+        if job.source_tier and job.source_tier.name == action.source_tier:
+            return False
+        source_id = session.scalars(select(Tier.id).where(Tier.name == action.source_tier)).one()
+    else:
+        if proposal is None:
+            return False
+        detail = next((b.reason for b in proposal.blocked
+                       if b.op == "copy" and b.alias == job.artifact.label
+                       and b.tier == job.tier.name
+                       and (isinstance(b, SourceWait) or b.reason == TRANSFERRING)), None)
+        # A download proposal cannot spend an existing copy approval. Keep that
+        # approval while the route is missing, until a download actually starts.
+        if job.state == JobState.queued and any(
+            a.rule == REDOWNLOAD and a.alias == job.artifact.label and a.tier == job.tier.name
+            for a in proposal.actions
+        ):
+            detail = "waiting: no agent can copy from a verified source"
+        if detail is None:
+            return False
+        source_id = None
+        if job.source_tier_id is None and job.detail == detail:
+            return True
+    session.execute(update(TransferJob)
+                    .where(TransferJob.id == job.id, TransferJob.state == job.state)
+                    .values(source_tier_id=source_id, detail=detail)
+                    .execution_options(synchronize_session=False))
+    session.refresh(job)
+    return source_id is None
+
+
+def _refresh_copy(session: Session, job: TransferJob, idle_days: int) -> None:
+    """Approval and Retry keep the exact artifact and destination, not the source."""
+    if job.op != "copy":
+        return
+    actions, proposal = wanted(session, idle_days)
+    action = actions.get((job.op, job.artifact_id, job.tier_id))
+    refresh_source(session, job, action, proposal)
+
+
+def approve(session: Session, job: TransferJob, idle_days: int = 14) -> None:
     """The user approves a proposed job; an agent may now run it. A download in place of a
     copy (rule `redownload`) then downloads the artifact's locked commit, like a Download
     click: its copy on the tier is marked transferring."""
@@ -464,6 +512,7 @@ def approve(session: Session, job: TransferJob) -> None:
         _check_redownload(session, job)
         _mark_transferring(session, job.artifact, job.tier, _copy_row(session, job))
     job.state, job.detail = JobState.queued, None
+    _refresh_copy(session, job, idle_days)
     session.commit()
 
 
@@ -579,7 +628,7 @@ def cancel(session: Session, job: TransferJob) -> None:
     session.commit()
 
 
-def retry(session: Session, job: TransferJob) -> None:
+def retry(session: Session, job: TransferJob, idle_days: int = 14) -> None:
     if job.state != JobState.failed:
         raise ValueError(f"a {job.state.value} job cannot be retried")
     if job.op == IMPORT:
@@ -595,6 +644,7 @@ def retry(session: Session, job: TransferJob) -> None:
     # A new claim id is given at the next claim, so a late result of the old one is refused.
     job.claim_id = job.lease_until = job.not_before = job.wait_reason = None
     job.agent_id, job.releases = None, 0
+    _refresh_copy(session, job, idle_days)
     session.commit()
 
 
