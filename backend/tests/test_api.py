@@ -186,6 +186,31 @@ def test_registry_rollback_revives_the_same_artifact_and_holds_it(client, provis
     assert "held" in client.post(url).json()["skipped"][0]
 
 
+@pytest.mark.parametrize("repeat", [False, True], ids=["rollback", "held"])
+@pytest.mark.parametrize(("field", "replacement"), [
+    ("repo: mlx-community/Big-4bit", "repo: other/Big-4bit"),
+    ("format: mlx", "format: gguf"),
+    ("format: mlx", "format: mlx\n    include: [different.safetensors]"),
+])
+def test_registry_rejects_identity_changes_before_reusing_a_lock(
+        client, provisioning_repo, repeat, field, replacement):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+    _relock(provisioning_repo, "big", "b" * 40)
+    if repeat:
+        assert client.post(url).json()["restored_held"]
+    before = client.get("/api/catalog/artifacts").json()
+    path = provisioning_repo / "storage" / "models.yml"
+    path.write_text(path.read_text(encoding="utf-8").replace(field, replacement, 1),
+                    encoding="utf-8")
+    report = client.post(url).json()
+    assert len(report["skipped"]) == 1 and report["skipped"][0].startswith("big:")
+    assert report["updated"] == ["big-draft"] and not report["restored_held"]
+    assert client.get("/api/catalog/artifacts").json() == before
+
+
 def test_registry_rollback_keeps_the_library_lock_on_repeat_import(client, provisioning_repo):
     url = "/api/catalog/import/registry"
     client.post(url)

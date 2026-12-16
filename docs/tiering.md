@@ -75,7 +75,7 @@ A **superseded** artifact is replaced in place on each tier, the archive tier in
 
 ### Registry import
 
-A manual [registry import](adr/0003-no-registry-export.md) can move an alias back to a commit already in the Library (issue 192). For A → B → A, the original artifact A becomes current again with its own lock and copies. The registry import skips removed revisions and changes to held revisions, and warns about removed dependencies. Restoring a superseded revision automatically sets **Hold revision** so the update rule cannot undo the rollback. The Library shows the alias and restored commit from the import result (`restored_held`). Repeating the import preserves the held lock. The user can release the hold in the Library. A registry import grants no transfer approval.
+A manual [registry import](adr/0003-no-registry-export.md) can move an alias back to a commit already in the Library (issue 192). For A → B → A, the original artifact A becomes current again with its own lock and copies. The registry import skips removed revisions and changes to held revisions, and warns about removed dependencies. Restoring a superseded revision automatically sets **Hold revision** so the update rule cannot undo the rollback. The Library shows the alias and restored commit from the import result (`restored_held`). Repeating the import preserves the held lock. Before restoring or reusing a held revision, ModelHarbor skips the alias and reports any conflicting repository, format, quantization or include filters. The other aliases still import. The user can release the hold in the Library. A registry import grants no transfer approval.
 
 ### Held revisions
 

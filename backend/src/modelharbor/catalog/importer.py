@@ -56,6 +56,20 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
+def _identity_conflict(art: Artifact, entry: dict, lock: dict | None) -> str | None:
+    """A reused lock must still describe the same repository and variant."""
+    for name, stored, incoming in (
+        ("repository", art.repo, entry["repo"]),
+        ("lock repository", art.repo, lock.get("repo", art.repo) if lock else art.repo),
+        ("format", art.format, entry.get("format", "unknown")),
+        ("quantization", art.quantization, _quant(entry)),
+        ("include filters", art.include or [], entry.get("include") or []),
+    ):
+        if stored != incoming:
+            return f"{art.alias}: {name} differs from revision {(art.revision or '?')[:8]}"
+    return None
+
+
 def _blob_id(value: object) -> str | None:
     """A lock's git blob id, when it records one that fits its column; else None (the
     update check fills it from the source)."""
@@ -235,6 +249,10 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
                                       "it again to restore it")
                 skipped.add(alias)
                 continue
+            if previous is not None and (conflict := _identity_conflict(previous, entry, lk)):
+                report.skipped.append(conflict)
+                skipped.add(alias)
+                continue
             if previous is None:
                 report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
                 art = supersede(session, art)
@@ -250,6 +268,10 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
                         report.warnings.append(
                             f"{alias}: skipped removed dependency {link.requires.label}")
             existing[alias] = art
+        elif art.held and (conflict := _identity_conflict(art, entry, lk)):
+            report.skipped.append(conflict)
+            skipped.add(alias)
+            continue
         else:
             report.updated.append(alias)
 
