@@ -6,7 +6,7 @@ A report names a model by where its files are, as a tier and a folder relative t
 root. The copy that owns that folder gives the artifact. Where that names no copy, a model
 llama-swap started through `modelharbor-agent ready <alias>` is tied by its `alias` to the
 alias's current artifact. What matches nothing is kept and shown as an unknown loaded
-model; it guards nothing.
+model. While loaded it guards removals and replacements on the serving tier.
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def match(session: Session, tier_name: str | None, folder: str | None,
 def by_alias(session: Session, alias: object) -> Artifact | None:
     """The current artifact of an alias an engine started through `ready`, removed or not
     (fail safe: copies may remain while it is removed). Anything else, or an alias the
-    service does not know, is None: the model stays unknown and guards nothing."""
+    service does not know, is None: the model stays unknown."""
     if not isinstance(alias, str) or not alias or \
             len(alias) > limits.size(Artifact.alias):
         return None
@@ -173,6 +173,34 @@ def older_revisions(session: Session, artifact: Artifact) -> list[Artifact]:
         Artifact.alias == artifact.alias, Artifact.id != artifact.id,
         Artifact.superseded_by_id.is_not(None),
         Artifact.id.in_(select(Copy.artifact_id)))).unique())
+
+
+def fresh_guard(session: Session, alias: str, reports: list[dict]) -> str | None:
+    """Read-only check before changing serving files. An engine may have loaded a model
+    since the claim. Only the service knows which folders and aliases match its catalog."""
+    from modelharbor.tiers.state import unknown_load
+
+    if reason := unknown_load(session):
+        return reason
+    # A different agent can report a load after this job was claimed.
+    engine = session.scalar(select(EngineState.engine).join(Artifact).where(
+        EngineState.loaded.is_(True), counted(EngineState.agent_id),
+        Artifact.alias == alias).limit(1))
+    if engine:
+        return f"{engine} has {alias} loaded"
+    for data in reports:
+        report = EngineReport.from_dict(data)
+        if not report.reachable:
+            continue
+        for m in report.models:
+            if not m.loaded:
+                continue
+            art = match(session, m.tier, m.dir, m.file) or by_alias(session, m.alias)
+            if art is None:
+                return f"{report.name} has an unknown loaded model ({m.model})"
+            if art.alias == alias:
+                return f"{report.name} has {alias} loaded"
+    return None
 
 
 def known_aliases(session: Session, aliases: list[str]) -> set[str]:

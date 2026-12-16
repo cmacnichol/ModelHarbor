@@ -53,6 +53,7 @@ class TierSpec:
     # space").
     free_bytes: int | None = None
     total_bytes: int | None = None
+    unknown_load: str | None = None  # reason to keep existing serving copies
 
 
 def archive_room(spec: TierSpec, used: int, planned: int = 0) -> tuple[int, str] | None:
@@ -300,6 +301,8 @@ class _Planner:
             return "removed from the library: its copies go by Remove model only"
         if self._transferring(alias):
             return TRANSFERRING
+        if self.tier[tier].unknown_load:
+            return self.tier[tier].unknown_load
         if tier == self.hot and alias in self.in_use:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
@@ -922,6 +925,8 @@ class _Planner:
             return "protected: clear Protected first"
         if self._transferring(a.alias):
             return TRANSFERRING
+        if self.tier[tier].unknown_load:
+            return self.tier[tier].unknown_load
         if a.alias in self.in_use:
             return "in use" if a.in_use else "in use as a dependency"
         staying = [x for x in self._dependents_staying(a.alias, tier)

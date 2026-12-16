@@ -101,10 +101,12 @@ class JobSpec:
     # An import: lock paths whose file another copy on the tier needs where it is. They
     # are copied into `dest`, never moved (protocol 4).
     keep: list[str] = field(default_factory=list)
-    # A removal: the artifact's alias, so the fresh engine read before it also finds a model
+    # The artifact's alias, so the fresh engine read also finds a model
     # an engine started through `modelharbor-agent ready <alias>` (no folder to match).
     alias: str | None = None
     v: int = PROTOCOL
+    # Confirm a serving removal or in-place replacement against fresh engine reports.
+    guard_serving: bool = False
 
     @property
     def tiers(self) -> list[str]:
@@ -137,6 +139,7 @@ class JobSpec:
             keep=[str(p) for p in data.get("keep") or []],
             alias=None if data.get("alias") is None else str(data["alias"]),
             v=int(data.get("v", PROTOCOL)),
+            guard_serving=bool(data.get("guard_serving")),
         )
 
 

@@ -270,6 +270,25 @@ def test_omlx_loaded_busy_and_stats(roots, monkeypatch):
         (2, 200, 80)
 
 
+def test_omlx_reports_model_folder_and_nested_activity(roots):
+    folder = roots["mac-ssd"] / "hf" / "owner" / "chat"
+    routes = {
+        "/admin/api/models": {"models": [
+            {"id": "chat", "model_path": str(folder), "loaded": True},
+            {"id": "queued"}, {"id": "loading"}, {"id": "idle"}]},
+        "/admin/api/activity": {"active_models": {"models": [
+            {"id": "chat", "active_requests": 1},
+            {"id": "queued", "waiting_requests": 1},
+            {"id": "loading", "is_loading": True},
+            {"id": "idle", "active_requests": 0, "waiting_requests": 0}]}}}
+    r = engines.read(engine("omlx"), roots, client(routes))
+    by = {m["model"]: m for m in r["models"]}
+    assert engines.loaded_under([r], "mac-ssd", "hf/owner/chat")
+    assert by["chat"]["file"] is None
+    assert all(m["loaded"] for m in by.values())
+    assert {k for k, m in by.items() if m["busy"]} == {"chat", "queued", "loading"}
+
+
 def test_omlx_without_activity_or_stats(roots):
     routes = {"/admin/api/models": [{"id": "a", "status": "loaded"},
                                     {"id": "b", "loaded": False}]}

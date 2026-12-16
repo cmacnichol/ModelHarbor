@@ -15,6 +15,7 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     EngineProfile,
+    EngineState,
     Tier,
     TierRole,
     Workload,
@@ -41,7 +42,19 @@ def reported_space(session: Session, tier: Tier) -> tuple[int | None, int | None
     return None, None
 
 
-def tier_spec(t: Tier, free: int | None = None, total: int | None = None) -> TierSpec:
+def unknown_load(session: Session) -> str | None:
+    """The single serving tier is the only place engines read models (issue 181).
+    An unidentified load guards that tier without attributing use to any artifact."""
+    row = session.execute(select(EngineState.engine, EngineState.model).where(
+        EngineState.loaded.is_(True), EngineState.artifact_id.is_(None),
+        counted(EngineState.agent_id)).order_by(EngineState.id).limit(1)).first()
+    if row:
+        return f"{row.engine} has an unknown loaded model ({row.model}) on the serving tier"
+    return None
+
+
+def tier_spec(t: Tier, free: int | None = None, total: int | None = None,
+              unknown: str | None = None) -> TierSpec:
     """The policy engine's view of one tier, with the free and total bytes of its disk when
     they are known (only the archive tier's policy reads them)."""
     return TierSpec(
@@ -51,6 +64,7 @@ def tier_spec(t: Tier, free: int | None = None, total: int | None = None) -> Tie
         high_water=t.high_water,
         low_water=t.low_water,
         role=t.role,  # type: ignore[arg-type]
+        unknown_load=unknown,
         free_bytes=free,
         total_bytes=total,
     )
@@ -60,7 +74,8 @@ def tier_specs(session: Session) -> list[TierSpec]:
     out = []
     for t in list_tiers(session):
         free, total = reported_space(session, t) if t.role == TierRole.archive else (None, None)
-        out.append(tier_spec(t, free, total))
+        unknown = unknown_load(session) if t.role == TierRole.serving else None
+        out.append(tier_spec(t, free, total, unknown))
     return out
 
 
@@ -77,8 +92,6 @@ def in_use_reasons(session: Session,
     """Why each artifact is in use, directly: reported loaded, or pointed to by a workload
     or an active engine profile. The in-use guard reads the same rows (in_use_ids);
     dependencies are added by dependency_reasons and, for the guard, the policy engine."""
-    from modelharbor.catalog.models import EngineState
-
     out: dict[int, list[InUse]] = {}
 
     def add(artifact_id: int | None, reason: InUse) -> None:

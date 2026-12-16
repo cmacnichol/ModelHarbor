@@ -39,7 +39,7 @@ LOCAL = "local"
 
 class LoadedModelOut(BaseModel):
     model: str                  # as the engine named it
-    artifact_id: int | None     # the artifact it was matched to; None: unknown, guards nothing
+    artifact_id: int | None     # the artifact it was matched to; None: unknown
     artifact: str | None        # its label
     loaded: bool
     busy: bool

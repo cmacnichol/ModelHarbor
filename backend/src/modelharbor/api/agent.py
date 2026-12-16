@@ -120,6 +120,7 @@ class ClaimIn(BaseModel):
 
 class ProgressIn(BaseModel):
     claim: str
+    guard_reports: list[dict[str, Any]] | None = None
     bytes_done: int | None = None
     step: str | None = None
 
@@ -462,6 +463,12 @@ def progress(job_id: int, body: ProgressIn, agent: AgentDep, session: SessionDep
         cancel = dispatch.progress(session, job, body.claim, cfg, body.bytes_done, body.step)
     except dispatch.Stale as e:
         raise HTTPException(409, str(e)) from e
+    if body.guard_reports is not None:
+        try:
+            reason = engines.fresh_guard(session, job.artifact.alias, body.guard_reports)
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            raise HTTPException(422, f"invalid guard report: {e}") from e
+        return {"cancel": cancel, "guard": reason}
     return {"cancel": cancel}
 
 

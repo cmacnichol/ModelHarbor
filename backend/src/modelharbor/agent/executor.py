@@ -209,6 +209,9 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         def irreversible(mark: bool = True) -> None:
             nonlocal touched
             check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
+            if (not touched and (spec.op == "remove" or spec.guard_serving)
+                    and in_use is not None and in_use(dst_dir)):
+                raise Released(f"an engine has a model in {spec.dest.dir} loaded")
             if not report.confirm():
                 raise Lost
             touched = touched or mark
@@ -218,8 +221,6 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             touched = True
 
         if spec.op == "remove":
-            if in_use is not None and in_use(dst_dir):
-                raise Released(f"an engine has a model in {spec.dest.dir} loaded")
             # For a removal, touched means a file was deleted: a removal that failed before
             # deleting any leaves the copy as it was (issue 100).
             irreversible(mark=False)

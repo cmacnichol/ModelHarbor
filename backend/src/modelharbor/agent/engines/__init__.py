@@ -67,8 +67,9 @@ class Engine:
         return os.environ.get(self.key_env) if self.key_env else None
 
 
-def locate(path: str | None, roots: Mapping[str, Path]) -> tuple[str, str, str] | None:
-    """A model file's path as (tier, folder relative to the tier root, file name) when it is
+def locate(path: str | None, roots: Mapping[str, Path], *,
+           directory: bool = False) -> tuple[str, str, str | None] | None:
+    """A path as (tier, relative folder, file name or None for a directory) when it is
     under one of the agent's tier roots. The folder is the library folder hf/<owner>/<repo>
     when the file is in that layout, else the file's own folder."""
     if not path:
@@ -84,6 +85,8 @@ def locate(path: str | None, roots: Mapping[str, Path]) -> tuple[str, str, str] 
         parts = candidate.parts[len(candidate.parts) - len(rel.parts):]
         if not parts:
             return None
+        if directory:
+            return tier, "/".join(parts), None
         if len(parts) >= 4 and parts[0].lower() == "hf":
             folder, file = "/".join(parts[:3]), "/".join(parts[3:])
         else:

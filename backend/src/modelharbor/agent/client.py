@@ -176,6 +176,13 @@ class ServiceClient:
         return self._call("POST", f"/api/agent/jobs/{job}/progress",
                           {"claim": claim, "bytes_done": bytes_done, "step": step})[1]
 
+    def serving_guard(self, job: int, claim: str, reports: list[dict]) -> str | None:
+        out = self._call("POST", f"/api/agent/jobs/{job}/progress",
+                         {"claim": claim, "guard_reports": reports})[1]
+        if out.get("cancel"):
+            return "job cancelled"
+        return out.get("guard", "the service did not confirm the serving guard")
+
     def finish(self, job: int, claim: str, result: dict) -> dict:
         return self._call("POST", f"/api/agent/jobs/{job}/finish",
                           {"claim": claim, "result": result})[1]

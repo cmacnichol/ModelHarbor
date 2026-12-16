@@ -1445,6 +1445,7 @@ What notes leave ModelHarbor through, and whether an MCP client may report usage
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `claim` | string | yes |  |
+| `guard_reports` | list[dict[str, any]] \| null | no |  |
 | `bytes_done` | integer \| null | no |  |
 | `step` | string \| null | no |  |
 
