@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import itertools
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1064,6 +1065,33 @@ def test_a_scan_finds_leftover_files_and_does_not_restore_the_model(env):
     # The archive rule applies to it again: its archive copy is proposed (the default mode).
     assert _jobs(client)[-1] == ("copy", "archive", "archive", "proposed")
     assert art["archive"]["state"] == "not archived yet"
+
+
+def test_registry_rollback_skips_a_removed_superseded_revision(env, tmp_path):
+    client, worker, _, _ = env
+    _downloaded(env, "Q4")
+    alias = "m-gguf-q4"
+    repo = tmp_path / "provisioning"
+    storage = repo / "storage"
+    storage.mkdir(parents=True)
+    client.app.state.settings.registry.repo = str(repo)
+    entry = {"repo": "org/m-GGUF", "format": "gguf", "include": ["m-Q4.gguf"]}
+    (storage / "models.yml").write_text(json.dumps({"models": {alias: entry}}), encoding="utf-8")
+
+    def registry_import(revision):
+        lock = {"models": {alias: {"repo": entry["repo"], "revision": revision}}}
+        (storage / "models.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+        return client.post("/api/catalog/import/registry").json()
+
+    assert registry_import(REV2)["superseded"]
+    old = f"{alias}@{REV[:8]}"
+    assert _remove(client, old).status_code == 200
+    worker.tick()
+    assert _artifact(client, old)["removed"] == "removed"
+    report = registry_import(REV)
+    assert report["skipped"] and not report["restored_held"]
+    assert _artifact(client, alias)["revision"] == REV2
+    assert _artifact(client, old)["removed"] == "removed"
 
 
 def test_a_registry_import_never_restores_a_removed_model(tmp_path):

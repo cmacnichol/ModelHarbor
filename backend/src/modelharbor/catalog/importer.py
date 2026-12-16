@@ -33,6 +33,7 @@ from modelharbor.tiers.paths import copy_folder
 class ImportReport:
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
+    restored_held: list[str] = field(default_factory=list)  # "alias: restored commit"
     unlocked: list[str] = field(default_factory=list)
     superseded: list[str] = field(default_factory=list)  # "alias: old -> new"
     skipped: list[str] = field(default_factory=list)  # held at another commit, with why
@@ -227,8 +228,27 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             skipped.add(alias)
             continue
         elif art.revision and new_rev and art.revision != new_rev:
-            report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
-            art = supersede(session, art)
+            previous = session.scalar(select(Artifact).where(
+                Artifact.alias == alias, Artifact.revision == new_rev))
+            if previous is not None and previous.removed:
+                report.skipped.append(f"{previous.label}: removed from the library; download "
+                                      "it again to restore it")
+                skipped.add(alias)
+                continue
+            if previous is None:
+                report.superseded.append(f"{alias}: {art.revision[:8]} -> {new_rev[:8]}")
+                art = supersede(session, art)
+            else:
+                art = supersede(session, art, revived=previous)
+                art.held = True  # Do not let automatic updates undo the rollback.
+                report.restored_held.append(f"{alias}: {new_rev}")
+                # Unlike Download again, registry import cannot restore dependencies
+                # removed while this revision was superseded.
+                for link in list(art.dependencies):
+                    if link.requires.removed:
+                        art.dependencies.remove(link)
+                        report.warnings.append(
+                            f"{alias}: skipped removed dependency {link.requires.label}")
             existing[alias] = art
         else:
             report.updated.append(alias)
@@ -264,6 +284,10 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
                         f"{alias}: no {_POLICY_ROLE[policy]} tier for storage_policy {policy}"
                     )
 
+        if art.held:
+            # A rollback reuses the Library lock. Repeating the import while the
+            # revision is held must leave its file list, hashes and sizes intact too.
+            continue
         if lk:
             art.revision = lk.get("revision")
             art.total_bytes = lk.get("total_bytes")

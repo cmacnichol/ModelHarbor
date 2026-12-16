@@ -275,7 +275,7 @@ def artifacts(session: SessionDep,
 class ArtifactPatch(BaseModel):
     assigned_tier_id: int | None = None  # send null for automatic placement
     protected: bool | None = None
-    held: bool | None = None  # Hold revision; only the user sets or clears it
+    held: bool | None = None  # Hold revision in the Library
     note: str | None = None  # the user's note; empty or null clears it
 
 

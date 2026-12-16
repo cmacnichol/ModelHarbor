@@ -252,8 +252,8 @@ class Artifact(Base):
     # verifies (docs/tiering.md, rule 9). Cleared when the user cancels that copy.
     archive_approved: Mapped[bool | None] = mapped_column(Boolean)
     # Held (the Hold revision checkbox): a download, import or registry import of another
-    # commit of this variant is refused, and offered as a new alias. Only the user sets or
-    # clears it; a new revision never inherits it.
+    # commit of this variant is refused. A registry rollback sets the hold too.
+    # A new revision never inherits it.
     held: Mapped[bool] = mapped_column(Boolean, default=False)
     # The artifact's folder on every tier, relative to the tier root, when it is not the
     # default hf/<owner>/<repo>: an artifact added as a new alias beside a held one lives in
