@@ -78,6 +78,8 @@ def users(session: Session, dep: Artifact) -> list[Artifact]:
 
 def plan(session: Session, art: Artifact) -> Plan:
     """What removing `art` would delete, and every reason it is refused now."""
+    from modelharbor.tiers.dispatch import copy_filename_problem
+
     p = Plan(artifact=art)
     if art.removed:
         p.refusals.append(f"{art.label} is already removed" if not art.copies
@@ -115,6 +117,9 @@ def plan(session: Session, art: Artifact) -> Plan:
     reasons = with_dependencies(session, in_use_reasons(session))
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
+        for copy in g.copies:
+            if problem := copy_filename_problem(copy):
+                p.refusals.append(f"cannot safely remove {who} on {copy.tier.name}: {problem}")
         if g.protected:
             p.refusals.append(f"{who} is protected: clear Protected first")
         for r in reasons.get(g.id, []):

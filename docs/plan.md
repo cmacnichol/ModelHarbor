@@ -70,7 +70,7 @@ One interface to:
 |---|---|---|
 | 0. Scaffold | Docs, backend skeleton, HF browser API, catalog schema, policy engine with tests, LLM client, frontend Discover screen | **Done (2026-12-10)** |
 | 1. Read-only inventory | Registry import, Library, scans, matching, engine reports and usage | Built for local and host agents. Model-manifest hints and workload authoring remain open. See issue 181 for the oMLX identification gap. |
-| 2. Downloads | Download adds a registry entry, resolves the lock and starts a job | Built for local and host agents. Registry export dropped ([ADR 0003](adr/0003-no-registry-export.md)). |
+| 2. Downloads | Download adds a registry entry, resolves the lock and starts a job | Built for local and host agents. [Portable filename checks](tiering.md#portable-filenames) and warnings for existing copies are built (issue 193, 2026-12-16). Registry export dropped ([ADR 0003](adr/0003-no-registry-export.md)). |
 | 3. Agents and tiering | `modelharbor-agent`, approvals, transfers, progress, engine adapters and service templates | Built. Platform verification is partial. See the runs below. |
 | 4. Triggers | Automation rules: idle, pressure, demand, archive and update, each off, proposing or automatic; move requests from the UI, API, agents and MCP; benchmark records | Rules and move requests built. See Known gaps for measured free space. Benchmark records outstanding |
 | Later | Applying workload and engine-profile changes; playground | Not started |

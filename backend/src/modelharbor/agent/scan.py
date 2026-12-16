@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from modelharbor.agent import gguf
+from modelharbor.agent.transfer import long_path
+from modelharbor.filenames import model_path_problem
 from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
     _WEIGHT_SUFFIXES,
@@ -127,7 +129,7 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
     tier root) that copy records already account for."""
     folders: dict[str, tuple[str, str | None, str | None, list[RepoFile]]] = {}
     for path, size in listing:
-        parts = tuple(p for p in path.replace("\\", "/").split("/") if p)
+        parts = tuple(p for p in path.split("/") if p)
         if not parts or _skipped(parts):
             continue
         where = _root(parts)
@@ -161,6 +163,8 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
     """Every file under a tier root with its size. Links are followed, so a cache
     snapshot's files report the size of what they point to. `check` is called at every
     folder; it stops the listing by raising."""
+    # Ordinary Windows paths silently lose folders ending in a space or dot.
+    root = long_path(root)
     listing: list[tuple[str, int]] = []
     for base, dirs, names in os.walk(root, followlinks=False):
         if check is not None:
@@ -196,7 +200,7 @@ def add_hints(root: Path, found: list[Found], check: Callable[[], None] | None =
         if f.format != "gguf":
             continue
         first = first_gguf(f)
-        if first is None:
+        if first is None or model_path_problem(f.path, [first.path]):
             continue
         if check is not None:
             check()

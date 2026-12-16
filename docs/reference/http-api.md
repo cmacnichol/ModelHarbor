@@ -994,6 +994,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `tier` | string | yes |  |
 | `state` | string | yes |  |
 | `path` | string | yes |  |
+| `filename_problem` | string \| null | no |  |
 | `path_mismatch` | boolean | no | `false` |
 
 ### Created
@@ -1125,6 +1126,7 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `match` | [CandidateOut](#candidateout) \| null | yes |  |
 | `candidates` | list[[CandidateOut](#candidateout)] | yes |  |
 | `hash_check` | [HashCheckOut](#hashcheckout) \| null | no |  |
+| `filename_problem` | string \| null | no |  |
 | `import_error` | string \| null | no |  |
 
 ### Hardware

@@ -35,6 +35,7 @@ from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import removal, roots
+from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
 
@@ -46,6 +47,7 @@ class CopyOut(BaseModel):
     tier: str
     state: str
     path: str  # the copy's folder in the tier's own style
+    filename_problem: str | None = None
     path_mismatch: bool = False  # recorded outside the tier root: no job runs on it
 
 
@@ -229,6 +231,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         engines=a.engines or [], purpose=a.purpose or [],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value,
                         path=roots.shown(c.tier, c.path),
+                        filename_problem=copy_filename_problem(c),
                         path_mismatch=bool(c.path_mismatch)) for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         follows=[] if a.superseded or a.removed

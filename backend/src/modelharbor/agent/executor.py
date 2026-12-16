@@ -202,6 +202,12 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         report.checkpoint()
 
     try:
+        # A legacy lock can name nonportable files even on the revision being
+        # replaced. Validate the entire job before resuming staging or deleting a file.
+        for file in spec.files:
+            safe_relative(file.path)
+        for path in spec.delete_after:
+            safe_relative(path)
         dest_root = _root(roots, spec.dest.tier)
         check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
         dst_dir = inside(dest_root, spec.dest.dir)
