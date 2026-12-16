@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from modelharbor.llm.client import LLMClient
@@ -54,13 +55,28 @@ def notes_block(notes: list[dict[str, Any]] | None) -> str:
     return f"\n\n{NOTES_LINE}\n<user_notes>\n{data}\n</user_notes>"
 
 
+def _text(reply: dict, field: str, *, required: bool = True) -> str:
+    value = reply.get(field, "")
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    if required and not value.strip():
+        raise ValueError(f"{field} must not be blank")
+    return value
+
+
+def _strings(value: object, field: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{field} must be a list of strings")
+    return value
+
+
 def summarize_card(llm: LLMClient, repo: str, card: str) -> dict[str, Any]:
     out = llm.chat_json(SUMMARIZE, f"Repository: {repo}\n\n{card[:CARD_LIMIT]}")
     return {
-        "summary": str(out.get("summary", "")),
-        "strengths": [str(x) for x in out.get("strengths", [])][:8],
-        "cautions": [str(x) for x in out.get("cautions", [])][:8],
-        "use_cases": [str(x) for x in out.get("use_cases", [])][:8],
+        "summary": _text(out, "summary"),
+        "strengths": _strings(out.get("strengths", []), "strengths")[:8],
+        "cautions": _strings(out.get("cautions", []), "cautions")[:8],
+        "use_cases": _strings(out.get("use_cases", []), "use_cases")[:8],
     }
 
 
@@ -79,10 +95,10 @@ def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
             f"Variants: {json.dumps(rows)}") + notes_block(notes)
     out = llm.chat_json(RECOMMEND, user)
     keys = {v.id for v in detail.variants}
-    variant = out.get("variant")
+    variant = _text(out, "variant")
     return {
         "variant": variant if variant in keys else None,
-        "reason": str(out.get("reason", "")),
+        "reason": _text(out, "reason", required=False),
         "valid": variant in keys,
     }
 
@@ -90,19 +106,34 @@ def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
 def parse_search(llm: LLMClient, text: str) -> dict[str, Any]:
     """Suggested search filters, for the user to edit before any search runs."""
     out = llm.chat_json(SEARCH, text)
+    query = _text(out, "query", required=False).strip()
+    sort = _text(out, "sort", required=False)
     max_gb = out.get("max_gb")
-    named = out.get("formats", out.get("format"))
-    named = named if isinstance(named, list) else [named]
-    return {
-        "query": str(out.get("query", "")).strip()[:100],
-        "formats": list(dict.fromkeys(f for f in named if f in _FORMATS)),
-        "sort": out.get("sort") if out.get("sort") in _SORTS else "best",
-        "max_gb": float(max_gb) if isinstance(max_gb, int | float) and max_gb > 0 else None,
-    }
+    # Keep ignoring quoted numbers, as before. Do not treat true as 1 GB.
+    if isinstance(max_gb, str):
+        max_gb = None
+    if max_gb is not None:
+        if type(max_gb) not in (int, float):
+            raise ValueError("max_gb must be a number or null")
+        try:
+            max_gb = float(max_gb)
+        except OverflowError as e:
+            raise ValueError("max_gb is too large") from e
+        if not math.isfinite(max_gb):
+            raise ValueError("max_gb must be finite")
+        if max_gb <= 0:
+            max_gb = None
+    named = out.get("formats", out.get("format", []))
+    named = _strings([named] if isinstance(named, str) else named, "formats")
+    formats = list(dict.fromkeys(f for f in named if f in _FORMATS))
+    if not query and not formats and sort not in _SORTS and max_gb is None:
+        raise ValueError("no usable search filters")
+    return {"query": query[:100], "formats": formats,
+            "sort": sort if sort in _SORTS else "best", "max_gb": max_gb}
 
 
 def explain_proposal(llm: LLMClient, proposal: dict[str, Any],
                      notes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """`notes`: the user's notes on the models the proposal names, passed as data."""
     out = llm.chat_json(EXPLAIN, json.dumps(proposal, default=str) + notes_block(notes))
-    return {"explanation": str(out.get("explanation", ""))}
+    return {"explanation": _text(out, "explanation")}

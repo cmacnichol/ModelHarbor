@@ -81,7 +81,13 @@ class LLMClient:
             r.raise_for_status()
         except httpx.HTTPError as e:
             raise LLMUnavailable(f"gateway call failed: {e}") from e
-        return r.json()["choices"][0]["message"]["content"] or ""
+        try:
+            content = r.json()["choices"][0]["message"]["content"]
+        except (IndexError, KeyError, TypeError) as e:
+            raise ValueError("missing message content") from e
+        if not isinstance(content, str):
+            raise ValueError("message content must be text")
+        return content
 
     def chat_json(self, system: str, user: str, **kw: Any) -> dict:
         text = self.chat(system + "\nReply with one JSON object and nothing else.", user, **kw)

@@ -234,10 +234,11 @@ def test_the_assistant_gets_no_notes_when_the_switch_is_off(client):
 def test_no_assistant_output_changes_a_note(client):
     """A reply that tries to write or clear a note is display data: the note stays."""
     _with_notes(client)
-    for reply in ('{"variant":"Q4_K_M","reason":"r","note":"hacked","user_note":null}',
-                  '{"explanation":"e","note":"","alias":"big","notes":"hacked"}'):
-        _assistant(client, reply)
+    for extra in ({"note": "hacked", "user_note": None},
+                  {"note": "", "alias": "big", "notes": "hacked"}):
+        _assistant(client, json.dumps({"variant": "Q4_K_M", "reason": "r", **extra}))
         rec = client.post("/api/assistant/recommend", json={"repo": BIG_REPO}).json()
+        _assistant(client, json.dumps({"explanation": "e", **extra}))
         exp = client.post("/api/assistant/explain", json={"proposal": PROPOSAL}).json()
         assert set(rec) == {"variant", "reason", "valid"} and set(exp) == {"explanation"}
     arts = _arts(client)
