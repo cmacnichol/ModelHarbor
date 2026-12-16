@@ -44,6 +44,8 @@ Capabilities are read from repo metadata (pipeline tag, tags, a projector file, 
 
 Selecting a variant shows a form: **Alias** (suggested from the repository name and quantization), **Download to** (the tier the files land on), **Then keep it on** (the tier assignment, default Automatic) and a personal-use checkbox. It shows the size against the tier's free budget.
 
+A Download click and a download request both use the repository name returned by the source when only letter case differs. The variant must belong to that repository, even when siblings share its variant key. A different repository name is refused with the name returned by the source. Distinct repositories whose folders differ only in case still follow the [folder clash rule](tiering.md#portable-filenames).
+
 `POST /api/downloads` does three things in one request and fetches no weights:
 
 1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.

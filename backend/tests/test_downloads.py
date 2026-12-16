@@ -41,6 +41,7 @@ class Hub:
 
     def __init__(self) -> None:
         self.revision = REV
+        self.canonical_repo: str | None = None
         self.content = {"m-Q4.gguf": WEIGHTS, "m-Q8.gguf": WEIGHTS * 2, "config.json": CONFIG,
                         "mmproj.gguf": PROJECTOR}
         self.fetched: list[str] = []
@@ -66,7 +67,8 @@ class Hub:
                         files=[self._file("m-Q8.gguf")], dependencies=[], include=["m-Q8.gguf"],
                         total_bytes=len(WEIGHTS) * 2),
         ]
-        return ModelDetail(summary=ModelSummary(repo=repo), revision=revision or self.revision,
+        return ModelDetail(summary=ModelSummary(repo=self.canonical_repo or repo),
+                           revision=revision or self.revision,
                            license="mit", variants=variants)
 
     def fetch(self, repo: str, revision: str, path: str, directory: Path, progress) -> None:
@@ -138,6 +140,50 @@ FOLDER = ("hf", "org", "m-GGUF")
 
 
 # ------------------------------------------------------------------ happy path
+def test_download_uses_source_spelling_for_the_repository(env):
+    client, worker, hub, root = env
+    hub.canonical_repo = "org/m-GGUF"
+    result = _start(client, repo="ORG/m-gguf", variant="Q8", alias="eight")
+    assert result.status_code == 201, result.text
+    assert result.json()["artifact"]["repo"] == "org/m-GGUF"
+    worker.tick()
+    assert (root / "flash" / "hf" / "org" / "m-GGUF" / "m-Q8.gguf").read_bytes() == WEIGHTS * 2
+
+    duplicate = _start(client, repo="org/m-gguf", variant="Q8")
+    assert duplicate.status_code == 409
+    assert "eight already has a verified copy" in duplicate.json()["detail"]
+
+
+def test_source_spelling_keeps_download_requests_subject_to_approval_and_hold(env):
+    client, worker, hub, _ = env
+    hub.canonical_repo = "org/m-GGUF"
+    body = {"repo": "org/m-gguf", "variant": "Q4", "source": "mcp"}
+    requested = client.post("/api/downloads/requests", json=body)
+    assert requested.status_code == 201, requested.text
+    assert requested.json()["artifact"]["repo"] == "org/m-GGUF"
+    assert requested.json()["job"]["state"] == "proposed"
+    worker.tick()
+    assert not hub.fetched
+
+    artifact_id = requested.json()["artifact"]["id"]
+    hold = client.patch(f"/api/catalog/artifacts/{artifact_id}", json={"held": True})
+    assert hold.status_code == 200, hold.text
+    hub.revision = REV2
+    other = client.post("/api/downloads/requests", json=body)
+    assert other.status_code == 409 and "another commit" in other.json()["detail"]
+    direct = _start(client, repo="org/m-gguf")
+    assert direct.status_code == 409 and "held" in direct.json()["detail"]
+
+
+def test_source_spelling_does_not_redirect_to_another_repository(env):
+    client, _, hub, _ = env
+    hub.canonical_repo = "another/m-GGUF"
+    response = _start(client)
+    assert response.status_code == 409
+    assert "another/m-GGUF" in response.json()["detail"]
+    assert not _jobs(client)
+
+
 def test_download_adds_a_registry_entry_and_a_verified_copy(env):
     client, worker, hub, root = env
     r = _start(client)
