@@ -18,6 +18,18 @@ def client_replying(content: str, seen: list | None = None) -> LLMClient:
     return LLMClient(LLMConfig(base_url="http://gw/v1"), "k", httpx.MockTransport(handler))
 
 
+@pytest.mark.parametrize("reply", [
+    {"choices": []},
+    {"choices": [{"message": {"content": ["not text"]}}]},
+])
+def test_search_rejects_completion_without_text(client, reply):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    client.app.state.llm = LLMClient(LLMConfig(), None, transport)
+    r = client.post("/api/assistant/search", json={"text": "small coder"})
+    assert r.status_code == 502
+    assert "message content" in r.json()["detail"]
+
+
 def test_parse_json_tolerates_fences_and_think():
     assert parse_json_object('<think>hmm {"x":0}</think>```json\n{"a": 1}\n```') == {"a": 1}
     with pytest.raises(ValueError):
@@ -57,6 +69,43 @@ def test_assistant_search_returns_filters_and_runs_no_search(client):
     assert r.status_code == 200
     assert r.json() == {"query": "coder", "formats": ["mlx"], "sort": "best", "max_gb": 40.0}
     assert len(seen) == 1 and searched == []
+
+
+@pytest.mark.parametrize(("reply", "field"), [
+    ({"formats": [["gguf"]]}, "formats"),
+    ({"sort": ["trending"]}, "sort"),
+    ({"query": {"name": "coder"}}, "query"),
+    ({"max_gb": [4]}, "max_gb"),
+    ({"max_gb": True}, "max_gb"),
+    ({"max_gb": 10**400}, "max_gb"),
+    ({"max_gb": float("inf")}, "max_gb"),
+    ({}, "search"),
+])
+def test_search_rejects_unusable_filters(client, reply, field):
+    client.app.state.llm = client_replying(json.dumps(reply))
+    r = client.post("/api/assistant/search", json={"text": "small coder"})
+    assert r.status_code == 502
+    assert field in r.json()["detail"]
+
+
+@pytest.mark.parametrize(("route", "reply", "field"), [
+    ("explain", {"explanation": "  "}, "explanation"),
+    ("explain", {}, "explanation"),
+    ("explain", {"explanation": ["bad"]}, "explanation"),
+    ("recommend", {"variant": []}, "variant"),
+    ("recommend", {"variant": "Q4_K_M", "reason": {}}, "reason"),
+    ("recommend", {}, "variant"),
+    ("summarize", {"summary": " "}, "summary"),
+    ("summarize", {"summary": "small", "strengths": "fast"}, "strengths"),
+    ("summarize", {"summary": "small", "cautions": None}, "cautions"),
+    ("summarize", {"summary": "small", "use_cases": [[]]}, "use_cases"),
+])
+def test_assistant_rejects_unusable_suggestions(client, route, reply, field):
+    client.app.state.llm = client_replying(json.dumps(reply))
+    body = {"proposal": {}} if route == "explain" else {"repo": "a/b"}
+    r = client.post(f"/api/assistant/{route}", json=body)
+    assert r.status_code == 502
+    assert field in r.json()["detail"]
 
 
 DETAIL = ModelDetail(
