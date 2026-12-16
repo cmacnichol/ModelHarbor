@@ -13,12 +13,12 @@ For a `llama-swap` entry, `modelharbor-agent check` makes the same calls the age
 
 ## Engine types
 
-Which endpoint each type reads, and whether that was checked against a live engine, is in the table in [host-agent.md](../host-agent.md), step 10. Most adapters were built from documentation and have not read a live engine yet; that table says which.
+See step 10 of the [host agent specification](../host-agent.md) for the endpoints each adapter reads and the scope of live testing.
 
 | `type` | What the entry needs besides `name`, `type` and `url` |
 |---|---|
 | `llama-server` | Nothing for one model started with `-m`; the same type covers router mode |
-| `llama-swap` | `key_env` when llama-swap asks for a key (a key that may read only its two status endpoints is enough); `config`, its config file, when its status does not carry each model's `cmd`. Starting models through `ready`: [llama-swap](llama-swap.md) |
+| `llama-swap` | `key_env` when llama-swap asks for a key (see the [monitoring key permissions](../host-agent.md) for the two status endpoints and the operator grant); `config`, its config file, when its status does not carry each model's `cmd`. Starting models through `ready`: [llama-swap](llama-swap.md) |
 | `lm-studio` | `models`, mapping LM Studio's model ids to tier-relative folders, for a model whose path it does not give: [host-agent.md](../host-agent.md), "LM Studio on macOS" |
 | `omlx` | `key_env` for its main key; `models` as for LM Studio when an id is not enough: [host-agent.md](../host-agent.md), "oMLX on macOS" |
 | `splash` | `profile`, the profile file the process was started with, since Splash reports no loaded state |

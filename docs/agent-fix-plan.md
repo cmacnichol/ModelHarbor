@@ -1,6 +1,6 @@
 # Host agent: cross-OS review and fix plan
 
-Written 2026-12-13 from the agent-related GitHub issues, the Windows test run (issue 93, build `aa4d7e6`), the macOS test run (issue 94, build `9b3192c`) and the code on `main` at `76b08d2`. The Linux run (issue 95) has not started, so the Linux agent is covered only by CI's unit tests.
+This review records the initial findings on 2026-12-13 at `76b08d2`, before the Linux run. For subsequent results and outstanding checks see [platform checks](plan.md#phases).
 
 Tracking issue: 131. Each issue below carries an `agent-phase-N` label. This file plans the work. [plan.md](plan.md) stays the owner of decisions and status; move each item there (or to its issue) as it is taken up, and delete this file when the last phase closes.
 
@@ -62,7 +62,7 @@ Each phase ends with `uv run pytest`, `uv run ruff check` and, where the UI chan
 
 1. Decide issue 114 (keep or remove the working copy after importing a retired artifact's files).
 2. Decide issue 118: a `check --write` option, or `check` says the write result is known only once the agent runs. Recommended: both, with `check` always printing read, read-only and "write not tested".
-3. Decide issue 105: count use when token counters grew (recommended, as an estimate of at least one request).
+3. Issue 105 is closed. See [usage verification](plan.md#known-gaps-and-implementation-notes).
 4. Decide the three open points of issue 122 named in section 2 (migration, container root, Windows mount report), and whether protocol 4 agents are refused after the change.
 5. Correct the test plan text (issue 92: checks 2.3, 4.4, 5.9, 6.1, 7.3, 8.1, 14.4 to 14.6) and tick the body of issue 94 from its comments.
 6. Triage: issues 97 to 122 are `needs-triage`; label each for its phase.
@@ -90,7 +90,7 @@ One protocol change carries the design and the two reporting bugs that touch the
 3. **Tier report** (at `hello` and in each report): resolved folder, whether the root is a mount point, the mount's source, free space, read and write results. The service flags a tier whose agents report different folders. The Tiers page shows these as read-only, and "waiting for an agent that reports a folder" when none does.
 4. **Issue 117.** When a job or scan is released because the folder or marker is missing, the agent checks that tier and sends its report at once; the service marks the tier not reached from that report.
 5. **Issue 118** and the read-only gap. `check` prints, per tier: root, folder, mount state, read result, read-only (and where it is set), and the write result or that it was not tested. Add the option decided in phase 0.
-6. **Issue 126.** `check` gives a hint when a drive-letter root is not there (Windows). **Issue 125.** Reproduce the missing free-space report from the macOS run and fix it here if it is real.
+6. **Issue 126.** `check` gives a hint when a drive-letter root is not there (Windows). **Issue 125** is closed. See [free-space verification](plan.md#known-gaps-and-implementation-notes).
 7. `init-tier`, the marker and "Copying out of the serving tier" follow the root-plus-folder rule.
 8. Tests on each OS in CI: root plus folder, a root that is not a mount point (POSIX), a UNC root (Windows), the migration.
 
@@ -167,12 +167,12 @@ Needs the owner first, since each is a change to the inference host or the NAS: 
 
 #### 5.3 Linux (issue 95): the whole run
 
-Waiting on the owner naming the machine: systemd and a container runtime, a full host and not a container (section 8). Then the whole checklist, 1.1 to 15.2 and L1 to L13, with the rules of the Windows run (pids recorded, boxes ticked, placeholders only, clean-up checked). It is the first run of the Linux README and unit, of the parent watch outside CI, and of NFS under `/mnt/<share>`. L2 (root), L6 (a real share) and the proxy part of L5 need a go-ahead each.
+The first Linux run is recorded in [issue 95](https://github.com/cmacnichol/ModelHarbor/issues/95). Use the closing run summary to select outstanding checks and repeat affected cases on the current build.
 
 #### 5.4 Close
 
 1. Issue 64, item by item, on the real hosts: the copy out of the serving tier (item 8) and `ready` with a second ready tier (item 9) need both hosts and the NAS.
-2. Close 93, 94, 95, 64, 97, 98, 105, 117, 125, 129 as their checks pass; move every "unverified" line of plan.md that a run settled.
+2. Reconcile the remaining checks in #93, #94, #95, #64, #97, #129 and #182 with the run comments. Record confirmed results in [the plan](plan.md) and close each issue when its checks pass.
 3. Close issue 131.
 
 **Order.** 5.0, then 5.1. 5.2's local part can run beside 5.1; its share part waits for the mounts. 5.3 whenever the machine is named. 5.4 last.

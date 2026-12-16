@@ -117,8 +117,7 @@ class SwapConfigError(Exception):
 
 
 def config_commands(path: str | Path) -> dict[str, Any]:
-    """Each model's `cmd` in llama-swap's config file (`models: {<id>: {cmd: ...}}`), by
-    model id. Macros other than what llama-swap replaces at start are not expanded here."""
+    """Read model commands, recognizing a literal agent executable in a launcher macro."""
     p = Path(path)
     try:
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -131,5 +130,18 @@ def config_commands(path: str | Path) -> dict[str, Any]:
         return {}
     if not isinstance(models, dict):
         raise SwapConfigError(f"{p}: `models` is not a mapping")
-    return {str(k): (v.get("cmd") if isinstance(v, dict) else None)
-            for k, v in models.items()}
+    macros = data.get("macros")
+
+    def command(model: Any) -> Any:
+        cmd = model.get("cmd") if isinstance(model, dict) else None
+        # An idle model has no expanded /running command. Recognize only the launcher,
+        # never resolve environment variables or substitute secrets into reported aliases.
+        if isinstance(cmd, str) and isinstance(macros, dict):
+            match = re.match(r"""\s*(['"]?)\$\{([^{}]+)\}\1(?=\s)""", cmd)
+            if match:
+                path = macros.get(match[2])
+                if isinstance(path, str) and _is_agent(_unquote(path.strip())):
+                    return COMMAND + cmd[match.end():]
+        return cmd
+
+    return {str(k): command(v) for k, v in models.items()}

@@ -112,6 +112,21 @@ def test_the_option_sets_match_the_commands_parser():
     assert [a.dest for a in ready._actions if not a.option_strings] == ["alias"]
 
 
+def test_check_recognizes_a_launcher_macro_before_the_model_runs(fake_swap, tmp_path,
+                                                               capsys, monkeypatch):
+    monkeypatch.setenv("SWAP_KEY", KEY)
+    cfg = tmp_path / "swap.yaml"
+    cfg.write_text(
+        "macros:\n  mh: /opt/tools/modelharbor-agent\n  daemon: 127.0.0.1:8770\n"
+        "models:\n  chat:\n    cmd: >\n"
+        "      ${mh} ready missing --daemon ${daemon} --port ${PORT} -- wrapper\n",
+        encoding="utf-8",
+    )
+    code, out = _check(capsys, _engine(fake_swap, config=str(cfg)), FakeService(set()))
+    assert code == 1
+    assert _lines(out, "ready aliases") == ["missing (unknown)"]
+
+
 def test_config_commands(tmp_path):
     p = tmp_path / "llama-swap.yaml"
     p.write_text("healthCheckTimeout: 1800\nmodels:\n"
