@@ -28,7 +28,6 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
-from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
 
 USER_OPS = ("download", "import")
@@ -78,6 +77,8 @@ def users(session: Session, dep: Artifact) -> list[Artifact]:
 
 def plan(session: Session, art: Artifact) -> Plan:
     """What removing `art` would delete, and every reason it is refused now."""
+    from modelharbor.tiers.dispatch import copy_filename_problem
+
     p = Plan(artifact=art)
     if art.removed:
         p.refusals.append(f"{art.label} is already removed" if not art.copies

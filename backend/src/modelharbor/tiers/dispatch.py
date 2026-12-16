@@ -549,14 +549,6 @@ def hand_out_wait(session: Session, job: TransferJob,
     (policy.JobWait), or None. The move state reads the kind (moves.status)."""
     if job.not_before is not None and job.not_before > now:
         return "turn", job.detail or "waiting after a release"
-    # Guard old locks here too, before even an older agent can touch the files.
-    art = job.artifact
-    if problem := model_path_problem(art.library_folder, (f.path for f in art.files)):
-        return "guard", f"waiting: {problem}"
-    if job.op != "remove":
-        for old in jobq.replaced_copies(session, art, job.tier):
-            if problem := copy_filename_problem(old):
-                return "guard", f"waiting: older revision contains an {problem}"
     if job.op not in ("remove", jobq.IMPORT):
         w = jobq.wait(session, job)
         if w:
@@ -568,6 +560,14 @@ def hand_out_wait(session: Session, job: TransferJob,
         if row is not None and row.path_mismatch:
             return "guard", (f"waiting: the copy on {t.name} is recorded at a path outside "
                              "the tier root; fix the tier root or remove the record")
+    # Guard old locks here too, before even an older agent can touch the files.
+    art = job.artifact
+    if problem := model_path_problem(art.library_folder, (f.path for f in art.files)):
+        return "guard", f"waiting: {problem}"
+    if job.op != "remove":
+        for old in jobq.replaced_copies(session, art, job.tier):
+            if problem := copy_filename_problem(old):
+                return "guard", f"waiting: older revision contains an {problem}"
     return None
 
 
