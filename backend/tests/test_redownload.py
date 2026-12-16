@@ -369,6 +369,28 @@ def test_no_proposal_when_a_copy_can_run(env):
     assert _jobs(client) == [("copy", "old", "flash", "idle", "proposed")]
 
 
+def test_lost_route_keeps_copy_approval_separate_from_a_download(env):
+    client, worker, fetched = env
+    _local_on_ssd(client)
+    _set(client, idle="off", archive="propose")
+    _add("old")
+    worker.tick()
+    copy_id = _proposed(client)
+    client.post(f"/api/jobs/{copy_id}/approve").raise_for_status()
+    client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}",
+                 json={"local_agent": False}).raise_for_status()
+    worker.tick()
+    assert _jobs(client) == [("copy", "old", "archive", "archive", "queued"),
+                             ("download", "old", "archive", REDOWNLOAD, "proposed")]
+    assert fetched == []
+
+    _local_on_ssd(client)
+    worker.tick()
+    assert _jobs(client) == [("copy", "old", "archive", "archive", "done"),
+                             ("download", "old", "archive", REDOWNLOAD, "cancelled")]
+    assert fetched == []
+
+
 def test_a_proposal_is_withdrawn_once_an_agent_can_copy(env):
     client, worker, _ = env
     _add("old")

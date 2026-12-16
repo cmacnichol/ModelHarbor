@@ -895,7 +895,7 @@ export default function Library() {
                 <span className={`op job-${j.state}`}>{j.state === "proposed" ? "proposed" : j.state}</span> {j.op}{" "}
                 <span className="mono">{j.artifact}</span>{" "}
                 {j.op === "copy"
-                  ? `${j.source_tier} → ${j.tier}`
+                  ? j.source_tier ? `${j.source_tier} → ${j.tier}` : `to ${j.tier}`
                   : j.rule === REDOWNLOAD
                     ? `to ${j.tier} from the source, in place of a copy`
                     : j.op === "download" ? `to ${j.tier}` : j.op === "import" ? `on ${j.tier}` : `from ${j.tier}`} ·{" "}
@@ -907,7 +907,7 @@ export default function Library() {
                 {j.state === "proposed" && (
                   <span className="muted"> · {j.rule === REDOWNLOAD ? j.reason : `${j.rule}: ${j.reason}`}</span>
                 )}
-                {j.detail && <span className="muted"> · {j.detail}</span>}{" "}
+                {j.detail && j.detail !== j.waits_for && <span className="muted"> · {j.detail}</span>}{" "}
                 {j.state === "proposed" && (
                   <>
                     <button className="primary" onClick={() => jobAction(api.approveJob(j.id))}>Approve</button>
