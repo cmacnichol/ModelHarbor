@@ -765,7 +765,7 @@ Tested on Windows, macOS and Linux CI against a stand-in engine (a small HTTP se
 
 ### LM Studio on macOS (researched 2026-12-11)
 
-From the [LM Studio docs](https://lmstudio.ai/docs/developer/core/headless) and its command help, plus two read-only calls to an LM Studio server on Windows. Nothing was run on a Mac.
+From the [LM Studio docs](https://lmstudio.ai/docs/developer/core/headless) and its command help, plus two read-only calls to an LM Studio server on Windows. The macOS checks below used an isolated headless installation.
 
 | Topic | Finding |
 |---|---|
@@ -780,7 +780,11 @@ From the [LM Studio docs](https://lmstudio.ai/docs/developer/core/headless) and 
 | MLX | Served on macOS and listed as `format: mlx`. The folder an MLX model needs: not documented |
 | Callers | "Require authentication" in the server settings, tokens sent as a bearer token |
 
-Plan for the Mac, to check when the inference host is commissioned:
+[Mac check, 2026-12-16](https://github.com/cmacnichol/ModelHarbor/issues/94#issuecomment-7784629871). With the desktop server disabled and nobody logged in at the console, a system LaunchDaemon started `llmster` 0.1.5-1 as the service account. `lms server start` exited 0 with the API ready and no chat model loaded. `lms load -y` exited 0 with one loaded instance visible immediately, and chat returned HTTP 200. This tested startup after logout. Startup at boot remains unverified.
+
+Set `downloadsFolder` directly to `<model folder>/hf`. A promoted GGUF appeared in `GET /api/v1/models` within 0.35 seconds of the worker pass. After unload and demotion, the listing cleared in 3.3 seconds. The next promotion appeared in 0.25 seconds under the same daemon. A symlink to that folder gave stale listings, missed a promotion for over 30 seconds and blocked startup when its target disappeared. Check for the model key before loading.
+
+Proposed integration with llama-swap:
 
 1. **The serving tier is LM Studio's models folder.** Set LM Studio's models folder to `<model folder>/hf`. Every artifact with a verified copy on the serving tier is then a model LM Studio has, with no import step and no second copy. LM Studio must not download into it; downloads stay ModelHarbor's.
 2. **llama-swap starts LM Studio's server.** The check on Windows showed llama-swap cannot hold a request in front of a server that is already up. So the server is not left up: each LM Studio model in llama-swap's config has a start command that makes the model ready, then starts the server and loads the model, and a stop command that stops the server.
@@ -798,7 +802,7 @@ Plan for the Mac, to check when the inference host is commissioned:
 
 What this costs: LM Studio's own loading by itself and its keeping of several models are not used; llama-swap decides what runs. If that is not wanted, the simpler arrangement is item 1 alone, with LM Studio left running: everything on the serving tier is served, and a request for a model that is not there fails with the `400` above until it is moved.
 
-To check on the Mac: the daemon under the service account with nobody logged in; whether `lms server start` and `lms load` return or wait, and their exit codes; whether a model copied into the models folder is listed without a restart; the folder an MLX model needs; how long a server restart takes between models; the name LM Studio gives a model against the library folder name.
+Still to check on the Mac are the MLX folder layout, model keys across variants and server restart time when switching models.
 
 ### oMLX on macOS (researched 2026-12-11)
 

@@ -100,7 +100,7 @@ One interface to:
 
 ## Open questions
 
-7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. Issue 84 (`ready --hold`) still depends on testing LM Studio on macOS with nobody logged in, command completion relative to loading, and discovery of a new copy without restarting.
+7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. Specify and test `ready --hold` with llama-swap next.
 
 ## Still unverified
 
@@ -109,7 +109,7 @@ One interface to:
 - `sources/huggingface.py` was checked live against `huggingface_hub` 2.6.0 only (search with `expand`, `model_info(files_metadata=True)`, README fetch). `mlx-community/Qwen3-8B-4bit` resolved to 4.62 GB, matching the provisioning repo's lock. Gated repos are untested.
 - GGUF repos with several projectors (for example F16 and Q8_0 `mmproj`) attach all of them to every variant, which overstates size; pick one projector per variant later.
 - Transfer speeds between tiers (handoff numbers are calculations, not measurements).
-- Assistant replies (issue 188, 2026-12-16) — unusable model suggestions return HTTP 502 with a reason, including malformed search filters and blank explanations. Verified against a mock gateway. Recheck with a live model in issue 94, section 13.1. The provider Test button is still verified only against a mock gateway.
+- Assistant replies (issue 188, 2026-12-16) — unusable model suggestions return HTTP 502 with a reason, including malformed search filters and blank explanations. Verified against a mock gateway. [Section 13.1](https://github.com/cmacnichol/ModelHarbor/issues/94#issuecomment-7784466614) passed with a local 7B model on macOS. The provider Test button is still verified only against a mock gateway.
 - Schema changes: startup adds a newly declared column to an existing database when the column is nullable or has a default (`db.add_missing_columns`; tested on SQLite and PostgreSQL 18). A foreign key, index or new enum type declared on an added column is not created. Any other change (a dropped, renamed or retyped column, a new constraint or index on an existing table) still needs a manual step or a fresh database. Add Alembic before the first such change to data that can't be re-imported; a user's notes are already such data.
 
 ## Known gaps and implementation notes
@@ -129,12 +129,13 @@ Individual entries distinguish built features from remaining work.
 - **Copy routing** (issue 191, 2026-12-16). Proposals, approvals, Retry and agent claims follow the current [copy route](tiering.md#copy-routing). A missing source leaves the copy waiting while its approval applies. Covered by local tests. The original Windows run still needs a retest.
 - **Policy**: when a dependency sorts before its dependent and both are idle, the dependency is blocked for one run; colder tiers above high water only warn (the archive tier by design); idle and pressure rules act on the serving tier only, so nothing demotes automatically between ready tiers.
 - **Model updates**: built 2026-12-13 (issue 111; [tiering.md](tiering.md), "Updates"). Not yet: an update download fetches every file again, unchanged ones included; a proposed update shows the older revision's size until approved.
-- **Project hygiene**: CI (`.github/workflows/ci.yml`) runs the backend lint and tests on macOS, Windows and Linux and the frontend build. Since issue 141 it also regenerates `docs/reference/` and fails on a difference, and a test checks that no generated page holds a real-looking hostname, address or share path. Not yet: a licence file, a leak scan of the rest of the repository for real environment values, frontend tests or lint; Hugging Face calls are uncached and the repo name in the card URL is not validated.
+- **Project hygiene**: CI (`.github/workflows/ci.yml`) runs the backend lint and tests on macOS, Windows and Linux and the frontend tests and build. CI pulls the PostgreSQL service and the Node and Python base images from Amazon ECR Public to avoid Docker Hub pull failures on shared runners. Local builds still default to Docker Hub. Since issue 141 it also regenerates `docs/reference/` and fails on a difference, and a test checks that no generated page holds a real-looking hostname, address or share path. Not yet: a licence file, a leak scan of the rest of the repository for real environment values, frontend lint; Hugging Face calls are uncached and the repo name in the card URL is not validated.
 
 ## What changed
 
 | Date | Change |
 |---|---|
+| 2026-12-16 | Merged revision e590233 passed the macOS llama-swap launcher, operator and removal checks (#97 closed). The earlier Python upgrade result did not reproduce on a fresh install. See [macOS privacy grants](../deploy/agent/macos/README.md) and #182. |
 | 2026-12-16 | [Acceptance run](research/acceptance-112b46b.md) on Linux and macOS with Windows regressions. Verified NFS recovery on Linux, the oMLX guard and refresh on macOS, and the macOS grant across a Python change (#182). Fixed an idle llama-swap configuration check that missed an agent launcher macro (#97). |
 | 2026-12-16 | Design review. Accepted the [unknown loaded model guard](tiering.md#guards) and deferred oMLX refresh (#181), portable filenames (#193), [copy source reselection](tiering.md#copy-routing) (#191), and [repeatable registry import](tiering.md#registry-import) (#192). The [host agent](host-agent.md) may use the llama-swap operator grant for monitoring (#97). Download again (#195, after #104) selected the removed variant at its own commit, but a late download suggestion could replace its alias. The download panel now waits for the Library lookup. Verified in Edge with the built UI, a fake source and a local agent ([browser regression](../backend/tests/browser_download_again.py)). |
 | 2026-12-16 | Follow-up decisions implemented in #198, #200 and #202. [Registry rollback](tiering.md#registry-import) sets and reports Hold revision (#192). [Copies without a source](tiering.md#copy-routing) wait for a verified source (#191). [Existing incompatible filenames](tiering.md#portable-filenames) are flagged and preserved (#193). |
