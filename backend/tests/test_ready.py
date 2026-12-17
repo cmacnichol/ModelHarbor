@@ -618,9 +618,10 @@ def procs():
         p.wait(timeout=10)
 
 
-def _ready_proc(procs, tmp_path, daemon_port: int, port: int, *extra: str) -> subprocess.Popen:
+def _ready_proc(procs, tmp_path, daemon_port: int, port: int, *extra: str,
+                script: str = ENGINE) -> subprocess.Popen:
     engine = tmp_path / "engine.py"
-    engine.write_text(ENGINE, "utf-8")
+    engine.write_text(script, "utf-8")
     env = dict(os.environ, MODELHARBOR_AGENT_TOKEN=FAKE_TOKEN_ENV,
                MODELHARBOR_AGENT_CONFIG=str(tmp_path / "no-such-agent.yml"))
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
@@ -632,6 +633,52 @@ def _ready_proc(procs, tmp_path, daemon_port: int, port: int, *extra: str) -> su
         env=env, stderr=subprocess.PIPE, text=True)
     procs.append(p)
     return p
+
+
+def test_hold_stays_after_success_and_leaves_the_port_to_the_server(procs, tmp_path):
+    port = _free_port()
+    daemon = FakeDaemon([_st("queued"), _st("done", ready=True)])
+    marker = tmp_path / "launched"
+    script = """import os, socket, sys
+from pathlib import Path
+assert "MODELHARBOR_AGENT_TOKEN" not in os.environ
+with socket.socket() as s:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+Path(__file__).with_name("launched").touch()
+"""
+    try:
+        p = _ready_proc(procs, tmp_path, daemon.port, port, "--hold", script=script)
+        _until(marker.exists, "the launch command", proc=p)
+        with pytest.raises(subprocess.TimeoutExpired):
+            p.wait(timeout=0.5)
+        assert _health(port) is None
+        p.terminate()
+        code = p.wait(timeout=DEADLINE)
+        if os.name != "nt":
+            assert code == 143
+    finally:
+        daemon.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal status")
+def test_hold_reports_a_signal_that_killed_the_start_command(procs, tmp_path):
+    daemon = FakeDaemon([_st("done", ready=True)])
+    try:
+        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold",
+                        script="import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        assert p.wait(timeout=DEADLINE) == 143
+    finally:
+        daemon.close()
+
+
+def test_hold_passes_on_a_failed_start_without_waiting(procs, tmp_path):
+    daemon = FakeDaemon([_st("done", ready=True)])
+    try:
+        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold",
+                        script="raise SystemExit(19)")
+        assert p.wait(timeout=DEADLINE) == 19
+    finally:
+        daemon.close()
 
 
 def test_ready_runs_the_engine_on_the_same_port_and_never_sends_the_token(procs, tmp_path):
@@ -972,7 +1019,8 @@ class Other:
 
 
 def _parent_of_ready(procs, tmp_path, daemon_port: int, port: int | None, launcher: str,
-                     engine: list[str]) -> tuple[subprocess.Popen, Other, Path]:
+                     engine: list[str], *,
+                     hold: bool = False) -> tuple[subprocess.Popen, Other, Path]:
     """A stand-in llama-swap: a process that starts `ready` and then waits on its stdin.
     It is run by the base interpreter, not a virtual environment's `python.exe` (on Windows
     a launcher whose job object would kill everything below it when it is killed)."""
@@ -987,6 +1035,8 @@ def _parent_of_ready(procs, tmp_path, daemon_port: int, port: int | None, launch
     command += ["ready", "m", "--daemon", f"127.0.0.1:{daemon_port}", "--poll", "0.05"]
     if port is not None:
         command += ["--port", str(port)]
+    if hold:
+        command.append("--hold")
     command += ["--", *engine]
     (tmp_path / "parent.py").write_text(PARENT, "utf-8")
     log = tmp_path / "ready.log"
@@ -1000,6 +1050,29 @@ def _parent_of_ready(procs, tmp_path, daemon_port: int, port: int | None, launch
     line = p.stdout.readline()
     assert line.strip().isdigit(), f"the stand-in parent said {line!r}"
     return p, Other(int(line)), log
+
+
+def test_hold_ends_when_the_parent_goes_after_launch(procs, tmp_path):
+    daemon = FakeDaemon([_st("done", ready=True)])
+    marker = tmp_path / "started"
+    ready_proc = None
+    try:
+        p, ready_proc, log = _parent_of_ready(
+            procs, tmp_path, daemon.port, None, "script",
+            [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
+             str(marker)], hold=True)
+        _until(marker.exists, "the start command")
+        _until(lambda: "holding" in log.read_text("utf-8"), "ready to hold")
+        assert not ready_proc.gone()
+        _end_parent(p, "killed")
+        _until(ready_proc.gone, "ready to exit")
+        assert "parent" in log.read_text("utf-8")
+        if os.name == "nt":
+            assert ready_proc.exit_code() == rd.EXIT_PARENT
+    finally:
+        if ready_proc is not None:
+            ready_proc.stop()
+        daemon.close()
 
 
 def _end_parent(p: subprocess.Popen, how: str) -> None:

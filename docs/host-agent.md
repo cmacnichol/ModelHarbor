@@ -733,13 +733,14 @@ A `POST` must be `application/json` (`415` otherwise), so a web page in a browse
 
 Both answer `403` when the calling agent does not reach the serving tier (the tier chose it, or its last tier report has it reached), and `409` when there is no serving tier. `phase` and `reason` are those of `GET /api/moves/{id}` ([tiering.md](tiering.md), "Following a request"), so a missing dependency is a step whose reason names it, and its failure or block ends the wait. `progress` counts bytes across the artifact and its dependencies (verified copies whole, running copies by bytes done) and stays below 1 while any is missing; `ready` is true only when all are verified there.
 
-**`ready <alias> [--port PORT] [--host 127.0.0.1] [--health-path /health] [--timeout S] [--poll 2] [--daemon HOST:PORT] -- <command...>`**
+**`ready <alias> [--hold] [--port PORT] [--host 127.0.0.1] [--health-path /health] [--timeout S] [--poll 2] [--daemon HOST:PORT] -- <command...>`**
 
 - **The daemon's address**: `--daemon`, else `ready_listen` from `agent.yml` (`--config`, `MODELHARBOR_AGENT_CONFIG` or the system location; the file holds no token).
 - **The port.** llama-swap's configuration documents `${PORT}` as a macro it replaces in `cmd` before running it; `ready` relies on nothing else (no environment variable). It does not look for the port inside the engine command (every engine spells it differently), so the port is given to `ready` as well, with `--port ${PORT}`. Without `--port`, `ready` waits without answering health checks, and llama-swap's `healthCheckTimeout` is never extended.
 - **Already ready**: the command runs at once; the port is never bound.
 - **Waiting**: `ready` answers every request to `--health-path` (default `/health`, llama-swap's `checkEndpoint`) on `--host`:`--port` with `503` and `{"progress": <0..1>, "message": "<alias>: <phase>: <reason>"}`, and `404` on other paths; never `200`. `progress` is the move's own progress (the running copy's bytes), kept at its last value while the move reports none, so it changes only when the copy moves: llama-swap restarts `healthCheckTimeout` when it changes. `pending` keeps waiting, its message saying it waits for the user's approval; `queued`, `running`, `waiting_room` and `waiting_agent` keep waiting.
-- **Verified**: it stops listening, closes the port, checks that the port can be bound again (up to 10 s, as a server binds it), then runs the command in its place. On macOS and Linux it is `exec`: the command takes over `ready`'s process, so llama-swap's signals reach the engine directly. On Windows, where exec does not replace the process, it starts the command, ties it to a job object that kills it when `ready` ends however it ends, passes Ctrl+C, Ctrl+Break and termination signals on to it, and exits with its code.
+- **Verified**: it stops listening, closes the port, checks that the port can be bound again (up to 10 s, as a server binds it), then launches the command. By default on macOS and Linux it is `exec`: the command takes over `ready`'s process, so llama-swap's signals reach the engine directly. On Windows, where exec does not replace the process, it starts the command, ties it to a job object that kills it when `ready` ends however it ends, passes Ctrl+C, Ctrl+Break and termination signals on to it, and exits with its code.
+- **`--hold`** (issue 84) is for a short command that starts an independently managed server. After verification and port release, `ready` runs it as a child. A failed launch exits immediately with the command's status (127 if it could not be started). On success `ready` stays alive until signalled or its parent disappears. It leaves the health port to the server. `--timeout` only limits the wait for the serving copy. The hold does not monitor server health or shut down an external daemon. Pair it with a stop command as shown below.
 - **Stopped while waiting** (llama-swap gave up, or a signal): it closes the port and exits at once. The move request is **not** cancelled: the copy is still wanted by policy, and the next start of the model finds it there or under way.
 - **Its parent gone while waiting** (issue 130): `ready` checks every 0.5 s whether the process that started it is still there, and when it has gone, closes the port and exits with code 7, the move request kept as above. Nothing cancels it: the listener has no call for that, and the next `ready` for the alias reuses the agent's open request. On macOS and Linux the parent has gone when `ready`'s parent pid changes (an orphan is given to init, launchd or a subreaper). On Windows, which does not reparent, `ready` opens a handle to its parent at start and tests it; a reused pid cannot fool the handle. There `ready` is not llama-swap's child but its great-grandchild (llama-swap → `modelharbor-agent.exe` → the virtual environment's `python.exe` → the interpreter), and both launchers wait on their child and would outlive llama-swap, so it walks up through them and watches each and llama-swap; any one gone counts. A call to the daemon cannot be interrupted (its HTTP timeout is 30 s), so when `ready` is inside one and has not ended 2 s after the parent went, it closes the port and leaves at once with the same code. A parent already gone when `ready` starts is not watched, so `start` or a double fork can still start it on purpose. There is no switch to turn this off: run by hand, `ready` ending with its shell is what one wants. `ready`'s standard error and output are usually pipes to llama-swap, so a killed llama-swap leaves them without a reader: the lines `ready` writes then are lost, and the streams are pointed at the null device so the exit code stays 7 (issue 179; before, Python's failed flush at exit made it 120). The same holds for every other exit code below.
 - **The daemon unreachable while waiting** for more than 30 s: exits as below.
@@ -752,8 +753,8 @@ Both answer `403` when the calling agent does not reach the serving tier (the ti
 | 4 | `--timeout` passed first |
 | 5 | the daemon is not reachable, or `ready_listen` is not set in `agent.yml` |
 | 6 | `--port` could not be bound, or was not free again in time |
-| 7 | the process that started `ready` (llama-swap) has gone, while `ready` waited or, on Windows, while the command ran (the command is stopped) |
-| 128 + signal | stopped by a signal while waiting: SIGTERM 143, SIGINT (Ctrl+C) 130, SIGHUP 129 on POSIX. On Windows too while waiting: Ctrl+Break gives 149 (SIGBREAK is 21; checked), Ctrl+C 130 (from the code; not sent). On Windows, termination by another process (`TerminateProcess`, which is how a Windows process is killed) is no signal: the exit code is the one the killer chose |
+| 7 | the process that started `ready` (llama-swap) has gone, while waiting, starting or holding with `--hold`, or running a Windows engine. An active child command is stopped |
+| 128 + signal | stopped by a signal while waiting or holding: SIGTERM 143, SIGINT (Ctrl+C) 130, SIGHUP 129 on POSIX. On Windows too while waiting: Ctrl+Break gives 149 (SIGBREAK is 21; checked), Ctrl+C 130 (from the code; not sent). On Windows, termination by another process (`TerminateProcess`, which is how a Windows process is killed) is no signal: the exit code is the one the killer chose |
 
 **When llama-swap stops.**
 
@@ -784,20 +785,26 @@ From the [LM Studio docs](https://lmstudio.ai/docs/developer/core/headless) and 
 
 Set `downloadsFolder` directly to `<model folder>/hf`. A promoted GGUF appeared in `GET /api/v1/models` within 0.35 seconds of the worker pass. After unload and demotion, the listing cleared in 3.3 seconds. The next promotion appeared in 0.25 seconds under the same daemon. A symlink to that folder gave stale listings, missed a promotion for over 30 seconds and blocked startup when its target disappeared. Check for the model key before loading.
 
-Proposed integration with llama-swap:
+Integration with llama-swap:
 
 1. **The serving tier is LM Studio's models folder.** Set LM Studio's models folder to `<model folder>/hf`. Every artifact with a verified copy on the serving tier is then a model LM Studio has, with no import step and no second copy. LM Studio must not download into it; downloads stay ModelHarbor's.
-2. **llama-swap starts LM Studio's server.** The check on Windows showed llama-swap cannot hold a request in front of a server that is already up. So the server is not left up: each LM Studio model in llama-swap's config has a start command that makes the model ready, then starts the server and loads the model, and a stop command that stops the server.
+2. **llama-swap starts LM Studio's server.** The check on Windows showed llama-swap cannot hold a request in front of a server that is already up. So the server is not left up: each LM Studio model in llama-swap's config has a start command that makes the model ready, then loads the model and starts the server, and a stop command that stops the server.
 
    ```yaml
    models:
      writer-large:
-       cmd: modelharbor-agent ready writer-large --hold --port ${PORT} -- lms-serve owner/repo ${PORT}
-       cmdStop: lms server stop
-       useModelName: owner/repo        # the name LM Studio knows the model by
+       cmd: modelharbor-agent ready writer-large --hold --port ${PORT} --health-path /api/v1/models -- lms-serve model-key ${PORT}
+       checkEndpoint: /api/v1/models
+       cmdStop: lms-stop ${PID}
+       useModelName: writer-large
    ```
 
-   `lms-serve` stands for `lms server start --port`, then `lms load -y`; `--hold` (issue 84, not built) keeps the command running after them, since llama-swap treats the command's exit as the model stopping. The LM Studio models share one group, so one is served at a time and a change of model restarts LM Studio's server.
+   `lms-serve` and `lms-stop` here are site scripts for a dedicated server. Give llama-swap the agent config location or add `--daemon` before `--`. Have the start script wait a bounded time for the exact model key in `lms ls --json`, run `lms load "$1" --identifier writer-large -y`, then `lms server start --bind 127.0.0.1 --port "$2"`. Fail on any error and unload on failed startup. Loading first keeps the models endpoint from passing health checks too soon.
+
+   With llama-swap v283 a custom `cmdStop` replaces its normal termination signal. The stop script must also signal `ready`. For example, run `lms server stop`, `lms unload writer-large` and `kill -TERM "$1"` in that order, ensuring the signal is sent even on cleanup errors. Keep LM Studio models in one exclusive group. If llama-swap dies abruptly, check for a server left running before starting another.
+
+   On macOS with v283 and llmster 0.1.5-1, the listener returned 503 during promotion. After the launch script exited, llama-swap served two chat requests (HTTP 200). Unloading through llama-swap stopped the server, unloaded the model and ended the hold. The running list was empty.
+
 3. **Monitoring** (step 10) reads `GET /api/v1/models` as planned, and llama-swap's `/running`.
 
 What this costs: LM Studio's own loading by itself and its keeping of several models are not used; llama-swap decides what runs. If that is not wanted, the simpler arrangement is item 1 alone, with LM Studio left running: everything on the serving tier is served, and a request for a model that is not there fails with the `400` above until it is moved.

@@ -102,19 +102,20 @@ options:
 ### modelharbor-agent ready
 
 ```text
-usage: modelharbor-agent ready <alias> [--port PORT] [options] -- <command...>
+usage: modelharbor-agent ready <alias> [--hold] [--port PORT] [options] -- <command...>
 
 positional arguments:
   alias
 
 options:
   -h, --help            show this help message and exit
+  --hold                stay alive after a successful start command until stopped
   --port PORT           the engine's port (llama-swap's ${PORT}): health answers go there while
                         waiting
   --host HOST           the address to answer on (default 127.0.0.1)
   --health-path HEALTH_PATH
                         llama-swap's checkEndpoint (default /health)
-  --timeout TIMEOUT     give up after this many seconds
+  --timeout TIMEOUT     limit the wait for the serving copy in seconds
   --poll POLL           seconds between checks
   --daemon DAEMON       the daemon's ready_listen address (default: read from agent.yml)
 ```

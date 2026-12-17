@@ -18,13 +18,14 @@ import yaml
 
 # `modelharbor-agent`'s grammar (agent/cli.py, `build_parser`): options before the
 # subcommand, then `ready`'s own options and its one positional, the alias, then `--` and
-# the engine command. tests/test_swap_alias.py checks these sets against the parser.
+# the engine command. tests/test_llama_swap_ready.py checks these sets against the parser.
 GLOBAL_VALUE_OPTIONS = frozenset({"--config"})
 GLOBAL_FLAGS = frozenset({"-v", "--verbose", "-h", "--help"})
 READY_VALUE_OPTIONS = frozenset({"--port", "--host", "--health-path", "--timeout", "--poll",
                                  "--daemon"})
 VALUE_OPTIONS = GLOBAL_VALUE_OPTIONS | READY_VALUE_OPTIONS
-LONG_OPTIONS = VALUE_OPTIONS | {o for o in GLOBAL_FLAGS if o.startswith("--")}
+READY_FLAGS = frozenset({"-h", "--help", "--hold"})
+LONG_OPTIONS = VALUE_OPTIONS | {o for o in GLOBAL_FLAGS | READY_FLAGS if o.startswith("--")}
 COMMAND = "modelharbor-agent"
 MODULE = "modelharbor.agent.cli"     # `python -m modelharbor.agent.cli ready ...`
 

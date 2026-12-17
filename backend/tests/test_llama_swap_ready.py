@@ -50,6 +50,7 @@ def _fresh_counters():
 
 # ------------------------------------------------------------------ the alias in a cmd
 @pytest.mark.parametrize("cmd,alias", [
+    ("modelharbor-agent ready --hold coder-large --port 9876 -- lms-serve", "coder-large"),
     ("modelharbor-agent ready coder-large --port ${PORT} -- llama-server --port ${PORT}",
      "coder-large"),
     # options before the alias, in both forms, and abbreviated as argparse allows
@@ -108,7 +109,8 @@ def test_the_option_sets_match_the_commands_parser():
 
     assert options(ready, True) == set(swap.READY_VALUE_OPTIONS)
     assert options(parser, True) == set(swap.GLOBAL_VALUE_OPTIONS)
-    assert options(parser, False) | options(ready, False) == set(swap.GLOBAL_FLAGS)
+    assert options(parser, False) == set(swap.GLOBAL_FLAGS)
+    assert options(ready, False) == set(swap.READY_FLAGS)
     assert [a.dest for a in ready._actions if not a.option_strings] == ["alias"]
 
 
