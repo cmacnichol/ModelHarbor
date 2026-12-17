@@ -1902,6 +1902,7 @@ The last update check (docs/tiering.md, "Updates").
 
 | Field | Type | Required | Default |
 |---|---|---|---|
+| `undiscovered` | list[string] | no | `[]` |
 | `pending_refresh` | [PendingRefresh](#pendingrefresh) \| null | no |  |
 | `name` | string | yes |  |
 | `type` | string \| null | yes |  |
