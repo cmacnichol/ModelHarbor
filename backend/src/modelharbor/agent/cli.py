@@ -7,7 +7,7 @@ write check's probe file, and deletes it.
                                                 the one file it writes, and deletes)
     modelharbor-agent init-tier <name> [--execute]   write a tier's marker
     modelharbor-agent run [--execute]           the job loop (and the ready listener)
-    modelharbor-agent ready <alias> --port <port> -- <command...>
+    modelharbor-agent ready <alias> [--hold] --port <port> -- <command...>
                                                 make the alias ready on the serving tier,
                                                 then run the command (llama-swap's `cmd`)
 """
@@ -424,7 +424,7 @@ def cmd_ready(a: argparse.Namespace, command: list[str]) -> int:
         rd.say(str(e))
         return rd.EXIT_USAGE
     opts = rd.Options(alias=a.alias, command=command, port=a.port, host=a.host,
-                      health_path=a.health_path, timeout_s=a.timeout, poll_s=a.poll)
+                      health_path=a.health_path, timeout_s=a.timeout, poll_s=a.poll, hold=a.hold)
     stop, codes = threading.Event(), {}
     rd.install_stop(stop, codes)
     code = rd.ready(opts, rd.Daemon(address), stop)
@@ -454,15 +454,17 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--execute", action="store_true")
     rdy = sub.add_parser("ready", help="make an alias ready on the serving tier, then run "
                                        "the command after --",
-                         usage="%(prog)s <alias> [--port PORT] [options] -- <command...>")
+                         usage="%(prog)s <alias> [--hold] [--port PORT] [options] -- <command...>")
     rdy.add_argument("alias")
+    rdy.add_argument("--hold", action="store_true",
+                     help="stay alive after a successful start command until stopped")
     rdy.add_argument("--port", type=int, help="the engine's port (llama-swap's ${PORT}): "
                                               "health answers go there while waiting")
     rdy.add_argument("--host", default="127.0.0.1", help="the address to answer on "
                                                          "(default 127.0.0.1)")
     rdy.add_argument("--health-path", default="/health",
                      help="llama-swap's checkEndpoint (default /health)")
-    rdy.add_argument("--timeout", type=float, help="give up after this many seconds")
+    rdy.add_argument("--timeout", type=float, help="limit the wait for the serving copy in seconds")
     rdy.add_argument("--poll", type=float, default=2.0, help="seconds between checks")
     rdy.add_argument("--daemon", help="the daemon's ready_listen address (default: read "
                                       "from agent.yml)")

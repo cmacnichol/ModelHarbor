@@ -100,7 +100,7 @@ One interface to:
 
 ## Open questions
 
-7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. Specify and test `ready --hold` with llama-swap next.
+7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. `ready --hold` passed promotion, inference and unload with llama-swap on macOS. Cold boot and MLX layout checks remain.
 
 ## Still unverified
 

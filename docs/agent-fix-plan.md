@@ -113,7 +113,7 @@ Issue 127. All three, plus `deploy/agent/README.md` and `agent.example.yml`: roo
 3. Issue 130: show `env: MODELHARBOR_AGENT_CONFIG` beside the `cmd` example in `docs/host-agent.md`.
 4. `ready` exits while waiting when its parent has gone (every OS). Test on Windows whether stopping llama-swap leaves an engine behind. Document the Windows exit code on Ctrl+Break.
 5. Issue 97.5: `check` lists llama-swap models whose `ready` alias the service does not know.
-6. Issue 84 (`ready --hold`) stays blocked on open question 7 in plan.md.
+6. Issue 84 (`ready --hold`) is tracked separately in [the plan](plan.md).
 
 ### Phase 5: run the checks again
 
@@ -177,7 +177,7 @@ The first Linux run is recorded in [issue 95](https://github.com/cmacnichol/Mode
 
 **Order.** 5.0, then 5.1. 5.2's local part can run beside 5.1; its share part waits for the mounts. 5.3 whenever the machine is named. 5.4 last.
 
-**Not in phase 5:** issue 84 (`ready --hold`, blocked), issue 134 (more than one serving tier, a design question), and the service bugs the same runs found (90, 99, 102, 104, 106, 107, 108, 112). Those bugs make checks 2.4, 4.1, 4.9, 6.4, 6.5 and 11.3 fail again unless they are fixed first.
+**Not in phase 5:** issue 84 (`ready --hold`), issue 134 (more than one serving tier, a design question), and the service bugs the same runs found (90, 99, 102, 104, 106, 107, 108, 112). Those bugs make checks 2.4, 4.1, 4.9, 6.4, 6.5 and 11.3 fail again unless they are fixed first.
 
 ## 4. Order and risk
 

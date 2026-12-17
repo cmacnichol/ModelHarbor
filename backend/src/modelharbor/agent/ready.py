@@ -4,7 +4,8 @@ model (docs/host-agent.md, "Making a model ready for llama-swap").
 It asks the agent daemon on loopback (`ready_listen` in agent.yml) to make the alias ready
 on the serving tier, answers llama-swap's health check on the engine's port with a non-200
 status and the move's progress while it waits, then frees the port and runs the engine
-command in its place. It holds no token and sends none: the daemon talks to the service.
+command in its place. With --hold it stays after a successful launch.
+It holds no token and sends none: the daemon talks to the service.
 It reads, copies and removes no model file.
 
 It also watches the process that started it (llama-swap): when that process has gone, a
@@ -497,6 +498,7 @@ class Options:
     watch_parent: bool = True  # end when the process that started `ready` has gone
     parent_poll_s: float = PARENT_POLL_S
     parent_grace_s: float = PARENT_GRACE_S
+    hold: bool = False
 
 
 def _message(alias: str, out: dict) -> str:
@@ -627,9 +629,9 @@ def exit_code(code: int) -> int:
 
 
 def spawn_and_wait(command: list[str], env: dict[str, str],
-                   watch: ParentWatch | None = None) -> int:
-    """Where exec does not replace the process cleanly (Windows): start the command, stop it
-    when `ready` is asked to stop or its parent has gone, and exit with its code."""
+                   watch: ParentWatch | None = None, *, stop: threading.Event | None = None) -> int:
+    """Supervise a Windows engine or a short-lived launcher for --hold. In the latter
+    case the caller keeps watching for a stop after a successful launch."""
     try:
         proc = subprocess.Popen(command, env=env)
     except OSError as e:
@@ -647,9 +649,10 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
         if proc.poll() is None:
             proc.terminate()
 
-    for name in ("SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), forward)
+    if stop is None:
+        for name in ("SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), forward)
 
     def end_command() -> None:   # on the watcher's thread; proc.wait() below then returns
         try:
@@ -660,11 +663,22 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
 
     if watch is not None:
         watch.on_gone(end_command)
+    if stop is not None:
+        # Keep install_stop's signal handler through both launch and hold.
+        while proc.poll() is None:
+            if not stop.wait(0.1):
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                end_command()
+            break
     code = proc.wait()
     if watch is not None and watch.gone.is_set():
         say(f"the process that started `ready` has gone; {command[0]} was stopped")
         return EXIT_PARENT
-    return exit_code(code)
+    return 128 - code if code < 0 and os.name != "nt" else exit_code(code)
 
 
 def run_command(command: list[str], watch: ParentWatch | None = None) -> int:
@@ -695,7 +709,7 @@ def ready(opts: Options, daemon: Daemon, stop: threading.Event | None = None,
         parent = Parent.of_this_process()
     watch = ParentWatch(parent, opts.parent_poll_s) if parent is not None else None
     if watch is not None:
-        log.debug("watching the process that started `ready`: %s", parent.describe)
+        log.debug("watching the process that started `ready`: %s", watch.parent.describe)
         watch.on_gone(stop.set)
     try:
         return _ready(opts, daemon, stop, run, watch)
@@ -762,6 +776,17 @@ def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
     if stop.is_set():
         return EXIT_REFUSED
     say(f"{opts.alias} is on the serving tier; running {opts.command[0]}")
+    if opts.hold:
+        settle_streams()
+        code = spawn_and_wait(opts.command, command_env(), watch, stop=stop)
+        if code:
+            return code
+        say(f"{opts.alias}: start command succeeded; holding until stopped")
+        stop.wait()
+        if gone is not None and gone.is_set():
+            say("parent exited; ending the hold")
+            return EXIT_PARENT
+        return 0
     return run(opts.command, watch)
 
 
