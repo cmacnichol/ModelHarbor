@@ -35,6 +35,27 @@ Three facts in the current code block a second machine and are fixed first:
 
 ## Design
 
+### Configure the local agent
+
+The service starts its own local agent. It uses the service account and the filesystem visible to the service process. It needs no separate registration, token, `agent.yml` or daemon.
+
+1. Mount the storage before starting the service. In Docker, mount the root inside the container and use that container path. On Windows, check access under the account running ModelHarbor. A drive letter mapped by a different login may be unavailable.
+2. In the active [service configuration](../config/harbor.example.yml), set the root for each local tier by name. The `tiers` list seeds an empty database. Edit existing tiers in the UI. A `local_roots` entry overrides the root retained from an older database. Restart the service after changing roots.
+
+   ```yaml
+   local_roots:
+     flash: /mnt/flash
+     archive: /mnt/archive
+   ```
+
+3. In **Tiers**, add or edit the tier. For example, `flash` with folder `models` resolves to `/mnt/flash/models`. An empty folder uses the root itself. Check the resolved path before enabling writes. A root entry alone grants no work.
+4. Select **File work by → Local agent**, save and check access. Use **Read-only** for a source that should only be scanned or copied from. A writable agent must initialize its marker first. If the tier already has a host agent, select **Fall back to the local agent** only when both agents see the same storage.
+5. Verify the marker and reported access on **Tiers**. If a share is missing, restore the mount before using **Write marker**. Never initialize the empty directory underneath a missing mount. A mismatched marker usually means the path points at a different tier.
+
+For example, the service can handle both NAS tiers locally while an inference host handles its own SSD. The host agent also maps both NAS roots so it can copy between the NAS and SSD. Mapping a NAS tier on that host does not change who handles its downloads.
+
+**Diagnosing access.** Check the tier’s per-agent **Read-only** setting and, for a host agent, `read_only: true` in its configuration. Either restricts writes. Restart a host agent after editing its configuration. A dry run skips the write probe. Run `modelharbor-agent check` as the service account to test creation, read-back and deletion. For the built-in agent, check the service account’s permissions and the local row on **Tiers** instead.
+
 ### Each tier chooses its agent
 
 On the Tiers page every tier has a **File work by** choice: nobody, the local agent, or one of the agents configured on the Agents page. A tier that names a configured agent also has a **Fall back to the local agent** checkbox.

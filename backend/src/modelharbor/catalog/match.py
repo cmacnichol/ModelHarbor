@@ -17,7 +17,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
-from modelharbor.sources.base import Source, SourceRateLimited, VariantInfo
+from modelharbor.sources.base import FormatFilter, Source, SourceRateLimited, VariantInfo
 from modelharbor.sources.variants import _SHARD, _WEIGHT_SUFFIXES
 
 LIKELY, REPOSITORY, NONE = "likely", "repository", "none"
@@ -146,17 +146,22 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-.")[:100]
 
 
-def hint_queries(found: Findable) -> list[str]:
-    """What to search the source for from a GGUF header: the quantizer's repository of that
-    name first (`owner/name` narrows the Hub's search to it), then the name alone. Empty
-    when the header has no name."""
+def hint_queries(found: Findable) -> list[tuple[str, FormatFilter]]:
+    """Try the quantizer and name, then the name alone. A training run name may
+    bear little resemblance to the repository. Limit the broader basename to GGUF."""
     hint = found.hint or {}
-    name = next((s for s in (_slug(hint.get("name") or ""), _slug(hint.get("basename") or ""))
-                 if s), "")
+    base = _slug(hint.get("basename") or "")
+    name = _slug(hint.get("name") or "") or base
     if not name:
         return []
     by = _slug(hint.get("quantized_by") or "")
-    return list(dict.fromkeys(([f"{by}/{name}"] if by else []) + [name]))
+    queries: list[tuple[str, FormatFilter]] = []
+    if by:
+        queries.append((f"{by}/{name}", "any"))
+    queries.append((name, "any"))
+    if base and base.casefold() != name.casefold():
+        queries.append((base, "gguf"))
+    return queries
 
 
 def candidates(found: Findable, src: Source) -> list[dict]:
@@ -199,11 +204,11 @@ def candidates(found: Findable, src: Source) -> list[dict]:
         if likely():
             break
         consider(repo, header=True)
-    for query in hint_queries(found) or [_query(found)]:
+    for query, fmt in hint_queries(found) or [(_query(found), "any")]:
         if likely():
             break
         try:
-            for hit in src.search(query, "any", "best", MAX_SEARCH):
+            for hit in src.search(query, [fmt], "best", MAX_SEARCH):
                 for repo in (hit.members or [hit.repo]):
                     consider(repo, searched=True)
         except SourceRateLimited:
