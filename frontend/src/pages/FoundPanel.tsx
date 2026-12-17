@@ -332,6 +332,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {m.alias && <span className="muted"> · in the registry as {m.alias}</span>}
                         </span>
                       )}
+                      {m?.confidence === "repository" && !f.hash_check && (
+                        <div className="warn-text small">{m.reason}</div>
+                      )}
                       {f.filename_problem && (
                         <div className="warn-text small">Cannot import — {f.filename_problem}</div>
                       )}
@@ -546,11 +549,8 @@ function HashCheckNote({
   if (h.state === "none")
     return (
       <div className="warn-text">
-        {h.unchecked > 0
-          ? // The source lists no sha256 for these files at some commits: the reason says how many.
-            `The import's hashes disagreed with ${h.repo}${failed}; ${h.reason}.`
-          : `The import's hashes agree with no commit of ${h.repo} checked.`}{" "}
-        Set the match by hand, or import the files as a local artifact (Options).
+        {h.reason}{" "}
+        You can set the match by hand or import the files as a local artifact in Options.
       </div>
     );
   // Found. A match the user set by hand is not replaced: the commit is offered beside it.
@@ -566,7 +566,7 @@ function HashCheckNote({
   );
 }
 
-// Weight files decide a match; the backend's list (sources/variants.py) is the same.
+// The picker previews weight sizes. The service checks the full file list on Set match.
 const WEIGHT = /\.(safetensors|bin|gguf|npz|pt|pth|onnx)$/i;
 
 type Agreement = { state: "all" | "some" | "none"; agree: number; of: number };

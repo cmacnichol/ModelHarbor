@@ -178,7 +178,11 @@ def _found_out(session: Session, row: FoundModel) -> FoundOut:
     cands = [CandidateOut(**c) for c in row.candidates or []]
     for c in cands:
         c.alias = _alias(session, row, c)
-    entry = store.registry_entry(session, row)
+    entry, problem = store.registry_match(session, row)
+    if problem:
+        cands = [CandidateOut(confidence=matching.REPOSITORY, reason=problem,
+                              repo=cands[0].repo if cands else row.repo,
+                              variant=row.key, revision=None), *cands[1:]]
     if entry is not None:
         # What an import attaches to, whatever the source's own newest commit looks like.
         cands = [CandidateOut(
@@ -374,14 +378,35 @@ def _entry_error(e: SourceError) -> EntryError:
     return EntryError(http.status_code, http.detail)
 
 
+def _check_older_copy(current: Artifact, row: FoundModel) -> None:
+    if any(c.tier_id == row.tier_id and c.state == CopyState.verified for c in current.copies):
+        raise EntryError(409, f"{current.alias} already has a copy of a newer commit on "
+                         f"{row.tier.name}; the two would share one folder")
+
+
 def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
-    entry = store.registry_entry(session, row)
+    entry, problem = store.registry_match(session, row)
+    if problem:
+        raise EntryError(422, problem)
+    best = (row.candidates or [None])[0]
+    if entry is not None and entry.superseded:
+        current = session.scalar(select(Artifact).where(
+            Artifact.alias == entry.alias, Artifact.superseded_by_id.is_(None)))
+        if body.new_alias or current is None or current.removed:
+            # The saved source candidate may still name the incomplete revision.
+            best = {"confidence": matching.LIKELY, "repo": entry.repo,
+                    "revision": entry.revision, "variant": row.key}
+            entry = None
+        else:
+            check_held(session, current, entry.revision)
+            _check_older_copy(current, row)
     if entry is not None:
         if (body.alias and body.alias != entry.alias) or body.new_alias:
             raise EntryError(409, f"these files are the registry entry {entry.alias}")
         return entry
-    best = (row.candidates or [None])[0]
     if best is None or best["confidence"] != matching.LIKELY:
+        if best and best["confidence"] == matching.REPOSITORY:
+            raise EntryError(422, best["reason"])
         raise EntryError(422, "this found model has no match at the source: choose a "
                          "repository and commit, or import it as a local artifact")
     repo, revision = best["repo"], best["revision"]
@@ -409,10 +434,8 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
             # The entry was written for this found model's import, which failed on a hash
             # mismatch, and has no copy anywhere: the alias moves to the commit the files are.
             older = False
-        if older and any(c.tier_id == row.tier_id and c.state == CopyState.verified
-                         for c in same.copies):
-            raise EntryError(409, f"{same.alias} already has a copy of a newer commit on "
-                             f"{row.tier.name}; the two would share one folder")
+        if older:
+            _check_older_copy(same, row)
     return resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
                          note="Imported from files found on a tier.", new_alias=body.new_alias)
 

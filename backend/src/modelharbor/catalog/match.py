@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from modelharbor.sources.base import FormatFilter, Source, SourceRateLimited, VariantInfo
-from modelharbor.sources.variants import _SHARD, _WEIGHT_SUFFIXES
+from modelharbor.sources.variants import _DOC_SUFFIXES, _SHARD, _WEIGHT_SUFFIXES
 
 LIKELY, REPOSITORY, NONE = "likely", "repository", "none"
 MAX_COMMITS = 20
@@ -59,6 +59,44 @@ class Candidate:
 
 def _name(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def file_map(row: Findable, wanted: list[tuple[str, int]]) -> dict[str, str]:
+    """Map a lock to distinct scanned paths. Reserve exact paths before matching
+    basenames and uniquely sized weights. The agent checks omitted documents in place."""
+    have = {f["path"]: f["size"] for f in (*row.files, *row.extras)}
+    out: dict[str, str] = {}
+    for path, size in wanted:
+        if path in have:
+            if have.pop(path) != size:
+                raise LookupError(path)
+            out[path] = path
+        elif path.lower().endswith(_DOC_SUFFIXES):
+            out[path] = path
+    for named in (True, False):
+        for path, size in wanted:
+            if path in out:
+                continue
+            choices = [p for p, n in have.items() if n == size
+                       and (_name(p) == _name(path) if named else is_weight(p) and is_weight(path))]
+            if len(choices) == 1:
+                out[path] = choices[0]
+                del have[choices[0]]
+            elif not named:
+                raise LookupError(path)
+    return out
+
+
+def missing_reason(path: str) -> str:
+    return f"{path} is missing or has a different size. Use Set match to choose another commit."
+
+
+def _missing(found: Findable, v: VariantInfo) -> str | None:
+    try:
+        file_map(found, [(f.path, f.size or 0) for f in (*v.files, *v.dependencies)])
+    except LookupError as exc:
+        return str(exc.args[0])
+    return None
 
 
 def _weights(v: VariantInfo) -> list[tuple[str, int]]:
@@ -111,19 +149,32 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
     detail = src.detail(repo, first, 0)
     v, ok = _variant(found, detail.variants, repo, variant, by_size)
     what = "file sizes" if by_size else "file names and sizes"
-    if ok and v is not None:
+    missing = _missing(found, v) if ok and v is not None else None
+    if ok and v is not None and not missing:
         commit = v.revision or detail.revision
         return Candidate(LIKELY, f"{what} agree with {repo} at {(commit or '')[:8]}",
                          repo, v.key, commit, detail.license)
     if revision is None:
         commits = [c for c in src.revisions(repo) if c != detail.revision][:MAX_COMMITS]
+        candidate = None
         for commit in commits:
             older = src.detail(repo, commit, 0)
             v2, ok = _variant(found, older.variants, repo, variant, by_size)
             if ok and v2 is not None:
-                return Candidate(LIKELY, f"{what} agree with {repo} at the "
-                                 f"older commit {commit[:8]}", repo, v2.key, commit,
-                                 older.license)
+                if absent := _missing(found, v2):
+                    missing = missing or absent
+                    continue
+                if candidate:
+                    return Candidate(REPOSITORY, "Several older commits fit these files. "
+                                     "Use Set match to choose a commit.", repo, variant)
+                candidate = Candidate(LIKELY, f"{what} agree with {repo} at the "
+                                      f"older commit {commit[:8]}", repo, v2.key, commit,
+                                      older.license)
+        if candidate:
+            return candidate
+    if missing:
+        return Candidate(REPOSITORY, missing_reason(missing), repo,
+                         v.key if v else variant, revision, detail.license)
     return Candidate(REPOSITORY, f"{repo} has no commit whose files agree with these "
                      "(names or sizes differ)", repo, v.key if v else variant, None,
                      detail.license)
@@ -265,10 +316,13 @@ class HashSearch:
     found: Candidate | None
     checked: int
     unchecked: int = 0
+    incomplete: str | None = None
 
     def reason(self, repo: str) -> str:
         """Why no commit was found, as the found model's row says it. Commits that could not
         be checked are named first: that is the more useful fact."""
+        if self.incomplete:
+            return self.incomplete
         n, u = self.checked, self.unchecked
         if not u:
             return f"the hashes read agree with no other commit of {repo} among the {n} checked"
@@ -287,6 +341,7 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
     again), with how many commits were read and how many of those could not be checked.
     Metadata calls only; raises what the source raises."""
     checked = unchecked = 0
+    incomplete = None
     for commit in src.revisions(repo, limit=HASH_COMMITS)[:HASH_COMMITS]:
         if commit == skip:
             continue
@@ -298,9 +353,13 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
         for v in [*named, *(v for v in own if v not in named)]:
             outcome = _hash_outcome(found, v, hashes)
             if outcome == AGREE:
+                if missing := _missing(found, v):
+                    incomplete = (f"Weight hashes agree with {repo} at {commit[:8]}. "
+                                  f"{missing_reason(missing)}")
+                    continue
                 return HashSearch(Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}",
                                             repo, v.key, commit, detail.license, by_hash=True),
                                   checked, unchecked)
             outcomes.add(outcome)
         unchecked += UNCHECKED in outcomes
-    return HashSearch(None, checked, unchecked)
+    return HashSearch(None, checked, unchecked, incomplete)
