@@ -63,7 +63,7 @@ def _name(path: str) -> str:
 
 def file_map(row: Findable, wanted: list[tuple[str, int]]) -> dict[str, str]:
     """Map a lock to distinct scanned paths. Reserve exact paths before matching
-    basenames and unique sizes. The agent checks unscanned documents in place."""
+    basenames and uniquely sized weights. The agent checks omitted documents in place."""
     have = {f["path"]: f["size"] for f in (*row.files, *row.extras)}
     out: dict[str, str] = {}
     for path, size in wanted:
@@ -78,13 +78,17 @@ def file_map(row: Findable, wanted: list[tuple[str, int]]) -> dict[str, str]:
             if path in out:
                 continue
             choices = [p for p, n in have.items() if n == size
-                       and (not named or _name(p) == _name(path))]
+                       and (_name(p) == _name(path) if named else is_weight(p) and is_weight(path))]
             if len(choices) == 1:
                 out[path] = choices[0]
                 del have[choices[0]]
             elif not named:
                 raise LookupError(path)
     return out
+
+
+def missing_reason(path: str) -> str:
+    return f"{path} is missing or has a different size. Use Set match to choose another commit."
 
 
 def _missing(found: Findable, v: VariantInfo) -> str | None:
@@ -169,8 +173,7 @@ def check(found: Findable, src: Source, repo: str, variant: str | None = None,
         if candidate:
             return candidate
     if missing:
-        return Candidate(REPOSITORY, f"{missing} is missing or has a different size. "
-                         "Use Set match to choose another commit.", repo,
+        return Candidate(REPOSITORY, missing_reason(missing), repo,
                          v.key if v else variant, revision, detail.license)
     return Candidate(REPOSITORY, f"{repo} has no commit whose files agree with these "
                      "(names or sizes differ)", repo, v.key if v else variant, None,
@@ -308,10 +311,13 @@ class HashSearch:
     found: Candidate | None
     checked: int
     unchecked: int = 0
+    incomplete: str | None = None
 
     def reason(self, repo: str) -> str:
         """Why no commit was found, as the found model's row says it. Commits that could not
         be checked are named first: that is the more useful fact."""
+        if self.incomplete:
+            return self.incomplete
         n, u = self.checked, self.unchecked
         if not u:
             return f"the hashes read agree with no other commit of {repo} among the {n} checked"
@@ -330,6 +336,7 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
     again), with how many commits were read and how many of those could not be checked.
     Metadata calls only; raises what the source raises."""
     checked = unchecked = 0
+    incomplete = None
     for commit in src.revisions(repo, limit=HASH_COMMITS)[:HASH_COMMITS]:
         if commit == skip:
             continue
@@ -340,10 +347,14 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
         outcomes = set()
         for v in [*named, *(v for v in own if v not in named)]:
             outcome = _hash_outcome(found, v, hashes)
-            if outcome == AGREE and not _missing(found, v):
+            if outcome == AGREE:
+                if missing := _missing(found, v):
+                    incomplete = (f"Weight hashes agree with {repo} at {commit[:8]}. "
+                                  f"{missing_reason(missing)}")
+                    continue
                 return HashSearch(Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}",
                                             repo, v.key, commit, detail.license, by_hash=True),
                                   checked, unchecked)
             outcomes.add(outcome)
         unchecked += UNCHECKED in outcomes
-    return HashSearch(None, checked, unchecked)
+    return HashSearch(None, checked, unchecked, incomplete)

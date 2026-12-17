@@ -549,11 +549,8 @@ function HashCheckNote({
   if (h.state === "none")
     return (
       <div className="warn-text">
-        {h.unchecked > 0
-          ? // The source lists no sha256 for these files at some commits: the reason says how many.
-            `The import's hashes disagreed with ${h.repo}${failed}; ${h.reason}.`
-          : `The import's hashes agree with no commit of ${h.repo} checked.`}{" "}
-        Set the match by hand, or import the files as a local artifact (Options).
+        {h.reason}{" "}
+        You can set the match by hand or import the files as a local artifact in Options.
       </div>
     );
   // Found. A match the user set by hand is not replaced: the commit is offered beside it.

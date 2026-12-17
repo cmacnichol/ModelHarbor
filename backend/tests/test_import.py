@@ -444,17 +444,27 @@ def test_mlx_explicit_incomplete_match_refuses_import_and_hold_protects_alias(en
     assert _artifact(client, "chat")["revision"] == REV2
 
 
+def test_mlx_unrelated_same_size_json_does_not_make_a_current_lock_fit(env):
+    client, worker, _, root = env
+    _put(root, "ssd", MLX, {"unrelated.json": b"[]"})
+    assert _mlx_history(env)["match"]["revision"] == REV
+
+
 def test_mlx_older_match_still_requires_agent_verification(env):
     client, worker, _, root = env
     f = _mlx_history(env)
-    _put(root, "ssd", MLX, {"model.safetensors": b"bad weights"})
+    _put(root, "ssd", MLX, {"model.safetensors": b"new weights"})
     before = _tree(root / "ssd")
     assert _import(client, f["id"]).status_code == 201
     worker.tick()
     assert "sha256 mismatch" in _error(client, f["id"])
     assert _tree(root / "ssd") == before
     assert "ssd" not in _copies(client, f"chat@{REV[:8]}")
-    assert _one_found(client, f["id"])["hash_check"] is not None
+    worker.tick()
+    after = _one_found(client, f["id"])
+    assert "preset.json" in after["hash_check"]["reason"]
+    assert REV2[:8] in after["hash_check"]["reason"]
+    assert after["match"]["confidence"] == "repository"
 
 
 def test_an_older_download_is_matched_to_the_commit_it_came_from(env):
@@ -987,6 +997,10 @@ def test_a_variant_missing_a_file_on_disk_is_refused(env):
     r = _import(client, f["id"])
     assert r.status_code == 422 and "config.json" in r.json()["detail"]
     assert client.get("/api/catalog/artifacts").json() == []
+    _put(root, "flash", f"hf/{REPO}", {"config.json": CONFIG})
+    assert _one(client, worker)["match"]["confidence"] == "likely"
+    (root / "flash" / "hf" / REPO / "config.json").unlink()
+    assert _one(client, worker)["match"]["confidence"] == "repository"
 
 
 def test_variants_sharing_a_projector_can_both_be_imported(env):

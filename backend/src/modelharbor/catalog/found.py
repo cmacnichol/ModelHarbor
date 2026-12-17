@@ -137,12 +137,13 @@ def record(session: Session, tier: Tier, found: list[Found]) -> tuple[int, str |
         seen.add((f.path, f.key))
         row = rows.get((f.path, f.key))
         files = [{"path": x.path, "size": x.size} for x in f.files]
+        extras = [{"path": x.path, "size": x.size} for x in f.extras]
         if row is None:
             row = FoundModel(tier=tier, path=f.path, key=f.key)
             session.add(row)
         elif row.state == FoundState.importing.value:
             continue
-        elif row.files != files or row.state == FoundState.imported.value:
+        elif row.files != files or row.extras != extras or row.state == FoundState.imported.value:
             # Different files in the same place: it is a new find, so match it again.
             row.candidates = null()
             row.artifact_id = None
@@ -160,7 +161,7 @@ def record(session: Session, tier: Tier, found: list[Found]) -> tuple[int, str |
         row.revision = _hint_fits(f.revision, FoundModel.revision)
         row.total_bytes = f.total_bytes
         row.files = files
-        row.extras = [{"path": x.path, "size": x.size} for x in f.extras]
+        row.extras = extras
     for key, row in rows.items():
         if key not in seen and row.state != FoundState.importing.value:
             session.delete(row)
@@ -296,7 +297,7 @@ def registry_match(session: Session, row: FoundModel) -> tuple[Artifact | None, 
                 where = file_map(row, wanted)
             except LookupError as exc:
                 if best.get("revision") == art.revision or not best.get("revision"):
-                    missing = f"{exc.args[0]} is missing or has a different size. Use Set match."
+                    missing = match.missing_reason(exc.args[0])
                 continue
             if row.hashes and any(f.sha256 and row.hashes.get(where[f.path], f.sha256.lower())
                                   != f.sha256.lower() for f in art.files):
