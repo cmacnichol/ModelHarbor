@@ -588,7 +588,7 @@ export default function Tiers() {
       <p className="muted small">
         Dry run: the policy engine shows what it would promote and demote now, with guards applied. The
         result changes nothing and queues no job. Transfers an automation rule proposes wait for your
-        approval under Transfers in the Library; assigning a tier there moves a model without one.
+        approval in <a href="#transfers">Transfers</a>. Assigning a tier in the Library approves that model's transfers.
       </p>
       <div className="row toolbar">
         <select value={kind} onChange={(e) => setKind(e.target.value as (typeof KINDS)[number])}>

@@ -24,6 +24,26 @@ def library(tmp_path: Path) -> Iterator[Library]:
         yield page, client, worker, hub, root
 
 
+def test_library_inspector_and_transfers(library: Library) -> None:
+    page, client, _, _, _ = library
+    assert _start(client, alias="eight").status_code == 201
+    page.goto("http://testserver/#library")
+    search = page.get_by_role("searchbox", name="Filter models", exact=False)
+    search.fill("eigh")
+    page.get_by_role("button", name="eight", exact=True).click()
+    panel = page.get_by_role("complementary", name="Inspector")
+    expect(panel.get_by_text("Requests (30 d)")).to_be_visible()
+    panel.get_by_role("button", name="Transfers").click()
+    expect(panel.get_by_text("eight", exact=True)).to_be_visible()
+    panel.get_by_role("link", name="Open Transfers").click()
+    expect(page.get_by_role("heading", name="Transfers", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    page.get_by_role("navigation").get_by_role("button", name="Library").click()
+    expect(search).to_have_value("eigh")
+    panel.get_by_role("button", name="Model", exact=True).click()
+    expect(panel.get_by_text("Requests (30 d)")).to_be_visible()
+
+
 def test_library_note_and_admin_confirmation(
     library: Library, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

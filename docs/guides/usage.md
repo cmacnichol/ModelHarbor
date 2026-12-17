@@ -14,15 +14,18 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 
 ## Library
 
-Every artifact in the registry, with its copies on each tier.
+Select a model to see its copies, usage, dependencies and note in the inspector. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
 
 - **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
 - **Updates**: [model-browser.md](../model-browser.md), "Updates in the Library", and [tiering.md](../tiering.md), "Updates".
 - **Filters**: [model-browser.md](../model-browser.md), "Filtering the Library".
-- **Transfers** lists the jobs: approve or dismiss a proposed one, cancel or retry the others. Who approves what: [tiering.md](../tiering.md), "Automation" and "Move requests".
 - **Remove model** deletes every copy after you type the alias: [tiering.md](../tiering.md), "Removing a model".
 - **Found models** are files a scan found on a tier that no copy covers; import or ignore them: [tiering.md](../tiering.md), "Importing models already on a tier".
+
+## Transfers
+
+The sidebar count combines proposed jobs and pending move requests. **Needs approval** keeps their controls separate. Bulk approval and dismissal apply only to selected proposed jobs. Open **Transfers** to review requests, track progress, cancel eligible jobs or retry failures. The page uses the latest 30 jobs and latest 30 move requests, showing only open requests, plus current waits. See [tiering.md](../tiering.md), “Automation” and “Move requests”.
 
 ## Tiers
 
