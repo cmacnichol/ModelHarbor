@@ -75,20 +75,22 @@ Rules:
 | Held | Another commit of a held entry is refused with the held alias and a proposed new alias (`409`, `detail.held`); `new_alias: true` adds it beside the held entry. The variant panel shows the entry at the variant's commit, else the one a new commit goes to |
 | Token | The agent reads `HF_TOKEN` from its environment. A refusal fails the job with a message saying a token with access is needed |
 
-The model page and the Library's transfer list both show progress, Cancel and Retry.
+The model page and the Transfers page both show progress, Cancel and Retry.
 
 ## Updates in the Library
 
 The update check and how an update is applied: [tiering.md](tiering.md), "Updates". In the Library:
 
-- A current artifact with an update shows an **update** badge (title: the latest commit and the files that changed) and an **Update** button in its row. Update approves that one update: the download to the tier "Applying an update" names, and the copies that replace the older revision on every other tier. With the `update` rule automatic, the badge says the update is queued or waiting, with the reason, and the button is not shown.
-- A held artifact with an update shows the badge as **update held** and no button; its detail row says to untick Hold revision or add the commit as a new alias on the model page. A retired one shows **Update** (to the archive tier); the rule leaves it.
+- A current artifact with an update shows an **update** badge (title: the latest commit and the files that changed) and an **Update** button in the inspector. Update approves that one update: the download to the tier "Applying an update" names, and the copies that replace the older revision on every other tier. With the `update` rule automatic, the badge says the update is queued or waiting, with the reason, and the button is not shown.
+- A held artifact with an update shows the badge as **update held** and no button; its inspector says to untick Hold revision or add the commit as a new alias on the model page. A retired one shows **Update** (to the archive tier); the rule leaves it.
 - A source error shows as a muted **not checked** badge with the reason.
-- **Check now** in the Library header checks every artifact at once; the detail row has one for that artifact. The header shows when the last check ran.
+- **Check now** in the Library header checks every artifact at once; the inspector has one for that artifact. The header shows when the last check ran.
 
 On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
 ## Filtering the Library
+
+The quick views replace the state flags while keeping search and other filters. **All models** clears state flags. Use **Filters** to combine several states.
 
 The Library narrows its table with the text box (alias, repository or note contains the text, ignoring case) and a **Filters** panel (issue 142). Within one filter a model matches any chosen value; across filters it must match every one.
 

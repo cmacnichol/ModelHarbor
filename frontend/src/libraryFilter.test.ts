@@ -1,6 +1,7 @@
 // Run with `npm test` (Node's built-in runner; it strips the types, so no extra dependency).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { quickViews } from "./libraryFilter.ts";
 import { activeCount, apply, chips, emptyFilters, fromQuery, matches, toQuery } from "./libraryFilter.ts";
 
 // Only the fields the filters read; the rest of an Artifact is not needed here.
@@ -12,6 +13,14 @@ function art(over: Record<string, unknown> = {}) {
   } as never;
 }
 const f = (over: Record<string, unknown>) => ({ ...emptyFilters(), ...over });
+
+test("quick views replace state flags, retain search and count only matching visible models", () => {
+  const rows = [art({ held: true }), art({ protected: true }), art({ repo: "other", held: true }),
+    art({ removed: "removed", held: true })];
+  const views = quickViews(rows, f({ text: "o/a", flags: ["protected"] }), false);
+  assert.deepEqual(views.map((v) => v.count), [2, 0, 0, 1, 1]);
+  assert.deepEqual(views.at(-1)?.filters, f({ text: "o/a", flags: ["held"] }));
+});
 
 test("no filter keeps everything", () => {
   assert.equal(matches(art(), emptyFilters()), true);

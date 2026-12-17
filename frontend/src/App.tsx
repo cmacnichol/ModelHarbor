@@ -5,13 +5,16 @@ import AgentsPage from "./pages/Agents";
 import Discover from "./pages/Discover";
 import EnginesPage from "./pages/Engines";
 import Library from "./pages/Library";
+import Transfers from "./pages/Transfers";
+import { useTransfers } from "./useTransfers";
 import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
 
-type Page = "discover" | "library" | "tiers" | "agents" | "engines" | "settings";
+type Page = "discover" | "library" | "transfers" | "tiers" | "agents" | "engines" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
   { id: "discover", label: "Discover", icon: "⌕" },
   { id: "library", label: "Library", icon: "▤" },
+  { id: "transfers", label: "Transfers", icon: "⇄" },
   { id: "tiers", label: "Tiers", icon: "⇅" },
   { id: "agents", label: "Agents", icon: "⛭" },
   { id: "engines", label: "Engines", icon: "▶" },
@@ -37,7 +40,9 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const page = route.page;
-  const setPage = (p: Page) => (location.hash = p);
+  const [libraryHref, setLibraryHref] = useState("#library");
+  const feed = useTransfers(page === "library" || page === "transfers");
+  const setPage = (p: Page) => (location.hash = p === "library" ? libraryHref : p);
   const openModel = (repo: string | null) => (location.hash = repo ? `model/${repo}` : "discover");
 
   // The Agents link warns while a configured, non-revoked agent is not active.
@@ -57,6 +62,11 @@ export default function App() {
           <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}>
             <span className="icon">{p.icon}</span>
             {p.label}
+            {p.id === "transfers" && feed.approvals.count > 0 && (
+              <span className="approval-count" title="Needs approval" aria-label={`${feed.approvals.count} need approval`}>
+                {feed.approvals.count}
+              </span>
+            )}
             {p.id === "agents" && inactive > 0 && (
               <span className="nav-warn" title={`${inactive} agent${inactive === 1 ? "" : "s"} not active`}
                     aria-label={`${inactive} inactive`}>
@@ -71,7 +81,12 @@ export default function App() {
         <div hidden={page !== "discover"} className="route">
           <Discover repo={route.repo} at={route.at} onOpen={openModel} />
         </div>
-        {page === "library" && <Library />}
+        {(page === "library" || page === "transfers") && (
+          <div hidden={page !== "library"} className="route">
+            <Library visible={page === "library"} feed={feed} onAddress={setLibraryHref} />
+          </div>
+        )}
+        {page === "transfers" && <Transfers feed={feed} libraryHref={libraryHref} />}
         {page === "tiers" && <Tiers />}
         {page === "agents" && <AgentsPage />}
         {page === "engines" && <EnginesPage />}

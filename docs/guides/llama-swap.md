@@ -14,7 +14,7 @@ What `ready` does, step by step, its exit codes and what happens when llama-swap
 
 ## When it will not start a model
 
-`ready` ends without starting the engine when the request is refused or the move is blocked: an unknown alias, a model assigned to another tier, retired or removed, a dependency of other models, agent requests turned off, or a guard that blocks the copy. The reason is on its standard error; a move request that was accepted is listed in the Library with its phase and reason while it is open. The full list is the exit-code table in [host-agent.md](../host-agent.md).
+`ready` ends without starting the engine when the request is refused or the move is blocked: an unknown alias, a model assigned to another tier, retired or removed, a dependency of other models, agent requests turned off, or a guard that blocks the copy. The reason is on its standard error; a move request that was accepted is listed in Transfers with its phase and reason while it is open. The full list is the exit-code table in [host-agent.md](../host-agent.md).
 
 ## What is not verified
 

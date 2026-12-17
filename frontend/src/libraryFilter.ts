@@ -68,6 +68,18 @@ export function apply(rows: Artifact[], f: Filters, showRemoved: boolean): Artif
   return rows.filter((a) => visible(a, showRemoved, f) && matches(a, f));
 }
 
+export function quickViews(rows: Artifact[], filters: Filters, showRemoved: boolean) {
+  const base = apply(rows, { ...filters, flags: [] }, showRemoved);
+  const views: [string, Flag?][] = [
+    ["All models"], ["In use", "in_use"], ["Updates", "update"], ["Protected", "protected"], ["Held", "held"],
+  ];
+  return views.map(([label, flag]) => ({
+    label,
+    filters: { ...filters, flags: flag ? [flag] : [] },
+    count: flag ? base.filter(FLAG_TEST[flag]).length : base.length,
+  }));
+}
+
 export const activeCount = (f: Filters) =>
   (f.text.trim() ? 1 : 0) + f.formats.length + f.quants.length + f.tiers.length + f.policies.length +
   f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
