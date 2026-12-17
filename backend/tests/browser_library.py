@@ -1,40 +1,32 @@
 """Library acceptance in a real browser. Run as for browser_download_again.py."""
 
-import os
+from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import Route, expect, sync_playwright
+from browser_support import browser_page
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from playwright.sync_api import Dialog, Page, expect
 from test_downloads import REV, REV2, _artifact, _start
 from test_hold import _hold, _provisioning
-from test_import import REPO, _headed, _make, _one, _put
+from test_import import REPO, Source, _headed, _make, _one, _put
+
+from modelharbor.agent.local import Worker
+
+Library = tuple[Page, TestClient, Worker, Source, Path]
 
 
 @pytest.fixture
-def library(tmp_path: Path):
+def library(tmp_path: Path) -> Iterator[Library]:
     client, worker, hub, root = _make(tmp_path)
-
-    def serve(route: Route) -> None:
-        request = route.request
-        if urlsplit(request.url).netloc != "testserver":
-            route.abort()
-            return
-        result = client.request(request.method, request.url, content=request.post_data_buffer,
-                                headers=request.headers)
-        route.fulfill(status=result.status_code, body=result.content,
-                      content_type=result.headers.get("content-type"))
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL"))
-        page = browser.new_page()
-        page.set_default_timeout(5000)
-        page.route("**/*", serve)
+    with browser_page(client) as page:
         yield page, client, worker, hub, root
-        browser.close()
 
 
-def test_library_note_and_admin_confirmation(library, monkeypatch):
+def test_library_note_and_admin_confirmation(
+    library: Library, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     page, client, worker, _, _ = library
     assert _start(client, alias="eight").status_code == 201
     worker.tick()
@@ -49,7 +41,12 @@ def test_library_note_and_admin_confirmation(library, monkeypatch):
     page.get_by_role("button", name="eight", exact=True).click()
     monkeypatch.setenv("MODELHARBOR_ADMIN_TOKEN", "browser-fixture")
     prompts = []
-    page.on("dialog", lambda d: (prompts.append(d.message), d.accept("browser-fixture")))
+
+    def answer(dialog: Dialog) -> None:
+        prompts.append(dialog.message)
+        dialog.accept("browser-fixture")
+
+    page.on("dialog", answer)
     page.get_by_role("button", name="Remove model…").click()
     page.get_by_label("Type eight to confirm").fill("eight")
     page.get_by_role("button", name="Remove model", exact=True).click()
@@ -59,7 +56,7 @@ def test_library_note_and_admin_confirmation(library, monkeypatch):
     assert _artifact(client, "eight")["removed"]
 
 
-def test_found_header_hint(library):
+def test_found_header_hint(library: Library) -> None:
     page, client, worker, hub, root = library
     hub.results = [REPO]
     data = _headed(hub, general_name="M Chat 8B", general_quantized_by="org")
@@ -71,10 +68,11 @@ def test_found_header_hint(library):
     expect(hint).to_contain_text("by org")
 
 
-def test_registry_import_explains_held_alias(library):
+def test_registry_import_explains_held_alias(library: Library) -> None:
     page, client, _, _, root = library
     repo = root / "provisioning"
     _provisioning(repo, REV)
+    assert isinstance(client.app, FastAPI)
     client.app.state.settings.registry.repo = str(repo)
     assert client.post("/api/catalog/import/registry").status_code == 200
     assert _hold(client, "big").status_code == 200
