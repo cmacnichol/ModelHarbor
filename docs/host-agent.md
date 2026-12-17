@@ -35,6 +35,27 @@ Three facts in the current code block a second machine and are fixed first:
 
 ## Design
 
+### Configure the local agent
+
+The service starts its own local agent. It uses the service account and the filesystem visible to the service process. It needs no separate registration, token, `agent.yml` or daemon.
+
+1. Mount the storage before starting the service. In Docker, mount the root inside the container and use that container path. On Windows, check access under the account running ModelHarbor. A drive letter mapped by a different login may be unavailable.
+2. In the active [service configuration](../config/harbor.example.yml), set the root for each local tier by name. The `tiers` list seeds an empty database. Edit existing tiers in the UI. A `local_roots` entry overrides the root retained from an older database. Restart the service after changing roots.
+
+   ```yaml
+   local_roots:
+     flash: /mnt/flash
+     archive: /mnt/archive
+   ```
+
+3. In **Tiers**, add or edit the tier. For example, `flash` with folder `models` resolves to `/mnt/flash/models`. An empty folder uses the root itself. Check the resolved path before enabling writes. A root entry alone grants no work.
+4. Select **File work by → Local agent**, save and check access. Use **Read-only** for a source that should only be scanned or copied from. A writable agent must initialize its marker first. If the tier already has a host agent, select **Fall back to the local agent** only when both agents see the same storage.
+5. Verify the marker and reported access on **Tiers**. If a share is missing, restore the mount before using **Write marker**. Never initialize the empty directory underneath a missing mount. A mismatched marker usually means the path points at a different tier.
+
+For example, the service can handle both NAS tiers locally while an inference host handles its own SSD. The host agent also maps both NAS roots so it can copy between the NAS and SSD. Mapping a NAS tier on that host does not change who handles its downloads.
+
+**Diagnosing access.** Check the tier’s per-agent **Read-only** setting and, for a host agent, `read_only: true` in its configuration. Either restricts writes. Restart a host agent after editing its configuration. A dry run skips the write probe. Run `modelharbor-agent check` as the service account to test creation, read-back and deletion. For the built-in agent, check the service account’s permissions and the local row on **Tiers** instead.
+
 ### Each tier chooses its agent
 
 On the Tiers page every tier has a **File work by** choice: nobody, the local agent, or one of the agents configured on the Agents page. A tier that names a configured agent also has a **Fall back to the local agent** checkbox.
@@ -759,7 +780,7 @@ Both answer `403` when the calling agent does not reach the serving tier (the ti
 **When llama-swap stops.**
 
 - **While `ready` waits**: `ready` ends within about a second with code 7 and frees the port, so a restarted llama-swap can start the model again; the copy carries on.
-- **After the engine has replaced `ready` (macOS, Linux)**: `ready` is gone, and the engine is llama-swap's own child; stopping it is llama-swap's job. In the macOS run (issue 94, llama-swap v282 with `llama-server`), stopping llama-swap with SIGTERM left the engine running and bound to its port, and a restarted llama-swap answered from the old engine. ModelHarbor cannot see this from `ready`. Until llama-swap stops its engines itself, stop the models through llama-swap before stopping it, or stop the engine process afterwards; neither was tried here.
+- **After the engine has replaced `ready` (macOS, Linux)**: `ready` is gone, and the engine is llama-swap's own child; stopping it is llama-swap's job. In the macOS run (issue 94, llama-swap v282 with `llama-server`), stopping llama-swap with SIGTERM left the engine running and bound to its port, and a restarted llama-swap answered from the old engine. ModelHarbor cannot see this from `ready`. In the [v283 retest](https://github.com/cmacnichol/ModelHarbor/issues/94#issuecomment-7794678213), SIGTERM stopped the engine and freed its port. Unloading first also worked. Check the installed version and verify the port is free before restarting.
 - **While the engine runs under `ready` (Windows)**: the engine is in a job object that ends it when `ready` ends, however `ready` ends, and `ready` also stops it and exits with code 7 when its parent has gone. Killing `modelharbor-agent.exe`, the process llama-swap starts, ended the engine too (checked by hand on Windows 11). Tested with a stand-in parent that is killed (`backend/tests/test_ready.py`): `ready`, the engine and the engine's launcher are gone within the test's deadline. Not run with llama-swap itself in this check.
 
 Tested on Windows, macOS and Linux CI against a stand-in engine (a small HTTP server run as the command) with the test polling the health path as llama-swap would: `backend/tests/test_ready.py`. For a parent gone, a stand-in parent starts `ready` (as `python -m` and through the console script) and then exits or is killed; the Windows-only tests also check the engine goes and the exit codes. The [v283 run](research/acceptance-112b46b.md) exercised a real wrapper and `llama-server` on macOS and Linux. On both systems, killing llama-swap while `ready` waited freed the port, preserved the move request and returned 7 within one second. The second ready tier and automatic `pressure` rule remain deployment steps.
@@ -809,7 +830,9 @@ Integration with llama-swap:
 
 What this costs: LM Studio's own loading by itself and its keeping of several models are not used; llama-swap decides what runs. If that is not wanted, the simpler arrangement is item 1 alone, with LM Studio left running: everything on the serving tier is served, and a request for a model that is not there fails with the `400` above until it is moved.
 
-Still to check on the Mac are the MLX folder layout, model keys across variants and server restart time when switching models.
+On macOS with no console login (issue 94, llmster 0.1.5-1), setting `downloadsFolder` to the serving tier’s `hf` directory exposed both GGUF and MLX under `<publisher>/<repository>`. Filter `lms ls --json` by `type: llm` to exclude bundled embeddings. The CLI reported `safetensors` for the MLX directory and the API reported `mlx`. The tested GGUF key included the publisher while the MLX key ended in `@bf16`. Use the discovered keys. Other variants remain unverified.
+
+Loading and starting GGUF, then MLX, then GGUF again took 3.56, 8.05 and 0.51 seconds respectively. Server start alone took 0.12–0.13 seconds. Each chat returned nonempty content. These timings exclude unload and stop.
 
 ### oMLX on macOS (researched 2026-12-11)
 

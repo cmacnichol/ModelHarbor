@@ -85,7 +85,7 @@ class Source(Hub):
         self.limits.append(limit)
         return list(self.history)[:limit]
 
-    def search(self, query, fmt, sort, limit):
+    def search(self, query, fmt, sort, limit, max_gb=None):
         self.queries.append(query)
         return [ModelSummary(repo=r) for r in self.results]
 
@@ -462,6 +462,23 @@ def test_a_header_with_a_name_and_no_repository_is_searched_by_that_name(env):
     hub.queries, hub.results = [], []
     assert client.post(f"/api/found/{f['id']}/match", json={}).status_code == 200
     assert hub.queries == ["org/M-Chat-8B", "M-Chat-8B"]
+
+
+def test_a_training_run_name_falls_back_to_the_gguf_basename(env):
+    client, worker, hub, root = env
+    data = _headed(hub, general_name="M Chat 8B run 24", general_basename="M Chat",
+                   general_quantized_by="org")
+    _put(root, "flash", "", {"m-Q8.gguf": data})
+
+    def search(query, fmts, sort, limit, max_gb=None):
+        hub.queries.append(query)
+        return [ModelSummary(repo=REPO)] if query == "M-Chat" and fmts == ["gguf"] else []
+
+    hub.search = search
+    found = _one(client, worker)
+    assert hub.queries == ["org/M-Chat-8B-run-24", "M-Chat-8B-run-24", "M-Chat"]
+    assert found["match"]["confidence"] == "likely"
+    assert found["match"]["repo"] == REPO
 
 
 def test_the_folder_comes_before_the_header_and_the_header_before_the_search(env):

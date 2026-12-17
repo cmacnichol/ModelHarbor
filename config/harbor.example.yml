@@ -10,9 +10,10 @@
 # the same on every machine. Each machine names the tier's root: a host agent in its
 # agent.yml, and this service in `local_roots` below. The model folder is root + folder.
 #
-# `local_agent: true` on a tier (the Local agent checkbox on the Tiers page) has this
+# `local_agent: true` on a tier (File work by → Local agent on the Tiers page) has this
 # service do that tier's file work itself, opening its `local_roots` entry joined with the
-# tier's folder. Without it the tier's file work waits for an agent on `host`.
+# tier's folder. Otherwise select a host agent under File work by. The host label
+# alone does not assign an agent.
 
 # SQLite by default. PostgreSQL needs the `postgres` extra (psycopg 3), for example
 #   database_url: postgresql://modelharbor@db.example.lan:5432/modelharbor

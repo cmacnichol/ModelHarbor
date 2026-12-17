@@ -7,7 +7,7 @@ Browse, catalog and tier local LLMs for a self-hosted inference server.
 - **Tiering**: pinned / cached / nas-only / archived policies, triggers and guards; the policy engine proposes promotions and demotions for review.
 - **Assistant**: LLM calls through an OpenAI-compatible gateway to summarize cards, recommend variants, parse plain-language searches and explain proposals.
 
-Status: early scaffold. See [docs/plan.md](docs/plan.md).
+See the [project plan](docs/plan.md) for implementation status and outstanding checks.
 
 ## Quick start
 
@@ -38,6 +38,28 @@ The service listens on `127.0.0.1` by default. It refuses to start on any other 
 
 `uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. Its first log line names the locations it checked and the file it read, or says it uses the defaults. A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
 
+## Install and configure an agent
+
+**On the service machine**, the local agent runs inside ModelHarbor. Set a tier root under `local_roots` in `config/harbor.yml`, restart the service, then open **Tiers → Edit → File work by → Local agent** and save. See [local setup and troubleshooting](docs/host-agent.md#configure-the-local-agent) for path examples and fallback behavior.
+
+**On a separate machine**, install a host agent under the account that will access the storage.
+
+1. Under **Agents → Add agent**, register a name. Save the token shown once in a private `agent.env` as `MODELHARBOR_AGENT_TOKEN`. Copy the starter configuration to `agent.yml`.
+2. From a matching checkout run `uv tool install ./backend` as that account. Set `MODELHARBOR_AGENT_CONFIG` and `MODELHARBOR_AGENT_TOKEN_FILE` to the absolute paths of the two files. Use a reachable HTTPS service URL or a private tunnel. The service listens on loopback by default.
+3. Map each tier by its exact name. For a tier whose folder is `models`, the following configuration opens `/srv/inference/models`.
+
+   ```yaml
+   name: inference
+   service: https://harbor.example.lan
+   tiers:
+     serving: /srv/inference
+   ```
+
+4. Run `modelharbor-agent check`. If the marker is missing, verify the path and mount, then run `modelharbor-agent init-tier serving --execute` once on the writable host. Run `check` again and confirm the write probe passes. Stop on a mismatched marker.
+5. Run `modelharbor-agent run` for a dry run. Confirm the agent is active on **Agents**, stop the dry run, then install the service with `run --execute` for approved jobs. In **Tiers → Edit**, select the agent under **File work by**. Verify reported access before requesting a transfer.
+
+Use the [macOS](deploy/agent/macos/README.md), [Windows](deploy/agent/windows/README.md) or [Linux](deploy/agent/linux/README.md) instructions for account permissions, mounts, file locations and unattended startup.
+
 ## Run with Docker
 
 One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
@@ -53,7 +75,7 @@ docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
 ```
 
 - The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN` or `MODELHARBOR_BEHIND_SSO_PROXY=true` (see above). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
-- `/var/lib/modelharbor` holds `config/harbor.yml` (optional) and the SQLite database (`data/modelharbor.db`). Mount each tier folder (here under `/tiers`) and give the tier that path with Local agent ticked on the Tiers page.
+- `/var/lib/modelharbor` holds `config/harbor.yml` (optional) and the SQLite database (`data/modelharbor.db`). Mount each local tier root under `/tiers`, enter its container path in `local_roots` and select **Local agent** under **File work by** on the Tiers page.
 - It runs as user `10001:10001`. To match the owner of mounted folders, run it as another user with `--user <uid>:<gid>` (compose and Swarm: `user:`); the data and tier mount points are writable by any user id, and a bind-mounted folder must be writable by the one you choose.
 - `docker run --rm modelharbor modelharbor-agent --help` runs the host agent instead. The health check calls `GET /api/health`.
 
