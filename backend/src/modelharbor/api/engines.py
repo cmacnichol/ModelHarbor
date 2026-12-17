@@ -72,6 +72,7 @@ def approve_refresh(body: RefreshApproval, session: SessionDep) -> None:
 
 
 class EngineOut(BaseModel):
+    undiscovered: list[str] = []
     pending_refresh: PendingRefresh | None = None
     name: str
     type: str | None
@@ -154,7 +155,13 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
         if row and (token := refresh.pending(row, change)):
             pending = PendingRefresh(engine_id=row.id, change=token,
                                      approved=refresh.approved(row, token, now))
+        missing = []
+        if row and row.type == "omlx" and row.refreshed_change and not pending:
+            known = set(row.discovered or ())
+            missing = sorted(path for key, (_, path) in refresh.placements(session).items()
+                             if key not in known)
         out.append(EngineOut(
+            undiscovered=missing,
             name=name, pending_refresh=pending,
             type=row.type if row else _text(conf.get("type")),
             status=NEEDS_UPGRADE if agent is not None and agent.refused

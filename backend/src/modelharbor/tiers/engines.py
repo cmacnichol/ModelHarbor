@@ -32,6 +32,7 @@ from modelharbor.catalog.models import (
     UsageHour,
     utcnow,
 )
+from modelharbor.tiers import refresh
 
 log = logging.getLogger("modelharbor.engines")
 # An engine's name is stored in four tables, a profile's name in one; both find rows again,
@@ -50,6 +51,7 @@ class ModelReport:
     dir: str | None = None
     file: str | None = None
     alias: str | None = None        # the alias `ready` made ready for it (llama-swap)
+    discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
     busy: bool = False
     requests: int | None = None     # since the last report; None: the engine has no counter
@@ -353,6 +355,9 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     loads = report.loads if isinstance(report.loads, str) else None
     activity = report.activity if report.activity in ACTIVITY else None
     # Display text, cut to the columns; the web UI link is kept whole or not at all.
+    if row.url != report.url or row.type != report.type:
+        row.discovered = None
+        row.discovery_polls = 0  # a previously refreshed URL may return
     row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
     row.url = limits.cut(report.url, EngineStatus.url)
     row.ui_url = web_url(report.ui_url)
@@ -363,6 +368,10 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     row.seen = now
     if report.reachable:
         row.answered = now
+    if row.type == "omlx" and row.refreshed_change:
+        seen = {(m.tier, m.dir) for m in report.models
+                if report.reachable and m.discovered is True and m.tier and m.dir}
+        refresh.check_inventory(session, row, seen)
 
 
 def _profile(session: Session, agent_id: int | None, host: str, report: EngineReport,

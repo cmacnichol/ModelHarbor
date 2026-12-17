@@ -784,6 +784,14 @@ def _backoff(job: TransferJob, settings: Settings) -> dt.timedelta:
     return dt.timedelta(seconds=seconds)
 
 
+def _mark_verified(row: Copy, job: TransferJob, now: dt.datetime) -> None:
+    """A successful placement needs fresh discovery even when it reused the folder."""
+    artifact, tier = job.artifact, job.tier
+    row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
+    row.discovery_id = tier.serving_change if tier.role == TierRole.serving else None
+    row.path, row.path_mismatch = artifact.library_folder, None
+
+
 def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
           settings: Settings, now: dt.datetime | None = None) -> None:
     """Apply an agent's result. Accepted after the lease ran out too, as long as the job
@@ -819,8 +827,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
             if row is None:
                 row = Copy(artifact_id=artifact.id, tier_id=tier.id, state=CopyState.verified)
                 session.add(row)
-            row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
-            row.path, row.path_mismatch = artifact.library_folder, None
+            _mark_verified(row, job, now)
             for old in jobq.replaced_copies(session, artifact, tier):
                 session.delete(old)
             if job.op == jobq.DOWNLOAD and job.staging:
@@ -899,8 +906,7 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
         if row is None:
             row = Copy(artifact_id=artifact.id, tier_id=tier.id)
             session.add(row)
-        row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
-        row.path, row.path_mismatch = artifact.library_folder, None
+        _mark_verified(row, job, now)
         if found is not None:
             found.state, found.artifact_id = FoundState.imported.value, artifact.id
         if not artifact.superseded:

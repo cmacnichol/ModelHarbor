@@ -89,6 +89,15 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
         )}
       </div>
       <RefreshControl key={`${e.pending_refresh?.change}/${e.seen}`} e={e} host={host} />
+      {!!e.undiscovered?.length && (
+        <div role="status">
+          <span className="badge warn">Discovery unconfirmed</span>{" "}
+          <span className="small">
+            oMLX reloaded. Waiting for its inventory to list {e.undiscovered.join(", ")}.
+            {" "}The agent will check again. If this persists, check the model directory and read access.
+          </span>
+        </div>
+      )}
       <dl className="facts">
         <div>
           <dt>Last report</dt>

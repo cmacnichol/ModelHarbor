@@ -171,6 +171,125 @@ def mlx_copy(world):
     return client, agent, engine["pending_refresh"]
 
 
+@pytest.mark.parametrize("destination", ["ssd", "flash"])
+def test_omlx_ignores_failed_serving_and_successful_ready_copies(world, destination):
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.cfg.engines = [{"name": "mlx", "type": "omlx", "url": "http://testserver"}]
+    agent.hello()
+    agent.client.engines([dict(agent.cfg.engines[0], models=[])], 15)
+    source = "flash" if destination == "ssd" else "ssd"
+    art = _artifact(roots, on=source)
+    if destination == "ssd":
+        (roots[source] / "hf/org/m/model.safetensors").write_bytes(b"bad")
+    _assign(client, art, destination)
+    assert agent.once()
+    assert _jobs(client)[0][2] == ("failed" if destination == "ssd" else "done")
+    assert agent.client.claim_refresh("mlx", "http://testserver") is None
+
+
+class OmlxInventory:
+    def __init__(self) -> None:
+        self.inventory: list[dict] | None = []
+        self.reloads: list[str] = []
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/admin/api/models":
+            if self.inventory is None:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"models": self.inventory})
+        if req.url.path == "/admin/api/activity":
+            return httpx.Response(200, json={"active_models": {"models": []}})
+        if req.url.path == "/admin/api/reload":
+            self.reloads.append(req.method)
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def omlx():
+    return OmlxInventory()
+
+
+def test_omlx_checks_discovery_after_reload_without_reloading_again(mlx_copy, world, omlx):
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+
+    def engine():
+        return client.get("/api/engines").json()["hosts"][0]["engines"][0]
+
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        assert omlx.reloads == ["POST"]
+        assert engine()["pending_refresh"] is None
+        assert engine()["undiscovered"] == ["hf/org/m"]
+        omlx.inventory.append({"id": "different-name", "loaded": False,
+                               "model_path": str(roots["ssd"] / "hf/org/m")})
+        agent.poll_engines(http)
+        assert engine()["undiscovered"] == []
+        agent.client.engines([{"name": "mlx", "type": "omlx", "url": "http://offline",
+                               "reachable": False}], 15)
+        assert engine()["pending_refresh"]
+        agent.poll_engines(http)  # the previously confirmed endpoint returns
+        assert engine()["undiscovered"] == []
+        assert omlx.reloads == ["POST"]
+
+
+def test_omlx_coalesces_copies_and_backs_off_on_missing_inventory(mlx_copy, world, omlx):
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+    _assign(client, _artifact(roots, alias="second"), "ssd")
+    assert agent.once()
+
+    def poll():
+        agent.poll_engines(http)
+        return client.get("/api/engines").json()["hosts"][0]["engines"][0]
+
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        omlx.inventory = None
+        assert poll()["pending_refresh"]  # offline
+        assert not omlx.reloads
+        omlx.inventory = []
+        assert poll()["undiscovered"] == ["hf/org/m", "hf/org/second"]
+        omlx.inventory = None
+        assert poll()["undiscovered"] == ["hf/org/m", "hf/org/second"]
+        omlx.inventory = [{"id": "second", "model_path": str(roots["ssd"] / "hf/org/second")},
+                          {"id": "m", "model_path": str(roots["flash"] / "hf/org/m")}]
+        assert poll()["undiscovered"] == ["hf/org/m"]
+        assert poll()["undiscovered"] == ["hf/org/m"]
+        assert poll()["undiscovered"] == ["hf/org/m"]
+        omlx.inventory[1]["model_path"] = str(roots["ssd"] / "hf/org/m")
+        assert poll()["undiscovered"] == ["hf/org/m"]  # one poll skipped after two misses
+        assert poll()["undiscovered"] == []
+        assert omlx.reloads == ["POST"]
+
+
+def test_local_omlx_confirms_only_its_own_inventory(mlx_copy, world, omlx):
+    from modelharbor.agent.local import Worker
+    from modelharbor.config import EngineConfig
+
+    client, _, _ = mlx_copy
+    _, settings, roots = world
+    settings.local_roots["ssd"] = str(roots["ssd"].parent)
+    assert client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}",
+                        json={"local_agent": True}).status_code == 200
+    settings.engines = [EngineConfig(name="local-mlx", type="omlx", url="http://localhost")]
+    settings.agents.engine_interval_s = 0
+    worker = Worker(settings)
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http, new_session() as session:
+        worker.watch_engines(session, http)
+        assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["undiscovered"]
+        omlx.inventory = [{"id": "m", "loaded": False,
+                           "model_path": str(roots["ssd"] / "hf/org/m")}]
+        worker.watch_engines(session, http)
+        local, host = client.get("/api/engines").json()["hosts"]
+        assert local["engines"][0]["undiscovered"] == []
+        assert host["engines"][0]["pending_refresh"]
+        assert omlx.reloads == ["POST"]
+
+
 def test_omlx_refresh_waits_for_a_fresh_idle_check(mlx_copy):
     client, agent, _ = mlx_copy
     loaded = [False, True, False, False]
@@ -266,6 +385,7 @@ def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_co
         assert _copies(client) == {"flash": "verified"}
         worker.watch_engines(session, http)
         assert calls == ["POST", "POST"]
+        assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["undiscovered"] == []
 
 
 def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy):

@@ -10,7 +10,15 @@ from dataclasses import dataclass
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import EngineStatus, Tier, TierRole, utcnow
+from modelharbor.catalog.models import (
+    Artifact,
+    Copy,
+    CopyState,
+    EngineStatus,
+    Tier,
+    TierRole,
+    utcnow,
+)
 
 
 @dataclass
@@ -18,6 +26,35 @@ class Refresh:
     claim: str
     change: str
     immediate: bool
+
+
+def placements(session: Session) -> dict[str, tuple[str, str]]:
+    """Only verified MLX placements from successful serving transfers still present."""
+    rows = session.execute(select(Copy.discovery_id, Tier.name, Copy.path)
+                           .join(Tier, Tier.id == Copy.tier_id)
+                           .join(Artifact, Artifact.id == Copy.artifact_id)
+                           .where(Tier.role == TierRole.serving, Artifact.format == "mlx",
+                                  Copy.state == CopyState.verified, Copy.discovery_id.is_not(None)))
+    return {key: (tier, path) for key, tier, path in rows}
+
+
+def check_inventory(session: Session, row: EngineStatus, seen: set[tuple[str, str]]) -> None:
+    """Check only reports after a successful reload. Keep normal guard polling intact."""
+    if row.discovery_polls is None or pending(row, serving_change(session)):
+        return
+    # Compare on polls 1, 2, 4, 8, then every eight. Restart on progress.
+    polls = row.discovery_polls + 1
+    row.discovery_polls = polls
+    if polls not in (1, 2, 4) and polls % 8:
+        return
+    expected = placements(session)
+    known = set(row.discovered or ())
+    confirmed = {key for key, folder in expected.items() if key in known or folder in seen}
+    row.discovered = sorted(confirmed)
+    if len(confirmed) == len(expected):
+        row.discovery_polls = None
+    elif confirmed - known:
+        row.discovery_polls = 0
 
 
 def pending(row: EngineStatus, change: str | None) -> str | None:
@@ -78,6 +115,6 @@ def finish(session: Session, agent_id: int | None, claim: str, change: str, ok: 
         EngineStatus.agent_id == agent_id, EngineStatus.refresh_claim == claim,
         EngineStatus.type == "omlx").values(refresh_claim=None, refresh_until=None)
     if ok:
-        stmt = stmt.values(refreshed_change=change)
+        stmt = stmt.values(refreshed_change=change, discovery_polls=0)
     session.execute(stmt)
     session.commit()

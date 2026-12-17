@@ -392,6 +392,8 @@ class Copy(Base):
     )
     bytes: Mapped[int | None] = mapped_column(BigInteger)
     verified_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    # Unique to this placement, even when a later transfer reuses the same folder.
+    discovery_id: Mapped[str | None] = mapped_column(String(32))
     # Set when the stored path is an absolute path that does not match the tier root and
     # the artifact's folder: no job runs on the copy until the user fixes it.
     path_mismatch: Mapped[bool | None] = mapped_column(Boolean)
@@ -590,6 +592,8 @@ class EngineStatus(Base):
     approval_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     refresh_claim: Mapped[str | None] = mapped_column(String(32))
     refresh_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+    discovery_polls: Mapped[int | None] = mapped_column()
+    discovered: Mapped[list[str] | None] = mapped_column(JSON)
     refreshed_change: Mapped[str | None] = mapped_column(String(32))
     answered: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)       # last reachable
 
