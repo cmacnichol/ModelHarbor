@@ -75,7 +75,7 @@ One interface to:
 | 4. Triggers | Automation rules: idle, pressure, demand, archive and update, each off, proposing or automatic; move requests from the UI, API, agents and MCP; benchmark records | Rules and move requests built. See Known gaps for measured free space. Benchmark records outstanding |
 | Later | Applying workload and engine-profile changes; playground | Not started |
 
-**Platform checks.** [Test plan #92](https://github.com/cmacnichol/ModelHarbor/issues/92) tracks [Windows #93](https://github.com/cmacnichol/ModelHarbor/issues/93), [macOS #94](https://github.com/cmacnichol/ModelHarbor/issues/94) and [Linux #95](https://github.com/cmacnichol/ModelHarbor/issues/95). Use the run comments for individual passes and failures. Windows scheduled-task stop, unattended boot and failing start (#129) and live NAS timeout recovery on Windows and macOS (#93 and #94) still need follow-up. Linux recovered from a stopped NFS server and a separate unmount during a claimed copy. For the macOS Python upgrade check, see [the deployment guide](../deploy/agent/macos/README.md).
+**Platform checks.** [Test plan #92](https://github.com/cmacnichol/ModelHarbor/issues/92) tracks [Windows #93](https://github.com/cmacnichol/ModelHarbor/issues/93), [macOS #94](https://github.com/cmacnichol/ModelHarbor/issues/94) and [Linux #95](https://github.com/cmacnichol/ModelHarbor/issues/95). Use the run comments for individual passes and failures. Windows scheduled-task stop, unattended boot and failing start (#129) and live NAS timeout recovery on Windows and macOS (#93 and #94) still need follow-up. **Do not repeat the macOS outage test on a shared host.** [An isolated NFS server outage during a copy](https://github.com/cmacnichol/ModelHarbor/issues/94#issuecomment-7794678213) coincided with a kernel panic. The last observed move and job were absent after reboot. Investigate host stability and persistence before relying on recovery. Linux recovered from a stopped NFS server and a separate unmount during a claimed copy. For the macOS Python upgrade check, see [the deployment guide](../deploy/agent/macos/README.md).
 
 ## Phase 0 checklist
 
@@ -100,7 +100,7 @@ One interface to:
 
 ## Open questions
 
-7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. `ready --hold` passed promotion, inference and unload with llama-swap on macOS. Cold boot and MLX layout checks remain.
+7. **Engine checks.** See [host agent](host-agent.md) for the observed oMLX behavior and llama-swap results across all three platforms. Finish the platform-specific wrapper checks in issues 94 and 95. The [LM Studio daemon checks](host-agent.md#lm-studio-on-macos-researched-2026-12-11) for issue 84 passed on macOS with a direct models folder. `ready --hold` passed promotion, inference and unload with llama-swap on macOS. The Mac agent passed unattended boot and the daemon discovered an MLX folder. A complete cold boot through the first inference request remains unverified.
 
 ## Still unverified
 

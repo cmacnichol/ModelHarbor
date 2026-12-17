@@ -1,6 +1,6 @@
 # Host agent on Linux (systemd)
 
-> **Not run yet.** Nothing on this page has been run on a Linux host (issue 95). Every step is written from the design and from the macOS steps that passed, and stays unverified until that run.
+> [Linux acceptance](https://github.com/cmacnichol/ModelHarbor/issues/95) covers the systemd service and a tool upgrade on Ubuntu 24.04.5. Check the issue for individual results and open steps.
 
 Runs `modelharbor-agent run --execute` at boot as the service account and restarts it on failure. Design: [docs/host-agent.md](../../../docs/host-agent.md), step 13. Common steps for every OS: [../README.md](../README.md).
 
@@ -24,10 +24,10 @@ One service account runs the agent (and the engines, if this host has any) and o
 
    For NFS, its numeric user ID must be the one the NAS gives write access to (see "NAS shares"): add `--uid <uid>` here if needed.
 
-2. **Install the command** as the service account. It lands in that account's `~/.local/bin`:
+2. **Install the command** as the service account. The account needs read access to the checkout. Use the absolute path to `uv` throughout this guide (shown as `/usr/local/bin/uv`) because sudo may omit it from PATH. Commands land in the account’s `~/.local/bin`.
 
    ```sh
-   sudo -u <service-user> -H uv tool install <path-to-checkout>/backend
+   sudo -u <service-user> -H /usr/local/bin/uv tool install <path-to-checkout>/backend
    # or: ... uv tool install "git+https://github.com/<owner>/ModelHarbor#subdirectory=backend"
    sudo -u <service-user> -H /home/<service-user>/.local/bin/modelharbor-agent --help
    ```
@@ -146,7 +146,9 @@ Only if an engine runs under another account than the agent: that account must r
 The service refuses agents below protocol 5, so upgrade the service and its agents together:
 
 ```sh
-sudo -u <service-user> -H uv tool upgrade modelharbor
+sudo -u <service-user> -H /usr/local/bin/uv tool upgrade modelharbor
 ```
+
+When upgrading from a checkout, update that checkout first. In the protocol 5 test, uv 0.13.15 printed “Nothing to upgrade” even though `modelharbor-agent ready --help` gained `--hold`. Verify the installed command and check the protocol on the Agents page after restarting.
 
 Then change each tier's value in `agent.yml` to its root (drop the trailing `/models`; until then the agent reports the tier not there and says why), mount each share's root rather than its `models` folder at `/mnt/<share>`, set `RequiresMountsFor=` to those roots, and `sudo systemctl daemon-reload && sudo systemctl restart modelharbor-agent`. Run `check` again.
