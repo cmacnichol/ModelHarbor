@@ -485,6 +485,7 @@ export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported" | "needs upgrade";
 
 export interface MonitoredEngine {
+  undiscovered?: string[];
   pending_refresh?: { engine_id: number; change: string; approved: boolean } | null;
   name: string;
   type: string | null;

@@ -151,9 +151,13 @@ def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | No
         if path and folder is None and not directory:
             file = PurePath(path).name
     r, ti, to = _delta(engine, model, requests, tokens_in, tokens_out)
-    return {"model": model, "tier": tier, "dir": folder, "file": file,
-            "loaded": bool(loaded), "busy": bool(busy),
-            "requests": r, "tokens_in": ti, "tokens_out": to}
+    entry = {"model": model, "tier": tier, "dir": folder, "file": file,
+             "loaded": bool(loaded), "busy": bool(busy),
+             "requests": r, "tokens_in": ti, "tokens_out": to}
+    # An id mapping alone cannot prove that oMLX discovered the folder.
+    if directory and found:
+        entry["discovered"] = True
+    return entry
 
 
 _LOADED_WORDS = {"loaded", "ready", "running", "active", "loading", "starting"}

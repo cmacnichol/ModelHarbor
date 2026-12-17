@@ -842,7 +842,7 @@ From the [oMLX repository](https://github.com/jundot/omlx): its README, `docs/ad
 |---|---|
 | Running as a service | `omlx serve --model-dir <folder>` stays in the foreground, which is what a LaunchDaemon wants. `--headless` turns off only the web pages. Also a menu bar app and a Homebrew service. Settings in `~/.omlx/settings.json`; command-line flags win over it |
 | Models folder | One `--model-dir`. It accepts model folders directly below it or two levels down as `<organisation>/<model>`, which is the layout of a tier's library folder below `hf/`. Its site says it also reads the Hugging Face cache and LM Studio's folders. Whether links are followed: not documented |
-| Seeing a new model | `POST /admin/api/reload` rescans the folder. Whether it notices by itself: not documented |
+| Seeing a new model | `POST /admin/api/reload` rescans the folder. See the macOS checks below. |
 | Several models at once | Yes: a pool of loaded models (chat, vision, embedding, reranker) with least-recently-used eviction under a memory limit (`--memory-guard`, `--memory-guard-gb`). Idle timeout and pinning per model in its admin page |
 | Loading by itself | Not stated outright; the pool loads and evicts. To check |
 | Load and unload by call | `POST /admin/api/models/<id>/load` and `/unload`, and `POST /v1/models/<id>/load` and `/unload`; no body |
@@ -857,8 +857,9 @@ Integration based on the macOS run below (2026-12-16 decision, issue 203).
 
 1. **Model folder.** Point oMLX at `<model folder>/hf` under the serving tier, for example `/opt/ai/models/hf`. A verified copy can still be waiting for discovery.
 2. **Pending refresh.** A verified addition, replacement or removal on the serving tier marks each monitored oMLX engine as pending on the Engines page. The agent automatically calls `POST /admin/api/reload` only when fresh activity and model responses confirm that nothing is loaded or busy. Unknown or conflicting state defers the refresh. **Refresh now** warns that every loaded model will unload. Confirming allows one immediate attempt on the next agent poll, for this engine and change only. A transfer never authorizes an unload. Refresh approval does not bypass [transfer guards](tiering.md#guards).
-3. **oMLX is left running on its own**; llama-swap does not start it. Unlike LM Studio, its value is the pool of several loaded models and its cache, and one process per model under llama-swap would give both up.
-4. **Monitoring and usage** (steps 10 and 11) read `/admin/api/activity` and `/admin/api/stats`; the agent sends the differences between polls.
+3. **Discovery after reload** (issue 215). Engines shows **Discovery unconfirmed** until a subsequent `GET /admin/api/models` report lists each new verified MLX copy by its serving tier and relative folder. Only an observed `model_path` counts. The folder cannot identify a revision. Each placement has a new identifier, so replacing a copy in place requires a fresh observation. Removed copies drop out. The service checks reports 1, 2, 4, 8 and every eighth report thereafter, starting over on progress or another reload. Ordinary load checks continue every poll. A missing folder or unreadable response leaves the warning in place without another reload or transfer. If it persists, check the agent version, tier mapping, oMLX model directory, read permissions and admin key.
+4. **oMLX is left running on its own**; llama-swap does not start it. Unlike LM Studio, its value is the pool of several loaded models and its cache, and one process per model under llama-swap would give both up.
+5. **Monitoring and usage** (steps 10 and 11) read `/admin/api/activity` and `/admin/api/stats`; the agent sends the differences between polls.
 
 The service stores the latest serving change on the tier and the last acknowledged refresh per engine. This coalesces changes and keeps newer work pending when an earlier refresh finishes. Upgrade both the service and the agent. After an engine report the executing host agent claims pending work through `POST /api/agent/engines/refresh` and acknowledges it through `POST /api/agent/engines/refreshed`. The local agent uses the same rules in process. Dry runs never reload. The engine URL and admin key come from the agent's configuration and environment.
 
@@ -873,8 +874,10 @@ Checked on the Mac (issue 94, second run, 2026-12-14, oMLX 0.8.6rc2 on a scratch
 - A copy written to the folder is not seen until `POST /admin/api/reload` (a request for it gets the 404).
 - `reload` unloads every loaded model (`loaded: false`); the next request loads it again. This is why step 2 defers the refresh.
 - The name it gives a model is the repository's last part (`<repo>` of `hf/<owner>/<repo>`).
-- `GET /v1/models/status` and `/admin/api/models` give `model_path` as the model's folder, not a file; `/admin/api/activity` lists loaded models under `active_models.models[]`. The updated adapter reads both shapes (issue 181). Active or waiting requests and a load in progress count as busy. A live retest remains open.
+- `GET /v1/models/status` and `/admin/api/models` give `model_path` as the model's folder, not a file; `/admin/api/activity` lists loaded models under `active_models.models[]`. The updated adapter reads both shapes (issue 181). Active or waiting requests and a load in progress count as busy. The [macOS acceptance run](research/acceptance-112b46b.md) confirmed the removal guard.
 - The admin routes need the main key on loopback too.
+
+Checked again on macOS (issue 215, 2026-12-17, oMLX 0.8.6rc2). A scratch instance started with an empty model directory. An embedding request returned 404 both before and after the local agent placed a verified MLX copy through a download job backed by a local file source. The next worker pass automatically reloaded the idle engine. Engines showed the folder as unconfirmed until the following inventory report. The same request then returned 200 and a 1,024-value embedding without a restart or manual refresh. The host agent path was tested with a stand-in engine.
 
 Still to check: whether it serves models from the Hugging Face cache or LM Studio's folders that ModelHarbor does not know about; whether its own downloader can be kept from writing into the serving tier.
 
