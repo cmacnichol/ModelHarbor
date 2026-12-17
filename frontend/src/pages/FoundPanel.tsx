@@ -332,6 +332,9 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
                           {m.alias && <span className="muted"> · in the registry as {m.alias}</span>}
                         </span>
                       )}
+                      {m?.confidence === "repository" && !f.hash_check && (
+                        <div className="warn-text small">{m.reason}</div>
+                      )}
                       {f.filename_problem && (
                         <div className="warn-text small">Cannot import — {f.filename_problem}</div>
                       )}
@@ -566,7 +569,7 @@ function HashCheckNote({
   );
 }
 
-// Weight files decide a match; the backend's list (sources/variants.py) is the same.
+// The picker previews weight sizes. The service checks the full file list on Set match.
 const WEIGHT = /\.(safetensors|bin|gguf|npz|pt|pth|onnx)$/i;
 
 type Agreement = { state: "all" | "some" | "none"; agree: number; of: number };

@@ -10,10 +10,11 @@ import re
 from pathlib import PurePosixPath
 
 from sqlalchemy import null, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.agent.scan import Found
 from modelharbor.catalog import limits, match
+from modelharbor.catalog.match import file_map as file_map
 from modelharbor.catalog.models import (
     OPEN_SCAN_STATES,
     Artifact,
@@ -29,7 +30,6 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.sources.base import Source, SourceRateLimited, no_waiting
-from modelharbor.sources.variants import _DOC_SUFFIXES
 
 
 def queue_scan(session: Session, tier: Tier) -> Scan:
@@ -269,42 +269,51 @@ def rematch(session: Session, row: FoundModel, src: Source, repo: str | None = N
     session.commit()
 
 
-def registry_entry(session: Session, row: FoundModel) -> Artifact | None:
-    """The current registry entry these files are, if any: an entry for the repository the
-    match (or the folder) names, whose lock's weight files are all here under the same names
-    and sizes. The entry's own lock decides, not the source: a provisioning repo downloads
-    with include filters and labels formats its own way, so the source's newest commit and
-    its format may not look like what is on disk. A repository the user chose by hand at
-    another commit wins over the entry."""
-    best = (row.candidates or [None])[0]
-    if (best or {}).get("by_hand"):
-        repos = [best["repo"]]
-    else:   # the match's repository, the folder's, then those the GGUF header names
-        repos = [(best or {}).get("repo"), row.repo, *((row.hint or {}).get("repos") or [])]
+def registry_match(session: Session, row: FoundModel) -> tuple[Artifact | None, str | None]:
+    """Prefer a compatible current lock, then a unique superseded lock. An explicit
+    choice or a hash match restricts the search to that revision. Check the lock itself
+    because registry imports can have include filters and different format labels."""
+    best = (row.candidates or [{}])[0]
+    explicit = best.get("by_hand") or best.get("by_hash")
+    repos = [best.get("repo")]
+    if not explicit:
+        repos.extend([row.repo, *((row.hint or {}).get("repos") or [])])
     for repo in dict.fromkeys(r for r in repos if r):
         entries = session.scalars(select(Artifact).where(
-            Artifact.superseded_by_id.is_(None), Artifact.repo == repo,
-            Artifact.revision.is_not(None)).order_by(Artifact.id))
+            Artifact.repo == repo, Artifact.revision.is_not(None)).options(
+                selectinload(Artifact.files)))
+        compatible = []
+        missing = None
         for art in entries:
-            if (best or {}).get("by_hand") and best.get("revision") not in (None, art.revision):
+            if explicit and best.get("revision") != art.revision:
                 continue
-            if match.agrees_with_lock(row, [(f.path, f.size) for f in art.files]) \
-                    and not hashes_disagree(row, art):
-                return art
-    return None
+            if explicit and row.format == "gguf" and best.get("variant") != row.key:
+                continue
+            wanted = [(f.path, f.size) for f in art.files]
+            if not match.agrees_with_lock(row, wanted):
+                continue
+            try:
+                where = file_map(row, wanted)
+            except LookupError as exc:
+                if best.get("revision") == art.revision or not best.get("revision"):
+                    missing = f"{exc.args[0]} is missing or has a different size. Use Set match."
+                continue
+            if row.hashes and any(f.sha256 and row.hashes.get(where[f.path], f.sha256.lower())
+                                  != f.sha256.lower() for f in art.files):
+                continue
+            compatible.append(art)
+        choices = [a for a in compatible if not a.superseded] or compatible
+        if len(choices) == 1:
+            return choices[0], None
+        if choices:
+            return None, "Several registry locks fit these files. Use Set match to choose a commit."
+        if missing:
+            return None, missing
+    return None, None
 
 
-def hashes_disagree(row: FoundModel, art: Artifact) -> bool:
-    """A failed import read these files, and a sha256 in the artifact's lock is not what it
-    read: the files are not that artifact, whatever their names and sizes say."""
-    if not row.hashes:
-        return False
-    try:
-        where = file_map(row, [(f.path, f.size) for f in art.files])
-    except LookupError:
-        return False
-    return any(f.sha256 and row.hashes.get(where[f.path], f.sha256.lower()) != f.sha256.lower()
-               for f in art.files)
+def registry_entry(session: Session, row: FoundModel) -> Artifact | None:
+    return registry_match(session, row)[0]
 
 
 def found_entries(session: Session) -> dict[str, list[str]]:
@@ -316,28 +325,6 @@ def found_entries(session: Session) -> dict[str, list[str]]:
         art = registry_entry(session, row)
         if art is not None and row.tier.name not in out.get(art.label, []):
             out.setdefault(art.label, []).append(row.tier.name)
-    return out
-
-
-def file_map(row: FoundModel, wanted: list[tuple[str, int]]) -> dict[str, str]:
-    """Where each of an artifact's files is among the files found: lock path -> path under
-    the found model's folder. By path, then by file name, then (for a file the user
-    renamed) by a size no other file has. A scan never lists text and image files (a model
-    card, `merges.txt`), so such a lock file keeps its own path: the import job finds and
-    hashes it there or fails. Raises LookupError naming any other file that is not there."""
-    have = [(f["path"], f["size"]) for f in (*row.files, *row.extras)]
-    out: dict[str, str] = {}
-    for path, size in wanted:
-        name = path.rsplit("/", 1)[-1]
-        exact = [p for p, _ in have if p == path]
-        named = [p for p, _ in have if p.rsplit("/", 1)[-1] == name]
-        sized = [p for p, s in have if s == size and p not in out.values()]
-        pick = exact or named or (sized if len(sized) == 1 else [])
-        if not pick and path.lower().endswith(_DOC_SUFFIXES):
-            pick = [path]
-        if not pick:
-            raise LookupError(path)
-        out[path] = pick[0]
     return out
 
 

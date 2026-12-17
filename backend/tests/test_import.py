@@ -34,13 +34,17 @@ from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 from modelharbor.sources.base import (
+    FileInfo,
+    ModelDetail,
     ModelSummary,
     SourceGated,
     SourceNotFound,
     SourceUnavailable,
+    VariantInfo,
 )
 
 REPO = "org/m-GGUF"
+MLX = "org/chat-MLX-8bit"
 
 
 class Source(Hub):
@@ -63,6 +67,14 @@ class Source(Hub):
         if self.down:
             raise SourceUnavailable("the source is unreachable")
         self.read.append(revision)
+        if repo == MLX:
+            data = self.at[revision or self.revision]
+            files = [FileInfo(path=k, size=len(v), sha256=sha(v)) for k, v in data.items()]
+            variant = VariantInfo(key="default", format="mlx", quantization="8bit",
+                                  total_bytes=sum(map(len, data.values())), fit="fits",
+                                  files=files, dependencies=[], include=list(data))
+            return ModelDetail(summary=ModelSummary(repo=repo), revision=revision or self.revision,
+                               variants=[variant], license="mit")
         if repo not in self.known:
             raise SourceNotFound(f"{repo} not found", repo)
         now = self.content
@@ -347,6 +359,102 @@ def test_a_match_shows_the_licence_at_the_source(env):
     client, worker, _, root = env
     _put(root, "flash", f"hf/{REPO}", Q4)
     assert _one(client, worker)["match"]["license"] == "mit"
+
+
+def _mlx_history(env, *, ambiguous=False):
+    client, worker, hub, root = env
+    old = {"model.safetensors": b"old weights", "config.json": CONFIG}
+    hub.at = {REV: old, REV2: old | {"model.safetensors": b"new weights", "preset.json": b"{}"}}
+    if ambiguous:
+        hub.at["c" * 40] = old | {"model.safetensors": b"alt weights"}
+    for revision in ([REV, "c" * 40, REV2] if ambiguous else [REV, REV2]):
+        hub.revision = revision
+        hub.content = hub.at[revision]
+        hub.history = [revision, *(r for r in hub.history if r != revision)]
+        r = _start(client, repo=MLX, variant="default", alias="chat")
+        assert r.status_code == 201, r.text
+        worker.tick()
+    current = _artifact(client, "chat")
+    r = client.patch(f"/api/catalog/artifacts/{current['id']}",
+                     json={"assigned_tier_id": _tier_id(client, "flash")})
+    assert r.status_code == 200
+    _put(root, "ssd", MLX, old)
+    return _one(client, worker, "ssd")
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_mlx_import_matches_the_only_complete_older_lock(env, bulk):
+    client, worker, _, _ = env
+    f = _mlx_history(env)
+    assert (f["match"]["confidence"], f["match"]["revision"]) == ("likely", REV)
+    current = _artifact(client, "chat")
+    label = f"chat@{REV[:8]}"
+    assert "ssd" not in _copies(client, label)
+    if bulk:
+        [item] = client.post("/api/found/import", json={"ids": [f["id"]]}).json()
+        assert item["ok"] and item["artifact"] == label
+    else:
+        assert _import(client, f["id"]).status_code == 201
+    assert _copies(client, label)["ssd"] == "transferring"
+    worker.tick()
+    assert _copies(client, label)["ssd"] == "verified"
+    assert _artifact(client, label)["superseded"]
+    for field in ("revision", "assigned_tier", "copies"):
+        assert _artifact(client, "chat")[field] == current[field]
+
+
+def test_ambiguous_mlx_locks_need_a_choice_and_do_not_block_a_valid_import(env):
+    client, worker, hub, root = env
+    f = _mlx_history(env, ambiguous=True)
+    assert f["match"]["confidence"] == "repository"
+    assert "Set match" in f["match"]["reason"]
+    before = client.get("/api/jobs").json()["jobs"]
+    assert _import(client, f["id"]).status_code == 422
+    assert client.get("/api/jobs").json()["jobs"] == before
+    hub.content, hub.revision = Hub().content, "d" * 40
+    _put(root, "flash", REPO, Q4)
+    _scan(client, worker)
+    good = next(x for x in _found(client) if x["repo"] == REPO)
+    bad, ok = client.post("/api/found/import", json={"ids": [f["id"], good["id"]]}).json()
+    assert not bad["ok"] and "Set match" in bad["error"] and ok["ok"]
+    assert _artifact(client, "chat")["revision"] == REV2
+    chosen = client.post(f"/api/found/{f['id']}/match",
+                         json={"repo": MLX, "variant": "default", "revision": REV})
+    assert chosen.json()["match"]["revision"] == REV
+    assert _import(client, f["id"]).status_code == 201
+    worker.tick()
+    assert _copies(client, f"chat@{REV[:8]}")["ssd"] == "verified"
+
+
+def test_mlx_explicit_incomplete_match_refuses_import_and_hold_protects_alias(env):
+    client, worker, _, root = env
+    f = _mlx_history(env)
+    before = _tree(root / "ssd")
+    url = f"/api/found/{f['id']}/match"
+    choice = {"repo": MLX, "variant": "default"}
+    wrong = client.post(url, json=choice | {"revision": REV2}).json()["match"]
+    assert wrong["confidence"] == "repository" and "preset.json" in wrong["reason"]
+    assert _import(client, f["id"]).status_code == 422
+    current = _artifact(client, "chat")
+    client.patch(f"/api/catalog/artifacts/{current['id']}", json={"held": True})
+    client.post(url, json=choice | {"revision": REV})
+    refusal = _import(client, f["id"])
+    assert refusal.status_code == 409 and refusal.json()["detail"]["held"]["requested"] == REV
+    assert _tree(root / "ssd") == before
+    assert _artifact(client, "chat")["revision"] == REV2
+
+
+def test_mlx_older_match_still_requires_agent_verification(env):
+    client, worker, _, root = env
+    f = _mlx_history(env)
+    _put(root, "ssd", MLX, {"model.safetensors": b"bad weights"})
+    before = _tree(root / "ssd")
+    assert _import(client, f["id"]).status_code == 201
+    worker.tick()
+    assert "sha256 mismatch" in _error(client, f["id"])
+    assert _tree(root / "ssd") == before
+    assert "ssd" not in _copies(client, f"chat@{REV[:8]}")
+    assert _one_found(client, f["id"])["hash_check"] is not None
 
 
 def test_an_older_download_is_matched_to_the_commit_it_came_from(env):
@@ -874,6 +982,8 @@ def test_a_variant_missing_a_file_on_disk_is_refused(env):
     client, worker, _, root = env
     _put(root, "flash", f"hf/{REPO}", {k: v for k, v in Q4.items() if k != "config.json"})
     f = _one(client, worker)
+    assert f["match"]["confidence"] == "repository"
+    assert "config.json" in f["match"]["reason"]
     r = _import(client, f["id"])
     assert r.status_code == 422 and "config.json" in r.json()["detail"]
     assert client.get("/api/catalog/artifacts").json() == []
