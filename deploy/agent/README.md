@@ -26,10 +26,28 @@ The Agents page has an **Install an agent** panel with the first command for eac
    | Linux | `/etc/modelharbor/agent.yml` |
 
    `MODELHARBOR_AGENT_CONFIG` overrides it.
+
+   **Engine monitoring requires an explicit list.** The starter file on the Agents page covers the service, name and tiers. If you omit `engines`, the agent can be active and report every tier while the Engines page stays empty. ModelHarbor then has no report of models loaded by those engines for its in-use guard.
+
+   For oMLX, add this entry at the top level of `agent.yml`, or append the list item to an existing `engines` list. Use the address the engine actually listens on. Loopback works only if the engine accepts connections there.
+
+   ```yaml
+   engines:
+     - name: omlx
+       type: omlx
+       url: http://192.0.2.10:8001
+       loads: itself
+       key_env: OMLX_ADMIN_KEY
+       ui_url: http://192.0.2.10:8001/admin
+   ```
+
+   Set `OMLX_ADMIN_KEY` in the service account's protected `agent.env`. The optional `ui_url` is the link opened by the user's browser. See [agent.example.yml](agent.example.yml) for other engines.
 5. **Check** as the service account, the way the OS page shows: `modelharbor-agent check`. It prints the token's source, whether the service answers, and one block per tier: root, folder, model folder, mount, state, free space, read, read-only and write. On each reached tier that is not read-only it writes a probe (`.modelharbor-probe-<agent name>`, created and deleted in the model folder); that is the only change it makes. Exit code 0 is the test of a correct install; 1 means a check failed, and the output says which. Run it as the service account, a standard account, never as yourself or an administrator: what your own login can open proves nothing about the service.
 6. **Write each tier's marker**: `modelharbor-agent init-tier <name>` (dry run), then `init-tier <name> --execute`, then `check` again. A tier is used only once its marker matches. A tier is one storage location: several agents map a tier only when it is the same share, and a disk of its own on another host is another tier. So `init-tier` refuses to write a second marker for a tier whose marker was written already; `--replace` overrides that, only for storage that was replaced or an empty tier whose marker was deleted.
 7. **Choose the agent** for each of those tiers on the Tiers page (File work by), with the local agent as fallback if wanted.
 8. **Start the service**. The Agents page shows the agent active within one ping interval.
+
+   After changing either file on an existing installation, wait until the agent is idle and restart the agent service. On the [Engines page](../../docs/host-agent.md#engines-page), check that the engine is listed as `reachable` and that its report time advances. If the host is missing, check which configuration file the service reads. For `not reachable`, check the listening address and credentials. For a loaded model, confirm the matching Library artifact is marked in use.
 
 Every mutating command is dry-run unless given `--execute` (`-Execute` for the Windows installer). The service account must be able to write each tier's model folder (read it, for a `read_only` tier); ModelHarbor sets no permissions.
 
