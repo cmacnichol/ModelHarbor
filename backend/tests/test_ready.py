@@ -660,24 +660,41 @@ Path(__file__).with_name("launched").touch()
         daemon.close()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX signal status")
-def test_hold_reports_a_signal_that_killed_the_start_command(procs, tmp_path):
+@pytest.mark.parametrize(("script", "expected"), [
+    ("raise SystemExit(19)", 19),
+    pytest.param("import os, signal; os.kill(os.getpid(), signal.SIGTERM)", 143,
+                 marks=pytest.mark.skipif(os.name == "nt", reason="POSIX signal status")),
+])
+def test_hold_passes_on_a_failed_start_without_waiting(procs, tmp_path, script, expected):
     daemon = FakeDaemon([_st("done", ready=True)])
     try:
-        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold",
-                        script="import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
-        assert p.wait(timeout=DEADLINE) == 143
+        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold", script=script)
+        assert p.wait(timeout=DEADLINE) == expected
     finally:
         daemon.close()
 
 
-def test_hold_passes_on_a_failed_start_without_waiting(procs, tmp_path):
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal handling")
+def test_stopping_hold_during_launch_stops_the_child(procs, tmp_path):
     daemon = FakeDaemon([_st("done", ready=True)])
+    marker = tmp_path / "launcher"
+    script = """import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path(__file__).with_name("launcher").write_text(str(os.getpid()))
+time.sleep(60)
+"""
+    child = None
     try:
-        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold",
-                        script="raise SystemExit(19)")
-        assert p.wait(timeout=DEADLINE) == 19
+        p = _ready_proc(procs, tmp_path, daemon.port, _free_port(), "--hold", script=script)
+        _until(lambda: marker.exists() and marker.stat().st_size, "the launcher PID", proc=p)
+        child = Other(int(marker.read_text()))
+        p.terminate()
+        assert p.wait(timeout=DEADLINE) == 143
+        assert child.gone()
     finally:
+        if child is not None:
+            child.stop()
         daemon.close()
 
 

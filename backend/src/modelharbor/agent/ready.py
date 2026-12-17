@@ -629,7 +629,7 @@ def exit_code(code: int) -> int:
 
 
 def spawn_and_wait(command: list[str], env: dict[str, str],
-                   watch: ParentWatch | None = None, *, hold: threading.Event | None = None) -> int:
+                   watch: ParentWatch | None = None, *, stop: threading.Event | None = None) -> int:
     """Supervise a Windows engine or a short-lived launcher for --hold. In the latter
     case the caller keeps watching for a stop after a successful launch."""
     try:
@@ -649,7 +649,7 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
         if proc.poll() is None:
             proc.terminate()
 
-    if hold is None:
+    if stop is None:
         for name in ("SIGTERM", "SIGINT", "SIGBREAK", "SIGHUP"):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), forward)
@@ -663,10 +663,10 @@ def spawn_and_wait(command: list[str], env: dict[str, str],
 
     if watch is not None:
         watch.on_gone(end_command)
-    if hold is not None:
+    if stop is not None:
         # Keep install_stop's signal handler through both launch and hold.
         while proc.poll() is None:
-            if not hold.wait(0.1):
+            if not stop.wait(0.1):
                 continue
             proc.terminate()
             try:
@@ -778,7 +778,7 @@ def _ready(opts: Options, daemon: Daemon, stop: threading.Event,
     say(f"{opts.alias} is on the serving tier; running {opts.command[0]}")
     if opts.hold:
         settle_streams()
-        code = spawn_and_wait(opts.command, command_env(), watch, hold=stop)
+        code = spawn_and_wait(opts.command, command_env(), watch, stop=stop)
         if code:
             return code
         say(f"{opts.alias}: start command succeeded; holding until stopped")
