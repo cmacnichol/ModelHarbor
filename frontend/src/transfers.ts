@@ -7,12 +7,17 @@ export function groupTransfers(jobs: Job[], moves: Move[], waiting: Jobs["waitin
   }
 
   // A move request and its individual jobs are separate records with different actions.
-  return [
-    group("In progress", ["queued", "running", "cancelling"], moves.filter((m) => m.state === "approved")),
-    group("Needs approval", ["proposed"], moves.filter((m) => m.state === "pending")),
-    group("Waiting", [], [], waiting),
-    group("Failed", ["failed"]),
-    group("Completed", ["done"]),
-    group("Cancelled", ["cancelled"]),
+  const approved = (...phases: Move["phase"][]) =>
+    moves.filter((m) => m.state === "approved" && phases.includes(m.phase));
+  const active = group("In progress", ["queued", "running", "cancelling"], approved("queued", "running"));
+  const approvals = group("Needs approval", ["proposed"], moves.filter((m) => m.state === "pending"));
+  const groups = [
+    active,
+    approvals,
+    group("Waiting", [], approved("waiting_agent", "waiting_room", "blocked"), waiting),
+    group("Failed", ["failed"], approved("failed")),
+    group("Completed", ["done"], approved("done")),
+    group("Cancelled", ["cancelled"], approved("cancelled")),
   ];
+  return { active, approvals, groups };
 }

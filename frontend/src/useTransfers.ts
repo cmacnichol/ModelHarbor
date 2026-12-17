@@ -31,7 +31,6 @@ export function useTransfers(visible: boolean) {
     };
   }, [refresh, visible]);
 
-  const groups = groupTransfers(jobs?.jobs ?? [], moves, jobs?.waiting ?? []);
-  const [active, approvals] = groups;
-  return { jobs, groups, active, approvals, error, refresh };
+  const grouped = groupTransfers(jobs?.jobs ?? [], moves, jobs?.waiting ?? []);
+  return { jobs, ...grouped, error, refresh };
 }

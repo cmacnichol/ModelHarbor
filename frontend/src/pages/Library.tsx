@@ -81,7 +81,7 @@ export default function Library({ visible, feed, onAddress }: {
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [note, setNote] = useState<string | null>(null);
 
-  // The note editor: which artifact's row is open.
+  // The note editor belongs to a single artifact.
   const [openNote, setOpenNote] = useState<number | null>(null);
 
   const { jobs } = feed;
@@ -142,6 +142,8 @@ export default function Library({ visible, feed, onAddress }: {
   const listed = (sorted ?? []).filter((a) => showRemoved || filters.flags.includes("removed") || a.removed !== "removed");
   const shown = apply(sorted ?? [], filters, showRemoved);
   const current = shown.find((a) => a.id === selected) ?? shown[0];
+
+  const isSelected = (a: Artifact) => panel === "model" && current?.id === a.id;
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -207,7 +209,7 @@ export default function Library({ visible, feed, onAddress }: {
 
   function toggleNote(a: Artifact) {
     inspect(a.id);
-    setOpenNote(openNote === a.id ? null : a.id);
+    setOpenNote(isSelected(a) && openNote === a.id ? null : a.id);
   }
 
   // Check now: every artifact (null) or one.
@@ -621,17 +623,17 @@ export default function Library({ visible, feed, onAddress }: {
               <tbody>
                 {shown.map((a) => (
                   <tr key={a.id} className={a.removed === "removed" ? "removed" : a.superseded ? "superseded" : ""}
-                    data-selected={panel === "model" && current?.id === a.id}
+                    data-selected={isSelected(a)}
                     onClick={(e) => {
                       if (!(e.target as Element).closest("button, a")) inspect(a.id);
                     }}>
                     <td>
-                      <button className="link alias-toggle" aria-expanded={panel === "model" && current?.id === a.id}
+                      <button className="link alias-toggle" aria-expanded={isSelected(a)}
                         onClick={() => inspect(a.id)}>{a.label}</button>
                       {(a.note || !a.superseded) && (
                         <button
                           className={`link note-toggle${a.note ? " has-note" : ""}`}
-                          aria-expanded={panel === "model" && current?.id === a.id && openNote === a.id}
+                          aria-expanded={isSelected(a) && openNote === a.id}
                           aria-label={`${a.note ? "Note" : "Add a note"} for ${a.label}`}
                           title={a.note ?? "Write a note about this model"}
                           onClick={() => toggleNote(a)}
@@ -640,7 +642,7 @@ export default function Library({ visible, feed, onAddress }: {
                         </button>
                       )}
                       <div className="repo muted small" title={a.repo}>{a.repo}</div>
-                      {a.removed === "removed" && !(panel === "model" && current?.id === a.id) &&
+                      {a.removed === "removed" && !isSelected(a) &&
                         !a.superseded && !a.repo.startsWith("local/") && (
                         <a
                           className="small download-again"
@@ -696,7 +698,7 @@ export default function Library({ visible, feed, onAddress }: {
                       {byLevel.length > 0 && !a.removed && (
                         <button
                           className="copy-strip"
-                          aria-expanded={panel === "model" && current?.id === a.id}
+                          aria-expanded={isSelected(a)}
                           aria-label={`Copies of ${a.label}: ${copySummary(a)}`}
                           title={copySummary(a)}
                           onClick={() => inspect(a.id)}
@@ -729,10 +731,13 @@ export default function Library({ visible, feed, onAddress }: {
               </button>
               <button aria-label="Close inspector" onClick={() => setPanel(null)}>×</button>
             </div>
-            <div className="inspector-scroll" key={panel === "model" ? current?.id : panel}>
-              {panel === "transfers" ? <TransferPreview feed={feed} /> :
-                current ? details(current) : <p>Select a model to see its details.</p>}
+            {/* Keep unsaved notes and scroll position when checking progress. */}
+            <div className="inspector-scroll" key={current?.id} hidden={panel !== "model"}>
+              {current ? details(current) : <p>Select a model to see its details.</p>}
             </div>
+            {panel === "transfers" && (
+              <div className="inspector-scroll"><TransferPreview feed={feed} /></div>
+            )}
           </aside>
         )}
       </div>
