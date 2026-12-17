@@ -8,11 +8,11 @@ Set BROWSER_CHANNEL=msedge to use an installed Edge instead of installing Chromi
 All browser requests go to TestClient. Only the test worker writes fake model bytes.
 """
 
-import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Route, expect, sync_playwright
+from browser_support import browser_page
+from playwright.sync_api import Route, expect
 from test_downloads import REV, REV2, _artifact, _copies, _start
 from test_import import REPO, _make
 from test_remove import _remove
@@ -51,24 +51,16 @@ def test_download_again_restores_original_variant_commit_and_alias(tmp_path: Pat
     def serve(route: Route) -> None:
         request = route.request
         url = urlsplit(request.url)
-        if url.netloc != "testserver":
-            route.abort()
-            return
         # Delay Q8's suggested alias until the Library has identified the removed entry.
         if delay_options and url.path == "/api/downloads/options" and "Q8" in url.query:
             pending_options.append(route)
             return
         if request.method == "POST" and url.path == "/api/downloads":
             downloads.append(request.post_data_json)
-        result = client.request(request.method, request.url, content=request.post_data_buffer,
-                                headers={"content-type": "application/json"})
-        route.fulfill(status=result.status_code, body=result.content,
-                      content_type=result.headers.get("content-type"))
+        route.fallback()
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL"))
-        page = browser.new_page()
-        page.route("**/*", serve)
+    with browser_page(client) as page:
+        page.route("http://testserver/api/downloads**", serve)
         page.goto(f"http://testserver/#model/{REPO}")
         expect(page.get_by_role("radio", name="Q4")).to_be_checked()
         page.goto("http://testserver/#library")
@@ -85,7 +77,6 @@ def test_download_again_restores_original_variant_commit_and_alias(tmp_path: Pat
         with page.expect_response("http://testserver/api/downloads") as submitted:
             page.get_by_role("button", name="Download", exact=True).click()
         assert submitted.value.status == 201, submitted.value.text()
-        browser.close()
 
     [request] = downloads
     assert (request["variant"], request["revision"], request["alias"]) == ("Q8", REV, alias)
