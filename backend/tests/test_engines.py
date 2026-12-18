@@ -270,6 +270,57 @@ def test_omlx_loaded_busy_and_stats(roots, monkeypatch):
         (2, 200, 80)
 
 
+def gguf_wrapper(tmp_path, folder, monkeypatch):
+    wrapper = tmp_path / "state/gguf/chat-123"
+    wrapper.mkdir(parents=True)
+    (wrapper / "config.json").touch()
+    links = {}
+    is_link, resolve = Path.is_symlink, Path.resolve
+
+    def link(name, parent=folder):
+        target = parent / name
+        target.touch()
+        try:
+            (wrapper / name).symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            # Windows without Developer Mode cannot create unprivileged links.
+            links[wrapper / name] = target
+            (wrapper / name).touch()
+            monkeypatch.setattr(Path, "is_symlink", lambda p: p in links or is_link(p))
+            monkeypatch.setattr(Path, "resolve", lambda p, strict=False:
+                                resolve(links.get(p, p), strict=strict))
+
+    return wrapper, link
+
+
+@pytest.mark.parametrize("case", ["single", "projector", "two", "broken", "outside",
+                                  "regular", "projector-only", "mixed"])
+def test_omlx_gguf_links(roots, tmp_path, case, monkeypatch):
+    folder = roots["mac-ssd"] / "hf/owner/repo"
+    folder.mkdir(parents=True)
+    wrapper, link = gguf_wrapper(tmp_path, folder, monkeypatch)
+    if case != "projector-only":
+        link("chat.Q8.gguf", tmp_path if case == "outside" else folder)
+    if case in {"projector", "projector-only", "mixed"}:
+        link("mmproj-model.gguf", tmp_path if case == "mixed" else folder)
+    if case == "two":
+        link("chat.Q4.gguf")
+    if case == "broken":
+        (folder / "chat.Q8.gguf").unlink()
+    if case == "regular":
+        (wrapper / "other.gguf").touch()
+    routes = {"/admin/api/models": {"models": [
+        {"id": "chat", "model_path": str(wrapper), "loaded": True}]}}
+    r = engines.read(engine("omlx"), roots, client(routes))
+    m = only(r)
+    assert m["loaded"]
+    expected = ("mac-ssd", "hf/owner/repo", "chat.Q8.gguf") if case in {
+        "single", "projector"} else (None, None, None)
+    assert (m["tier"], m["dir"], m["file"]) == expected
+
+
 def test_omlx_reports_model_folder_and_nested_activity(roots):
     folder = roots["mac-ssd"] / "hf" / "owner" / "chat"
     routes = {

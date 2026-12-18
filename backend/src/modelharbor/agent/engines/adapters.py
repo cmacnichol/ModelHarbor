@@ -353,6 +353,41 @@ def _omlx_ids(entries: Iterable[Any]) -> set[str]:
     return ids
 
 
+def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
+    """Identify one weight in an external oMLX gguf/<model> directory.
+
+    Every GGUF must link to the same managed folder. A projector alone, competing
+    weights or an unreadable link must leave the loaded model unidentified.
+    """
+    folder = Path(path)
+    if (not folder.is_absolute() or folder.parent.name.lower() != "gguf"
+            or folder.drive.startswith("\\\\") or ".." in folder.parts):
+        return None
+    weight: str | None = None
+    owner: tuple[str, str] | None = None
+    try:
+        for link in folder.iterdir():
+            if link.suffix.lower() != ".gguf":
+                continue
+            if not link.is_symlink():
+                return None
+            target = link.resolve(strict=True)
+            if target.suffix.lower() != ".gguf" or not target.is_file():
+                return None
+            found = locate(str(target), roots)
+            if not found or (owner and owner != found[:2]):
+                return None
+            owner = found[:2]
+            if target.name.lower().startswith("mmproj"):
+                continue
+            if weight is not None:
+                return None
+            weight = str(target)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return weight
+
+
 @adapter("omlx")
 def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
     """oMLX's admin API, with the main key as a bearer token. On 0.8.6rc2 model_path is
@@ -409,9 +444,14 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
                                    "total_completion_tokens"))
         except (httpx.HTTPStatusError, ValueError):
             pass
-        models.append(_entry(engine, roots, mid, m.get("model_path") or m.get("path"),
+        path = m.get("model_path") or m.get("path")
+        directory = bool(m.get("model_path"))
+        if (directory and not locate(path, roots, directory=True)
+                and (weight := _omlx_gguf(path, roots))):
+            path, directory = weight, False
+        models.append(_entry(engine, roots, mid, path,
                              loaded or mid in busy_ids, mid in busy_ids, req, tin, tout,
-                             directory=bool(m.get("model_path"))))
+                             directory=directory))
     return {"models": models}
 
 

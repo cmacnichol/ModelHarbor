@@ -875,6 +875,44 @@ def test_omlx_folder_ties_usage_and_removal_guard_to_the_artifact(world):
     assert client.get(f"/api/catalog/artifacts/{art}/removal").json()["refusals"]
 
 
+def test_omlx_gguf_guard_scopes_only_unambiguous_loads(world, tmp_path, monkeypatch):
+    from test_engines import client as engine_client
+    from test_engines import engine, gguf_wrapper
+
+    from modelharbor.agent import engines
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    loaded = _artifact(roots, on="ssd")
+    other = _artifact(roots, on="ssd", alias="other")
+    with new_session() as session:
+        art = session.get(Artifact, loaded)
+        art.format = "gguf"
+        art.files.append(ArtifactFile(path="chat.gguf", size=1))
+        session.commit()
+    wrapper, link = gguf_wrapper(tmp_path, roots["ssd"] / "hf/org/m", monkeypatch)
+    link("chat.gguf")
+    link("mmproj-model.gguf")
+
+    def report():
+        routes = {"/admin/api/models": {"models": [
+            {"id": "chat", "model_path": str(wrapper), "loaded": True}]}}
+        r = engines.read(engine("omlx"), roots, engine_client(routes))
+        assert client.post("/api/agent/engines", headers=_auth(token),
+                           json={"engines": [r]}).status_code == 204
+
+    def refusals(artifact):
+        return client.get(f"/api/catalog/artifacts/{artifact}/removal").json()["refusals"]
+
+    report()
+    assert any("omlx" in why for why in refusals(loaded))
+    assert not refusals(other)
+    link("second.gguf")
+    report()
+    for artifact in (loaded, other):
+        assert any("unknown loaded model" in why for why in refusals(artifact))
+
+
 def test_ambiguous_engine_folder_guards_both_variants_until_identified(world):
     client, _, roots = world
     _, token = _add_agent(client)
