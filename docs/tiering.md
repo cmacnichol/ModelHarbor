@@ -12,7 +12,8 @@ Tiers are managed on the Tiers page (`/api/tiers`): add, rename, remove, and set
 
 - `tiers` in `config/harbor.yml` only seeds an empty database; after that the database is the source of truth.
 - Copies refer to tiers by id, so renaming a tier is safe.
-- A tier can be removed only when it holds no copies, and at least one tier must remain.
+- Remove requires an empty tier. Force Remove also accepts a tier when every tracked copy has a verified copy of that exact artifact on a separate archive tier. Confirm the tier name and copy count to forget the tier and its copy records. Files stay untouched, even if the storage is unreachable.
+- Both actions require at least one remaining tier and refuse tiers with assigned models, open transfer jobs, scans or move requests.
 - Changing a role moves nothing by itself, but it changes the storage policy of every artifact assigned to that tier, and the next worker pass acts on it like a new assignment: the assignment rules' transfers are queued at once (for example, artifacts assigned to a tier that becomes the archive tier are retired: copied there if needed, then their other copies removed), and the automation rules propose or queue by their mode.
 - A tier stores no absolute path, only its **folder** (default `models`), the same on every machine; each machine names the tier's root, and the **model folder** it opens is the root joined with the folder ([host-agent.md](host-agent.md), "Tier paths"). The folder changes on the Tiers page only while the tier holds no copies. Every path below that is relative to a tier is relative to its model folder.
 

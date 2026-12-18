@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import (
@@ -14,6 +14,7 @@ from modelharbor.catalog.models import (
     Agent,
     Artifact,
     Copy,
+    CopyState,
     FoundModel,
     MoveRequest,
     MoveState,
@@ -218,10 +219,37 @@ def _set_read_only_agents(session: Session, tier: Tier, agent_ids: set[int]) -> 
         session.add(TierReadOnly(tier_id=tier.id, agent_id=agent_id))
 
 
-def delete_tier(session: Session, tier: Tier) -> None:
-    """Remove a tier that holds no copies. Demote or retire its copies first."""
-    n = copy_count(session, tier)
-    if n:
+def _check_archive(session: Session, tier: Tier) -> None:
+    # A superseded revision has its own artifact id, even under the same alias.
+    affected = set(session.scalars(select(Copy.artifact_id).where(
+        Copy.tier_id == tier.id).with_for_update()))
+    if not affected:
+        return
+    covered = session.scalars(select(Copy.artifact_id).join(Tier).where(
+        Tier.role == TierRole.archive.value, Tier.id != tier.id,
+        Copy.state == CopyState.verified, Copy.path_mismatch.is_not(True),
+    ).with_for_update())
+    missing = affected.difference(covered)
+    if missing:
+        raise TierError(f"{len(missing)} of {len(affected)} copies on {tier.name} lack a "
+                        "verified copy of the same revision on a separate archive tier",
+                        conflict=True)
+
+
+def delete_tier(session: Session, tier: Tier, *, force: bool = False,
+                expected_copies: int | None = None, expected_name: str | None = None) -> None:
+    """Forget metadata only. Force Remove also permits archive-backed copies."""
+    if force:
+        # Serialize confirmation with writes, including changes to the archive role.
+        # SQLite ignores FOR UPDATE, so start a write transaction without changing rows.
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(update(Tier).where(False).values(name=Tier.name))
+        tiers = session.scalars(select(Tier).order_by(Tier.id).with_for_update()
+                                .execution_options(populate_existing=True)).all()
+        if (tier not in tiers or tier.name != expected_name
+                or copy_count(session, tier) != expected_copies):
+            raise TierError("tier or copy count changed; refresh and confirm again", conflict=True)
+    elif (n := copy_count(session, tier)):
         raise TierError(f"{tier.name} still holds {n} copies; move them first", conflict=True)
     if session.scalar(select(func.count()).select_from(Tier)) == 1:
         raise TierError("at least one tier is required", conflict=True)
@@ -245,6 +273,9 @@ def delete_tier(session: Session, tier: Tier) -> None:
             MoveRequest.state.in_((MoveState.pending.value, MoveState.approved.value)))):
         raise TierError(f"a move request to {tier.name} is open; approve, decline or let it "
                         "finish first", conflict=True)
+    if force:
+        _check_archive(session, tier)
+        session.execute(delete(Copy).where(Copy.tier_id == tier.id))
     # What remains refers to the tier only as history: finished jobs, scans and move requests,
     # found models it reported, and staging folders no agent will reach once it is gone; and
     # the read-only settings of its agents.
