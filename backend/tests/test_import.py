@@ -69,7 +69,9 @@ class Source(Hub):
         self.read.append(revision)
         if repo == MLX:
             data = self.at[revision or self.revision]
-            files = [FileInfo(path=k, size=len(v), sha256=sha(v)) for k, v in data.items()]
+            files = [FileInfo(path=k, size=len(v),
+                              sha256=None if revision in self.unhashed else sha(v))
+                     for k, v in data.items()]
             variant = VariantInfo(key="default", format="mlx", quantization="8bit",
                                   total_bytes=sum(map(len, data.values())), fit="fits",
                                   files=files, dependencies=[], include=list(data))
@@ -450,8 +452,9 @@ def test_mlx_unrelated_same_size_json_does_not_make_a_current_lock_fit(env):
     assert _mlx_history(env)["match"]["revision"] == REV
 
 
-def test_mlx_older_match_still_requires_agent_verification(env):
-    client, worker, _, root = env
+@pytest.mark.parametrize("unchecked", [False, True])
+def test_mlx_older_match_still_requires_agent_verification(env, unchecked):
+    client, worker, hub, root = env
     f = _mlx_history(env)
     _put(root, "ssd", MLX, {"model.safetensors": b"new weights"})
     before = _tree(root / "ssd")
@@ -460,11 +463,24 @@ def test_mlx_older_match_still_requires_agent_verification(env):
     assert "sha256 mismatch" in _error(client, f["id"])
     assert _tree(root / "ssd") == before
     assert "ssd" not in _copies(client, f"chat@{REV[:8]}")
+    if unchecked:
+        rev3 = "3" * 40
+        hub.history.append(rev3)
+        hub.at[rev3] = hub.at[REV]
+        hub.unhashed = {rev3}
     worker.tick()
     after = _one_found(client, f["id"])
     assert "preset.json" in after["hash_check"]["reason"]
     assert REV2[:8] in after["hash_check"]["reason"]
     assert after["match"]["confidence"] == "repository"
+    h = after["hash_check"]
+    assert "preset.json" in after["match"]["reason"]
+    assert h["unchecked"] == int(unchecked)
+    if unchecked:
+        assert h["reason"].endswith("1 other commit could not be checked because the source "
+                                    "lists no sha256 for one or more of these files.")
+    else:
+        assert "could not be checked" not in h["reason"]
 
 
 def test_an_older_download_is_matched_to_the_commit_it_came_from(env):
@@ -1219,7 +1235,8 @@ def test_hashes_that_agree_with_no_commit_say_so_and_import_as_local(env):
     worker.tick()
     after = _one_found(client, f["id"])
     assert after["hash_check"]["state"] == "none"
-    assert "agree with no other commit" in after["hash_check"]["reason"]
+    assert after["hash_check"]["reason"] == "No other commits were available to check."
+    assert after["match"]["reason"] == after["hash_check"]["reason"]
     assert (after["hash_check"]["checked"], after["hash_check"]["unchecked"]) == (0, 0)
     assert (after["match"]["confidence"], after["match"]["repo"]) == ("repository", REPO)
     assert after["match"]["alias"] is None   # the entry the failed import wrote is gone

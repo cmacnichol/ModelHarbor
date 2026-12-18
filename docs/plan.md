@@ -139,6 +139,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-18 | Reviewed [PR 77](https://github.com/cmacnichol/ModelHarbor/pull/77) and completed the [issue 63 metadata sample](research/2026-12-18-commit-search.md). Keep SHA-256 only. Implemented [commit search corrections](tiering.md#commit-search-after-a-hash-mismatch) with regression tests for distinct weight paths, combined failure reasons and empty searches. Verified all three in Chrome with four synthetic found models. Only the complete match offered Import. |
 | 2026-12-17 | Added [transfer job timestamps](guides/usage.md#transfers) to the API and Transfers page (issue 224). |
 | 2026-12-17 | Implemented the split-view Library and dedicated [Transfers page](guides/usage.md#transfers). Checked navigation, inspector controls, notes, removal and Download again in isolated Chrome tests. Checked scrolling with 75 sample models. No live catalog or shared infrastructure used. |
 | 2026-12-17 | Verified live oMLX monitoring through a macOS host agent, including artifact matching and a refused removal preview for a loaded model. Updated [agent setup](../deploy/agent/README.md). Default-on discovery of installed and running engines with custom locations and an opt-out is proposed in [#217](https://github.com/cmacnichol/ModelHarbor/issues/217). |
