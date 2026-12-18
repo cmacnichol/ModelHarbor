@@ -20,13 +20,14 @@ export interface Filters {
   quants: string[];
   tiers: string[]; // a tier holding a verified copy
   policies: string[]; // storage policy
+  showSuperseded: boolean;
   flags: Flag[]; // every chosen flag must hold
   minGb: number | null; // total size, decimal GB
   maxGb: number | null;
 }
 
 export const emptyFilters = (): Filters => ({
-  text: "", formats: [], quants: [], tiers: [], policies: [], flags: [], minGb: null, maxGb: null,
+  text: "", formats: [], quants: [], tiers: [], policies: [], showSuperseded: false, flags: [], minGb: null, maxGb: null,
 });
 
 const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
@@ -41,8 +42,7 @@ const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
 const textMatches = (a: Artifact, text: string) =>
   [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
 
-// The filters other than the removed models' visibility, which the page decides (a removed
-// model shows when Show removed is ticked or the Removed flag is chosen).
+// Visibility is applied separately so the page can also count the models before filtering.
 export function matches(a: Artifact, f: Filters): boolean {
   const text = f.text.trim().toLowerCase();
   if (text && !textMatches(a, text)) return false;
@@ -62,7 +62,8 @@ export function matches(a: Artifact, f: Filters): boolean {
 // A removed model is listed when asked for with Show removed or the Removed flag; one still
 // being removed is always listed, so a model never looks gone while a copy of it is left.
 export const visible = (a: Artifact, showRemoved: boolean, f: Filters) =>
-  showRemoved || f.flags.includes("removed") || a.removed !== "removed";
+  (!a.superseded || f.showSuperseded || f.flags.includes("superseded")) &&
+  (showRemoved || f.flags.includes("removed") || a.removed !== "removed");
 
 export function apply(rows: Artifact[], f: Filters, showRemoved: boolean): Artifact[] {
   return rows.filter((a) => visible(a, showRemoved, f) && matches(a, f));
@@ -82,7 +83,7 @@ export function quickViews(rows: Artifact[], filters: Filters, showRemoved: bool
 
 export const activeCount = (f: Filters) =>
   (f.text.trim() ? 1 : 0) + f.formats.length + f.quants.length + f.tiers.length + f.policies.length +
-  f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
+  Number(f.showSuperseded) + f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
 
 // The distinct values a filter can offer, from the catalog itself.
 export const distinct = (values: (string | null)[]) =>
@@ -100,6 +101,7 @@ export function toQuery(f: Filters, sort: SortState | null): string {
   for (const v of f.quants) p.append("quant", v);
   for (const v of f.tiers) p.append("tier", v);
   for (const v of f.policies) p.append("policy", v);
+  if (f.showSuperseded) p.set("showSuperseded", "1");
   for (const v of f.flags) p.append("is", v);
   if (f.minGb !== null) p.set("min", String(f.minGb));
   if (f.maxGb !== null) p.set("max", String(f.maxGb));
@@ -129,6 +131,7 @@ export function fromQuery(query: string): { filters: Filters; sort: SortState | 
       quants: p.getAll("quant"),
       tiers: p.getAll("tier"),
       policies: p.getAll("policy"),
+      showSuperseded: p.get("showSuperseded") === "1",
       flags: p.getAll("is").filter((v): v is Flag => known.has(v)),
       minGb: num(p.get("min")),
       maxGb: num(p.get("max")),
@@ -146,6 +149,7 @@ export function chips(f: Filters): Chip[] {
   for (const v of f.quants) out.push({ label: `quant ${v}`, remove: (x) => ({ ...x, quants: x.quants.filter((y) => y !== v) }) });
   for (const v of f.tiers) out.push({ label: `on ${v}`, remove: (x) => ({ ...x, tiers: x.tiers.filter((y) => y !== v) }) });
   for (const v of f.policies) out.push({ label: `policy ${v}`, remove: (x) => ({ ...x, policies: x.policies.filter((y) => y !== v) }) });
+  if (f.showSuperseded) out.push({ label: "Show superseded", remove: (x) => ({ ...x, showSuperseded: false }) });
   for (const v of f.flags) {
     const label = FLAGS.find((x) => x.id === v)?.label ?? v;
     out.push({ label, remove: (x) => ({ ...x, flags: x.flags.filter((y) => y !== v) }) });

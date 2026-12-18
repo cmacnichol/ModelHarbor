@@ -90,6 +90,8 @@ On the model page, "A newer revision is on the source" shows only when the updat
 
 ## Filtering the Library
 
+The Library hides superseded artifacts by default. Select **Filters → Show superseded** to include them alongside current artifacts, or select **State → Superseded** to see only superseded artifacts. **Clear all** restores the default.
+
 The quick views replace the state flags while keeping search and other filters. **All models** clears state flags. Use **Filters** to combine several states.
 
 The Library narrows its table with the text box (alias, repository or note contains the text, ignoring case) and a **Filters** panel (issue 142). Within one filter a model matches any chosen value; across filters it must match every one.
