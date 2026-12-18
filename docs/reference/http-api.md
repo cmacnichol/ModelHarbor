@@ -840,6 +840,9 @@ Access: admin token, when one is set.
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
 | `tier_id` | path | integer | yes |  |
+| `force` | query | boolean | no | `false` |
+| `expected_copies` | query | integer \| null | no |  |
+| `expected_name` | query | string \| null | no |  |
 
 Answers: `204` no body.
 

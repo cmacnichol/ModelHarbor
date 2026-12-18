@@ -448,9 +448,11 @@ def _is_dir(path: str | Path) -> bool:
 
 
 @router.delete("/{tier_id}", status_code=204)
-def remove_tier(tier_id: int, session: SessionDep) -> None:
+def remove_tier(tier_id: int, session: SessionDep, force: bool = False,
+                expected_copies: int | None = None, expected_name: str | None = None) -> None:
     try:
-        delete_tier(session, _get(session, tier_id))
+        delete_tier(session, _get(session, tier_id), force=force,
+                    expected_copies=expected_copies, expected_name=expected_name)
     except TierError as e:
         raise _error(e) from e
 

@@ -792,6 +792,10 @@ export const api = {
     },
   ) =>
     req<Tier>(`/api/tiers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  forceRemoveTier: ({ id, name, copies }: Pick<Tier, "id" | "name" | "copies">) => {
+    const params = new URLSearchParams({ force: "true", expected_name: name, expected_copies: String(copies) });
+    return req<void>(`/api/tiers/${id}?${params}`, { method: "DELETE" });
+  },
   removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),
   writeMarker: (id: number) => req<Tier>(`/api/tiers/${id}/marker`, { method: "POST" }),
   usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
