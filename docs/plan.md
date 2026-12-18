@@ -139,6 +139,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-18 | Reviewed [PR 77](https://github.com/cmacnichol/ModelHarbor/pull/77) and completed the [issue 63 metadata sample](research/2026-12-18-commit-search.md). Keep SHA-256 only. Implemented [commit search corrections](tiering.md#commit-search-after-a-hash-mismatch) with regression tests for distinct weight paths, combined failure reasons and empty searches. Verified all three in Chrome with four synthetic found models. Only the complete match offered Import. |
 | 2026-12-17 | Added [oMLX GGUF identification](host-agent.md#omlx-on-macos-researched-2026-12-11). After the macOS agent restart the Engines page matched all 12 models. Removal previews protected the loaded GGUF and cleared the unrelated block for the unloaded one. Ambiguous loads still block serving tier removals and replacements. |
 | 2026-12-17 | Added [transfer job timestamps](guides/usage.md#transfers) to the API and Transfers page (issue 224). |
 | 2026-12-17 | Implemented the split-view Library and dedicated [Transfers page](guides/usage.md#transfers). Checked navigation, inspector controls, notes, removal and Download again in isolated Chrome tests. Checked scrolling with 75 sample models. No live catalog or shared infrastructure used. |

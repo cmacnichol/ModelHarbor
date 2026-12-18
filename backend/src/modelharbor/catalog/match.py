@@ -277,28 +277,24 @@ AGREE, DISAGREE, UNCHECKED = "agree", "disagree", "unchecked"
 
 
 def _hash_outcome(found: Findable, v: VariantInfo, hashes: dict[str, str]) -> str:
-    """Whether the variant is these files by sha256. Each weight file of the variant needs a
-    found file of the same name (or, for a renamed file, the one file of its size).
+    """Compare the weight files using the import's mapping to distinct scanned paths.
 
     AGREE: every such file's sha256 as read is the one the source lists. DISAGREE: a file is
     not there, or a sha256 the source lists differs. UNCHECKED: every sha256 the source lists
     agrees, but it lists none for one or more of the files (stored without LFS), so the
     variant can be neither proven nor ruled out."""
-    want = [(f.path, f.size or 0, f.sha256) for f in (*v.files, *v.dependencies)
-            if is_weight(f.path)]
-    have = [(f["path"], f["size"]) for f in (*found.files, *found.extras)]
-    if not want:
+    weights = [f for f in (*v.files, *v.dependencies) if is_weight(f.path)]
+    if not weights:
+        return DISAGREE
+    try:
+        paths = file_map(found, [(f.path, f.size or 0) for f in weights])
+    except LookupError:
         return DISAGREE
     unlisted = False
-    for path, size, digest in want:
-        named = [p for p, s in have if _name(p) == _name(path) and s == size]
-        sized = [p for p, s in have if s == size]
-        pick = named or (sized if len(sized) == 1 else [])
-        if not pick:
-            return DISAGREE
-        if not digest:
+    for f in weights:
+        if not f.sha256:
             unlisted = True
-        elif hashes.get(pick[0]) != digest.lower():
+        elif hashes.get(paths[f.path]) != f.sha256.lower():
             return DISAGREE
     return UNCHECKED if unlisted else AGREE
 
@@ -319,14 +315,18 @@ class HashSearch:
     incomplete: str | None = None
 
     def reason(self, repo: str) -> str:
-        """Why no commit was found, as the found model's row says it. Commits that could not
-        be checked are named first: that is the more useful fact."""
-        if self.incomplete:
-            return self.incomplete
+        """Why no complete match was found, as the found model's row says it."""
         n, u = self.checked, self.unchecked
+        if not n:
+            return "No other commits were available to check."
+        why = "the source lists no sha256 for one or more of these files"
+        if self.incomplete:
+            if not u:
+                return self.incomplete
+            other = "1 other commit" if u == 1 else f"{u} other commits"
+            return f"{self.incomplete} {other} could not be checked because {why}."
         if not u:
             return f"the hashes read agree with no other commit of {repo} among the {n} checked"
-        why = "the source lists no sha256 for one or more of these files"
         if u == n:
             where = "the 1 commit" if n == 1 else f"any of the {n} commits"
             return f"no commit of {repo} could be checked: {why} at {where} read"
@@ -352,14 +352,17 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
         outcomes = set()
         for v in [*named, *(v for v in own if v not in named)]:
             outcome = _hash_outcome(found, v, hashes)
+            outcomes.add(outcome)
             if outcome == AGREE:
                 if missing := _missing(found, v):
-                    incomplete = (f"Weight hashes agree with {repo} at {commit[:8]}. "
-                                  f"{missing_reason(missing)}")
+                    if incomplete is None:
+                        incomplete = (f"Weight hashes agree with {repo} at {commit[:8]}. "
+                                      f"{missing_reason(missing)}")
                     continue
                 return HashSearch(Candidate(LIKELY, f"hashes agree with {repo} at {commit[:8]}",
                                             repo, v.key, commit, detail.license, by_hash=True),
                                   checked, unchecked)
-            outcomes.add(outcome)
-        unchecked += UNCHECKED in outcomes
+        # Matching weights take precedence over an unchecked sibling variant.
+        if UNCHECKED in outcomes and AGREE not in outcomes:
+            unchecked += 1
     return HashSearch(None, checked, unchecked, incomplete)
