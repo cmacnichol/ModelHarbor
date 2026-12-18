@@ -12,7 +12,7 @@ import logging
 import secrets
 from dataclasses import dataclass
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.scan import Found
@@ -639,7 +639,9 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
             .values(state=JobState.running, claim_id=claim_id,
                     agent_id=agent.id if agent else None,
                     lease_until=now + dt.timedelta(seconds=settings.agents.lease_s),
-                    started=now, attempts=TransferJob.attempts + 1, bytes_done=0,
+                    # Retry and release keep the first claim time, even if unknown on old jobs.
+                    started=case((TransferJob.attempts == 0, now), else_=TransferJob.started),
+                    finished=None, attempts=TransferJob.attempts + 1, bytes_done=0,
                     detail=None, wait_reason=None, not_before=None,
                     staging=staging if job.op in ("copy", jobq.DOWNLOAD) else None)
             .execution_options(synchronize_session=False))
@@ -856,7 +858,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
             job.staging = None
         job.state = JobState.queued
         job.claim_id = job.agent_id = job.lease_until = None
-        job.started = job.finished = None
+        job.finished = None
         job.releases = (job.releases or 0) + 1
         job.wait_reason = limits.cut(result.reason or "released by the agent",
                                      TransferJob.wait_reason)

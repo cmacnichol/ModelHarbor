@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -39,6 +40,8 @@ class JobOut(BaseModel):
     bytes_total: int
     bytes_done: int
     attempts: int
+    started: dt.datetime | None
+    finished: dt.datetime | None
     has_agent: bool  # an agent that can run it exists; otherwise it waits for a host agent
     agent: str | None = None    # the agent running it ("local" for the local agent)
     waits_for: str | None = None  # for a queued job no agent takes: what it waits for
@@ -69,8 +72,9 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
         rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
         bytes_done=job.bytes_done, attempts=job.attempts, has_agent=has_agent(job, cfg),
+        started=job.started, finished=job.finished,
         agent=job.agent.name if job.agent else (
-            "local" if job.started and job.state.value != "queued" else None),
+            "local" if job.claim_id and job.state.value != "queued" else None),
         waits_for=dispatch.runner(job, cfg)[1] if job.state.value == "queued" else None,
     )
 

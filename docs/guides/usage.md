@@ -25,6 +25,8 @@ Select a model to see its copies, usage, dependencies and note in the inspector.
 
 ## Transfers
 
+**Started** shows when an agent first claimed the transfer job. **Finished** shows when it completed, failed or was cancelled. Times are in UTC. A retry keeps the original start and clears the finish until the job ends again. Unknown times are omitted.
+
 The sidebar count combines proposed jobs and pending move requests. **Needs approval** keeps their controls separate. Bulk approval and dismissal apply only to selected proposed jobs. Open **Transfers** to review requests, track progress, cancel eligible jobs or retry failures. The page uses the latest 30 jobs and latest 30 move requests, showing only open requests, plus current waits. See [tiering.md](../tiering.md), “Automation” and “Move requests”.
 
 ## Tiers
