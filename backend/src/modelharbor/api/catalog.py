@@ -25,6 +25,7 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     JobState,
+    RevisionEvent,
     Tier,
     TierRole,
     TransferJob,
@@ -280,6 +281,27 @@ class ArtifactPatch(BaseModel):
     protected: bool | None = None
     held: bool | None = None  # Hold revision in the Library
     note: str | None = None  # the user's note; empty or null clears it
+
+
+class RevisionOut(BaseModel):
+    revision: str | None
+    became_current: dt.datetime | None
+
+
+@router.get("/artifacts/{artifact_id}/history")
+def revision_history(artifact_id: int, session: SessionDep) -> list[RevisionOut]:
+    """Alias history, including undated revisions known only from the catalog."""
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    rows = session.execute(
+        select(Artifact.revision, RevisionEvent.became_current)
+        .outerjoin(RevisionEvent)
+        .where(Artifact.alias == art.alias)
+        .order_by(RevisionEvent.id.desc().nulls_last(),
+                  Artifact.superseded_by_id.is_(None).desc(), Artifact.id.desc())
+    )
+    return [RevisionOut(revision=rev, became_current=date) for rev, date in rows]
 
 
 @router.patch("/artifacts/{artifact_id}", response_model=ArtifactOut)

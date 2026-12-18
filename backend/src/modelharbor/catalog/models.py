@@ -211,6 +211,18 @@ class StagingCleanup(Base):
     tier: Mapped[Tier] = relationship()
 
 
+class RevisionEvent(Base):
+    """One turn as the current revision. A rollback adds another event for the same row."""
+
+    __tablename__ = "revision_event"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artifact_id: Mapped[int] = mapped_column(
+        ForeignKey("artifact.id", ondelete="CASCADE"), index=True
+    )
+    became_current: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
+
+
 class Artifact(Base):
     """One exact artifact. Several revisions may share an alias; only one is current.
 

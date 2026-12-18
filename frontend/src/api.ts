@@ -115,6 +115,11 @@ export interface AppSettings {
   llm?: LLMProvider; // absent from an older service
 }
 
+export interface RevisionEntry {
+  revision: string | null;
+  became_current: string | null;
+}
+
 export interface Artifact {
   alias: string;
   label: string;
@@ -794,6 +799,8 @@ export const api = {
     req<Tier>(`/api/tiers/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),
   writeMarker: (id: number) => req<Tier>(`/api/tiers/${id}/marker`, { method: "POST" }),
+  revisionHistory: (id: number) =>
+    req<RevisionEntry[]>(`/api/catalog/artifacts/${id}/history`),
   usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
   health: () => req<Health>("/api/health"),
   agents: () => req<Agents>("/api/agents"),
