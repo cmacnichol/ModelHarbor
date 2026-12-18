@@ -22,7 +22,34 @@ test("quick views replace state flags, retain search and count only matching vis
   assert.deepEqual(views.at(-1)?.filters, f({ text: "o/a", flags: ["held"] }));
 });
 
-test("no filter keeps everything", () => {
+test("superseded visibility survives links, combines with search and resets with its chip", () => {
+  const current = art({ held: true });
+  const old = art({ superseded: true, held: true });
+  const rows = [current, old, art({ superseded: true, repo: "other" }),
+    art({ superseded: true, removed: "removed" })];
+  assert.deepEqual(apply(rows, emptyFilters(), false), [current]);
+  const search = f({ text: "o/a", flags: ["held"] });
+  const all = { ...search, showSuperseded: true };
+  assert.deepEqual(fromQuery(toQuery(all, null)).filters, all);
+  assert.deepEqual(apply(rows, all, false), [current, old]);
+  assert.equal(quickViews(rows, all, false)[0].count, 2);
+  assert.equal(quickViews(rows, search, false)[0].count, 1);
+  assert.equal(activeCount(all), chips(all).length);
+  assert.deepEqual(chips(all).find((c) => c.label === "Show superseded")!.remove(all), search);
+  assert.deepEqual(apply(rows, search, false), [current]);
+});
+
+test("saved Superseded links select only old revisions independently of Show removed", () => {
+  const old = art({ superseded: true });
+  const removed = art({ superseded: true, removed: "removed" });
+  const rows = [art(), old, removed];
+  const only = fromQuery("?is=superseded").filters;
+  assert.deepEqual(apply(rows, only, false), [old]);
+  assert.deepEqual(apply(rows, only, true), [old, removed]);
+  assert.deepEqual(apply(rows, { ...only, showSuperseded: true }, false), [old]);
+});
+
+test("a current model matches the default filters", () => {
   assert.equal(matches(art(), emptyFilters()), true);
   assert.equal(activeCount(emptyFilters()), 0);
 });

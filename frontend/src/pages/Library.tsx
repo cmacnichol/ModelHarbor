@@ -17,7 +17,7 @@ import LibraryFilters from "../components/LibraryFilters";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
 import { downloadAgainHref } from "../modelLink";
-import { apply, quickViews, emptyFilters, fromQuery, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
+import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
@@ -139,7 +139,7 @@ export default function Library({ visible, feed, onAddress }: {
   // shown, so a model never looks gone while a copy of it is left.
   const [showRemoved, setShowRemoved] = useState(false);
   const removedCount = (rows ?? []).filter((a) => a.removed === "removed").length;
-  const listed = (sorted ?? []).filter((a) => showRemoved || filters.flags.includes("removed") || a.removed !== "removed");
+  const listed = (sorted ?? []).filter((a) => isListed(a, showRemoved, filters));
   const shown = apply(sorted ?? [], filters, showRemoved);
   const current = shown.find((a) => a.id === selected) ?? shown[0];
 
@@ -602,11 +602,11 @@ export default function Library({ visible, feed, onAddress }: {
           {shown.length === 0
             ? "No model matches these filters."
             : `${shown.length} of ${listed.length} models match.`}{" "}
-          <button className="link" onClick={() => setFilters(emptyFilters())}>Show all</button>
+          <button className="link" onClick={() => setFilters(emptyFilters())}>Clear filters</button>
         </p>
       )}
-      {rows && rows.length > 0 && listed.length === 0 && (
-        <p className="muted">Every model in the catalog was removed. Tick Show removed to see them.</p>
+      {rows && rows.length > 0 && listed.length === 0 && !filtering && (
+        <p className="muted">No models are visible. Try Show superseded in Filters or Show removed.</p>
       )}
       <div className="library-workspace">
         <div className="catalog-scroll">

@@ -52,6 +52,13 @@ export default function LibraryFilters({ rows, tiers, filters, onChange }: {
           Filters{active > 0 ? ` (${active})` : ""}
         </summary>
         <div className="filter-groups">
+          <Group title="Visibility">
+            <label className="check small">
+              <input type="checkbox" checked={filters.showSuperseded}
+                     onChange={(e) => onChange({ ...filters, showSuperseded: e.target.checked })} />
+              Show superseded
+            </label>
+          </Group>
           <Group title="Format">
             <Checks values={distinct(rows.map((a) => a.format))} chosen={filters.formats}
                     onToggle={(v) => onChange({ ...filters, formats: toggle(filters.formats, v) })} />
