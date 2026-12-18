@@ -703,6 +703,8 @@ def test_a_released_job_backs_off_before_it_is_handed_out_again(world):
     client, _, roots = world
     _, token = _add_agent(client)
     spec = _claimed(client, token, roots)
+    running = client.get("/api/jobs").json()["jobs"][0]
+    assert running["started"] and running["finished"] is None
     client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
                 json={"claim": spec["claim"],
                       "result": {"status": "released", "reason": "not enough free space"}})
@@ -717,6 +719,8 @@ def test_a_released_job_backs_off_before_it_is_handed_out_again(world):
         session.commit()
     r = client.post("/api/agent/jobs/claim", json={}, headers=_auth(token))
     assert r.status_code == 200 and r.json()["spec"]["claim"] != spec["claim"]
+    reclaimed = client.get("/api/jobs").json()["jobs"][0]
+    assert reclaimed["started"] == running["started"] and reclaimed["finished"] is None
 
 
 def test_an_expired_lease_unconfirms_and_a_late_finish_is_accepted(world):

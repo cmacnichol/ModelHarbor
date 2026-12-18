@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, gb, type Job, type MovePhase } from "../api";
+import { transferTimes } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 // What an open move request is doing now (GET /api/moves, `phase`).
@@ -225,6 +226,11 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
                 <div>
                   <span className={`op job-${j.state}`}>{j.state}</span>
                   <Progress job={j} />
+                  {transferTimes(j).map(({ label, value, text }) => (
+                    <div key={label} className="small muted">
+                      {label} <time dateTime={value}>{text}</time>
+                    </div>
+                  ))}
                   {j.state === "proposed" && (
                     <div className="muted small">{j.rule === REDOWNLOAD ? j.reason : `${j.rule}: ${j.reason}`}</div>
                   )}

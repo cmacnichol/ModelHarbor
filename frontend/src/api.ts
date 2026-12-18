@@ -218,6 +218,8 @@ export interface Job {
   bytes_total: number;
   bytes_done: number;
   attempts: number;
+  started: string | null;
+  finished: string | null;
   has_agent: boolean;
   agent: string | null; // who runs it: an agent's name, or "local"
   waits_for: string | null; // why a queued job has no agent

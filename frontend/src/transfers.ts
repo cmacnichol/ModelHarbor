@@ -1,5 +1,16 @@
 import type { Job, Jobs, Move } from "./api";
 
+export function transferTimes({ started, finished }: Pick<Job, "started" | "finished">) {
+  const stamps = [];
+  if (started) stamps.push({ label: "Started", value: started });
+  if (finished) stamps.push({ label: "Finished", value: finished });
+  return stamps.map(({ label, value }) => ({
+    label,
+    value,
+    text: new Date(value).toISOString().slice(0, 19).replace("T", " ") + " UTC",
+  }));
+}
+
 export function groupTransfers(jobs: Job[], moves: Move[], waiting: Jobs["waiting"]) {
   function group(label: string, states: Job["state"][], requests: Move[] = [], waits: Jobs["waiting"] = []) {
     const entries = jobs.filter((j) => states.includes(j.state));
