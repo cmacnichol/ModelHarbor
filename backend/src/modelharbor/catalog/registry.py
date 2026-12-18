@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from modelharbor.catalog import limits
 from modelharbor.catalog.folders import folder_clash
 from modelharbor.catalog.importer import supersede
-from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.catalog.models import Artifact, ArtifactFile, RevisionEvent, utcnow
 from modelharbor.filenames import model_path_problem
 from modelharbor.sources.base import VariantInfo
 from modelharbor.tiers.paths import commit_folder, copy_folder
@@ -252,6 +252,8 @@ def _fill(session: Session, art: Artifact, repo: str, v: VariantInfo, revision: 
     art.notes = art.notes or note
     art.files.clear()
     session.flush()
+    if not art.superseded:
+        session.add(RevisionEvent(artifact_id=art.id, became_current=utcnow()))
     # A projector in the same repo is part of this artifact, not an artifact of its own.
     for f in [*v.files, *v.dependencies]:
         art.files.append(ArtifactFile(path=f.path, size=f.size or 0, sha256=f.sha256,

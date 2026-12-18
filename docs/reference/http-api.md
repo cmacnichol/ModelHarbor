@@ -383,6 +383,18 @@ Body (application/json): [ArtifactPatch](#artifactpatch)
 
 Answers: `200` [ArtifactOut](#artifactout) (application/json).
 
+### `GET /api/catalog/artifacts/{artifact_id}/history`
+
+Access: open (a read).
+
+Alias history, including undated revisions known only from the catalog.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Answers: `200` list[[RevisionOut](#revisionout)] (application/json).
+
 ### `GET /api/catalog/artifacts/{artifact_id}/removal`
 
 Access: open (a read).
@@ -1614,6 +1626,13 @@ What a move request from each kind of requester does.
 | `api` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `agent` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `mcp` | "off" \| "propose" \| "auto" | no | `"propose"` |
+
+### RevisionOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `revision` | string \| null | yes |  |
+| `became_current` | string \| null | yes |  |
 
 ### ScanIn
 

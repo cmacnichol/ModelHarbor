@@ -6,7 +6,9 @@ import httpx
 import pytest
 from conftest import DOWN_REPO, GATED_REPO, MISSING_REPO, UNKNOWN_REVISION
 
+from modelharbor.catalog.models import RevisionEvent
 from modelharbor.config import LLMConfig
+from modelharbor.db import init_db, new_session
 from modelharbor.llm.client import LLMClient
 
 
@@ -167,6 +169,28 @@ def test_new_revision_supersedes_and_keeps_one_current(client, provisioning_repo
     assert rep["superseded"] == [] and "big" in rep["updated"]
 
 
+def test_legacy_history_survives_rollback_and_restart(client, provisioning_repo, settings):
+    url = "/api/catalog/import/registry"
+    client.post(url)
+    _relock(provisioning_repo, "big", "d" * 40)
+    client.post(url)
+    with new_session() as session:
+        # Simulate an older catalog with both artifacts but no recorded times.
+        session.execute(RevisionEvent.__table__.delete())
+        session.commit()
+    rows = client.get("/api/catalog/artifacts").json()
+    current = next(a for a in rows if a["label"] == "big")
+    path = f"/api/catalog/artifacts/{current['id']}/history"
+    undated = [{"revision": c * 40, "became_current": None} for c in "db"]
+    assert client.get(path).json() == undated
+    _relock(provisioning_repo, "big", "b" * 40)
+    client.post(url)
+    init_db(settings.database_url)
+    first, *rest = client.get(path).json()
+    assert first["revision"] == "b" * 40 and first["became_current"]
+    assert rest == undated
+
+
 def test_registry_rollback_revives_the_same_artifact_and_holds_it(client, provisioning_repo):
     url = "/api/catalog/import/registry"
     client.post(url)
@@ -182,6 +206,10 @@ def test_registry_rollback_revives_the_same_artifact_and_holds_it(client, provis
     assert current["held"] and current["dependencies"] == ["big-draft"]
     assert [a["label"] for a in rows if a["superseded"]] == ["big@dddddddd"]
     assert client.post(url).json()["restored_held"] == []
+    history = client.get(f"/api/catalog/artifacts/{original['id']}/history").json()
+    assert [row["revision"] for row in history] == ["b" * 40, "d" * 40, "b" * 40]
+    dates = [row["became_current"] for row in history]
+    assert all(dates) and dates == sorted(dates, reverse=True)
     _relock(provisioning_repo, "big", "d" * 40)
     assert "held" in client.post(url).json()["skipped"][0]
 

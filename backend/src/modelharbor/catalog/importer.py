@@ -22,8 +22,10 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Dependency,
     DependencyKind,
+    RevisionEvent,
     Tier,
     TierRole,
+    utcnow,
 )
 from modelharbor.sources.variants import gguf_quant, mlx_quant
 from modelharbor.tiers.paths import copy_folder
@@ -145,6 +147,12 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     artifacts that depended on ``old`` depend on the new one from here on, because
     dependencies move with their artifact and a superseded artifact is never promoted. The
     caller then sets the fields it knows better (a registry import sets all of them)."""
+    # Preserve undated occurrences from before tracking started, including the
+    # previous occurrence of a revision being restored by this very first update.
+    for prior in (revived, old):
+        if prior is not None and session.scalar(select(RevisionEvent.id).where(
+                RevisionEvent.artifact_id == prior.id).limit(1)) is None:
+            session.add(RevisionEvent(artifact_id=prior.id, became_current=None))
     # The partial unique index allows one current artifact per alias, so take the old one
     # out of "current" (a temporary self-reference) before the new row is inserted.
     old.superseded_by_id = old.id
@@ -154,6 +162,7 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
         session.add(new)
     else:
         new = revived
+        session.add(RevisionEvent(artifact_id=new.id, became_current=utcnow()))
         # Starts as a new row would: an archive copy a Download click approved for it back
         # when it was current is not approved now (the caller approves its own).
         new.superseded_by_id, new.archive_approved = None, None
@@ -311,10 +320,13 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             # revision is held must leave its file list, hashes and sizes intact too.
             continue
         if lk:
-            art.revision = lk.get("revision")
+            changed = new_rev != art.revision
+            art.revision = new_rev
             art.total_bytes = lk.get("total_bytes")
             art.files.clear()
             session.flush()
+            if changed:
+                session.add(RevisionEvent(artifact_id=art.id, became_current=utcnow()))
             for f in lk.get("files", []):
                 art.files.append(ArtifactFile(path=f["path"], size=f.get("size") or 0,
                                               sha256=f.get("sha256"),

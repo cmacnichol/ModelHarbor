@@ -14,6 +14,7 @@ import {
 } from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import LibraryFilters from "../components/LibraryFilters";
+import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
 import { modelHref } from "../components/RemoveModel";
 import { downloadAgainHref } from "../modelLink";
@@ -345,6 +346,7 @@ export default function Library({ visible, feed, onAddress }: {
           )}
           {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
         </div>
+        <RevisionHistory key={a.id} artifact={a} />
         <h4>Copies</h4>
         <div className="tier-cell">
           {a.superseded || a.removed ? null : a.follows.length > 0 ? (

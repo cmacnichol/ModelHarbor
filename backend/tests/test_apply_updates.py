@@ -206,6 +206,10 @@ def test_update_replaces_the_older_revision_on_every_tier(env):
     new = r.json()["artifact"]
     assert (new["revision"], new["superseded"]) == (REV2, False)
     assert new["update"]["state"] == "current"
+    history = client.get(f"/api/catalog/artifacts/{old}/history").json()
+    assert [row["revision"] for row in history] == [REV2, REV]
+    assert history[0]["became_current"]
+    assert history[1]["became_current"] is None  # installed before event tracking
     # Lands on the hottest ready tier holding the older revision (flash), not the default
     # download tier (fast), and not the serving tier first.
     assert (r.json()["job"]["op"], r.json()["job"]["tier"], r.json()["job"]["rule"]) == \
@@ -219,6 +223,7 @@ def test_update_replaces_the_older_revision_on_every_tier(env):
     old_label = f"m@{REV[:8]}"
     copies = _copies(client)
     assert copies["m"] == {"ssd": "verified", "flash": "verified", "archive": "verified"}
+    assert client.get(f"/api/catalog/artifacts/{new['id']}/history").json() == history
     assert old_label not in copies   # each older copy went when the new one verified there
     for tier in ("ssd", "flash", "archive"):
         assert _served(root, tier) == NEW
@@ -421,6 +426,9 @@ def test_the_automatic_rule_updates_only_inside_the_window(env):
     with new_session() as session:
         assert session.get(Artifact, cur["id"]).update_approved is True
     assert _rule(hub, LOCAL_NIGHT) == []   # no second download of the alias
+    history = client.get(f"/api/catalog/artifacts/{cur['id']}/history").json()
+    assert [row["revision"] for row in history] == [REV2, REV]
+    assert history[0]["became_current"]
 
 
 def test_update_copies_of_an_automatic_update_wait_for_the_window():
@@ -457,6 +465,9 @@ def test_propose_leaves_a_proposal_that_moves_no_alias(env):
     cur = _current(client)
     assert (cur["id"], cur["revision"]) == (old, REV)   # the alias has not moved
     assert _jobs(client) == [("download", "m", "flash", "update", "proposed")]
+    assert client.get(f"/api/catalog/artifacts/{old}/history").json() == [
+        {"revision": REV, "became_current": None}
+    ]
     worker.tick()   # reconcile leaves the proposal alone
     assert _jobs(client) == [("download", "m", "flash", "update", "proposed")]
     assert _copies(client) == {"m": {"flash": "verified"}}
