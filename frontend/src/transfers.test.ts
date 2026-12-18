@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupTransfers } from "./transfers.ts";
+import { groupTransfers, transferTimes } from "./transfers.ts";
+
+test("transfer rows show only known times in UTC, including cancellation before start", () => {
+  const started = "2026-12-17T23:59:59.500-05:00";
+  const finished = "2026-12-18T05:01:02Z";
+  const first = { label: "Started", value: started, text: "2026-12-18 04:59:59 UTC" };
+  const last = { label: "Finished", value: finished, text: "2026-12-18 05:01:02 UTC" };
+  assert.deepEqual(transferTimes({ started: null, finished: null }), []);
+  assert.deepEqual(transferTimes({ started, finished: null }), [first]);
+  assert.deepEqual(transferTimes({ started: null, finished }), [last]);
+  assert.deepEqual(transferTimes({ started, finished }), [first, last]);
+});
 
 test("only proposals and pending move requests count toward approvals", () => {
   const jobs = ["queued", "running", "cancelling", "proposed", "failed", "done", "cancelled"]

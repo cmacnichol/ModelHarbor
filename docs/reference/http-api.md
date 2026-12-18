@@ -1310,6 +1310,8 @@ What someone installing a host agent needs (issue 143): the version this service
 | `bytes_total` | integer | yes |  |
 | `bytes_done` | integer | yes |  |
 | `attempts` | integer | yes |  |
+| `started` | string \| null | yes |  |
+| `finished` | string \| null | yes |  |
 | `has_agent` | boolean | yes |  |
 | `agent` | string \| null | no |  |
 | `waits_for` | string \| null | no |  |

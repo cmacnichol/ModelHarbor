@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 
@@ -127,11 +128,20 @@ def test_retry_reselects_the_source_of_a_failed_copy(local):
     worker.tick()
     assert _jobs(client) == [("copy", "m", "archive", "failed")]
 
+    failed = client.get("/api/jobs").json()["jobs"][0]
+    started = dt.datetime.fromisoformat(failed["started"])
+    failed_at = dt.datetime.fromisoformat(failed["finished"])
+    assert started.tzinfo and started <= failed_at
     source.write_bytes(b"w" * 2048)
     _move_to_flash(client, worker)
     retry = client.post(f"/api/jobs/{job_id}/retry").json()
     assert (retry["source_tier"], retry["state"]) == ("flash", "queued")
+    assert retry["started"] == failed["started"] and retry["finished"] is None
     worker.tick()
+    done = next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == job_id)
+    assert done["started"] == failed["started"] and done["state"] == "done"
+    assert done["agent"] == "local"
+    assert dt.datetime.fromisoformat(done["finished"]) >= failed_at
     assert _copies(client, "m") == {"flash": "verified", "archive": "verified"}
 
 
@@ -326,9 +336,13 @@ def test_back_to_automatic_cancels_a_queued_job(local):
     art = _add("m")
     client.patch(f"/api/catalog/artifacts/{art}",
                  json={"assigned_tier_id": _tier_id(client, "ssd")})
+    queued, = client.get("/api/jobs").json()["jobs"]
+    assert queued["started"] is None and queued["finished"] is None
     r = client.patch(f"/api/catalog/artifacts/{art}", json={"assigned_tier_id": None})
     assert r.json()["assigned_tier"] is None and r.json()["storage_policy"] == "cached"
     assert _jobs(client) == [("copy", "m", "ssd", "cancelled")]
+    cancelled, = client.get("/api/jobs").json()["jobs"]
+    assert cancelled["started"] is None and cancelled["finished"]
     worker.tick()
     assert _copies(client, "m") == {"flash": "verified"}
 
