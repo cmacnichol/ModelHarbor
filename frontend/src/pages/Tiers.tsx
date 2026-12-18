@@ -5,6 +5,8 @@ import {
   type TierRole,
 } from "../api";
 
+import { removalPrompt } from "../tierRemoval";
+
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
 
 const ROLE_HINT: Record<TierRole, string> = {
@@ -436,11 +438,12 @@ export default function Tiers() {
     }
   }
 
-  async function remove(t: Tier) {
-    if (!confirm(`Remove tier ${t.name} (Tier ${t.level})? It holds no copies.`)) return;
+  async function remove(t: Tier, force = false) {
+    if (!confirm(removalPrompt(t, force))) return;
     setTierError(null);
     try {
-      await api.removeTier(t.id);
+      if (force) await api.forceRemoveTier(t);
+      else await api.removeTier(t.id);
       setProposal(null);
       await reload();
     } catch (e) {
@@ -577,6 +580,11 @@ export default function Tiers() {
                 <button onClick={() => remove(t)} disabled={editing !== null || t.copies > 0 || tiers.length === 1}
                         title={t.copies > 0 ? "Move its copies to another tier first" : "Remove this tier"}>
                   Remove
+                </button>
+                <button onClick={() => remove(t, true)} disabled={editing !== null || tiers.length === 1}
+                        title={tiers.length === 1 ? "At least one tier must remain" :
+                          "Forget this tier only if every copy is verified on a separate archive tier"}>
+                  Force Remove
                 </button>
               </div>
             </div>
