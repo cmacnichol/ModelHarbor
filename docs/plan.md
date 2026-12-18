@@ -109,7 +109,6 @@ One interface to:
 
 ## Still unverified
 
-- oMLX given the serving tier's library folder as its model folder: checked on the inference host (2026-12-13, oMLX 0.8.6rc2) that it lists the MLX models two levels down (`<owner>/<repo>`). Found: it exits at start when a folder there is not readable by its account, so every copy must be readable by the account the engine runs under (with one service account it is). Not checked: that it skips GGUF folders beside them.
 - NFS on macOS — see issue 94 for the mounted-share and LaunchDaemon checks and issue 182 for the privacy grant. The earlier two-account setup was superseded by the single service account decision above.
 - `sources/huggingface.py` was checked live against `huggingface_hub` 2.6.0 only (search with `expand`, `model_info(files_metadata=True)`, README fetch). `mlx-community/Qwen3-8B-4bit` resolved to 4.62 GB, matching the provisioning repo's lock. Gated repos are untested.
 - GGUF repos with several projectors (for example F16 and Q8_0 `mmproj`) attach all of them to every variant, which overstates size; pick one projector per variant later.
@@ -140,6 +139,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-17 | Added [oMLX GGUF identification](host-agent.md#omlx-on-macos-researched-2026-12-11). After the macOS agent restart the Engines page matched all 12 models. Removal previews protected the loaded GGUF and cleared the unrelated block for the unloaded one. Ambiguous loads still block serving tier removals and replacements. |
 | 2026-12-17 | Added [transfer job timestamps](guides/usage.md#transfers) to the API and Transfers page (issue 224). |
 | 2026-12-17 | Implemented the split-view Library and dedicated [Transfers page](guides/usage.md#transfers). Checked navigation, inspector controls, notes, removal and Download again in isolated Chrome tests. Checked scrolling with 75 sample models. No live catalog or shared infrastructure used. |
 | 2026-12-17 | Verified live oMLX monitoring through a macOS host agent, including artifact matching and a refused removal preview for a loaded model. Updated [agent setup](../deploy/agent/README.md). Default-on discovery of installed and running engines with custom locations and an opt-out is proposed in [#217](https://github.com/cmacnichol/ModelHarbor/issues/217). |
