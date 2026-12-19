@@ -31,7 +31,7 @@ from modelharbor.sources.base import (
     VariantInfo,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder
+from modelharbor.sources.variants import build_folder, is_trunk
 
 log = logging.getLogger("modelharbor.updates")
 
@@ -132,10 +132,24 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
 
     An artifact downloaded from a build folder is that folder's variant, whatever either is
     labelled now, and has no variant once the folder is gone from a repository that still
-    keeps one build per folder: a label can pass to another build, the folder cannot."""
+    keeps one build per folder: a label can pass to another build, the folder cannot.
+
+    A split build comes back with the table the artifact was downloaded with (`own_table`),
+    and is no variant of the artifact once that table is gone.
+
+    An artifact whose files hold a Strata build's trunk is the variant of that trunk, for
+    the same reason (its key gains the trunk marker when another variant takes the label),
+    and has no variant once no complete build holds it. Any other artifact is never a
+    Strata build's variant."""
     mine = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format]
     include = list(art.include or [])
-    folder = None if any(_GLOB & set(p) for p in include) else build_folder(include)
+    exact = not any(_GLOB & set(p) for p in include)
+    folder = build_folder(include) if exact else None
+    if exact and art.format == "gguf":
+        trunks = {p for p in include if is_trunk(p)}
+        if trunks:
+            return next((v for v in mine if trunks <= {f.path for f in v.files}), None)
+        mine = [v for v in mine if not any(is_trunk(f.path) for f in v.files)]
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
@@ -144,10 +158,25 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
         whole = [v for v in mine if build_folder(v.include) == folder]
         if whole:
             return whole[0]
-    own = [v for v in mine if _same(v.quantization, art.quantization)]
+    own = [w for v in mine if _same(v.quantization, art.quantization)
+           and (w := own_table(art, v)) is not None]
     if not own:
         return None
     return next((v for v in own if sorted(v.include) == sorted(art.include or [])), own[0])
+
+
+def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
+    """`v` as the artifact has it. A variant that offers no tables is itself. A split build
+    is the build with the artifact's own table chosen: the one table offered whose path is
+    in the artifact's include (or fits its include filter). None when the artifact has no
+    such table, or more than one: the update check never chooses a table."""
+    if not v.tables:
+        return v
+    include = list(art.include or [])
+    mine = [t.path for t in v.tables
+            if any(fnmatch.fnmatchcase(t.path, p) if _GLOB & set(p) else t.path == p
+                   for p in include)]
+    return v.with_table(mine[0]) if len(mine) == 1 else None
 
 
 def _selects(art: Artifact) -> list[str] | None:

@@ -148,7 +148,10 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
                  if not f.path.lower().endswith((*_DOC_SUFFIXES, *_WEIGHT_SUFFIXES))]
         gguf = detect_format(name, files) == "gguf"
         for v in group_variants(name, files):
-            mine = [FoundFile(f.path, f.size or 0) for f in (*v.files, *v.dependencies)]
+            # A split build's found files include the companion tables beside it: the
+            # import locks the one the user keeps (docs/tiering.md, "Importing models").
+            mine = [FoundFile(f.path, f.size or 0)
+                    for f in (*v.files, *v.dependencies, *v.tables)]
             weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
             prefix = f"{folder}/" if folder else ""
             if not weights or all(prefix + f.path in covered for f in weights):

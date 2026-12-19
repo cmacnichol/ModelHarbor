@@ -50,6 +50,17 @@ export interface Variant {
   files: FileInfo[];
   dependencies: FileInfo[];
   include: string[];
+  // A split build: the repository's companion tables, of which it needs exactly one, and
+  // the one the page selects first. `files`, `dependencies` and `include` leave the table
+  // out; `total_bytes` and `fit` count the suggested one (see variantTable.ts). Empty for
+  // every other variant, and absent from an older service.
+  tables?: TableInfo[];
+  suggested_table?: string | null;
+}
+
+export interface TableInfo extends FileInfo {
+  total_bytes: number; // the variant with this table
+  fit: "fits" | "tight" | "too-large";
 }
 
 export interface ModelDetail {
@@ -143,6 +154,7 @@ export interface Artifact {
   purpose: string[];
   copies: { tier: string; state: string; path: string; path_mismatch: boolean; filename_problem?: string | null }[];
   dependencies: string[];
+  files?: { path: string; size: number; sha256: string | null }[]; // the lock
   follows: string[]; // a dependency takes the tier of these models; empty otherwise
   note: string | null; // the user's own text; read-only on a superseded artifact
   last_used: string | null; // last time an engine or client reported it used
@@ -253,6 +265,7 @@ export interface DownloadRequest {
   assignment: number | "automatic" | null;
   personal_use: boolean | null;
   new_alias?: boolean; // Add as a new alias, beside a held entry of the variant
+  table?: string | null; // a split build: the path of the companion table chosen for it
 }
 
 // A download or import refused because the variant's entry is held at another commit.

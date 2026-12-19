@@ -20,6 +20,7 @@ from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
+    ArtifactFile,
     Copy,
     CopyState,
     JobState,
@@ -32,10 +33,12 @@ from modelharbor.catalog.registry import (
     pick_entry,
     resolve_entry,
     suggest_alias,
+    table_needed,
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
+from modelharbor.sources.variants import is_table
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import default_tier, list_tiers
@@ -52,6 +55,9 @@ class DownloadIn(BaseModel):
     revision: str | None = Field(default=None, max_length=limits.size(Artifact.revision))
     # Suggested from the repo and quantization when omitted.
     alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
+    # A split build only: the path of the companion table to download it with, one of the
+    # variant's `tables`. Required for a split build; refused for any other variant.
+    table: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
     tier_id: int | None = None    # destination; the default tier when omitted
     # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
     # None leaves an existing artifact's assignment alone (a new one starts automatic).
@@ -114,10 +120,44 @@ def _variant(src: Source, body: DownloadIn) -> tuple[VariantInfo, str, str | Non
     v = next((x for x in detail.variants if x.key == body.variant and x.repo == repo), None)
     if v is None:
         raise HTTPException(404, f"variant {body.variant} not in {repo}")
+    v = _with_table(repo, v, body.table)
     revision = v.revision or detail.revision
     if not revision:
         raise HTTPException(502, f"the source gave no commit for {repo}")
     return v, revision, detail.license
+
+
+def _with_table(repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
+    """The variant as the request asks for it: a split build with the table it names. The
+    request chooses the table, never the service."""
+    label = v.quantization or v.key
+    if not v.tables:
+        if table:
+            raise HTTPException(422, f"{label} of {repo} is not a split build: it takes no "
+                                     "companion table")
+        return v
+    if not table:
+        raise HTTPException(422, table_needed(repo, v))
+    try:
+        return v.with_table(table)
+    except KeyError:
+        raise HTTPException(422, f"{table} is not a companion table of {repo}. "
+                                 f"{table_needed(repo, v)}") from None
+
+
+def _check_same_table(before: Artifact | None, v: VariantInfo, revision: str,
+                      table: str | None) -> None:
+    """Refuse a table other than the one the entry is locked with at this same commit: the
+    entry keeps its lock, so the download would bring the table it has, not the one asked
+    for. A removed entry included: it is restored with its lock."""
+    if before is None or not table or before.revision != revision:
+        return
+    locked = {f.path for f in before.files}
+    if locked and table not in locked:
+        has = next((p for p in sorted(locked) if is_table(p)), "another table")
+        raise HTTPException(409, f"{before.alias} is locked at this commit with the table "
+                                 f"{has}: it is not downloaded with another table at the "
+                                 "same commit")
 
 
 def _tier(session: Session, tier_id: int | None) -> Tier:
@@ -160,6 +200,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
                                                         body.alias)
     except EntryError:
         before = None   # _entry answers with the same error
+    _check_same_table(before, v, revision, body.table)
     updating = (before is not None and before.revision not in (None, revision)
                 and not before.removed)
     art = _entry(session, body, v, revision, license_)
@@ -216,6 +257,8 @@ class DownloadRequestIn(BaseModel):
     variant: str = "default"
     revision: str | None = Field(default=None, max_length=limits.size(Artifact.revision))
     alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
+    # A split build only: the companion table asked for (as DownloadIn.table).
+    table: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
     tier: str | None = Field(default=None, max_length=limits.size(Tier.name))  # name
     source: Literal["api", "mcp"] = "api"
     note: str | None = Field(default=None, max_length=300)  # why, for the user to read
@@ -235,12 +278,13 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     (only the user downloads it again)."""
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
-                      alias=body.alias)
+                      alias=body.alias, table=body.table)
     v, revision, license_ = _variant(src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:
         raise HTTPException(e.status, e.payload()) from e
+    _check_same_table(before, v, revision, body.table)
     if before is not None and before.removed:
         raise HTTPException(409, f"{before.alias} was removed from the library: only the user "
                                  "downloads it again")

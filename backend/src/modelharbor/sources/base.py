@@ -44,6 +44,13 @@ class FileInfo(BaseModel):
     blob_id: str | None = None
 
 
+class TableInfo(FileInfo):
+    """A companion table a split build may be downloaded with."""
+
+    total_bytes: int = 0   # the variant with this table
+    fit: str = ""          # the fit badge of the variant with this table
+
+
 class VariantInfo(BaseModel):
     id: str = ""        # unique on a model page: "<repo>#<key>"
     repo: str = ""      # the repository this variant downloads from
@@ -56,6 +63,26 @@ class VariantInfo(BaseModel):
     files: list[FileInfo]
     dependencies: list[FileInfo]
     include: list[str]
+    # A split build (docs/model-browser.md, "Variant parsing"): the repository's companion
+    # tables, of which it needs exactly one, and the one a page selects first. `files`,
+    # `dependencies` and `include` leave the table out until one is chosen (`with_table`);
+    # `total_bytes` and `fit` count the suggested one. Empty for every other variant.
+    tables: list[TableInfo] = []
+    suggested_table: str | None = None
+
+    def with_table(self, path: str) -> VariantInfo:
+        """This split build with the table at `path` chosen: one of its dependencies, as a
+        projector is, so the lock, the size, the download and the update check carry it.
+        KeyError when the variant offers no such table."""
+        table = next((t for t in self.tables if t.path == path), None)
+        if table is None:
+            raise KeyError(path)
+        chosen = FileInfo(path=table.path, size=table.size, sha256=table.sha256,
+                          blob_id=table.blob_id)
+        return self.model_copy(update={
+            "dependencies": [*self.dependencies, chosen], "tables": [],
+            "suggested_table": None, "include": sorted({*self.include, path}),
+            "total_bytes": table.total_bytes, "fit": table.fit})
 
 
 class ModelDetail(BaseModel):
