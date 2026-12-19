@@ -206,3 +206,61 @@ def test_a_build_with_a_drafter_is_still_followed_by_its_folder():
                    include=sorted(p for p in CONTENT if p.startswith("mlx-8bit")))
     later = dict(CONTENT) | _builds("0-8bit")
     assert updates.variant_for(art, _variants(later)).key == "mlx-8bit"
+
+
+def test_mixed_repository_detail_and_downloads(tmp_path):
+    client, worker, hub, root = _env(tmp_path)
+    gguf = ["Q4_K_M/model-00001-of-00002.gguf", "Q4_K_M/model-00002-of-00002.gguf",
+            "mmproj.gguf"]
+    mlx = ["mlx-4bit/config.json", "mlx-4bit/model.safetensors", "mlx-4bit/tokenizer.json",
+           "mlx-4bit-mtp/model.safetensors"]
+    hub.content = {p: p.encode() for p in gguf + mlx + ["other/model.safetensors"]}
+    detail = client.get(f"/api/sources/hf/models/{REPO}", params={"revision": REV}).json()
+    assert not hub.fetched
+    assert len(detail["variants"]) == 2
+    for v in detail["variants"]:
+        expected = gguf if v["format"] == "gguf" else mlx
+        assert v["revision"] == REV and v["repo"] == REPO
+        assert v["include"] == sorted(expected)
+        assert v["total_bytes"] == sum(len(p) for p in expected)
+        assert [d["path"] for d in v["dependencies"]] == expected[-1:]
+    for key, paths in [("Q4_K_M", gguf), ("mlx-4bit", mlx)]:
+        hub.fetched.clear()
+        art = _download(client, worker, key)
+        assert sorted(hub.fetched) == sorted(paths)
+        with new_session() as s:
+            assert sorted(s.get(Artifact, art["id"]).include) == sorted(paths)
+    assert _on_disk(root, "flash") == sorted(gguf + mlx)
+    scanned = recognise([(f"{FOLDER}/{p}", len(p)) for p in gguf + mlx])
+    assert {f.key for f in scanned} == {"Q4_K_M", "mlx-4bit"}
+    assert all(not f.extras for f in scanned)
+
+
+def test_mixed_requires_mlx_evidence_and_keeps_gguf_key():
+    files = [RepoFile(p) for p in ["model.BF16.gguf", "BF16/model.safetensors",
+                                   "model.safetensors", "mlx/adapter_model.safetensors",
+                                   "mlx-tools/model.bin", "mlx-4bit-mtp/model.safetensors"]]
+    assert [v.key for v in group_variants("org/M", files)] == ["BF16"]
+    variants = group_variants("org/M", files, ["mlx"])
+    assert {v.key: v.include for v in variants} == {
+        "BF16": ["model.BF16.gguf"], "mlx:BF16": ["BF16/model.safetensors"],
+        "default": ["model.safetensors"]}
+    files.append(RepoFile("MLX/model.safetensors"))
+    assert [v.key for v in group_variants("org/M", files)] == ["BF16", "MLX"]
+
+
+def test_same_token_downloads_and_updates_follow_the_format(tmp_path):
+    client, worker, hub, _ = _env(tmp_path)
+    hub.content = {"model.BF16.gguf": b"g", "BF16/model.safetensors": b"m"}
+    for key, fmt in [("BF16", "gguf"), ("mlx:BF16", "mlx")]:
+        response = client.post("/api/downloads", json={
+            "repo": REPO, "variant": key, "revision": REV, "alias": f"model-{fmt}"})
+        assert response.status_code == 201, response.text
+        assert response.json()["artifact"]["format"] == fmt
+        worker.tick()
+    hub.revision = REV2
+    hub.content["BF16/model.safetensors"] = b"new"
+    with new_session() as s:
+        arts = s.scalars(select(Artifact)).all()
+        updates.check(s, hub, arts, dt.datetime(2026, 12, 19, tzinfo=dt.UTC))
+        assert {a.format: a.update_state for a in arts} == {"gguf": "current", "mlx": "available"}

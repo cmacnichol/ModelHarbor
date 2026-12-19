@@ -142,6 +142,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     const same = current.filter(
       (a) =>
         a.repo === v.repo &&
+        a.format === v.format &&
         (perRepo(v.repo) === 1 || (a.quantization ?? "default") === (v.quantization ?? "default")),
     );
     return (

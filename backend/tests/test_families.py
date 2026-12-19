@@ -161,3 +161,22 @@ def test_past_the_cap_the_first_by_name_are_shown_and_the_opened_one_always():
     last = "org/M-Chiseled-v19-GGUF"
     d = _source(BigHub()).detail(last, None, 96)
     assert d.repos[0] == last and set(d.repos) == {*first[:MAX_SIBLINGS], last}
+
+
+def test_pinned_mixed_detail_reports_both_formats_and_counts_dependencies():
+    class MixedHub(FormatHub):
+        def model_info(self, repo, revision=None, files_metadata=False):
+            info = super().model_info(repo, revision, files_metadata)
+            info.siblings.extend([
+                SimpleNamespace(rfilename="mmproj.gguf", size=GB, lfs=None),
+                SimpleNamespace(rfilename="MLX/model.safetensors", size=GB, lfs=None),
+            ])
+            return info
+
+    repo = "org/M-Chiseled-GGUF"
+    detail = _source(MixedHub()).detail(repo, "a" * 40, 1.5)
+    assert detail.repos == [repo]
+    assert set(detail.summary.formats) >= {"mlx", "gguf"}
+    assert [(v.id, v.total_bytes, v.fit) for v in detail.variants] == [
+        (f"{repo}#MLX", GB, "fits"), (f"{repo}#Q4_K_M", 2 * GB, "too-large")]
+    assert detail.best_fit == f"{repo}#MLX"
