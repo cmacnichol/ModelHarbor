@@ -123,14 +123,19 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     # the files the artifact had selected, not every file of the variant.
     v = updates.filtered_variant(art, v)
     checked_at = art.update_checked_at
+    # The source may label the artifact's variant differently now (another variant took its
+    # label): the entry is still found under the label it has, and takes the new one.
+    label = v.quantization
     try:
-        new = resolve_entry(session, art.repo, v, revision, detail.license, art.alias)
+        stored = v.model_copy(update={"quantization": art.quantization})
+        new = resolve_entry(session, art.repo, stored, revision, detail.license, art.alias)
     except EntryError as e:
         raise UpdateError(e.status, e.payload()) from e
     if new.id == art.id or not new.files:
         raise UpdateError(409 if new.id == art.id else 422,
                           f"{art.label} is already at {_short(revision)}" if new.id == art.id
                           else "the source lists no files for this variant")
+    new.quantization = label
     session.flush()
     row = session.scalars(select(Copy).where(Copy.artifact_id == new.id,
                                              Copy.tier_id == tier.id)).first()

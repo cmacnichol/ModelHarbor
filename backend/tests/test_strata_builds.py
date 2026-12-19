@@ -322,3 +322,21 @@ def test_updating_two_builds_after_the_shared_table_changed(tmp_path):
             assert a.revision == REV2 and a.copies
             assert all(c.state == CopyState.verified for c in a.copies)
             assert next(f for f in a.files if f.path == TABLE).sha256 == sha(hub.content[TABLE])
+
+
+def test_an_update_applies_after_another_variant_took_the_build_label(tmp_path):
+    """An ordinary `Q4_K_M` file added upstream takes the label; the build is relabelled
+    `Q4_K_M-trunk40`. Its update still applies to its own entry, which takes the new label."""
+    client, worker, hub, _ = _env(tmp_path)
+    q4 = _download(client, worker, "Q4_K_M")
+    hub.content = dict(CONTENT) | {"Qwen4-35B-A3B-Chiseled-Q4_K_M.gguf": b"o" * 100,
+                                   "pack-Q4_K_M/dense.bin": b"g" * 1024}
+    hub.revision = REV2
+    assert client.post("/api/catalog/updates/check").status_code == 200
+    r = client.post(f"/api/catalog/artifacts/{q4['id']}/update")
+    assert r.status_code == 201, r.text
+    with new_session() as s:
+        [current] = [a for a in s.scalars(select(Artifact)) if not a.superseded]
+        assert (current.alias, current.revision) == (q4["alias"], REV2)
+        assert current.quantization == "Q4_K_M-trunk40"
+        assert "Qwen4-35B-A3B-Chiseled-Q4_K_M.gguf" not in [f.path for f in current.files]

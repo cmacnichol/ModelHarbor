@@ -31,7 +31,7 @@ from modelharbor.sources.base import (
     VariantInfo,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder, is_trunk
+from modelharbor.sources.variants import build_folder, is_split_main, is_table, is_trunk
 
 log = logging.getLogger("modelharbor.updates")
 
@@ -134,8 +134,9 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
     labelled now, and has no variant once the folder is gone from a repository that still
     keeps one build per folder: a label can pass to another build, the folder cannot.
 
-    A split build comes back with the table the artifact was downloaded with (`own_table`),
-    and is no variant of the artifact once that table is gone.
+    A split build is followed by its main file and comes back with the table the artifact
+    was downloaded with (`own_table`); it is no variant of the artifact once that table, or
+    every table, is gone. Any other artifact is never a split build's variant.
 
     An artifact whose files hold a Strata build's trunk is the variant of that trunk, for
     the same reason (its key gains the trunk marker when another variant takes the label),
@@ -150,6 +151,13 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
         if trunks:
             return next((v for v in mine if trunks <= {f.path for f in v.files}), None)
         mine = [v for v in mine if not any(is_trunk(f.path) for f in v.files)]
+        # A split build is followed by its main file in the same way: its label passes to
+        # a complete build added later, its main file cannot.
+        mains = {p for p in include if is_split_main(p)}
+        if mains:
+            return next((w for v in mine if mains <= {f.path for f in v.files}
+                         and (w := own_table(art, v)) is not None), None)
+        mine = [v for v in mine if not any(is_split_main(f.path) for f in v.files)]
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
@@ -170,9 +178,12 @@ def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
     is the build with the artifact's own table chosen: the one table offered whose path is
     in the artifact's include (or fits its include filter). None when the artifact has no
     such table, or more than one: the update check never chooses a table."""
-    if not v.tables:
-        return v
     include = list(art.include or [])
+    if not v.tables:
+        # Offered no table now, but locked with one: its table is gone from the source.
+        lost = any(is_table(p) for p in include if not _GLOB & set(p)) \
+            and any(is_split_main(f.path) for f in v.files)
+        return None if lost else v
     mine = [t.path for t in v.tables
             if any(fnmatch.fnmatchcase(t.path, p) if _GLOB & set(p) else t.path == p
                    for p in include)]

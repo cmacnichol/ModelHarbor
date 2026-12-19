@@ -289,6 +289,35 @@ def test_a_table_gone_from_the_source_is_an_error_not_another_table(env):
     assert art.update_state == "error" and "no gguf Q8_0 variant" in art.update_error
 
 
+def test_every_table_gone_from_the_source_is_an_error_not_the_main_file_alone(env):
+    client, worker, hub, _ = env
+    assert _start(client, table=T_BF16, alias="split").status_code == 201
+    worker.tick()
+    hub.commit(REPO, REV2, **{T_BF16: None, T_Q8: None, MAIN: b"M" * 3100})
+    art = _check(hub, "split")
+    assert art.update_state == "error" and "no gguf Q8_0 variant" in art.update_error
+
+
+def test_a_complete_build_added_upstream_never_takes_the_split_build_over(env):
+    """The split build is relabelled `Q8_0-main` once a complete `Q8_0` exists: the artifact
+    is followed by its main file, and its update applies under its own alias."""
+    client, worker, hub, _ = env
+    assert _start(client, table=T_BF16, alias="split").status_code == 201
+    worker.tick()
+    hub.commit(REPO, REV2, **{"m-Q8_0.gguf": b"c" * 4000, MAIN: b"M" * 3100})
+    art = _check(hub, "split")
+    assert (art.update_state, art.update_files) == ("available", [MAIN])
+    r = client.post(f"/api/catalog/artifacts/{art.id}/update")
+    assert r.status_code in (200, 201), r.text
+    now = _artifact(client, "split")
+    assert (now["revision"], now["quantization"]) == (REV2, "Q8_0-main")
+    assert _lock(client, "split") == sorted([MAIN, T_BF16, "mmproj-m-F16.gguf"])
+    # Unchanged upstream, the main file gone: no variant, never the complete build.
+    hub.commit(REPO, "c" * 40, **{MAIN: None})
+    art = _check(hub, "split")
+    assert art.update_state == "error"
+
+
 def test_a_lock_made_before_tables_were_told_apart_is_still_followed(env):
     """Main and the table of the same quantization were once one variant (issue 257): that
     lock names both files, so it is the split build with that table."""
