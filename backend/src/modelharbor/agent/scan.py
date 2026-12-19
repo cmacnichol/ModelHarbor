@@ -22,7 +22,6 @@ from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
     _WEIGHT_SUFFIXES,
     RepoFile,
-    detect_format,
     group_variants,
     is_projector,
 )
@@ -146,8 +145,10 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
         name = repo or folder or "model"
         small = [FoundFile(f.path, f.size or 0) for f in files
                  if not f.path.lower().endswith((*_DOC_SUFFIXES, *_WEIGHT_SUFFIXES))]
-        gguf = detect_format(name, files) == "gguf"
-        for v in group_variants(name, files):
+        variants = group_variants(name, files)
+        owned = {p for v in variants if v.format != "gguf" for p in v.include}
+        small = [f for f in small if f.path not in owned]
+        for v in variants:
             mine = [FoundFile(f.path, f.size or 0) for f in (*v.files, *v.dependencies)]
             weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
             prefix = f"{folder}/" if folder else ""
@@ -155,7 +156,7 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
                 continue
             out.append(Found(path=folder, key=v.key, layout=layout, format=v.format,
                              quantization=v.quantization, repo=repo, revision=revision,
-                             files=mine, extras=small if gguf else []))
+                             files=mine, extras=small if v.format == "gguf" else []))
     return out
 
 

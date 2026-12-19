@@ -385,6 +385,9 @@ class HuggingFaceSource:
             )
             for v in group_variants(repo, files, tags)
         ]
+        summary = _summary(info)
+        if len({v.format for v in variants}) > 1:
+            summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
         base = card.get("base_model") or []
         gguf = getattr(info, "gguf", None) or {}
@@ -402,7 +405,7 @@ class HuggingFaceSource:
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
             best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit) for v in variants]),
-            summary=_summary(info),
+            summary=summary,
             revision=info.sha,
             license=card.get("license") or next(
                 (t.split(":", 1)[1] for t in tags if t.startswith("license:")), None

@@ -160,10 +160,51 @@ def group_variants(
         q = gguf_quant(f.path) or "unknown"
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
-    variants = sorted(by_quant.values(), key=lambda v: v.total_bytes)
+    variants = list(by_quant.values())
     for v in variants:
         v.dependencies = list(projectors)
-    return variants
+    variants.extend(_mixed_mlx(repo, visible, tags))
+    return sorted(variants, key=lambda v: v.total_bytes)
+
+
+def _mixed_mlx(repo: str, files: list[RepoFile], tags: list[str] | None) -> list[Variant]:
+    """In a GGUF repository, only offer independently identifiable MLX builds."""
+    def marked(name: str) -> bool:
+        return bool(re.search(r"(?<![a-z0-9])mlx(?![a-z0-9])", name, re.I))
+
+    # The repository signal applies to its root and quantization folders only.
+    # Never merge a nested model or another format's weights into an MLX build.
+    declared = marked(repo) or any(t.lower() == "mlx" for t in tags or [])
+    places: dict[str, list[RepoFile]] = {}
+    for f in files:
+        path = f.path.lower()
+        if path.endswith(_DOC_SUFFIXES) and not path.endswith(("merges.txt", "vocab.txt")):
+            continue
+        if path.endswith(_WEIGHT_SUFFIXES) and not path.endswith((".safetensors", ".npz")):
+            continue
+        top, sep, rest = f.path.partition("/")
+        if "/" not in rest and not is_projector(path):
+            places.setdefault(top if sep else "", []).append(f)
+
+    builds = {name: payload for name, payload in places.items()
+              if len(name) <= KEY_MAX and not name.lower().endswith(MTP_SUFFIX)
+              and (marked(name) or (declared and (not name or folder_quant(name))))
+              and has_weights(payload)}
+    labels = {name: (folder_quant(name) or name) if name else mlx_quant(repo)
+              for name in builds}
+    counts = Counter(labels.values())
+    result = []
+    for name, payload in sorted(builds.items()):
+        label = labels[name]
+        if name and counts[label] > 1:
+            label = name
+        # Reserve GGUF tokens even before that quantization appears in the repository.
+        key = name or "default"
+        if gguf_quant(name) == name:
+            key = "mlx:" + name
+        drafter = places.get(name + MTP_SUFFIX, []) if name else []
+        result.append(Variant(key, "mlx", label, payload, drafter))
+    return result
 
 
 def _by_place(repo: str, fmt: str, payload: list[RepoFile]) -> list[Variant]:
