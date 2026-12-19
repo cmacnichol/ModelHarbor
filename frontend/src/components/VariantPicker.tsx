@@ -2,7 +2,7 @@
 // Used by the model page's download options and by the found model's Set match editor
 // (docs/model-browser.md, "Model detail page"; docs/tiering.md, "Importing models already on
 // a tier").
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { gb, type Variant } from "../api";
 import { dependencyBadge } from "../variantBadge";
 import { variantSource } from "../variantSource";
@@ -11,6 +11,8 @@ const COMMON = new Set(["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]);
 
 export interface VariantPickerProps {
   variants: Variant[];
+  groupByFormat?: boolean;
+  revealRequest?: number; // also reveal a repeated suggestion of the current selection
   chosen: string | null; // a variant id
   onChoose: (id: string) => void;
   label: string; // the radio group's accessible name
@@ -24,24 +26,84 @@ export interface VariantPickerProps {
   keep?: (v: Variant) => boolean;
 }
 
-export default function VariantPicker({ variants, chosen, onChoose, label, family, bestFit, tags, keep }: VariantPickerProps) {
+export default function VariantPicker(props: VariantPickerProps) {
+  const { variants, groupByFormat, label, chosen, bestFit } = props;
+  const groups = new Map<string, Variant[]>();
+  if (groupByFormat) {
+    for (const v of variants) {
+      if (!groups.has(v.format)) groups.set(v.format, []);
+      groups.get(v.format)!.push(v);
+    }
+  }
+  const fallback = !variants.some((v) => v.id === chosen || v.id === bestFit);
+  return (
+    <div className="options" role="radiogroup" aria-label={label}>
+      {groups.size < 2 ? (
+        <OptionList {...props} rows={variants} />
+      ) : (
+        Array.from(groups, ([format, rows], i) => (
+          <FormatSection
+            key={format}
+            {...props}
+            format={format}
+            rows={rows.sort((a, b) => a.total_bytes - b.total_bytes)}
+            initiallyOpen={fallback && i === 0}
+          />
+        ))
+      )}
+    </div>
+  );
+}
+
+type ListProps = VariantPickerProps & { rows: Variant[] };
+
+function FormatSection({ format, initiallyOpen, ...props }: ListProps & { format: string; initiallyOpen: boolean }) {
+  const { rows, chosen, bestFit, revealRequest } = props;
+  const id = useId();
+  const selected = rows.find((v) => v.id === chosen);
+  const best = rows.some((v) => v.id === bestFit);
+  const [open, setOpen] = useState(initiallyOpen || !!selected || best);
+  useEffect(() => {
+    if (selected) setOpen(true);
+  }, [selected, revealRequest]);
+
+  return (
+    <div className="format-section">
+      <button type="button" className="format-toggle" aria-expanded={open} aria-controls={id}
+              onClick={() => setOpen(!open)}>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <strong>{format.toUpperCase()}</strong>
+        <span className="muted">({rows.length})</span>
+        {!open && selected && <span className="badge">Selected · {selected.quantization ?? selected.key}</span>}
+        {!open && best && <span className="badge lib">best fit</span>}
+      </button>
+      <div id={id} hidden={!open}>
+        <OptionList {...props} />
+      </div>
+    </div>
+  );
+}
+
+function OptionList({ rows, variants, chosen, onChoose, family, bestFit, tags, keep }: ListProps) {
   const [showAll, setShowAll] = useState(false);
   // Long quantization lists start folded to the usual choices, the best fit, the selection
   // and whatever the caller keeps.
-  const foldable = variants.length > 8;
-  const visible =
+  const foldable = rows.length > 8;
+  const filtered =
     foldable && !showAll
-      ? variants.filter(
+      ? rows.filter(
           (v) =>
             (COMMON.has(v.key) && v.fit !== "too-large") ||
             v.id === bestFit ||
             v.id === chosen ||
             (keep?.(v) ?? false),
         )
-      : variants;
+      : rows;
+  // A format with no usual choices still needs a row when expanded.
+  const visible = rows !== variants && !filtered.length ? rows.slice(0, 1) : filtered;
   return (
     <>
-      <div className="options" role="radiogroup" aria-label={label}>
+      <div className="options">
         {visible.map((v) => {
           const source = variantSource(v, family ?? "", variants);
           return (
@@ -71,7 +133,7 @@ export default function VariantPicker({ variants, chosen, onChoose, label, famil
       </div>
       {foldable && (
         <button className="link" onClick={() => setShowAll(!showAll)}>
-          {showAll ? "Show fewer options" : `Show all ${variants.length} options`}
+          {showAll ? "Show fewer options" : `Show all ${rows.length} options`}
         </button>
       )}
     </>

@@ -38,6 +38,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   const [library, setLibrary] = useState<Artifact[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [revealRequest, setRevealRequest] = useState(0);
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -205,7 +206,10 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 disabled={busy !== null}
                 onClick={() =>
                   run("recommend", () => api.recommend(repo), (r) => {
-                    if (r.variant) setChosen(r.variant);
+                    if (r.variant) {
+                      setChosen(r.variant);
+                      setRevealRequest((n) => n + 1);
+                    }
                     const pick = detail.variants.find((v) => v.id === r.variant);
                     const label = pick ? (pick.quantization ?? pick.key) : r.variant;
                     setAdvice(r.valid ? `Assistant suggests ${label}: ${r.reason}` : `No valid pick: ${r.reason}`);
@@ -228,6 +232,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
             <VariantPicker
               key={repo}
               label="Download options"
+              groupByFormat
+              revealRequest={revealRequest}
               variants={detail.variants}
               family={s.family}
               chosen={chosen}
