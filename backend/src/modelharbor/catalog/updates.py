@@ -139,7 +139,7 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
-            return next((v for v in builds if v.key == folder), None)
+            return next((v for v in builds if build_folder(v.include) == folder), None)
         # No longer one build per folder: a whole-repository variant of that same folder.
         whole = [v for v in mine if build_folder(v.include) == folder]
         if whole:
