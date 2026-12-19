@@ -171,3 +171,38 @@ def test_an_engine_reporting_a_build_folder_is_matched_to_that_build(tmp_path):
         # Only on a tier that holds a copy.
         assert s.scalars(select(Copy).join(Tier).where(Tier.name == "ssd")).all() == []
         assert matching_copies(s, "ssd", f"{FOLDER}/mlx-8bit") == []
+
+
+def _builds(*names: str) -> dict[str, bytes]:
+    return {f"{n}/{f}": n.encode() * size
+            for n in names for f, size in (("config.json", 1), ("model.safetensors", 64))}
+
+
+def test_builds_sharing_a_quantization_are_each_labelled_by_their_folder():
+    # Whatever other folders exist, so a build added upstream never takes another's label.
+    two = {v.key: v.quantization for v in _variants(_builds("a-8bit", "b-8bit"))}
+    assert two == {"a-8bit": "a-8bit", "b-8bit": "b-8bit"}
+    three = {v.key: v.quantization for v in _variants(_builds("0-8bit", "a-8bit", "b-8bit"))}
+    assert three == two | {"0-8bit": "0-8bit"}
+
+
+def test_the_update_check_keeps_to_the_build_folder_the_artifact_came_from():
+    art = Artifact(repo=REPO, format="mlx", quantization="8bit",
+                   include=["a-8bit/config.json", "a-8bit/model.safetensors"])
+    # As downloaded: the only 8-bit build.
+    assert updates.variant_for(art, _variants(_builds("a-8bit", "x-4bit"))).key == "a-8bit"
+    # Upstream adds another 8-bit build that sorts first: still the artifact's own folder.
+    assert updates.variant_for(
+        art, _variants(_builds("0-8bit", "a-8bit", "x-4bit"))).key == "a-8bit"
+    # Its folder is gone and another build now carries its label: no variant, never that one.
+    assert updates.variant_for(art, _variants(_builds("0-8bit", "x-4bit"))) is None
+    # The repository no longer splits: its one whole-repository variant is the artifact's.
+    whole = updates.variant_for(art, _variants(_builds("a-8bit")))
+    assert whole is not None and whole.key == "default"
+
+
+def test_a_build_with_a_drafter_is_still_followed_by_its_folder():
+    art = Artifact(repo=REPO, format="mlx", quantization="8bit",
+                   include=sorted(p for p in CONTENT if p.startswith("mlx-8bit")))
+    later = dict(CONTENT) | _builds("0-8bit")
+    assert updates.variant_for(art, _variants(later)).key == "mlx-8bit"

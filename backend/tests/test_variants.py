@@ -289,7 +289,7 @@ def test_build_folders_with_the_same_label_keep_distinct_labels():
     files = [RepoFile("a-8bit/model.safetensors", 10), RepoFile("b-8bit/model.safetensors", 20)]
     vs = group_variants("org/Model-MLX", files, ["mlx"])
     assert [v.key for v in vs] == ["a-8bit", "b-8bit"]
-    assert len({v.quantization for v in vs}) == 2 and vs[0].quantization == "8bit"
+    assert [v.quantization for v in vs] == ["a-8bit", "b-8bit"]  # neither takes the bare label
 
 
 def test_a_build_folder_holding_only_an_adapter_is_not_a_variant():

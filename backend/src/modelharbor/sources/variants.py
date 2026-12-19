@@ -6,6 +6,8 @@ Pure functions; no network. See docs/model-browser.md, "Variant parsing".
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 # Longest tokens first so IQ3_XXS wins over IQ3, Q4_K_M over Q4_K and the ARM repacks
@@ -109,6 +111,16 @@ def family(repo: str) -> str:
     return f"{author}/{_FAMILY_QUANT.sub('', name) or name}"
 
 
+def build_folder(paths: Iterable[str]) -> str | None:
+    """The one top-level folder these exact paths sit in, a ``<folder>-mtp`` drafter folder
+    beside it aside: the build folder an artifact's files came from, whatever the build is
+    labelled. None for files at the root, in several folders, or for no paths."""
+    tops = {p.partition("/")[0] if "/" in p else "" for p in paths}
+    builds = {t for t in tops
+              if not (t.lower().endswith(MTP_SUFFIX) and t[:-len(MTP_SUFFIX)] in tops)}
+    return builds.pop() if len(builds) == 1 and "" not in builds else None
+
+
 def is_projector(path: str) -> bool:
     return "mmproj" in path.rsplit("/", 1)[-1].lower()
 
@@ -180,16 +192,15 @@ def _by_place(repo: str, fmt: str, payload: list[RepoFile]) -> list[Variant]:
     if len(builds) + has_weights(root) < 2:
         return []
     variants = []
-    labels = set()
+    labels = Counter(folder_quant(name) for name in builds)
     if has_weights(root):
         variants.append(Variant(key="default", format=fmt, quantization=mlx_quant(repo),
                                 files=root))
-        labels.add(variants[0].quantization)
+        labels[variants[0].quantization] += 1
     for name in sorted(builds):
         label = folder_quant(name)
-        if label in labels:   # two places with one label: the folder's name tells them apart
-            label = name
-        labels.add(label)
+        if labels[label] > 1:  # places sharing a label: each folder's own name tells them
+            label = name       # apart, whichever others exist (a root keeps the repo's)
         variants.append(Variant(key=name, format=fmt, quantization=label, files=builds[name],
                                 dependencies=drafters[name]))
     return sorted(variants, key=lambda v: v.total_bytes)
