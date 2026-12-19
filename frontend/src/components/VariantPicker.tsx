@@ -4,6 +4,7 @@
 // a tier").
 import { useState, type ReactNode } from "react";
 import { gb, type Variant } from "../api";
+import { dependencyBadge } from "../variantBadge";
 
 const COMMON = new Set(["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]);
 
@@ -53,7 +54,7 @@ export default function VariantPicker({ variants, chosen, onChoose, label, bestF
               )}
               {tags?.(v)}
               {v.dependencies.length > 0 && (
-                <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>+ projector</span>
+                <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>{dependencyBadge(v)}</span>
               )}
             </span>
             <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>

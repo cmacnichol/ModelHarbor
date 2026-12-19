@@ -15,7 +15,8 @@ _GGUF_QUANT = re.compile(
     r"IQ[1-4]_(?:XXS|XS|S|M|NL)|IQ[1-4]|"
     r"Q4_0_(?:4_4|4_8|8_8)|"
     r"Q[2-8]_K_(?:XL|L|M|S)|Q[2-8]_K|Q[2-8]_[01]|Q[2-8]|"
-    r"TQ[12]_0|MXFP4|BF16|F16|F32|FP16|FP8"
+    r"TQ[12]_0|MXFP4|BF16|F16|F32|FP16|FP8|"
+    r"\d{1,2}(?:\.\d{1,2})?BPW"   # bits per weight in place of a token: 4.5bpw, 2.75bpw
     r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
@@ -38,11 +39,14 @@ class RepoFile:
 
 @dataclass
 class Variant:
-    key: str                      # quantization token, or "default" for whole-repo formats
+    # GGUF: the quantization token. Other formats: "default" for the whole repository (or
+    # its root, beside build folders), else the build folder's name.
+    key: str
     format: str                   # gguf | mlx | safetensors | pytorch
     quantization: str | None
     files: list[RepoFile] = field(default_factory=list)
-    dependencies: list[RepoFile] = field(default_factory=list)  # e.g. mmproj projectors
+    # Files the variant brings with it: mmproj projectors, a build folder's `-mtp` drafter.
+    dependencies: list[RepoFile] = field(default_factory=list)
 
     @property
     def total_bytes(self) -> int:
@@ -55,10 +59,14 @@ class Variant:
 
 
 def gguf_quant(path: str) -> str | None:
-    """Quantization token from a GGUF path; folder names count (``Q2_0/model.gguf``)."""
+    """Quantization token from a GGUF path; folder names count (``Q2_0/model.gguf``). A
+    bits-per-weight marker is a quantization too, kept in lower case (``4.5bpw``)."""
     name = _SHARD.sub(".gguf", path)
     matches = _GGUF_QUANT.findall(name)
-    return matches[-1].upper() if matches else None
+    if not matches:
+        return None
+    token = matches[-1].upper()
+    return token.lower() if token.endswith("BPW") else token
 
 
 def mlx_quant(repo: str) -> str | None:
@@ -75,6 +83,17 @@ def mlx_quant(repo: str) -> str | None:
             run.append(token)
         end = m.end()
     return "-".join(run) if run else None
+
+
+KEY_MAX = 40          # a variant key and a quantization label are stored in 40 characters
+MTP_SUFFIX = "-mtp"   # `<build folder>-mtp`: that build's multi-token-prediction drafter
+
+
+def folder_quant(name: str) -> str | None:
+    """Quantization label from a folder name (``mlx-8bit`` → ``8bit``, ``fp8`` → ``fp8``), or
+    None for a folder whose name carries no quantization (``assets``, ``onnx``, ``unet``).
+    Such a name is what makes a folder of a non-GGUF repository a build folder."""
+    return mlx_quant(name) or (gguf_quant(name) or "").lower() or None
 
 
 _FAMILY_QUANT = re.compile(
@@ -109,7 +128,8 @@ def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = Non
 def group_variants(
     repo: str, files: list[RepoFile], tags: list[str] | None = None
 ) -> list[Variant]:
-    """Split a repo into variants. GGUF → one per quantization; others → one whole-repo variant."""
+    """Split a repo into variants. GGUF → one per quantization. Others → one whole-repo
+    variant, or one per place when weights sit in more than one (`_by_place`)."""
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 
@@ -117,7 +137,8 @@ def group_variants(
         payload = [f for f in visible if not f.path.lower().endswith(_DOC_SUFFIXES)]
         if not has_weights(payload):  # an adapter, or no weights at all: nothing to serve
             return []
-        return [Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
+        return _by_place(repo, fmt, payload) or [
+            Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
 
     projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
     by_quant: dict[str, Variant] = {}
@@ -131,6 +152,47 @@ def group_variants(
     for v in variants:
         v.dependencies = list(projectors)
     return variants
+
+
+def _by_place(repo: str, fmt: str, payload: list[RepoFile]) -> list[Variant]:
+    """One variant per place a non-GGUF repository keeps weights in, smallest first, or []
+    when it keeps them in one place only (the caller's whole-repo variant, issue 249).
+
+    A place is a build folder, or the root: everything outside the build folders and their
+    drafters. A build folder is a top-level folder that holds a model's own weights and
+    whose name carries a quantization (`folder_quant`), so the parts of one model
+    (``unet/``, ``2_Dense/``, ``onnx/``) never count. A folder named ``<build folder>-mtp``
+    is that build's dependency, never a build."""
+    folders: dict[str, list[RepoFile]] = {}
+    for f in payload:
+        top, sep, _ = f.path.partition("/")
+        if sep:
+            folders.setdefault(top, []).append(f)
+    builds = {name: files for name, files in folders.items()
+              if len(name) <= KEY_MAX and folder_quant(name) and has_weights(files)}
+    for name in [n for n in builds if n.lower().endswith(MTP_SUFFIX)]:
+        if any(name.lower() == other.lower() + MTP_SUFFIX for other in builds):
+            del builds[name]
+    by_lower = {name.lower(): files for name, files in folders.items()}
+    drafters = {name: by_lower.get(name.lower() + MTP_SUFFIX, []) for name in builds}
+    taken = {f.path for files in (*builds.values(), *drafters.values()) for f in files}
+    root = [f for f in payload if f.path not in taken]
+    if len(builds) + has_weights(root) < 2:
+        return []
+    variants = []
+    labels = set()
+    if has_weights(root):
+        variants.append(Variant(key="default", format=fmt, quantization=mlx_quant(repo),
+                                files=root))
+        labels.add(variants[0].quantization)
+    for name in sorted(builds):
+        label = folder_quant(name)
+        if label in labels:   # two places with one label: the folder's name tells them apart
+            label = name
+        labels.add(label)
+        variants.append(Variant(key=name, format=fmt, quantization=label, files=builds[name],
+                                dependencies=drafters[name]))
+    return sorted(variants, key=lambda v: v.total_bytes)
 
 
 FIT_OVERHEAD = 1.1  # runtime overhead on top of the weights

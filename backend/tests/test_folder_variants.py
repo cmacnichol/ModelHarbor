@@ -1,0 +1,173 @@
+"""A build folder variant after the model page (issue 249): the download and its include,
+the library folder on a tier, the update check, the scan and what an engine reports.
+
+A fake source serves a repository with one MLX build per folder and a drafter beside each;
+its variants come from `group_variants`, as the Hugging Face source makes them."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from sqlalchemy import select
+from test_downloads import REV, REV2, _make, _tiers, sha
+
+from modelharbor.agent.scan import recognise
+from modelharbor.catalog import updates
+from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, Tier
+from modelharbor.db import new_session
+from modelharbor.sources.base import FileInfo, ModelDetail, ModelSummary, VariantInfo
+from modelharbor.sources.variants import RepoFile, group_variants
+from modelharbor.tiers.engines import matching_copies
+
+REPO = "org/M-MLX"
+FOLDER = "hf/org/M-MLX"
+CONTENT = {
+    "README.md": b"# card",
+    "metrics.csv": b"a,b",
+    "mlx-8bit/config.json": b'{"bits": 8}',
+    "mlx-8bit/model.safetensors": b"8" * 4096,
+    "mlx-8bit-mtp/config.json": b'{"mtp": 8}',
+    "mlx-8bit-mtp/model.safetensors": b"d" * 512,
+    "mlx-4bit/config.json": b'{"bits": 4}',
+    "mlx-4bit/model.safetensors": b"4" * 2048,
+    "mlx-4bit-mtp/config.json": b'{"mtp": 4}',
+    "mlx-4bit-mtp/model.safetensors": b"d" * 256,
+}
+
+
+def _variants(content: dict[str, bytes]) -> list[VariantInfo]:
+    files = [RepoFile(path=p, size=len(b), sha256=sha(b)) for p, b in content.items()]
+    return [VariantInfo(key=v.key, format=v.format, quantization=v.quantization,
+                        total_bytes=v.total_bytes, fit="fits", include=v.include,
+                        files=[FileInfo(**f.__dict__) for f in v.files],
+                        dependencies=[FileInfo(**f.__dict__) for f in v.dependencies])
+            for v in group_variants(REPO, files, ["mlx"])]
+
+
+def _env(tmp_path):
+    client, worker, hub, root = _make(tmp_path, _tiers(tmp_path))
+    hub.content = dict(CONTENT)
+    hub.detail = lambda repo, revision, budget: ModelDetail(
+        summary=ModelSummary(repo=repo), revision=revision or hub.revision, license="mit",
+        variants=_variants(hub.content))
+    return client, worker, hub, root
+
+
+def _download(client, worker, key: str) -> dict:
+    r = client.post("/api/downloads", json={"repo": REPO, "variant": key})
+    assert r.status_code == 201, r.text
+    worker.tick()
+    return r.json()["artifact"]
+
+
+def _on_disk(root, tier: str) -> list[str]:
+    base = root / tier / "hf" / "org" / "M-MLX"
+    return sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file())
+
+
+def test_downloading_a_build_fetches_that_build_and_its_drafter_only(tmp_path):
+    client, worker, hub, root = _env(tmp_path)
+    art = _download(client, worker, "mlx-8bit")
+    mine = ["mlx-8bit-mtp/config.json", "mlx-8bit-mtp/model.safetensors",
+            "mlx-8bit/config.json", "mlx-8bit/model.safetensors"]
+    assert sorted(hub.fetched) == mine
+    # The build keeps its folder inside the repository's library folder.
+    assert _on_disk(root, "flash") == mine
+    assert (art["quantization"], art["format"]) == ("8bit", "mlx")
+    assert art["label"] == "m-mlx-8bit"
+    with new_session() as s:
+        row = s.get(Artifact, art["id"])
+        assert sorted(row.include) == mine and sorted(f.path for f in row.files) == mine
+        assert row.library_folder == FOLDER
+        assert row.copies and all(c.state == CopyState.verified for c in row.copies)
+
+
+def test_two_builds_of_one_repository_are_two_artifacts_in_one_library_folder(tmp_path):
+    client, worker, hub, root = _env(tmp_path)
+    eight = _download(client, worker, "mlx-8bit")
+    four = _download(client, worker, "mlx-4bit")
+    assert eight["id"] != four["id"] and four["quantization"] == "4bit"
+    assert _on_disk(root, "flash") == sorted(p for p in CONTENT if "/" in p)
+    again = client.post("/api/downloads", json={"repo": REPO, "variant": "mlx-8bit"})
+    assert again.status_code == 409   # the same variant, not a third entry
+
+    # A scan of the folder reads the same two variants and finds nothing new: every weight
+    # file belongs to a copy.
+    listing = [(f"{FOLDER}/{p}", len(b)) for p, b in CONTENT.items() if "/" in p]
+    covered = {path for path, _ in listing}
+    assert recognise(listing, covered) == []
+    found = {f.key: f for f in recognise(listing)}
+    assert sorted(found) == ["mlx-4bit", "mlx-8bit"]
+    assert found["mlx-8bit"].quantization == "8bit" and found["mlx-8bit"].path == FOLDER
+
+
+def test_the_update_check_follows_each_build_on_its_own(tmp_path):
+    client, worker, hub, _ = _env(tmp_path)
+    eight = _download(client, worker, "mlx-8bit")
+    four = _download(client, worker, "mlx-4bit")
+    now = dt.datetime(2026, 12, 19, tzinfo=dt.UTC)
+
+    def check() -> dict[int, tuple[str, list[str]]]:
+        with new_session() as s:
+            arts = s.scalars(select(Artifact)).all()
+            updates.check(s, hub, arts, now)
+            s.commit()
+            return {a.id: (a.update_state, list(a.update_files or [])) for a in arts}
+
+    hub.revision = REV2   # a newer commit with the same files is not an update
+    assert check() == {eight["id"]: ("current", []), four["id"]: ("current", [])}
+    hub.content["mlx-4bit/model.safetensors"] = b"5" * 2048
+    hub.content["mlx-8bit-mtp/config.json"] = b'{"mtp": 9}'
+    assert check() == {eight["id"]: ("available", ["mlx-8bit-mtp/config.json"]),
+                       four["id"]: ("available", ["mlx-4bit/model.safetensors"])}
+    # A folder added for another build changes neither.
+    hub.content = dict(CONTENT) | {"mlx-6bit/model.safetensors": b"6" * 3000}
+    assert check() == {eight["id"]: ("current", []), four["id"]: ("current", [])}
+
+
+def test_a_whole_repository_artifact_from_before_the_split(tmp_path):
+    """An artifact downloaded as the one `default` variant of a repository that is now read
+    as several builds. With no weights at the root there is no variant like it: the check
+    records an error and changes nothing. With weights at the root it is the root variant,
+    and the other builds' files show as gone: an update."""
+    client, _, hub, _ = _env(tmp_path)
+    now = dt.datetime(2026, 12, 19, tzinfo=dt.UTC)
+    with new_session() as s:
+        art = Artifact(alias="whole", repo=REPO, format="mlx", quantization=None, revision=REV,
+                       include=sorted(p for p in CONTENT if p != "README.md"))
+        for p, b in CONTENT.items():
+            if p != "README.md":
+                art.files.append(ArtifactFile(path=p, size=len(b), sha256=sha(b)))
+        s.add(art)
+        s.commit()
+        hub.revision = REV2
+        updates.check(s, hub, [art], now)
+        assert art.update_state == "error" and "no mlx default variant" in art.update_error
+
+        hub.content = dict(CONTENT) | {"model.safetensors": b"r" * 100}
+        art.files.append(ArtifactFile(path="model.safetensors", size=100, sha256=sha(b"r" * 100)))
+        updates.check(s, hub, [art], now)
+        assert art.update_state == "available"
+        assert "mlx-8bit/model.safetensors" in art.update_files
+        assert "model.safetensors" not in art.update_files
+
+
+def test_an_engine_reporting_a_build_folder_is_matched_to_that_build(tmp_path):
+    client, worker, _, _ = _env(tmp_path)
+    eight = _download(client, worker, "mlx-8bit")
+    four = _download(client, worker, "mlx-4bit")
+    with new_session() as s:
+        def ids(folder, file=None):
+            return sorted(a.id for a in matching_copies(s, "flash", folder, file))
+
+        assert ids(f"{FOLDER}/mlx-8bit") == [eight["id"]]
+        assert ids(f"{FOLDER}/MLX-4bit/") == [four["id"]]
+        assert ids(f"{FOLDER}/mlx-8bit-mtp") == [eight["id"]]   # its drafter is its own
+        assert ids(f"{FOLDER}/mlx-6bit") == []                  # no artifact's files
+        assert ids(f"{FOLDER}x/mlx-8bit") == []
+        # The library folder alone names both; a file in it names one.
+        assert ids(FOLDER) == sorted([eight["id"], four["id"]])
+        assert ids(FOLDER, "mlx-4bit/model.safetensors") == [four["id"]]
+        # Only on a tier that holds a copy.
+        assert s.scalars(select(Copy).join(Tier).where(Tier.name == "ssd")).all() == []
+        assert matching_copies(s, "ssd", f"{FOLDER}/mlx-8bit") == []

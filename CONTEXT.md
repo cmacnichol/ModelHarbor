@@ -24,7 +24,7 @@ A place models are discovered and downloaded from, such as Hugging Face.
 The Discover screen: search a source, read a model card, pick a variant, add it to the registry. Modelled on LM Studio's model search.
 
 **Variant**:
-One downloadable choice inside a source repository: a GGUF quantization (with all its shards), or a whole MLX/safetensors repo. A repo can hold many variants; an artifact is exactly one.
+One downloadable choice inside a source repository: a GGUF quantization (with all its shards), a whole MLX/safetensors repo, or, when such a repo keeps weights in more than one place, one build folder of it or its root. A repo can hold many variants; an artifact is exactly one.
 
 **Model family**:
 Source repositories by one author that differ only in quantization. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.

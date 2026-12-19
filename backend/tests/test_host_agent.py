@@ -237,6 +237,29 @@ def test_omlx_checks_discovery_after_reload_without_reloading_again(mlx_copy, wo
         assert omlx.reloads == ["POST"]
 
 
+def test_omlx_discovery_counts_a_build_folder_inside_the_library_folder(mlx_copy, world, omlx):
+    # Issue 249: a build keeps its folder inside hf/<owner>/<repo>, so an engine that lists
+    # it names that folder, one level below the copy's.
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+
+    def engine():
+        return client.get("/api/engines").json()["hosts"][0]["engines"][0]
+
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        assert engine()["undiscovered"] == ["hf/org/m"]
+        omlx.inventory.append({"id": "other", "loaded": False,
+                               "model_path": str(roots["ssd"] / "hf/org/m-other/mlx-8bit")})
+        agent.poll_engines(http)
+        assert engine()["undiscovered"] == ["hf/org/m"]
+        omlx.inventory.append({"id": "m-8bit", "loaded": False,
+                               "model_path": str(roots["ssd"] / "hf/org/m/mlx-8bit")})
+        agent.poll_engines(http)
+        agent.poll_engines(http)
+        assert engine()["undiscovered"] == []
+
+
 def test_omlx_coalesces_copies_and_backs_off_on_missing_inventory(mlx_copy, world, omlx):
     client, agent, _ = mlx_copy
     _, _, roots = world

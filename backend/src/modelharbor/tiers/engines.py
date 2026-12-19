@@ -138,7 +138,8 @@ def check(reports: list[EngineReport]) -> None:
 def matching_copies(session: Session, tier_name: str | None, folder: str | None,
                     file: str | None = None) -> list[Artifact]:
     """Artifacts with a copy on `tier_name` in `folder`. Variants of one repository
-    share a folder; the file names the variant when there is more than one."""
+    share a folder; the file names the variant when there is more than one, and so does a
+    folder inside the library folder, for the variant whose files are in it."""
     from modelharbor.tiers.dispatch import folder_of
 
     if not tier_name or folder is None:
@@ -146,8 +147,17 @@ def matching_copies(session: Session, tier_name: str | None, folder: str | None,
     tier = session.scalar(select(Tier).where(Tier.name == tier_name))
     if tier is None:
         return []
-    hits = [c.artifact for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
-            if (folder_of(c) or "").lower() == folder.strip("/").lower()]
+    folder = folder.strip("/").lower()
+    copies = [(c, (folder_of(c) or "").lower())
+              for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))]
+    hits = [c.artifact for c, where in copies if where == folder]
+    if not hits:
+        # A build folder inside a library folder (hf/<owner>/<repo>/mlx-8bit, issue 249):
+        # the artifacts of that library folder with a file in it.
+        hits = [c.artifact for c, where in copies
+                if where and folder.startswith(where + "/") and any(
+                    f.path.lower().startswith(folder[len(where) + 1:] + "/")
+                    for f in c.artifact.files)]
     if file and len(hits) > 1:
         named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
         hits = named or hits
