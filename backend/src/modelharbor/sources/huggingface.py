@@ -148,12 +148,37 @@ def _chat_template(gguf: dict, config: dict) -> str:
 MAX_SIBLINGS = 11
 
 
+_QUANTIZED = "base_model:quantized:"
+
+
+def declared_base(repo: str, tags: Sequence[str]) -> str | None:
+    """The repository of the same author that `repo` says it is a quantization of (the
+    Hub's ``base_model:quantized:<repo>`` tag, which GGUF, MLX and other conversions carry),
+    or None. A base by another author, and a fine-tune, adapter or merge relation, never
+    count: those are other models."""
+    author = repo.partition("/")[0]
+    for tag in tags:
+        if tag.startswith(_QUANTIZED):
+            base = tag[len(_QUANTIZED):]
+            if base != repo and "/" in base and base.partition("/")[0] == author:
+                return base
+    return None
+
+
+def family_of(repo: str, tags: Sequence[str]) -> str:
+    """The family key of a repository: its declared base of the same author, else itself,
+    with a quantization suffix removed (docs/model-browser.md, "Model families"). The
+    declaration is followed one step."""
+    return family(declared_base(repo, tags) or repo)
+
+
 def group_families(results: list[ModelSummary]) -> list[ModelSummary]:
-    """Fold search results that differ only in quantization into one entry, keeping the
-    best-ranked member as the entry and the order of first appearance."""
+    """Fold search results of one family (the same model in another quantization, format or
+    packaging) into one entry, keeping the best-ranked member as the entry and the order of
+    first appearance. Reads the tags the results carry: no request."""
     groups: dict[str, ModelSummary] = {}
     for m in results:
-        key = family(m.repo)
+        key = family_of(m.repo, m.tags)
         head = groups.get(key)
         if head is None:
             m.family, m.members = key, [m.repo]
@@ -266,14 +291,31 @@ class HuggingFaceSource:
                         kept.append(m)
         return kept
 
-    def siblings(self, repo: str) -> list[str]:
-        """Other repos by the same author that differ from `repo` only in quantization."""
-        author, _, _ = repo.partition("/")
-        fam = family(repo)
-        if fam == repo:
-            return []  # no quantization in the name, so nothing to group with
-        found = self.api.list_models(author=author, search=fam.split("/", 1)[1], limit=100)
-        return sorted(m.id for m in found if m.id != repo and family(m.id) == fam)[:MAX_SIBLINGS]
+    def siblings(self, repo: str, tags: Sequence[str] = ()) -> list[str]:
+        """The other repositories of `repo`'s family, `tags` being its own: at most
+        `MAX_SIBLINGS`. Two list requests, whatever the family's size: the author's
+        repositories that declare the family's base, and those named like the family (the
+        list carries each one's tags, so none is read to decide). Past the cap the family is
+        its first `MAX_SIBLINGS` + 1 repositories by name, the last giving way to `repo`
+        when it is not one of them, so every member's page shows the same ones."""
+        author = repo.partition("/")[0]
+        base = declared_base(repo, tags)
+        head = family(base or repo)
+        asks: list[dict[str, Any]] = [
+            {"author": author, "filter": _QUANTIZED + (base or repo), "limit": 100},
+            {"author": author, "search": head.split("/", 1)[1], "limit": 100},
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            found = [m for rows in pool.map(
+                _carried(lambda kw: list(self.api.list_models(**kw))), asks) for m in rows]
+        members = {m.id for m in found
+                   if m.id.partition("/")[0] == author
+                   and family_of(m.id, list(getattr(m, "tags", None) or [])) == head}
+        members |= {repo, base or repo}
+        kept = sorted(members, key=lambda r: (r.lower(), r))[:MAX_SIBLINGS + 1]
+        if repo not in kept:
+            kept[-1] = repo
+        return [r for r in kept if r != repo]
 
     def detail(
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
@@ -281,7 +323,10 @@ class HuggingFaceSource:
         """One model page: the repo's own detail, plus the variants of its sibling repos."""
         with _reading(repo, revision):
             own = self._single(repo, revision, memory_budget_gb)
-            others = self.siblings(repo) if revision is None else []
+            # A pinned revision is that repository alone, and so is one with no variant
+            # (an adapter, issue 176): it is not part of a family.
+            alone = revision is not None or not own.variants
+            others = [] if alone else self.siblings(repo, own.summary.tags)
         if not others:
             return own
 
@@ -300,7 +345,8 @@ class HuggingFaceSource:
         own.variants = variants
         # A sibling with no variant (an adapter, issue 176) is not part of the family.
         own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
-        own.summary.family, own.summary.members = family(repo), list(own.repos)
+        own.summary.family = family_of(repo, own.summary.tags)
+        own.summary.members = list(own.repos)
         own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
         return own
 
