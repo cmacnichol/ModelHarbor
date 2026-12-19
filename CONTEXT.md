@@ -27,7 +27,7 @@ The Discover screen: search a source, read a model card, pick a variant, add it 
 One downloadable choice inside a source repository: a GGUF quantization (with all its shards), a whole MLX/safetensors repo, or, when such a repo keeps weights in more than one place, one build folder of it or its root. A repo can hold many variants; an artifact is exactly one.
 
 **Model family**:
-Source repositories by one author that differ only in quantization. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
+Source repositories by one author that hold the same model in another quantization, format or packaging. A fine-tune, and another author's conversion, are other models. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
 
 **Memory budget**:
 How much of the inference host's memory (VRAM or unified memory) weights and KV cache may use together. The user sets it; it decides whether a variant fits.

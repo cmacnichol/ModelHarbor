@@ -185,7 +185,7 @@ export default function Discover({
           {loading && results.length === 0 && <div className="muted pad">Searching…</div>}
           {!loading && !error && results.length === 0 && <div className="muted pad">No models found.</div>}
           {results.map((m) => {
-            // Sibling repos that differ only in quantization are one entry.
+            // A family (one model in several quantizations or formats) is one entry.
             const [author, name] = (m.family || m.repo).split("/");
             const lib = m.members.flatMap((r) => inLibrary[r] ?? []);
             const grouped = m.members.length > 1;

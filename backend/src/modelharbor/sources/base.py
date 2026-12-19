@@ -25,7 +25,7 @@ class ModelSummary(BaseModel):
     formats: list[str] = []
     gated: bool | str | None = None
     tags: list[str] = []
-    # Sibling repos that differ only in quantization are shown as one model. `repo` is the
+    # The repos of one model family (model-browser.md) are shown as one model. `repo` is the
     # best-ranked member; `members` lists every member found, itself included.
     family: str = ""
     members: list[str] = []

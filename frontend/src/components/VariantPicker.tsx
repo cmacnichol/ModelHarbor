@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from "react";
 import { gb, type Variant } from "../api";
 import { dependencyBadge } from "../variantBadge";
+import { variantSource } from "../variantSource";
 
 const COMMON = new Set(["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]);
 
@@ -13,6 +14,8 @@ export interface VariantPickerProps {
   chosen: string | null; // a variant id
   onChoose: (id: string) => void;
   label: string; // the radio group's accessible name
+  // The family the page combines: each row then says which of its repositories it is from.
+  family?: string;
   bestFit?: string | null; // a variant id, marked "best fit" when there is more than one variant
   // Extra badges for one row, after the best-fit badge.
   tags?: (v: Variant) => ReactNode;
@@ -21,7 +24,7 @@ export interface VariantPickerProps {
   keep?: (v: Variant) => boolean;
 }
 
-export default function VariantPicker({ variants, chosen, onChoose, label, bestFit, tags, keep }: VariantPickerProps) {
+export default function VariantPicker({ variants, chosen, onChoose, label, family, bestFit, tags, keep }: VariantPickerProps) {
   const [showAll, setShowAll] = useState(false);
   // Long quantization lists start folded to the usual choices, the best fit, the selection
   // and whatever the caller keeps.
@@ -39,7 +42,9 @@ export default function VariantPicker({ variants, chosen, onChoose, label, bestF
   return (
     <>
       <div className="options" role="radiogroup" aria-label={label}>
-        {visible.map((v) => (
+        {visible.map((v) => {
+          const source = variantSource(v, family ?? "", variants);
+          return (
           <button
             key={v.id}
             role="radio"
@@ -49,6 +54,7 @@ export default function VariantPicker({ variants, chosen, onChoose, label, bestF
           >
             <span className="mono option-name">{v.quantization ?? v.key}</span>
             <span className="option-tags">
+              {source && <span className="mono muted small" title={`From ${v.repo}`}>{source}</span>}
               {bestFit === v.id && variants.length > 1 && (
                 <span className="badge lib" title="The largest option that fits the memory budget">best fit</span>
               )}
@@ -60,7 +66,8 @@ export default function VariantPicker({ variants, chosen, onChoose, label, bestF
             <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>
             <span className="num option-size">{gb(v.total_bytes)}</span>
           </button>
-        ))}
+          );
+        })}
       </div>
       {foldable && (
         <button className="link" onClick={() => setShowAll(!showAll)}>

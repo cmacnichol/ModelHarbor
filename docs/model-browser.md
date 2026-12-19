@@ -19,12 +19,18 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 
 ## Model families
 
-Many publishers put each quantization in its own repository (`<name>-4bit`, `<name>-8bit`). Repositories by the same author whose names differ only in a quantization suffix (`4bit`…`8bit`, `bf16`, `fp16`, `mxfp4`, with an optional `DWQ`) form one **family**:
+Many publishers put one model in several repositories: one per quantization (`<name>-4bit`, `<name>-8bit`) or one per format and packaging (`<name>`, `<name>-GGUF`, `<name>-MLX`). Repositories by the same author that are the same model in another quantization, format or packaging form one **family**. Two rules say which family a repository belongs to:
 
-- Search results show one entry per family, named without the suffix, with a chip per quantization. Downloads are summed.
-- The model page lists the variants of every repository in the family as download options, smallest first, and marks the best fit across all of them. Each variant keeps its own repository and commit, so the registry entry it prepares names the right one.
+1. **Declared base.** A repository that declares a repository of the same author as the model it is a quantization of (the Hub tag `base_model:quantized:<repo>`, which GGUF, MLX and other conversions carry) belongs to that repository's family, whatever its name.
+2. **Name.** A repository that declares no such base is grouped by name: names that differ only in a quantization suffix (`4bit`…`8bit`, `bf16`, `fp16`, `mxfp4`, `mxfp8`, `nvfp4`, with an optional `DWQ`) are one family. The same suffix is removed from a declared base's name, so both rules name one family.
+
+Repositories of different authors never share a family, so a conversion published by someone else stays a model of its own. Neither does a fine-tune, an adapter or a merge (`base_model:finetune:`, `adapter:`, `merge:`): those are other models. A declaration is followed one step: a repository declaring a base that itself declares another base is in the first one's family.
+
+- Search results show one entry per family, named after the family, with a badge per format and a chip per quantization named in a repository's name. Downloads are summed. The fold reads the tags the search results carry and costs no request.
+- The model page lists the variants of every repository in the family as download options, smallest first, and marks the best fit across all of them. It lists the same repositories whichever of them was opened. Each variant keeps its own repository and commit, so the registry entry it prepares names the right one, and its id (`<repo>#<key>`) is unique on the page. Two repositories can hold the same quantization, so on a family page each option also says which repository it is from: what the repository's name adds to the family's (`GGUF`, `RCO-Imatrix-GGUF`), or the format for the base repository.
 - The header, model card and details come from the repository that was opened, except the commit: on a family page the header shows the commit of the selected variant's repository. A page opened at a pinned revision shows that repository alone.
-- Grouping is by name only. Sibling repositories that fail to load are left out; at most 11 siblings are loaded.
+- Finding the family costs two list requests, whatever its size: the author's repositories that declare the base, and the author's repositories named like the family (the list carries each one's tags). A repository that neither declares the base nor carries the family's name is not found.
+- At most 11 siblings are loaded, one request each. A larger family shows its first 12 repositories by name, the last of them giving way to the opened repository when it is not among them, so every member's page shows the same ones and the rest are reached only by opening them. A sibling that fails to load is left out.
 
 ## Model detail page
 
