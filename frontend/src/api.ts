@@ -26,7 +26,7 @@ export interface ModelSummary {
   formats: string[];
   gated: boolean | string | null;
   tags: string[];
-  family: string; // repo id without its quantization suffix
+  family: string; // the family the repo belongs to: its base repo, without a quantization suffix
   members: string[]; // sibling repos folded into this entry, itself included
   quantizations: string[];
   smallest_bytes: number | null; // only read for a search with a size limit

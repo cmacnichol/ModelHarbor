@@ -229,6 +229,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               key={repo}
               label="Download options"
               variants={detail.variants}
+              family={s.family}
               chosen={chosen}
               onChoose={setChosen}
               bestFit={detail.best_fit}
@@ -253,7 +254,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               }}
             />
             <p className="muted small">
-              {combined && `Combined from ${detail.repos.length} repositories that differ only in quantization. `}
+              {combined && `Combined from ${detail.repos.length} repositories that hold this model in different quantizations or formats. `}
               Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need.
             </p>
 

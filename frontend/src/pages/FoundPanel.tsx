@@ -746,6 +746,7 @@ function MatchEditor({
           <VariantPicker
             label="Variants to match"
             variants={variants}
+            family={detail?.summary.family}
             chosen={chosen}
             onChoose={setChosen}
             keep={(v) => agreements.get(v.id)?.state !== "none"}

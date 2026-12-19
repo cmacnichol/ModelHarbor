@@ -49,12 +49,23 @@ def check_inventory(session: Session, row: EngineStatus, seen: set[tuple[str, st
         return
     expected = placements(session)
     known = set(row.discovered or ())
-    confirmed = {key for key, folder in expected.items() if key in known or folder in seen}
+    confirmed = {key for key, folder in expected.items()
+                 if key in known or folder in seen or _inside(folder, seen)}
     row.discovered = sorted(confirmed)
     if len(confirmed) == len(expected):
         row.discovery_polls = None
     elif confirmed - known:
         row.discovery_polls = 0
+
+
+def _inside(placement: tuple[str, str], seen: set[tuple[str, str]]) -> bool:
+    """Whether the engine listed a folder inside this placement's library folder: a build
+    folder of the repository (issue 249). Builds of one repository share the library folder,
+    so one of them listed confirms the placement of each."""
+    tier, folder = placement
+    prefix = folder.replace("\\", "/").strip("/").lower() + "/"
+    return any(t == tier and d.replace("\\", "/").strip("/").lower().startswith(prefix)
+               for t, d in seen)
 
 
 def pending(row: EngineStatus, change: str | None) -> str | None:

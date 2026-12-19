@@ -42,7 +42,10 @@ class FakeHub:
     sizes = {"org/M-MLX-4bit": 20, "org/M-MLX-6bit": 30, "org/M-MLX-8bit": 200, "org/M-big": 1}
 
     def list_models(self, **kw):
-        assert kw["author"] == "org" and kw["search"] == "M-MLX"
+        assert kw["author"] == "org"
+        if "filter" in kw:  # no repository here declares a base model
+            return []
+        assert kw["search"] in ("M-MLX", "M-big")
         return [SimpleNamespace(id=r) for r in self.sizes]
 
     def model_info(self, repo, revision=None, files_metadata=False):
@@ -217,11 +220,11 @@ def test_search_endpoint_takes_several_formats_and_a_size_limit(client):
     assert client.get("/api/sources/hf/models", params={"format": "exe"}).status_code == 422
 
 
-def test_pinned_revision_and_unquantized_repos_stay_single():
+def test_a_pinned_revision_and_a_repo_with_no_sibling_stay_single():
     src = _source()
-    assert src.detail("org/M-MLX-4bit", "a" * 40, 96).repos == ["org/M-MLX-4bit"]
-    src.api.list_models = None  # must not be called for a repo with no quantization suffix
     assert src.detail("org/M-big", None, 96).repos == ["org/M-big"]
+    src.api.list_models = None  # a pinned revision is that repository alone: no family read
+    assert src.detail("org/M-MLX-4bit", "a" * 40, 96).repos == ["org/M-MLX-4bit"]
 
 
 class AdapterHub(FakeHub):

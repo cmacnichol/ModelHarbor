@@ -31,6 +31,7 @@ from modelharbor.sources.base import (
     VariantInfo,
     no_waiting,
 )
+from modelharbor.sources.variants import build_folder
 
 log = logging.getLogger("modelharbor.updates")
 
@@ -127,9 +128,23 @@ def _same(a: str | None, b: str | None) -> bool:
 
 def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo | None:
     """The variant of the artifact's own repository with its format and quantization, as a
-    download picks it: the one whose include is the artifact's when several are."""
-    own = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format
-           and _same(v.quantization, art.quantization)]
+    download picks it: the one whose include is the artifact's when several are.
+
+    An artifact downloaded from a build folder is that folder's variant, whatever either is
+    labelled now, and has no variant once the folder is gone from a repository that still
+    keeps one build per folder: a label can pass to another build, the folder cannot."""
+    mine = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format]
+    include = list(art.include or [])
+    folder = None if any(_GLOB & set(p) for p in include) else build_folder(include)
+    if folder and art.format != "gguf":
+        builds = [v for v in mine if v.key != "default"]
+        if builds:
+            return next((v for v in builds if v.key == folder), None)
+        # No longer one build per folder: a whole-repository variant of that same folder.
+        whole = [v for v in mine if build_folder(v.include) == folder]
+        if whole:
+            return whole[0]
+    own = [v for v in mine if _same(v.quantization, art.quantization)]
     if not own:
         return None
     return next((v for v in own if sorted(v.include) == sorted(art.include or [])), own[0])

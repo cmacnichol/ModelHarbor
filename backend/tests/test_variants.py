@@ -2,6 +2,7 @@ from modelharbor.sources.variants import (
     RepoFile,
     detect_format,
     fit,
+    folder_quant,
     gguf_quant,
     group_variants,
     mlx_quant,
@@ -180,3 +181,137 @@ def test_a_model_with_an_adapter_beside_it_is_still_one_variant():
     [v] = group_variants("mlx-community/Model-4bit", files, ["mlx"])
     assert {f.path for f in v.files} == {"model.safetensors", "config.json",
                                          "adapters.safetensors"}
+
+
+# ---------------------------------------------------------------- issue 249: build folders
+
+def _build(folder: str, shards: int, size: int) -> list[RepoFile]:
+    return [RepoFile(f"{folder}/config.json", 1),
+            RepoFile(f"{folder}/tokenizer-compat/tokenizer.json", 1),
+            *(RepoFile(f"{folder}/model-{i:05d}-of-{shards:05d}.safetensors", size)
+              for i in range(1, shards + 1))]
+
+
+def _mtp(folder: str, size: int) -> list[RepoFile]:
+    return [RepoFile(f"{folder}/config.json", 1), RepoFile(f"{folder}/model.safetensors", size)]
+
+
+def _mlx_builds() -> list[RepoFile]:
+    """The shape of a repository with one MLX build per folder and a drafter beside each."""
+    return [RepoFile("README.md", 9), RepoFile(".gitattributes", 1),
+            RepoFile("assets/banner.svg", 5), RepoFile("gguf-metrics.csv", 3),
+            *_build("mlx-8bit", 3, 200), *_mtp("mlx-8bit-mtp", 30),
+            *_build("mlx-6bit", 3, 150), *_mtp("mlx-6bit-mtp", 20),
+            *_build("mlx-4bit", 3, 100), *_mtp("mlx-4bit-mtp", 10)]
+
+
+def test_folder_quant_reads_a_build_folder_name():
+    assert folder_quant("mlx-8bit") == "8bit"
+    assert folder_quant("mlx-4bit-dwq") == "4bit-dwq"
+    assert folder_quant("fp8") == "fp8"
+    assert folder_quant("BF16") == "bf16"
+    for name in ("assets", "tokenizer-compat", "onnx", "openvino", "unet", "2_Dense",
+                 "checkpoint-500"):
+        assert folder_quant(name) is None
+
+
+def test_a_repo_with_one_mlx_build_per_folder_has_one_variant_per_build():
+    vs = group_variants("org/Model-35B-MLX", _mlx_builds(), ["mlx"])
+    assert [(v.key, v.quantization, v.format) for v in vs] == [
+        ("mlx-4bit", "4bit", "mlx"), ("mlx-6bit", "6bit", "mlx"), ("mlx-8bit", "8bit", "mlx")]
+    eight = vs[2]
+    assert all(f.path.startswith("mlx-8bit/") for f in eight.files)
+    assert "mlx-8bit/tokenizer-compat/tokenizer.json" in eight.include
+    # The root holds no weights, so its loose files belong to no variant.
+    assert not any(f.path in ("gguf-metrics.csv", "assets/banner.svg")
+                   for v in vs for f in (*v.files, *v.dependencies))
+    assert len({v.key for v in vs}) == 3
+
+
+def test_an_mtp_folder_is_a_dependency_of_its_build_not_a_variant():
+    vs = {v.key: v for v in group_variants("org/Model-35B-MLX", _mlx_builds(), ["mlx"])}
+    assert not any(k.endswith("-mtp") for k in vs)
+    eight = vs["mlx-8bit"]
+    assert sorted(f.path for f in eight.dependencies) == [
+        "mlx-8bit-mtp/config.json", "mlx-8bit-mtp/model.safetensors"]
+    assert eight.total_bytes == 3 * 200 + 2 + 30 + 1
+    # The include names the build and its drafter, and nothing of another build.
+    assert all(p.startswith(("mlx-8bit/", "mlx-8bit-mtp/")) for p in eight.include)
+    assert "mlx-8bit-mtp/model.safetensors" in eight.include
+
+
+def test_root_weights_beside_a_build_folder_are_two_variants():
+    files = [RepoFile("README.md", 9), RepoFile("config.json", 1),
+             RepoFile("model-00001-of-00002.safetensors", 400),
+             RepoFile("model-00002-of-00002.safetensors", 400),
+             RepoFile("assets/banner.svg", 5), RepoFile("tokenizer-compat/vocab.json", 2),
+             RepoFile("fp8/config.json", 1), RepoFile("fp8/model-00001-of-00001.safetensors", 300)]
+    vs = group_variants("org/Model-35B", files, ["safetensors"])
+    assert [(v.key, v.quantization) for v in vs] == [("fp8", "fp8"), ("default", None)]
+    fp8, root = vs
+    assert sorted(f.path for f in fp8.files) == [
+        "fp8/config.json", "fp8/model-00001-of-00001.safetensors"]
+    # Folders that hold no build stay with the root.
+    assert sorted(f.path for f in root.files) == [
+        "assets/banner.svg", "config.json", "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors", "tokenizer-compat/vocab.json"]
+    assert fp8.total_bytes == 301 and root.total_bytes == 808
+
+
+def test_the_root_variant_takes_its_label_from_the_repo_name():
+    files = [RepoFile("model.safetensors", 400), RepoFile("fp8/model.safetensors", 300)]
+    vs = {v.key: v for v in group_variants("org/Model-35B-bf16", files, ["safetensors"])}
+    assert vs["default"].quantization == "bf16" and vs["fp8"].quantization == "fp8"
+
+
+def test_a_repo_with_weights_in_one_place_is_unchanged():
+    # One build folder and nothing else that holds weights: the whole repository, as before.
+    files = [RepoFile("README.md", 9), RepoFile("notes.csv", 2),
+             *_build("mlx-8bit", 2, 100), *_mtp("mlx-8bit-mtp", 10)]
+    [v] = group_variants("org/Model-MLX", files, ["mlx"])
+    assert (v.key, v.quantization) == ("default", None)
+    assert sorted(f.path for f in v.files) == sorted(
+        f.path for f in files if f.path != "README.md")
+    assert v.dependencies == []
+
+
+def test_folders_that_are_not_builds_never_split_a_repo():
+    # Components of one model (a pipeline's parts, a sentence-transformers Dense layer, an
+    # ONNX export) are not builds: their folder names carry no quantization.
+    files = [RepoFile("config.json", 1), RepoFile("model.safetensors", 100),
+             RepoFile("2_Dense/model.safetensors", 5), RepoFile("onnx/model.onnx", 90),
+             RepoFile("unet/diffusion_pytorch_model.safetensors", 50)]
+    [v] = group_variants("org/Embedder", files, ["safetensors"])
+    assert v.key == "default" and len(v.files) == 5
+
+
+def test_build_folders_with_the_same_label_keep_distinct_labels():
+    files = [RepoFile("a-8bit/model.safetensors", 10), RepoFile("b-8bit/model.safetensors", 20)]
+    vs = group_variants("org/Model-MLX", files, ["mlx"])
+    assert [v.key for v in vs] == ["a-8bit", "b-8bit"]
+    assert [v.quantization for v in vs] == ["a-8bit", "b-8bit"]  # neither takes the bare label
+
+
+def test_a_build_folder_holding_only_an_adapter_is_not_a_variant():
+    files = [RepoFile("model.safetensors", 100), RepoFile("fp8/adapter_model.safetensors", 5)]
+    [v] = group_variants("org/Model", files, ["safetensors"])
+    assert v.key == "default" and len(v.files) == 2
+
+
+def test_gguf_quant_reads_bits_per_weight():
+    assert gguf_quant("Model-RCO-Imatrix-4.5bpw.gguf") == "4.5bpw"
+    assert gguf_quant("Model-RCO-Imatrix-2.75bpw.gguf") == "2.75bpw"
+    assert gguf_quant("Model-3.0BPW.gguf") == "3.0bpw"
+    assert gguf_quant("Model-4bpw-00001-of-00002.gguf") == "4bpw"
+    assert gguf_quant("Model-35B.gguf") is None
+
+
+def test_bits_per_weight_gguf_files_are_separate_variants():
+    sizes = {"2.75": 35, "3.0": 36, "3.5": 38, "4.0": 40, "4.5": 42}
+    files = [RepoFile(f"Model-RCO-Imatrix-{b}bpw.gguf", n) for b, n in sizes.items()]
+    files += [RepoFile(f"allocations/Model-RCO-Imatrix-{b}bpw.allocation.txt", 1) for b in sizes]
+    files.append(RepoFile("mmproj-Model-BF16.gguf", 1))
+    vs = group_variants("org/Model-RCO-Imatrix-GGUF", files, ["gguf"])
+    assert [v.key for v in vs] == [f"{b}bpw" for b in sizes]
+    assert all(len(v.files) == 1 and v.quantization == v.key for v in vs)
+    assert "unknown" not in {v.key for v in vs}
