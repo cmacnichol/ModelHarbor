@@ -622,6 +622,8 @@ Part 3. Needs part 1; part 2 is not required.
 
 ## Long-term goal: answer model requests
 
+**Superseded 2026-12-19.** A separate front door answers model requests, not the agent: see [ADR 0006](adr/0006-serving-moves-to-a-front-door.md). The agent's part becomes two hooks (inventory and prepare), reading the front door's state, and a release request. The text below is the earlier design; its make-ready logic is reused by prepare, and llama-swap stays in use until the front door replaces it.
+
 Not scheduled. Decided 2026-12-11: the agent may listen for requests on its own machine. It answers a request for a model, moves the model to the serving tier if it is not there, and starts the engine if the engine cannot load the model itself.
 
 How it would work with what the steps above build:
@@ -885,23 +887,7 @@ Still to check: whether it serves models from the Hugging Face cache or LM Studi
 
 ### Fallback: the agent in the path
 
-Not needed for engines started by a command. It is the small proxy of our own that LM Studio on Windows and oMLX wait for, and is not scheduled. The design:
-
-- **One listening address per engine**, set on the engine in the agent's config (`listen: 0.0.0.0:9002`), off unless set. The LLM gateway's route for that engine points at it. The engine itself can then listen on localhost only, and the firewall rule that today admits callers to the engine's port moves to the agent's.
-- **Callers** are checked by a token the gateway sends, or by an address list; the caller's own headers for the engine are passed on untouched.
-- **What it reads**: the `model` field of a JSON request body (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/responses`). Every other request passes through unread. `GET /v1/models` answers with the engine's list plus the artifacts that can be made ready.
-- **Ready**: the request is passed on and the answer streamed back as it comes, with nothing buffered. This is the path almost every request takes, so it must add no delay worth measuring.
-- **Engine start needed** (`at-start` engine, model on the serving tier): the request is held while the engine starts, up to `hold_s` (default 120), then passed on.
-- **Copy needed** (not on the serving tier): the agent asks for the move and answers at once with `503`, a `Retry-After` header and an OpenAI-style error saying the model is being made ready. Minutes are too long to hold a connection.
-- **Fallback**: a gateway that retries or falls back on `503` (LiteLLM [honours `Retry-After`](https://docs.litellm.ai/docs/proxy/reliability) and can fall back to another model group) can answer the client from another model while the copy runs.
-- **What it gives besides**: an exact request count and the token counts from each answer for step 11, also for engines with no counters, and an exact "a request is running" signal for the in-use guard and for refusing an engine start.
-- **What it costs**: the agent is on the path of every request to that engine. If the agent stops, so does that route, until the service manager restarts it; a gateway can keep a direct route to the engine as its fallback. It runs apart from the file-job loop (its own command, `modelharbor-agent front`), so a 50 GB copy does not slow requests.
-- **The plan's rule** that ModelHarbor does not route client traffic is narrowed, not dropped: clients still have one front door, the LLM gateway; the agent sits between the gateway and the engine on the inference host.
-
-Still to decide when this is built:
-
-- **LM Studio on the Mac**: llama-swap starting its server, or LM Studio left running with the serving tier as its models folder. After the checks on the Mac.
-- **Memory.** Whether the model fits beside what is loaded is the engine's to refuse today; the memory budget in Settings could refuse it earlier.
+Replaced 2026-12-19 by the front door ([ADR 0006](adr/0006-serving-moves-to-a-front-door.md)): a proxy inside the agent is not built. The front door holds requests for every engine it fronts, the ones that load models themselves included, and keeps loaded models inside a memory budget.
 
 ## What this leaves open
 
