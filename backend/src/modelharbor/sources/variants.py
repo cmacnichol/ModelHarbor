@@ -41,13 +41,14 @@ class RepoFile:
 
 @dataclass
 class Variant:
-    # GGUF: the quantization token. Other formats: "default" for the whole repository (or
-    # its root, beside build folders), else the build folder's name.
+    # GGUF: the quantization token, or a Strata build's label. Other formats: "default" for
+    # the whole repository (or its root, beside build folders), else the build folder's name.
     key: str
     format: str                   # gguf | mlx | safetensors | pytorch
     quantization: str | None
     files: list[RepoFile] = field(default_factory=list)
-    # Files the variant brings with it: mmproj projectors, a build folder's `-mtp` drafter.
+    # Files the variant brings with it: mmproj projectors, a build folder's `-mtp` drafter,
+    # a Strata build's table and expert profile.
     dependencies: list[RepoFile] = field(default_factory=list)
 
     @property
@@ -140,8 +141,9 @@ def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = Non
 def group_variants(
     repo: str, files: list[RepoFile], tags: list[str] | None = None
 ) -> list[Variant]:
-    """Split a repo into variants. GGUF → one per quantization. Others → one whole-repo
-    variant, or one per place when weights sit in more than one (`_by_place`)."""
+    """Split a repo into variants. GGUF → one per quantization, and one per Strata build
+    (`strata_builds`). Others → one whole-repo variant, or one per place when weights sit in
+    more than one (`_by_place`)."""
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 
@@ -155,15 +157,125 @@ def group_variants(
     projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
     by_quant: dict[str, Variant] = {}
     for f in visible:
-        if not f.path.lower().endswith(".gguf") or is_projector(f.path):
+        if not f.path.lower().endswith(".gguf") or is_projector(f.path) \
+                or is_strata_part(f.path):
             continue
         q = gguf_quant(f.path) or "unknown"
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
-    variants = sorted(by_quant.values(), key=lambda v: v.total_bytes)
+    builds = strata_builds(visible, set(by_quant))
+    variants = sorted([*by_quant.values(), *builds], key=lambda v: v.total_bytes)
     for v in variants:
-        v.dependencies = list(projectors)
-    return variants
+        v.dependencies = [*v.dependencies, *projectors]
+    return sorted(variants, key=lambda v: v.total_bytes)
+
+
+# ------------------------------------------------------------------ Strata builds
+# A Strata build (issue 257) is a trunk GGUF, its pack folder, a table every build of the
+# repository shares and an expert profile. A source listing carries no GGUF header, so each
+# part is recognised by a marker in its name, delimited so `struck40` or `apple` never is.
+_TRUNK = re.compile(r"(?<![A-Za-z0-9])trunk\d+(?![A-Za-z0-9])", re.IGNORECASE)
+_STRATA_TABLE = re.compile(r"(?<![A-Za-z0-9])PLE(?![A-Za-z0-9])", re.IGNORECASE)
+# Names of the other companion tables and of split builds: not Strata parts, whatever else
+# they carry, so this parser leaves them as they are.
+_NOT_STRATA = re.compile(r"ngram|-main(?![A-Za-z0-9])", re.IGNORECASE)
+PACK_PREFIX = "pack-"                 # `pack-<label>/`: the pack of the build so labelled
+EXPERT_PROFILE = "expert-profile.bin"
+
+
+def _gguf_name(path: str) -> str | None:
+    """The file name of a GGUF that may be a Strata part, shard suffix and extension
+    removed; None for any other file."""
+    name = path.rsplit("/", 1)[-1]
+    if not name.lower().endswith(".gguf") or is_projector(path) or _NOT_STRATA.search(name):
+        return None
+    return _SHARD.sub(".gguf", name)[:-len(".gguf")]
+
+
+def is_trunk(path: str) -> bool:
+    """A Strata build's trunk: a GGUF whose name carries a delimited ``trunk<digits>``."""
+    name = _gguf_name(path)
+    return name is not None and _TRUNK.search(name) is not None
+
+
+def is_strata_table(path: str) -> bool:
+    """The table the Strata builds of a repository share: a GGUF whose name carries a
+    delimited ``PLE`` and no trunk marker. A dependency of a build, never a variant."""
+    name = _gguf_name(path)
+    return name is not None and _STRATA_TABLE.search(name) is not None \
+        and _TRUNK.search(name) is None
+
+
+def is_strata_part(path: str) -> bool:
+    """A GGUF that is only ever part of a Strata build: never a variant on its own."""
+    return is_trunk(path) or is_strata_table(path)
+
+
+def _dir(path: str) -> str:
+    return path.rpartition("/")[0]
+
+
+def strata_builds(files: list[RepoFile], taken: set[str]) -> list[Variant]:
+    """One variant per trunk that is complete: its pack folder is there and the repository
+    holds exactly one table. `taken` holds the keys of the repository's other variants.
+
+    The build's label is the pack folder's label as the trunk's name spells it, a known
+    quantization token in upper case (``Q4_K_M``), anything else as written (``RCO4.5``).
+    The pack is the folder ``pack-<label>`` beside the trunk whose label the trunk's name
+    carries, delimited; the longest such label when several fit. Files: the trunk (all its
+    shards) and every file of the pack. Dependencies: the table and, when the trunk's
+    folder holds one, ``expert-profile.bin``.
+
+    A trunk with no such pack is no variant, and neither is any trunk of a repository with
+    no table or with more than one (which table a build reads is not guessed): a trunk
+    alone cannot be served, so it is never offered as if it were a model. The key is the
+    label; a build whose label another variant of the repository has is keyed and labelled
+    ``<label>-trunk<digits>``, and one whose key is still not unique, or longer than
+    KEY_MAX, is no variant."""
+    trunks: dict[tuple[str, str], list[RepoFile]] = {}
+    for f in files:
+        if is_trunk(f.path):
+            trunks.setdefault((_dir(f.path), _gguf_name(f.path) or ""), []).append(f)
+    tables = [f for f in files if is_strata_table(f.path)]
+    if not trunks or len({(_dir(f.path), _gguf_name(f.path)) for f in tables}) != 1:
+        return []
+    packs: dict[tuple[str, str], list[RepoFile]] = {}   # (folder it is in, label) → files
+    for f in files:
+        parent, _, rest = f.path.rpartition("/")
+        while parent:   # a file belongs to the nearest `pack-` folder above it
+            above, _, folder = parent.rpartition("/")
+            if folder.lower().startswith(PACK_PREFIX) and len(folder) > len(PACK_PREFIX):
+                packs.setdefault((above, folder[len(PACK_PREFIX):].lower()), []).append(f)
+                break
+            parent = above
+
+    found: list[tuple[str, str, Variant]] = []   # (label, trunk marker, variant)
+    for (folder, name), shards in sorted(trunks.items()):
+        spelled = [m.group(0) for where, label in packs if where == folder
+                   for m in [re.search(rf"(?<![A-Za-z0-9]){re.escape(label)}(?![A-Za-z0-9])",
+                                       name, re.IGNORECASE)] if m]
+        if not spelled:
+            continue
+        label = max(spelled, key=len)
+        pack = packs[(folder, label.lower())]
+        if (gguf_quant(label) or "").upper() == label.upper():
+            label = gguf_quant(label) or label
+        profile = [f for f in files if _dir(f.path) == folder
+                   and f.path.rsplit("/", 1)[-1].lower() == EXPERT_PROFILE]
+        marker = _TRUNK.search(name)
+        found.append((label, marker.group(0).lower() if marker else "trunk", Variant(
+            key=label, format="gguf", quantization=label, files=[*shards, *pack],
+            dependencies=[*tables, *profile])))
+
+    labels = Counter(label.lower() for label, _, _ in found)
+    others = {k.lower() for k in taken}
+    for label, marker, v in found:
+        if labels[label.lower()] > 1 or label.lower() in others:
+            v.key = v.quantization = f"{label}-{marker}"
+    keys = Counter(v.key.lower() for _, _, v in found)
+    return [v for _, _, v in found
+            if keys[v.key.lower()] == 1 and v.key.lower() not in others
+            and len(v.key) <= KEY_MAX]
 
 
 def _by_place(repo: str, fmt: str, payload: list[RepoFile]) -> list[Variant]:

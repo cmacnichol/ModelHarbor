@@ -31,7 +31,7 @@ from modelharbor.sources.base import (
     VariantInfo,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder
+from modelharbor.sources.variants import build_folder, is_trunk
 
 log = logging.getLogger("modelharbor.updates")
 
@@ -132,10 +132,21 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
 
     An artifact downloaded from a build folder is that folder's variant, whatever either is
     labelled now, and has no variant once the folder is gone from a repository that still
-    keeps one build per folder: a label can pass to another build, the folder cannot."""
+    keeps one build per folder: a label can pass to another build, the folder cannot.
+
+    An artifact whose files hold a Strata build's trunk is the variant of that trunk, for
+    the same reason (its key gains the trunk marker when another variant takes the label),
+    and has no variant once no complete build holds it. Any other artifact is never a
+    Strata build's variant."""
     mine = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format]
     include = list(art.include or [])
-    folder = None if any(_GLOB & set(p) for p in include) else build_folder(include)
+    exact = not any(_GLOB & set(p) for p in include)
+    folder = build_folder(include) if exact else None
+    if exact and art.format == "gguf":
+        trunks = {p for p in include if is_trunk(p)}
+        if trunks:
+            return next((v for v in mine if trunks <= {f.path for f in v.files}), None)
+        mine = [v for v in mine if not any(is_trunk(f.path) for f in v.files)]
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
