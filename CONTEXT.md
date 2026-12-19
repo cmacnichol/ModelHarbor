@@ -94,7 +94,7 @@ The user's own free text about one artifact, written in the Library. Nothing but
 _Avoid_: "notes" for this (the registry entry's `notes` field is the provisioning repo's remark, not the user's)
 
 **Workload**:
-A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus a serving configuration (engine, profile). Changing what a workload points to is how a model is swapped without touching clients.
+A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus an engine and an engine profile. Changing what a workload points to is how a model is swapped without touching clients.
 _Avoid_: "alias" for this; alias names an artifact
 
 ## Storage
@@ -157,7 +157,7 @@ The policy engine's output: an ordered list of promote/demote actions, plus bloc
 A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions.
 
 **Move request**:
-A request, from the user, an API client, an agent or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.
+A request, from the user, an API client, an agent, the front door or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
@@ -165,14 +165,14 @@ One approved action queued for an agent: copy an artifact to a tier, remove a co
 _Avoid_: "task"
 
 **In use**:
-An artifact an engine reports as loaded, or one an active engine profile or a workload points to, together with its dependencies. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
+An artifact an engine reports as loaded or is configured to serve, or one a workload points to, together with its dependencies. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
 _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 
 **Guard**:
 A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy or an archive copy except by removing the model; never promote without budget headroom.
 
 **Agent**:
-A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, active engine profiles and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.
+A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, what each engine is configured to serve, and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.
 
 **Local agent**:
 The agent built into the ModelHarbor service, working on the service's own machine and mounted volumes. The user enables it per tier, with the Local agent checkbox on the Tiers page: the service then does that tier's file work itself and opens the tier's model folder on its own machine (its root from `local_roots` in `harbor.yml`), whatever host the tier names. It runs a scan or a transfer job only when every tier it touches has it enabled, which is what lets a standalone install scan, download and transfer files. A tier without it waits for an agent on its host, and with no tier enabled the service reads and writes no tier folder.
@@ -184,10 +184,23 @@ _Avoid_: "endpoint profile" (a profile says what an engine serves; see Engine pr
 ## Serving and LLM calls
 
 **Engine**:
-One inference server process on the inference host. Candidates: Splash, oMLX and llama.cpp `llama-server` (example ports 8000–8002). ModelHarbor reads engine state (which models are loaded) to enforce guards.
+One configured inference server on the inference host, such as oMLX or llama.cpp `llama-server`. Candidates: Splash, oMLX and llama.cpp `llama-server` (example ports 8000–8002). A multi-model engine holds several loaded models in one engine instance; a one-model engine has one engine instance per loaded model. ModelHarbor reads engine state (which models are loaded) to enforce guards.
+_Avoid_: "engine" for one running process (that is an engine instance)
+
+**Engine instance**:
+One running process of an engine.
 
 **Engine profile**:
-The configuration that tells one engine which artifact to serve and with which settings. One active profile per engine.
+The load settings a workload carries for its artifact on its engine, such as context length, a draft model and how many requests run at once.
+_Avoid_: "engine profile" for what an engine is set up to serve on its own (say the engine is configured to serve the artifact)
+
+**Resident**:
+A mark in an engine profile: the front door keeps the model loaded and never unloads it to make room or for idleness.
+_Avoid_: "pinned" for this (pinned is a storage policy: the copy stays on the serving tier, loaded or not)
+
+**Front door**:
+The service on the inference host that receives model requests, picks the engine, makes the model ready, loads it and forwards the request. It decides which loaded models leave memory. A separate project from ModelHarbor, which it asks what can be served and to make an artifact ready.
+_Avoid_: "gateway" for this (the LLM gateway routes between the front door and cloud providers), "proxy"
 
 **LLM gateway**:
 The OpenAI-compatible router clients use to reach the engines and any cloud providers (for example Manifest or LiteLLM). Example: `http://gateway.example.lan:4000/v1`. ModelHarbor's own LLM calls go through it as an ordinary client.
