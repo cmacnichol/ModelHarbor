@@ -30,16 +30,19 @@ from modelharbor.sources.base import (
     SourceNotFound,
     SourceRateLimited,
     SourceUnavailable,
+    TableInfo,
     VariantInfo,
 )
 from modelharbor.sources.variants import (
     RepoFile,
+    Variant,
     best_fit,
     capabilities,
     family,
     fit,
     group_variants,
     is_projector,
+    least_bytes,
     mlx_quant,
 )
 
@@ -216,6 +219,27 @@ def merge_results(lists: list[list[ModelSummary]], sort: SortKey) -> list[ModelS
     return [m for m in merged if not (m.repo in seen or seen.add(m.repo))]
 
 
+def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
+    """The variant as the model browser reads it. A split build's size and fit count the
+    table suggested for it; each of its tables carries the size and fit with that table."""
+    suggested = v.suggested_table
+    total = v.total_bytes + ((suggested.size or 0) if suggested else 0)
+    return VariantInfo(
+        key=v.key,
+        format=v.format,
+        quantization=v.quantization,
+        total_bytes=total,
+        fit=fit(total, memory_budget_gb),
+        files=[FileInfo(**f.__dict__) for f in v.files],
+        dependencies=[FileInfo(**f.__dict__) for f in v.dependencies],
+        include=v.include,
+        tables=[TableInfo(**t.__dict__, total_bytes=v.total_bytes + (t.size or 0),
+                          fit=fit(v.total_bytes + (t.size or 0), memory_budget_gb))
+                for t in v.tables],
+        suggested_table=suggested.path if suggested else None,
+    )
+
+
 class HuggingFaceSource:
     name = "huggingface"
 
@@ -263,9 +287,9 @@ class HuggingFaceSource:
         None when no variant has one."""
         info = self.api.model_info(repo, files_metadata=True)
         files = [RepoFile(path=s.rfilename, size=s.size) for s in (info.siblings or [])]
-        sizes = [v.total_bytes for v in group_variants(repo, files, list(info.tags or []))
-                 if v.files and all(f.size is not None for f in v.files + v.dependencies)]
-        return min(sizes, default=None)
+        sizes = [least_bytes(v) for v in group_variants(repo, files, list(info.tags or []))
+                 if v.files]
+        return min((s for s in sizes if s is not None), default=None)
 
     def _under(self, rows: list[ModelSummary], max_gb: float, limit: int) -> list[ModelSummary]:
         """The first `limit` rows, in order, with a variant of at most `max_gb`. A row whose
@@ -372,19 +396,8 @@ class HuggingFaceSource:
             for s in (info.siblings or [])
         ]
         tags = list(info.tags or [])
-        variants = [
-            VariantInfo(
-                key=v.key,
-                format=v.format,
-                quantization=v.quantization,
-                total_bytes=v.total_bytes,
-                fit=fit(v.total_bytes, memory_budget_gb),
-                files=[FileInfo(**f.__dict__) for f in v.files],
-                dependencies=[FileInfo(**f.__dict__) for f in v.dependencies],
-                include=v.include,
-            )
-            for v in group_variants(repo, files, tags)
-        ]
+        variants = [_variant_info(v, memory_budget_gb)
+                    for v in group_variants(repo, files, tags)]
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
         base = card.get("base_model") or []
         gguf = getattr(info, "gguf", None) or {}

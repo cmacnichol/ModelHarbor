@@ -26,6 +26,12 @@ The Discover screen: search a source, read a model card, pick a variant, add it 
 **Variant**:
 One downloadable choice inside a source repository: a GGUF quantization (with all its shards), a whole MLX/safetensors repo, or, when such a repo keeps weights in more than one place, one build folder of it or its root. A repo can hold many variants; an artifact is exactly one.
 
+**Companion table**:
+A lookup table shipped as a file of its own beside a model's weights. It is never a variant.
+
+**Split build**:
+A variant whose weights need exactly one companion table to serve. The user chooses the table when downloading; it is then that artifact's dependency.
+
 **Model family**:
 Source repositories by one author that hold the same model in another quantization, format or packaging. A fine-tune, and another author's conversion, are other models. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
 
@@ -87,7 +93,7 @@ An artifact with no source to download it from again: found on a tier and matche
 _Avoid_: "manifest" alone
 
 **Dependency**:
-Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
+Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a companion table, a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
 The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.

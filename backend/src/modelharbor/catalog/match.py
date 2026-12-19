@@ -104,6 +104,13 @@ def _weights(v: VariantInfo) -> list[tuple[str, int]]:
             if is_weight(f.path)]
 
 
+def tables_found(found: Findable, v: VariantInfo) -> list[str]:
+    """The paths of the split build's tables that are among the found files, by name and
+    size. The main file's agreement is `agrees`; a table is never needed for a match."""
+    have = {(_name(f["path"]), f["size"]) for f in (*found.files, *found.extras)}
+    return [t.path for t in v.tables if (_name(t.path), t.size or 0) in have]
+
+
 def agrees(found: Findable, v: VariantInfo, by_size: bool = False) -> bool:
     """Every weight file of the variant is on disk under the same name with the same size.
     `by_size` drops the name (for a file the user renamed and matched by hand)."""

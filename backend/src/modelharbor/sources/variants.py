@@ -49,6 +49,9 @@ class Variant:
     files: list[RepoFile] = field(default_factory=list)
     # Files the variant brings with it: mmproj projectors, a build folder's `-mtp` drafter.
     dependencies: list[RepoFile] = field(default_factory=list)
+    # A split build only: the repository's companion tables, of which it needs exactly one.
+    # The user chooses; the choice becomes a dependency (`VariantInfo.with_table`).
+    tables: list[RepoFile] = field(default_factory=list)
 
     @property
     def total_bytes(self) -> int:
@@ -58,6 +61,17 @@ class Variant:
     def include(self) -> list[str]:
         """Registry include filter (storage/models.yml convention)."""
         return sorted({f.path for f in self.files + self.dependencies})
+
+    @property
+    def suggested_table(self) -> RepoFile | None:
+        """The table a page selects first: the smallest of the build's own quantization,
+        else the smallest. A suggestion only; nothing downloads a table the user or the
+        request did not name."""
+        if not self.tables:
+            return None
+        own = {gguf_quant(f.path) for f in self.files}
+        same = [t for t in self.tables if gguf_quant(t.path) in own]
+        return min(same or self.tables, key=lambda t: (t.size or 0, t.path))
 
 
 def gguf_quant(path: str) -> str | None:
@@ -125,6 +139,57 @@ def is_projector(path: str) -> bool:
     return "mmproj" in path.rsplit("/", 1)[-1].lower()
 
 
+_TABLE = re.compile(r"(?<![A-Za-z0-9])e?ngram(?![A-Za-z0-9])", re.IGNORECASE)
+_MAIN = re.compile(r"[-_.]main\.gguf$", re.IGNORECASE)
+MAIN_SUFFIX = "-main"
+
+
+def is_table(path: str) -> bool:
+    """A companion table: a GGUF file whose name carries a delimited ``ngram`` or ``engram``
+    marker. A source listing has no GGUF header to ask, so the name decides. Never a
+    variant (issue 257)."""
+    name = path.rsplit("/", 1)[-1]
+    return name.lower().endswith(".gguf") and _TABLE.search(name) is not None
+
+
+def is_split_main(path: str) -> bool:
+    """The main file of a split build (``Model-Q8_0-main.gguf``, shards included): a model
+    that is served together with one companion table."""
+    return _MAIN.search(_SHARD.sub(".gguf", path.rsplit("/", 1)[-1])) is not None
+
+
+def _split_key(path: str, quant: str) -> str:
+    """The key a file's variant is collected under: a split build's main never shares one
+    with a complete build or a table of the same quantization."""
+    return quant + MAIN_SUFFIX if is_split_main(path) else quant
+
+
+def _offer_tables(by_key: dict[str, Variant], tables: list[RepoFile]) -> list[Variant]:
+    """The collected variants, split builds finished: each is keyed and labelled by its
+    quantization alone unless a complete build of the same repository has it (then it
+    keeps ``<quantization>-main``), and is offered every table of the repository. A
+    complete build is offered none, so a repository without a split build lists no table."""
+    out = []
+    for key, v in by_key.items():
+        if v.files and is_split_main(v.files[0].path):
+            plain = key[:-len(MAIN_SUFFIX)]
+            if plain not in by_key:
+                v.key = v.quantization = plain
+            v.tables = sorted(tables, key=lambda t: (t.size or 0, t.path))
+        out.append(v)
+    return out
+
+
+def least_bytes(v: Variant) -> int | None:
+    """Bytes of the variant at its smallest: with its smallest table when it needs one.
+    None when a size is unknown."""
+    sizes = [f.size for f in v.files + v.dependencies]
+    if v.tables:
+        sizes.append(min((t.size for t in v.tables if t.size is not None), default=None)
+                     if all(t.size is not None for t in v.tables) else None)
+    return None if any(s is None for s in sizes) else sum(s or 0 for s in sizes)
+
+
 def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = None) -> str:
     tags = [t.lower() for t in (tags or [])]
     paths = [f.path.lower() for f in files]
@@ -140,8 +205,10 @@ def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = Non
 def group_variants(
     repo: str, files: list[RepoFile], tags: list[str] | None = None
 ) -> list[Variant]:
-    """Split a repo into variants. GGUF → one per quantization. Others → one whole-repo
-    variant, or one per place when weights sit in more than one (`_by_place`)."""
+    """Split a repo into variants. GGUF → one per quantization; a companion table is never
+    one, and a split build's main file is one of its own, offered the repository's tables
+    (`_offer_tables`). Others → one whole-repo variant, or one per place when weights sit
+    in more than one (`_by_place`)."""
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 
@@ -153,14 +220,15 @@ def group_variants(
             Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
 
     projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
+    tables = [f for f in visible if is_table(f.path) and not is_projector(f.path)]
     by_quant: dict[str, Variant] = {}
     for f in visible:
-        if not f.path.lower().endswith(".gguf") or is_projector(f.path):
+        if not f.path.lower().endswith(".gguf") or is_projector(f.path) or is_table(f.path):
             continue
-        q = gguf_quant(f.path) or "unknown"
+        q = _split_key(f.path, gguf_quant(f.path) or "unknown")
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
-    variants = sorted(by_quant.values(), key=lambda v: v.total_bytes)
+    variants = sorted(_offer_tables(by_quant, tables), key=lambda v: v.total_bytes)
     for v in variants:
         v.dependencies = list(projectors)
     return variants

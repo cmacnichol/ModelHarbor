@@ -204,10 +204,20 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
     return _fill(session, art, repo, v, revision, license_, note)
 
 
+def table_needed(repo: str, v: VariantInfo) -> str:
+    """Why a split build is refused without a table, naming the ones to choose from."""
+    names = ", ".join(t.path for t in v.tables)
+    return (f"{v.quantization or v.key} of {repo} is a split build: it is served with one "
+            f"companion table. Choose one of: {names}")
+
+
 def check_source(repo: str, v: VariantInfo, revision: str) -> None:
-    """Raise EntryError (422) for nonportable model paths or a name too long for its
-    column. These name and find the artifact and its files, so they are refused, never
-    cut (catalog/limits.py); the licence, display text, is cut instead (`_fill`)."""
+    """Raise EntryError (422) for a split build with no table chosen, nonportable model
+    paths or a name too long for its column. These name and find the artifact and its
+    files, so they are refused, never cut (catalog/limits.py); the licence, display text,
+    is cut instead (`_fill`)."""
+    if v.tables:   # a split build with no table chosen: nothing locks it as it is
+        raise EntryError(422, table_needed(repo, v))
     files = [*v.files, *v.dependencies]
     if problem := model_path_problem(copy_folder(repo), (f.path for f in files)):
         raise EntryError(422, problem)

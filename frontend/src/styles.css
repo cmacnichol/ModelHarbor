@@ -129,6 +129,8 @@ button.chip.add { padding: 3px 10px; color: var(--muted); border-style: dashed; 
 .lib-entry .copy { margin-right: 4px; }
 .warn-text { color: var(--warn); }
 .add-panel details { margin: 8px 0; }
+.table-choice { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; color: var(--muted); }
+.table-choice select { align-self: flex-start; max-width: 100%; color: var(--text); }
 .add-panel summary { cursor: pointer; color: var(--muted); }
 table.files td { padding: 3px 8px; }
 .card { overflow-wrap: anywhere; }
