@@ -122,6 +122,14 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
             {e.loads ?? "—"}
           </dd>
         </div>
+        {e.front_door && (
+          <div>
+            <dt>Behind</dt>
+            <dd title="Its front door sends it requests. A model both report is one load and is counted once.">
+              {e.front_door}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Active profile</dt>
           <dd>

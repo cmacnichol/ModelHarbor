@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from sqlalchemy import ColumnElement, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
@@ -96,6 +96,7 @@ class EngineReport:
     url: str | None = None
     ui_url: str | None = None       # its web UI, only as the user configured it
     activity: str | None = None     # where its activity is read from: api | log
+    front_door: str | None = None   # the front door on the same agent that it is behind
     error: str | None = None        # why it did not answer
 
     @classmethod
@@ -116,6 +117,7 @@ class EngineReport:
                        for w in workloads or []] if reachable else [], loads=data.get("loads"),
             profile=text("profile"), url=text("url"), ui_url=text("ui_url"),
             activity=text("activity"), error=error,
+            front_door=None if kind == FRONT_DOOR else text("front_door"),
             models=[ModelReport(**{k: v for k, v in m.items()
                                    if k in ModelReport.__dataclass_fields__})
                     for m in data.get("models") or []])
@@ -239,18 +241,21 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
         return reason
     alias = job.artifact.alias
     # A different agent can report a load after this job was claimed.
-    engine = session.scalar(select(EngineState.engine).join(Artifact).where(
-        EngineState.loaded.is_(True), counted(EngineState.agent_id),
-        EngineState.scoped.is_not(True), Artifact.alias == alias).limit(1))
-    if engine:
-        return f"{engine} has {alias} loaded"
+    twice = reported_twice(session)
+    for row in session.scalars(select(EngineState).join(Artifact).where(
+            EngineState.loaded.is_(True), counted(EngineState.agent_id),
+            EngineState.scoped.is_not(True), Artifact.alias == alias)):
+        if (row.agent_id, row.engine, row.artifact_id) not in twice:
+            return f"{row.engine} has {alias} loaded"
     parsed = [EngineReport.from_dict(data) for data in reports]
     answered = {r.name for r in parsed if r.type == FRONT_DOOR and r.reachable}
     for agent_id, name in front_doors(session):
         if agent_id != job.agent_id or name not in answered:
             return f"{name} did not answer, so what it uses is not known"
     use = front_door_use(session)
-    for report in parsed:
+    held: dict[str, set[int]] = {}   # what each front door has loaded, by this read
+    # Front doors first: what one has loaded decides what an engine behind it adds.
+    for report in sorted(parsed, key=lambda r: r.type != FRONT_DOOR):
         if not report.reachable:
             if report.type == FRONT_DOOR:
                 return f"{report.name} did not answer, so what it uses is not known"
@@ -264,7 +269,8 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
             if report.type == FRONT_DOOR:
                 for a in (art, *(older_revisions(session, art) if alias_only else ())):
                     use.append((a, InUse("loaded", report.name, drafts=False)))
-            elif art.alias == alias:
+                    held.setdefault(report.name, set()).add(a.id)
+            elif art.alias == alias and art.id not in held.get(report.front_door or "", ()):
                 return f"{report.name} has {alias} loaded"
         for w in report.workloads:
             use.extend(workload_use(session, w["name"], w["alias"], w["draft"]))
@@ -295,6 +301,21 @@ def workload_use(session: Session, name: str, alias: object,
     if with_draft is not None:
         out.append((with_draft, InUse("dependency", str(alias), drafts=False)))
     return out
+
+
+def reported_twice(session: Session) -> set[tuple[int | None, str, int]]:
+    """(agent, engine, artifact) of each loaded model that the engine's own report and its
+    front door's both have. It is one load, and the front door's report says more of it: the
+    exact revision and the drafts it uses. What only the engine reports is not here, so it
+    keeps the full guard (loaded past the front door, or the front door has not said)."""
+    door = aliased(EngineState)
+    return {(a, e, i) for a, e, i in session.execute(
+        select(EngineState.agent_id, EngineState.engine, EngineState.artifact_id)
+        .join(door, and_(door.engine == EngineState.front_door,
+                         door.agent_id.is_not_distinct_from(EngineState.agent_id),
+                         door.artifact_id == EngineState.artifact_id,
+                         door.scoped.is_(True), door.loaded.is_(True)))
+        .where(EngineState.loaded.is_(True), EngineState.scoped.is_not(True)))}
 
 
 def front_doors(session: Session) -> list[tuple[int | None, str]]:
@@ -366,6 +387,32 @@ def add_usage(session: Session, artifact: Artifact, engine: str, agent: str,
         artifact.last_used = now
 
 
+Resolved = list[tuple[EngineReport, list[tuple[ModelReport, Artifact | None, bool]]]]
+
+
+def _count_once(resolved: Resolved) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+    """For models an engine and its front door both report loaded: the (engine, artifact)
+    pairs whose use is not counted, and the front door's pairs that are busy by the engine's
+    word. The engine's own counters win; without any, the front door's estimate counts."""
+    held = {(r.name, a.id) for r, models in resolved if r.type == FRONT_DOOR
+            for m, a, _ in models if a is not None and m.loaded}
+    both: dict[tuple[str, int], list[tuple[str, ModelReport]]] = {}
+    for report, models in resolved:
+        for m, a, _ in models:
+            if a is not None and m.loaded and (key := (report.front_door or "", a.id)) in held:
+                both.setdefault(key, []).append((report.name, m))
+    skip: set[tuple[str, int]] = set()
+    busy: set[tuple[str, int]] = set()
+    for key, seen in both.items():
+        if any(m.requests is not None or m.tokens_in or m.tokens_out for _, m in seen):
+            skip.add(key)
+        else:
+            skip |= {(engine, key[1]) for engine, _ in seen}
+            if any(m.busy for _, m in seen):
+                busy.add(key)
+    return skip, busy
+
+
 def record(session: Session, agent: Agent | None, host: str, reports: list[EngineReport],
            interval_s: float, now: dt.datetime | None = None) -> None:
     """Keep each engine's report. An engine that did not answer keeps its last report:
@@ -373,14 +420,17 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     now = now or utcnow()
     agent_id = agent.id if agent else None
     agent_name = agent.name if agent else "local"
+    resolved: Resolved = []
     for i, report in enumerate(reports):
         err = problem(i, report)
         if err is not None:   # the local agent's engines (harbor.yml); agents get a 422
             log.warning("engine report not kept: %s", err)
             continue
         _status(session, agent_id, report, now)
-        if not report.reachable:
-            continue
+        if report.reachable:
+            resolved.append((report, [(m, *resolve_model(session, m)) for m in report.models]))
+    skip, busy = _count_once(resolved)
+    for report, models in resolved:
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else
             EngineState.agent_id == agent_id, EngineState.engine == report.name)).all()
@@ -400,8 +450,8 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                 name=limits.cut(w["name"], FrontDoorWorkload.name),
                 draft=draft if _alias(draft) else None))
         served: Artifact | None = None
-        for m in report.models:
-            artifact, alias_only = resolve_model(session, m)
+        behind = limits.cut(report.front_door, EngineState.front_door)
+        for m, artifact, alias_only in models:
             if alias_only and artifact is not None:
                 # An alias says nothing of the revision: the older ones that still have a
                 # copy stay guarded too (no usage is counted for them).
@@ -409,21 +459,26 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                     session.add(EngineState(
                         agent_id=agent_id, engine=report.name,
                         model=limits.cut(m.model, EngineState.model), artifact=older,
-                        loaded=m.loaded, busy=m.busy, scoped=report.type == FRONT_DOOR, seen=now))
+                        loaded=m.loaded, busy=m.busy, scoped=report.type == FRONT_DOOR,
+                        front_door=behind, seen=now))
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),
                                     artifact=artifact, loaded=m.loaded, busy=m.busy,
-                                    scoped=report.type == FRONT_DOOR, seen=now))
+                                    scoped=report.type == FRONT_DOOR, front_door=behind,
+                                    seen=now))
             if artifact is None:
                 continue
             if m.loaded:
                 served = served or artifact
+            if (report.name, artifact.id) in skip:
+                continue   # one load, counted from the other report
             if m.requests is None:
                 # No request counter (issue 105): token counters that grew since the last
                 # report, or a poll that finds the model busy, count as one use for this
                 # report (an estimate: at least one request); the tokens are kept.
-                used = m.busy or m.tokens_in > 0 or m.tokens_out > 0
+                used = (m.busy or m.tokens_in > 0 or m.tokens_out > 0
+                        or (report.name, artifact.id) in busy)
                 add_usage(session, artifact, report.name, agent_name, now,
                           requests=1 if used else 0,
                           tokens_in=m.tokens_in, tokens_out=m.tokens_out,

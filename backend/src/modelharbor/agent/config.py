@@ -135,6 +135,13 @@ def _engines(path: Path, value: object) -> list[dict]:
         if engine.get("models") is not None and not isinstance(engine["models"], dict):
             raise ConfigError(f"`models` of {label} in {path} must be a mapping, not "
                               f"{_kind(engine['models'])}")
+    doors = {str(e["name"]).strip() for e in value if e["type"] == "berth"}
+    for engine in value:
+        door = engine.get("front_door")
+        if door is not None and (engine["type"] == "berth" or not _text(door)
+                                 or str(door).strip() not in doors):
+            raise ConfigError(f"`front_door` of engine {engine['name']} in {path} must name an "
+                              "engine of type berth in the same list")
     return list(value)
 
 

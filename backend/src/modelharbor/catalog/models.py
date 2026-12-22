@@ -590,6 +590,9 @@ class EngineState(Base):
     busy: Mapped[bool] = mapped_column(Boolean, default=False)
     # The engine names every artifact it uses (Berth): linked drafts it does not name are free.
     scoped: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The front door this engine is behind, by its name on the same agent (`front_door` in
+    # agent.yml): a model both report is one load (tiers/engines.py, reported_twice).
+    front_door: Mapped[str | None] = mapped_column(String(60))
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     artifact: Mapped[Artifact | None] = relationship()

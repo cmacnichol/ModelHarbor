@@ -1965,6 +1965,7 @@ The last update check (docs/tiering.md, "Updates").
 | `ui_url` | string \| null | yes |  |
 | `activity` | string \| null | yes |  |
 | `loads` | string \| null | yes |  |
+| `front_door` | string \| null | yes |  |
 | `configured` | boolean | yes |  |
 | `models` | list[[LoadedModelOut](#loadedmodelout)] | yes |  |
 | `profile` | [ProfileOut](#profileout) \| null | yes |  |

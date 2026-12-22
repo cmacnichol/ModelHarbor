@@ -58,6 +58,11 @@ def test_a_mistake_further_down_names_its_own_line(tmp_path):
     (GOOD + "engines:\n  - {name: swap, type: llama-swap}\n", "`url` of engine swap"),
     (GOOD + "engines:\n  - {name: swap, type: llama-swap, url: http://127.0.0.1:8080,"
             " models: [a]}\n", "`models` of engine swap"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " front_door: berth}\n", "`front_door` of engine omlx"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " front_door: swap}\n  - {name: swap, type: llama-swap,"
+            " url: http://127.0.0.1:8080}\n", "`front_door` of engine omlx"),
     ("service: http://127.0.0.1:8765\nname: [a]\n", "`name`"),
 ])
 def test_a_value_of_the_wrong_type_names_its_key(tmp_path, text, key):
