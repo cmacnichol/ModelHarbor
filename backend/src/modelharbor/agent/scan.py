@@ -23,6 +23,7 @@ from modelharbor.sources.variants import (
     _WEIGHT_SUFFIXES,
     RepoFile,
     group_variants,
+    is_companion_table,
     is_projector,
 )
 
@@ -146,10 +147,14 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
         small = [FoundFile(f.path, f.size or 0) for f in files
                  if not f.path.lower().endswith((*_DOC_SUFFIXES, *_WEIGHT_SUFFIXES))]
         variants = group_variants(name, files)
-        owned = {p for v in variants if v.format != "gguf" for p in v.include}
+        # A file that is part of a variant (an MLX build's, a Strata pack's) is no extra.
+        owned = {p for v in variants for p in v.include}
         small = [f for f in small if f.path not in owned]
         for v in variants:
-            mine = [FoundFile(f.path, f.size or 0) for f in (*v.files, *v.dependencies)]
+            # A split build's found files include the companion tables beside it: the
+            # import locks the one the user keeps (docs/tiering.md, "Importing models").
+            mine = [FoundFile(f.path, f.size or 0)
+                    for f in (*v.files, *v.dependencies, *v.tables)]
             weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
             prefix = f"{folder}/" if folder else ""
             if not weights or all(prefix + f.path in covered for f in weights):
@@ -183,9 +188,10 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
 
 def first_gguf(found: Found) -> FoundFile | None:
     """The file whose header a GGUF variant's hint comes from: its first shard, or its one
-    weight file; never a projector."""
+    weight file; never a projector or a companion table."""
     weights = sorted((f for f in found.files if f.path.lower().endswith(".gguf")
-                      and not is_projector(f.path)), key=lambda f: f.path)
+                      and not is_projector(f.path) and not is_companion_table(f.path)),
+                     key=lambda f: f.path)
     first = [f for f in weights if _FIRST_SHARD.search(f.path)]
     return (first or weights or [None])[0]
 

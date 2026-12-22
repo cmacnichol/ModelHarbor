@@ -17,10 +17,12 @@ const OPEN = ["queued", "running", "cancelling"];
 
 export default function DownloadPanel({
   variant,
+  table,
   existing,
   onChanged,
 }: {
-  variant: Variant;
+  variant: Variant; // a split build: with its chosen table (variantTable.ts)
+  table?: string | null; // a split build: the path of the table chosen for it
   existing: Artifact | undefined; // this variant's registry entry, when it has one
   onChanged: () => void; // the catalog changed: reload the library box
 }) {
@@ -108,6 +110,7 @@ export default function DownloadPanel({
         assignment: !chosen ? null : assignment === "automatic" ? "automatic" : Number(assignment),
         personal_use: personal,
         new_alias: newAlias !== undefined,
+        table: table ?? null,
       });
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;

@@ -1303,6 +1303,30 @@ def test_prepare_refuses_with_the_reason(env, draft_pair):
     assert _moves()[0].state == "pending"
 
 
+@pytest.mark.parametrize("model, table", [
+    ("M-Q4_K_M-trunk40.gguf", "M-PLE-FP8.gguf"),            # the table sorts first
+    ("m-Q8_0-main.gguf", "engram/m-engram-Q8_0.gguf"),
+])
+def test_a_build_with_a_companion_table_is_not_offered(env, model, table):
+    """The contract has no role for a table: neither file is passed off as the model."""
+    client, _, token, sc = env
+    build, draft, target = _add("build", on=("ssd",)), _add("draft-build"), _add("target")
+    _link(target, draft)
+    with new_session() as session:
+        for art in (session.get(Artifact, build), session.get(Artifact, draft)):
+            art.format = "gguf"
+            art.files[0].path = model
+            art.files.append(ArtifactFile(path=table, size=10, sha256="a" * 64))
+        session.get(Artifact, target).format = "gguf"
+        session.get(Artifact, target).files[0].path = "target-Q4_K_M.gguf"
+        session.commit()
+    found = _inventory(sc)
+    assert set(found) == {"target"} and found["target"]["drafts"] == []
+    refused = _prepare(client, token, "build")
+    assert refused.status_code == 409 and table in refused.json()["reason"]
+    assert _moves() == []
+
+
 def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
     _, _, _, sc = env
     model = _add("bundled", on=("ssd",))

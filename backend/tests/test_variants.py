@@ -5,6 +5,9 @@ from modelharbor.sources.variants import (
     folder_quant,
     gguf_quant,
     group_variants,
+    is_split_main,
+    is_table,
+    least_bytes,
     mlx_quant,
 )
 
@@ -315,3 +318,80 @@ def test_bits_per_weight_gguf_files_are_separate_variants():
     assert [v.key for v in vs] == [f"{b}bpw" for b in sizes]
     assert all(len(v.files) == 1 and v.quantization == v.key for v in vs)
     assert "unknown" not in {v.key for v in vs}
+
+
+# ------------------------------------------------------------------ companion tables (257)
+def _gb(n: float) -> int:
+    return int(n * 1e9)
+
+
+def test_a_companion_table_is_named_by_a_delimited_marker():
+    assert is_table("Model-ngram-BF16.gguf") and is_table("engram/Model-ENGRAM-Q8_0.gguf")
+    assert is_table("model.ngram.Q8_0.gguf")
+    assert not is_table("Model-Q8_0.gguf") and not is_table("engram/Model-Q8_0-main.gguf")
+    assert not is_table("Kilngram-Q8_0.gguf") and not is_table("Model-ngrams-Q8_0.gguf")
+    assert not is_table("Model-ngram-Q8_0.bin")
+
+
+def test_a_split_main_is_named_by_its_suffix():
+    assert is_split_main("Model-Q8_0-main.gguf")
+    assert is_split_main("Model-Q8_0-main-00001-of-00002.gguf")
+    assert not is_split_main("Model-main-Q8_0.gguf") and not is_split_main("Maintain-Q8_0.gguf")
+
+
+def test_tables_beside_complete_builds_are_not_listed():
+    """The shape of a repository of single-file builds with n-gram tables (issue 257)."""
+    head = "Model-35B-RCO-Imatrix"
+    files = [RepoFile(f"{head}-{b}bpw.gguf", _gb(s))
+             for b, s in (("3.5", 15), ("4.0", 17), ("4.5", 19), ("5.0", 22), ("6.0", 26))]
+    files += [RepoFile("Model-35B-ngram-BF16.gguf", _gb(40.96)),
+              RepoFile("Model-35B-ngram-Q8_0.gguf", _gb(21.76)),
+              RepoFile("mmproj-Model-35B-F16.gguf", _gb(0.9)), RepoFile("README.md", 100)]
+    variants = group_variants("org/Model-35B-RCO-Imatrix-GGUF", files)
+    assert [v.key for v in variants] == ["3.5bpw", "4.0bpw", "4.5bpw", "5.0bpw", "6.0bpw"]
+    for v in variants:
+        assert len(v.files) == 1 and v.tables == [] and v.suggested_table is None
+        assert [d.path for d in v.dependencies] == ["mmproj-Model-35B-F16.gguf"]
+
+
+def _split_repo() -> list[RepoFile]:
+    mains = [("Q3_K_M", 17), ("IQ4_XS", 19), ("Q4_K_M", 21), ("Q5_K_M", 25), ("Q6_K", 29),
+             ("Q8_0", 38.23), ("RCO-Imatrix-4.5bpw", 20)]
+    tables = [("BF16", 40.96), ("IQ4_NL", 11), ("Q4_0", 11.5), ("Q5_0", 14), ("Q5_1", 15),
+              ("Q8_0", 21.76)]
+    return ([RepoFile(f"Model-35B-{q}-main.gguf", _gb(s)) for q, s in mains]
+            + [RepoFile(f"engram/Model-35B-engram-{q}.gguf", _gb(s)) for q, s in tables])
+
+
+def test_each_main_of_a_split_repo_is_a_variant_offered_every_table():
+    variants = group_variants("org/Model-35B-Split-GGUF", _split_repo())
+    assert [v.key for v in variants] == [
+        "Q3_K_M", "IQ4_XS", "4.5bpw", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+    for v in variants:
+        assert v.quantization == v.key
+        assert len(v.files) == 1 and v.files[0].path.endswith("-main.gguf")  # never merged
+        assert v.dependencies == [] and len(v.tables) == 6
+        assert [t.path for t in v.tables][0] == "engram/Model-35B-engram-IQ4_NL.gguf"
+        assert v.include == [v.files[0].path]              # no table until one is chosen
+    q8 = next(v for v in variants if v.key == "Q8_0")
+    assert q8.total_bytes == _gb(38.23)
+    assert q8.suggested_table.path == "engram/Model-35B-engram-Q8_0.gguf"   # its own
+    q6 = next(v for v in variants if v.key == "Q6_K")
+    assert q6.suggested_table.path == "engram/Model-35B-engram-IQ4_NL.gguf"  # the smallest
+    assert least_bytes(q6) == _gb(29) + _gb(11)
+
+
+def test_a_split_build_beside_a_complete_one_of_its_quantization_keeps_its_own_name():
+    files = [RepoFile("m-Q8_0.gguf", 900), RepoFile("m-Q8_0-main.gguf", 500),
+             RepoFile("m-Q4_K_M-main.gguf", 300), RepoFile("m-ngram-Q8_0.gguf", 200),
+             RepoFile("mmproj-m-F16.gguf", 10)]
+    by_key = {v.key: v for v in group_variants("org/m-GGUF", files)}
+    assert sorted(by_key) == ["Q4_K_M", "Q8_0", "Q8_0-main"]
+    assert by_key["Q8_0"].tables == [] and by_key["Q8_0-main"].quantization == "Q8_0-main"
+    assert [t.path for t in by_key["Q8_0-main"].tables] == ["m-ngram-Q8_0.gguf"]
+    assert [d.path for d in by_key["Q4_K_M"].dependencies] == ["mmproj-m-F16.gguf"]
+
+
+def test_a_split_build_in_a_repo_without_tables_offers_none():
+    v, = group_variants("org/m-GGUF", [RepoFile("m-Q8_0-main.gguf", 500)])
+    assert (v.key, v.tables, v.suggested_table) == ("Q8_0", [], None)
