@@ -57,7 +57,7 @@ class MoveIn(BaseModel):
     artifact: str | int  # an alias or an artifact id
     tier: str | int      # a tier name or id
     assign: bool = False  # True: assign the artifact to the tier; False: move it once
-    source: auto.Source = "api"
+    source: auto.PublicSource = "api"
     # Why, shown to the user.
     note: str | None = Field(default=None, max_length=limits.size(MoveRequest.note))
 

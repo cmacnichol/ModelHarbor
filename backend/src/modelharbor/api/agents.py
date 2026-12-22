@@ -22,6 +22,7 @@ from modelharbor.catalog.models import (
     EngineProfile,
     EngineState,
     EngineStatus,
+    FrontDoorWorkload,
     MoveRequest,
     Scan,
     ScanState,
@@ -353,6 +354,7 @@ def remove(agent_id: int, session: SessionDep) -> None:
         req.agent_id = None
     for row in session.scalars(select(EngineState).where(EngineState.agent_id == agent.id)):
         session.delete(row)
+    session.execute(delete(FrontDoorWorkload).where(FrontDoorWorkload.agent_id == agent.id))
     for status in session.scalars(select(EngineStatus).where(
             EngineStatus.agent_id == agent.id)):
         session.delete(status)

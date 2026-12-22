@@ -137,6 +137,8 @@ class ArtifactView:
     # An existing copy job can lose its last source. Keep evaluating its destination
     # without creating work for a model that has never had a verified copy.
     pending_copies: set[str] = field(default_factory=set)
+    required_deps: list[str] | None = None  # unconditional dependencies, when known
+    dependency_in_use: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,7 @@ class Move:
     tier: str
     remove_hotter: bool = False
     asked_by: str = ""
+    members: tuple[str, ...] | None = None  # exact dependencies for a scoped serving move
 
 
 @dataclass(frozen=True)
@@ -243,13 +246,14 @@ class _Planner:
     def _in_use_closure(self) -> set[str]:
         """In-use artifacts plus everything they depend on, transitively."""
         seen: set[str] = set()
-        stack = [a.alias for a in self.arts.values() if a.in_use]
+        stack = [a.alias for a in self.arts.values() if a.in_use or a.dependency_in_use]
         while stack:
             alias = stack.pop()
             if alias in seen or alias not in self.arts:
                 continue
             seen.add(alias)
-            stack.extend(self.arts[alias].deps)
+            a = self.arts[alias]
+            stack.extend(a.deps if a.required_deps is None else a.required_deps)
         return seen
 
     # ------------------------------------------------------------ helpers
@@ -288,7 +292,8 @@ class _Planner:
     def _dependents_staying(self, alias: str, tier: str) -> list[str]:
         return sorted(
             a.alias for a in self.arts.values()
-            if alias in a.deps and a.alias in self.present[tier]
+            if alias in (a.deps if tier != self.hot or a.required_deps is None else a.required_deps)
+            and a.alias in self.present[tier]
         )
 
     def _block(self, op: Op, alias: str, tier: str, rule: str, reason: str,
@@ -381,7 +386,9 @@ class _Planner:
         return True
 
     def promote(self, alias: str, tier: str, rule: str, reason: str,
-                _seen: set[str] | None = None) -> bool:
+                _seen: set[str] | None = None,
+                members: tuple[str, ...] | None = None,
+                keep_loaded: frozenset[str] = frozenset()) -> bool:
         seen = _seen if _seen is not None else set()
         if alias in seen:
             return True
@@ -397,8 +404,10 @@ class _Planner:
             self._block("copy", alias, tier, rule, "superseded by a newer revision")
             return False
         # Dependencies travel first.
-        for dep in a.deps:
-            if not self.promote(dep, tier, rule, f"dependency of {alias}", seen):
+        deps = a.deps if members is None else members
+        for dep in deps:
+            if not self.promote(dep, tier, rule, f"dependency of {alias}", seen,
+                                () if members is not None else None, keep_loaded):
                 self._block("copy", alias, tier, rule, f"dependency {dep} cannot be promoted")
                 return False
         state = self._state(alias, tier)
@@ -416,7 +425,7 @@ class _Planner:
             return False
         high = self._limit(tier, "high_water")
         if high is not None:
-            keep = {alias, *a.deps} | {x for x, t in self.adding if t == tier}
+            keep = {alias, *deps, *keep_loaded} | {x for x, t in self.adding if t == tier}
             if self.may_evict:
                 # Relief the tier needs anyway is plain pressure and does not wait for this
                 # promotion; only the further removals are made for it.
@@ -639,7 +648,9 @@ class _Planner:
             if m.tier == self.hot:
                 # Also when the artifact is there already: a dependency missing there is
                 # promoted (promote brings dependencies first and stops at a present copy).
-                self.promote(m.alias, m.tier, "request", why)
+                keep = frozenset((m.alias, *m.members)) if m.members is not None else frozenset()
+                self.hot_keep.update(keep)
+                self.promote(m.alias, m.tier, "request", why, members=m.members, keep_loaded=keep)
             elif self._state(m.alias, m.tier) != "verified":
                 self._copy_to(a, m.tier, "request", why)
             elif m.remove_hotter:

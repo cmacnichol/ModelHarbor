@@ -36,6 +36,7 @@ const SOURCES: { key: MoveSource; label: string; help: string }[] = [
   { key: "ui", label: "This app", help: "Move once in the Library" },
   { key: "api", label: "API clients", help: "POST /api/moves" },
   { key: "agent", label: "Agents", help: "An agent asking on behalf of an engine on its host" },
+  { key: "front_door", label: "Front door", help: "Berth, asking for a model's files before it loads it" },
   { key: "mcp", label: "MCP clients", help: "Usually a model; it should not approve its own request" },
 ];
 

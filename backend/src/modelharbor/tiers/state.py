@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import select
@@ -14,15 +14,17 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    DependencyKind,
     EngineProfile,
     EngineState,
+    FrontDoorWorkload,
     Tier,
     TierRole,
     Workload,
 )
 from modelharbor.config import GB
 from modelharbor.tiers import access
-from modelharbor.tiers.engines import counted
+from modelharbor.tiers.engines import counted, workload_use
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
 
@@ -85,12 +87,17 @@ class InUse:
 
     kind: Literal["loaded", "profile", "workload", "dependency"]
     name: str  # the engine, "engine/profile", the workload, or the artifact that needs it
+    # Whether every linked draft is in use too: legacy engine reports do not identify their
+    # loaded drafts. Not part of the reason itself, so it never lists one twice.
+    drafts: bool = field(default=True, compare=False)
 
 
 def in_use_reasons(session: Session,
                    loaded_ids: set[int] | None = None) -> dict[int, list[InUse]]:
     """Why each artifact is in use, directly: reported loaded, or pointed to by a workload
-    or an active engine profile. The in-use guard reads the same rows (in_use_ids);
+    or an active engine profile. A front door's workload also keeps the draft it would be
+    served with, loaded or not, so the front door can load it while this service is down.
+    The in-use guard reads the same rows (in_use_ids);
     dependencies are added by dependency_reasons and, for the guard, the policy engine."""
     out: dict[int, list[InUse]] = {}
 
@@ -103,8 +110,11 @@ def in_use_reasons(session: Session,
     # Engines' reports (docs/host-agent.md, step 10), by any agent, quiet ones included;
     # not those of an agent refused for its protocol (engines.counted).
     for row in session.scalars(select(EngineState).where(
-            EngineState.loaded.is_(True), counted(EngineState.agent_id))):
+            EngineState.loaded.is_(True), EngineState.scoped.is_not(True),
+            counted(EngineState.agent_id))):
         add(row.artifact_id, InUse("loaded", row.engine))
+    for artifact, reason in front_door_use(session):
+        add(artifact.id, reason)
     for w in session.scalars(select(Workload)):
         add(w.artifact_id, InUse("workload", w.name))
     for p in session.scalars(select(EngineProfile).where(
@@ -113,10 +123,23 @@ def in_use_reasons(session: Session,
     return out
 
 
+def front_door_use(session: Session) -> list[tuple[Artifact, InUse]]:
+    """What the front doors' last reports keep in use: the exact artifacts they have loaded
+    or loading, and what their workloads point to (ADR 0007)."""
+    out = [(row.artifact, InUse("loaded", row.engine, drafts=False))
+           for row in session.scalars(select(EngineState).where(
+               EngineState.loaded.is_(True), EngineState.scoped.is_(True),
+               counted(EngineState.agent_id))) if row.artifact is not None]
+    for w in session.scalars(select(FrontDoorWorkload).where(
+            counted(FrontDoorWorkload.agent_id)).order_by(FrontDoorWorkload.name)):
+        out += workload_use(session, w.name, w.alias, w.draft)
+    return out
+
+
 def in_use_ids(session: Session, loaded_ids: set[int] | None = None) -> set[int]:
     """Artifacts in use: reported loaded, or pointed to by a workload or an active engine
-    profile. Dependencies are added by the policy engine."""
-    return set(in_use_reasons(session, loaded_ids))
+    profile, including the dependencies they use."""
+    return set(with_dependencies(session, in_use_reasons(session, loaded_ids)))
 
 
 def with_dependencies(session: Session,
@@ -126,23 +149,25 @@ def with_dependencies(session: Session,
     takes (Planner._in_use_closure)."""
     from modelharbor.catalog.models import Dependency
 
-    needs: dict[int, list[int]] = {}
+    needs: dict[int, list[tuple[int, DependencyKind]]] = {}
     for d in session.scalars(select(Dependency)):
-        needs.setdefault(d.artifact_id, []).append(d.requires_id)
+        needs.setdefault(d.artifact_id, []).append((d.requires_id, d.kind))
     labels = {a.id: a.label for a in session.scalars(select(Artifact))}
     out = {k: list(v) for k, v in direct.items()}
-    seen: set[int] = set()
-    stack = list(direct)
+    seen: set[tuple[int, bool]] = set()
+    stack = [(i, any(r.drafts for r in reasons)) for i, reasons in direct.items()]
     while stack:
-        user = stack.pop()
-        if user in seen:
+        user, drafts = stack.pop()
+        if (user, drafts) in seen:
             continue
-        seen.add(user)
-        for dep in needs.get(user, []):
-            reason = InUse("dependency", labels.get(user, "?"))
+        seen.add((user, drafts))
+        for dep, kind in needs.get(user, []):
+            if kind == DependencyKind.draft and not drafts:
+                continue
+            reason = InUse("dependency", labels.get(user, "?"), drafts=drafts)
             if reason not in out.setdefault(dep, []):
                 out[dep].append(reason)
-            stack.append(dep)
+            stack.append((dep, drafts))
     return out
 
 
@@ -173,7 +198,9 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
         ).execution_options(populate_existing=True)
     ).all()
     labels = {a.id: a.label for a in rows}
-    busy = in_use_ids(session, loaded_ids)
+    direct = in_use_reasons(session, loaded_ids)
+    busy = with_dependencies(session, direct)
+    itself = {i for i, reasons in direct.items() if any(r.kind != "dependency" for r in reasons)}
     pending = _pending_copies(session)
     # Where an older revision of each alias has a verified copy: what a copy of the current
     # artifact there replaces in place (jobs.replaced_copies; rule 12).
@@ -190,7 +217,10 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             home=a.assigned_tier.name if a.assigned_tier else None,
             copies={c.tier.name: c.state.value for c in a.copies},  # type: ignore[misc]
             deps=[labels[d.requires_id] for d in a.dependencies if d.requires_id in labels],
-            in_use=a.id in busy,
+            required_deps=[labels[d.requires_id] for d in a.dependencies
+                           if d.requires_id in labels and d.kind != DependencyKind.draft],
+            in_use=a.id in itself,
+            dependency_in_use=a.id in busy and a.id not in itself,
             protected=a.protected,
             superseded=a.superseded,
             last_used=a.last_used,

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import math
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from sqlalchemy import ColumnElement, func, or_, select
@@ -27,12 +29,17 @@ from modelharbor.catalog.models import (
     EngineProfile,
     EngineState,
     EngineStatus,
+    FrontDoorWorkload,
     Tier,
+    TransferJob,
     UsageEvent,
     UsageHour,
     utcnow,
 )
 from modelharbor.tiers import refresh
+
+if TYPE_CHECKING:
+    from modelharbor.tiers.state import InUse
 
 log = logging.getLogger("modelharbor.engines")
 # An engine's name is stored in four tables, a profile's name in one; both find rows again,
@@ -40,6 +47,7 @@ log = logging.getLogger("modelharbor.engines")
 ENGINE_COLUMNS = (EngineState.engine, UsageHour.engine, EngineProfile.engine,
                   EngineStatus.engine)
 PROFILE_COLUMNS = (EngineProfile.name,)
+FRONT_DOOR = "berth"   # the engine type of a front door (ADR 0007)
 # Where an engine's activity is read from (CONTEXT.md, "Engine endpoint").
 ACTIVITY = ("api", "log")
 
@@ -51,6 +59,7 @@ class ModelReport:
     dir: str | None = None
     file: str | None = None
     alias: str | None = None        # the alias `ready` made ready for it (llama-swap)
+    revision: str | None = None     # the exact artifact, as the inventory named it (Berth)
     discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
     busy: bool = False
@@ -80,6 +89,7 @@ class EngineReport:
     reachable: bool = True
     loads: str | None = None
     models: list[ModelReport] = field(default_factory=list)
+    workloads: list[dict] = field(default_factory=list)  # a front door's: name, alias, draft
     profile: str | None = None      # the profile an at-start engine was started with
     # How the engine is reached and read (the engine endpoint), for the Engines page only;
     # an agent before issue 139 sends none of them.
@@ -94,11 +104,18 @@ class EngineReport:
             value = data.get(key)
             return None if value is None or value == "" else str(value)
 
+        kind = str(data.get("type") or "unknown")
+        reachable, error = bool(data.get("reachable", True)), text("error")
+        workloads = data.get("workloads") if kind == FRONT_DOOR else []
+        if reachable and not isinstance(workloads, list):
+            # Not known is not none: its last report keeps guarding.
+            reachable, error = False, "its report has no list of workloads"
         return cls(
-            name=str(data["name"]), type=str(data.get("type") or "unknown"),
-            reachable=bool(data.get("reachable", True)), loads=data.get("loads"),
+            name=str(data["name"]), type=kind, reachable=reachable,
+            workloads=[{"name": str(w["name"]), "alias": w["alias"], "draft": w["draft"]}
+                       for w in workloads or []] if reachable else [], loads=data.get("loads"),
             profile=text("profile"), url=text("url"), ui_url=text("ui_url"),
-            activity=text("activity"), error=text("error"),
+            activity=text("activity"), error=error,
             models=[ModelReport(**{k: v for k, v in m.items()
                                    if k in ModelReport.__dataclass_fields__})
                     for m in data.get("models") or []])
@@ -164,12 +181,15 @@ def matching_copies(session: Session, tier_name: str | None, folder: str | None,
     return hits
 
 
+def _alias(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limits.size(Artifact.alias)
+
+
 def by_alias(session: Session, alias: object) -> Artifact | None:
     """The current artifact of an alias an engine started through `ready`, removed or not
     (fail safe: copies may remain while it is removed). Anything else, or an alias the
     service does not know, is None: the model stays unknown."""
-    if not isinstance(alias, str) or not alias or \
-            len(alias) > limits.size(Artifact.alias):
+    if not _alias(alias):
         return None
     return session.scalars(select(Artifact).where(
         Artifact.alias == alias, Artifact.superseded_by_id.is_(None))).first()
@@ -187,8 +207,13 @@ def older_revisions(session: Session, artifact: Artifact) -> list[Artifact]:
 
 
 def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None, bool]:
-    """Prefer an unambiguous copy. The flag indicates an alias-only match, where the
-    engine could still be using files from an older revision."""
+    """Prefer the exact revision the engine named, then an unambiguous copy. The flag
+    indicates an alias-only match, where the engine could still be using files from an
+    older revision (also when it named a revision this catalog does not know)."""
+    if model.revision and isinstance(model.alias, str):
+        for a in session.scalars(select(Artifact).where(Artifact.alias == model.alias)):
+            if a.exact_revision == model.revision:
+                return a, False
     hits = matching_copies(session, model.tier, model.dir, model.file)
     if len(hits) == 1:
         return hits[0], False
@@ -200,31 +225,107 @@ def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None
     return artifact, artifact is not None
 
 
-def fresh_guard(session: Session, alias: str, reports: list[dict]) -> str | None:
-    """Read-only check before changing serving files. An engine may have loaded a model
-    since the claim. Only the service knows which folders and aliases match its catalog."""
-    from modelharbor.tiers.state import unknown_load
+def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str | None:
+    """Read-only check before `job` changes serving files. An engine may have loaded a model
+    since the claim. Only the service knows which folders and aliases match its catalog.
+
+    A front door must have answered this read: it alone knows its workloads, and one may
+    have changed since its last report (ADR 0007). It names exact revisions, so it guards
+    only the copies the job deletes or replaces; any other engine guards the whole alias."""
+    from modelharbor.tiers import jobs
+    from modelharbor.tiers.state import InUse, front_door_use, unknown_load, with_dependencies
 
     if reason := unknown_load(session):
         return reason
+    alias = job.artifact.alias
     # A different agent can report a load after this job was claimed.
     engine = session.scalar(select(EngineState.engine).join(Artifact).where(
         EngineState.loaded.is_(True), counted(EngineState.agent_id),
-        Artifact.alias == alias).limit(1))
+        EngineState.scoped.is_not(True), Artifact.alias == alias).limit(1))
     if engine:
         return f"{engine} has {alias} loaded"
-    for data in reports:
-        report = EngineReport.from_dict(data)
+    parsed = [EngineReport.from_dict(data) for data in reports]
+    answered = {r.name for r in parsed if r.type == FRONT_DOOR and r.reachable}
+    for agent_id, name in front_doors(session):
+        if agent_id != job.agent_id or name not in answered:
+            return f"{name} did not answer, so what it uses is not known"
+    use = front_door_use(session)
+    for report in parsed:
         if not report.reachable:
+            if report.type == FRONT_DOOR:
+                return f"{report.name} did not answer, so what it uses is not known"
             continue
         for m in report.models:
             if not m.loaded:
                 continue
-            art, _ = resolve_model(session, m)
+            art, alias_only = resolve_model(session, m)
             if art is None:
                 return f"{report.name} has an unknown loaded model ({m.model})"
-            if art.alias == alias:
+            if report.type == FRONT_DOOR:
+                for a in (art, *(older_revisions(session, art) if alias_only else ())):
+                    use.append((a, InUse("loaded", report.name, drafts=False)))
+            elif art.alias == alias:
                 return f"{report.name} has {alias} loaded"
+        for w in report.workloads:
+            use.extend(workload_use(session, w["name"], w["alias"], w["draft"]))
+    direct: dict[int, list[InUse]] = {}
+    for artifact, why in use:
+        direct.setdefault(artifact.id, []).append(why)
+    busy = with_dependencies(session, direct)
+    changed = ([job.artifact] if job.op == "remove" else
+               [c.artifact for c in jobs.replaced_copies(session, job.artifact, job.tier)])
+    for artifact in changed:
+        for why in busy.get(artifact.id, ()):
+            return {"loaded": f"{why.name} has {artifact.label} loaded",
+                    "workload": f"workload {why.name} points to {artifact.label}",
+                    }.get(why.kind, f"{artifact.label} is a dependency of {why.name}, "
+                                    "which is in use")
+    return None
+
+
+def workload_use(session: Session, name: str, alias: object,
+                 draft: object) -> list[tuple[Artifact, InUse]]:
+    """What a front door's workload keeps in use: its alias's current artifact and the draft
+    it would be served with. An older revision is in use only while loaded."""
+    from modelharbor.tiers.state import InUse
+
+    artifact = by_alias(session, alias)
+    out = [] if artifact is None else [(artifact, InUse("workload", name, drafts=False))]
+    with_draft = by_alias(session, draft) if draft != alias else None
+    if with_draft is not None:
+        out.append((with_draft, InUse("dependency", str(alias), drafts=False)))
+    return out
+
+
+def front_doors(session: Session) -> list[tuple[int | None, str]]:
+    """(agent, name) of every front door an agent lists or has reported. One stays here
+    until the user takes it out of the agent's configuration or deletes the agent."""
+    out = {(r.agent_id, r.engine) for r in session.scalars(
+        select(EngineStatus).where(EngineStatus.type == FRONT_DOOR))}
+    for agent in session.scalars(select(Agent)):
+        out |= {(agent.id, str(e["name"])) for e in agent.engines or ()
+                if isinstance(e, dict) and e.get("name") and e.get("type") == FRONT_DOOR}
+    return sorted(out, key=lambda k: (k[0] or 0, k[1]))
+
+
+def front_door_silent(session: Session, interval_s: float | None = None,
+                      now: dt.datetime | None = None) -> str | None:
+    """Why no front door's workloads can be relied on now, or None when each one's last
+    report is an answer and, given the engine interval, is not stale."""
+    for agent_id, name in front_doors(session):
+        row = session.scalars(select(EngineStatus).where(
+            EngineStatus.agent_id.is_(None) if agent_id is None else
+            EngineStatus.agent_id == agent_id, EngineStatus.engine == name)).first()
+        agent = session.get(Agent, agent_id) if agent_id is not None else None
+        if agent is not None and agent.refused:
+            how = "its agent needs an upgrade"
+        else:
+            how = status(row.seen if row else None, row.reachable if row else False,
+                         now or utcnow(), interval_s if interval_s is not None else math.inf)
+            if how == "reachable":
+                continue
+        return (f"{name} cannot be read ({how}), so the workloads it has are not known. "
+                "Start it, or take it out of its agent's configuration if it is gone")
     return None
 
 
@@ -285,6 +386,19 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
             EngineState.agent_id == agent_id, EngineState.engine == report.name)).all()
         for row in old:
             session.delete(row)
+        for row in session.scalars(select(FrontDoorWorkload).where(
+                FrontDoorWorkload.agent_id.is_(None) if agent_id is None else
+                FrontDoorWorkload.agent_id == agent_id,
+                FrontDoorWorkload.engine == report.name)):
+            session.delete(row)
+        for w in report.workloads:
+            draft = w["draft"]
+            if not _alias(w["alias"]):   # no artifact has such an alias
+                continue
+            session.add(FrontDoorWorkload(
+                agent_id=agent_id, engine=report.name, alias=w["alias"],
+                name=limits.cut(w["name"], FrontDoorWorkload.name),
+                draft=draft if _alias(draft) else None))
         served: Artifact | None = None
         for m in report.models:
             artifact, alias_only = resolve_model(session, m)
@@ -295,11 +409,12 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                     session.add(EngineState(
                         agent_id=agent_id, engine=report.name,
                         model=limits.cut(m.model, EngineState.model), artifact=older,
-                        loaded=m.loaded, busy=m.busy, seen=now))
+                        loaded=m.loaded, busy=m.busy, scoped=report.type == FRONT_DOOR, seen=now))
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),
-                                    artifact=artifact, loaded=m.loaded, busy=m.busy, seen=now))
+                                    artifact=artifact, loaded=m.loaded, busy=m.busy,
+                                    scoped=report.type == FRONT_DOOR, seen=now))
             if artifact is None:
                 continue
             if m.loaded:
@@ -341,7 +456,8 @@ def forget(session: Session, agent: Agent | None, keep: set[str]) -> list[str]:
         return column.is_(None) if agent_id is None else column == agent_id
 
     dropped: set[str] = set()
-    for model in (EngineState, EngineStatus) + ((EngineProfile,) if agent_id else ()):
+    for model in (EngineState, EngineStatus, FrontDoorWorkload,
+                  *((EngineProfile,) if agent_id else ())):
         for row in session.scalars(select(model).where(mine(model.agent_id))):
             if row.engine not in keep:
                 dropped.add(row.engine)
@@ -392,6 +508,12 @@ def _profile(session: Session, agent_id: int | None, host: str, report: EngineRe
         return
     rows = session.scalars(select(EngineProfile).where(
         EngineProfile.agent_id == agent_id, EngineProfile.engine == report.name)).all()
+    if report.type == FRONT_DOOR:
+        # Berth reports the files actually in use across its engines; an inferred
+        # always-active profile would pull the entire legacy dependency graph back in.
+        for row in rows:
+            row.active = False
+        return
     name = report.profile or "reported"
     current = next((r for r in rows if r.name == name), None)
     if current is None and served is not None:

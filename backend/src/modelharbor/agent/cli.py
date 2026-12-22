@@ -385,7 +385,8 @@ def cmd_run(cfg, secrets, execute: bool) -> int:
     listener = None
     if cfg.ready_listen and execute:
         from modelharbor.agent.listener import ReadyListener
-        listener = ReadyListener(cfg.ready_listen, agent.client).start()
+        listener = ReadyListener(cfg.ready_listen, agent.client, roots=cfg.roots,
+                                 berth_token=os.environ.get("MODELHARBOR_BERTH_TOKEN")).start()
     elif cfg.ready_listen:
         log.info("dry run: the ready listener is not started (it creates move requests)")
     if not execute:

@@ -965,7 +965,6 @@ def test_a_job_claimed_while_its_request_is_cancelled_keeps_running(env, monkeyp
     before they are withdrawn. The withdrawal is conditional on `queued`, so the claim wins
     and the job is left to finish."""
     from sqlalchemy import update
-    from sqlalchemy.orm import object_session
 
     from modelharbor.tiers import moves
 
@@ -976,13 +975,12 @@ def test_a_job_claimed_while_its_request_is_cancelled_keeps_running(env, monkeyp
         jobq.reconcile(session)
     needs = moves._needs
 
-    def claimed_meanwhile(new, job):
+    def claimed_meanwhile(session, new, job):
         # What dispatch.claim does, on the row only: this session's job still reads queued.
-        session = object_session(job)
         session.execute(update(TransferJob).where(TransferJob.id == job.id)
                         .values(state=JobState.running, claim_id="c1")
                         .execution_options(synchronize_session=False))
-        return needs(new, job)
+        return needs(session, new, job)
 
     monkeypatch.setattr(moves, "_needs", claimed_meanwhile)
     assert client.post(f"/api/moves/{move}/cancel").json()["state"] == "cancelled"

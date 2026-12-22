@@ -492,3 +492,93 @@ def test_counters_are_per_engine(roots):
     assert only(engines.read(b, roots, client(routes)))["requests"] == 0
     routes["/metrics"] = metrics(150, 20, requests=7)
     assert only(engines.read(a, roots, client(routes)))["requests"] == 2
+
+
+# ---------------------------------------------------------------- berth
+
+T1, T2 = "2026-12-21T10:00:00Z", "2026-12-21T10:00:05Z"
+
+
+def _load(alias: str, *deps: str, **kw) -> dict:
+    return {"name": alias, "alias": alias, "revision": f"{alias}@1", "engine": "llama-server",
+            "dependencies": [{"alias": d, "revision": f"{d}@1", "role": "draft"} for d in deps],
+            "in_flight": 0, "queued": 0, "last_request_at": T1, "resident": False, **kw}
+
+
+def _state(loaded=(), loading=(), workloads=()) -> dict:
+    return {"workloads": list(workloads), "loaded": list(loaded), "loading": list(loading)}
+
+
+@pytest.fixture
+def berth(monkeypatch, roots):
+    monkeypatch.setenv("BERTH_TEST_TOKEN", "test-hook")
+
+    def read(state: object, counters: bool = True) -> dict:
+        return engines.read(engine("berth", key_env="BERTH_TEST_TOKEN"), roots,
+                            client({"/v1/state": state}), counters)
+    return read
+
+
+def _busy(report: dict) -> dict[str, bool]:
+    assert report["reachable"], report
+    assert all(m["loaded"] and m["requests"] is None for m in report["models"])
+    return {m["alias"]: m["busy"] for m in report["models"]}
+
+
+def test_berth_reports_loaded_and_loading_with_dependencies(berth):
+    out = berth(_state([_load("coder", "draft", in_flight=1)],
+                       [_load("chat", "chat-draft", queued=1), _load("idle")]))
+    assert _busy(out) == {"coder": True, "draft": True, "chat": True, "chat-draft": True,
+                          "idle": False}
+    assert {m["revision"] for m in out["models"]} == {
+        "coder@1", "draft@1", "chat@1", "chat-draft@1", "idle@1"}
+
+
+def test_berth_reports_two_revisions_of_one_alias(berth):
+    out = berth(_state([_load("m", in_flight=1), _load("m", name="w", revision="m@2")]))
+    assert {m["revision"]: m["busy"] for m in out["models"]} == {"m@1": True, "m@2": False}
+
+
+def test_berth_reports_its_workloads_loaded_or_not(berth):
+    workloads = [{"name": "coding", "alias": "coder", "draft": "draft", "engine": "omlx"},
+                 {"name": "chat", "alias": "chat", "draft": None, "engine": "omlx"}]
+    out = berth(_state(workloads=workloads))
+    assert out["reachable"] and out["models"] == []
+    assert out["workloads"] == [{"name": "coding", "alias": "coder", "draft": "draft"},
+                                {"name": "chat", "alias": "chat", "draft": None}]
+
+
+def _without(key: str, data: dict) -> dict:
+    return {k: v for k, v in data.items() if k != key}
+
+
+@pytest.mark.parametrize("state", [
+    _without("workloads", _state()),
+    _without("loaded", _state()),
+    _without("loading", _state()),
+    _state() | {"workloads": None},
+    _state() | {"loaded": {}},
+    _state([_without("dependencies", _load("coder"))]),     # its draft is not known
+    _state([_without("revision", _load("coder"))]),
+    _state(loading=[_load("coder", dependencies=[{"alias": "draft", "role": "draft"}])]),
+    _state([_load("")]),
+    _state(workloads=[{"name": "coding", "draft": None}]),
+    _state(workloads=[{"name": "coding", "alias": "coder"}]),
+])
+def test_berth_state_that_may_hide_a_use_is_not_reachable(berth, state):
+    out = berth(state)
+    assert not out["reachable"] and out["models"] == []
+
+
+def test_berth_request_between_two_reads_counts_as_use(berth):
+    def state(at, *more):
+        return _state([_load("coder", last_request_at=at), *more])
+
+    assert _busy(berth(state(T1))) == {"coder": False}    # the first read is the baseline
+    assert _busy(berth(state(T1))) == {"coder": False}
+    assert _busy(berth(state(T2), counters=False)) == {"coder": True}
+    assert _busy(berth(state(T2))) == {"coder": True}     # not swallowed by the fresh read
+    assert _busy(berth(state(T2))) == {"coder": False}
+    assert _busy(berth(state(T2, _load("chat")))) == {"coder": False, "chat": True}
+    assert _busy(berth(_state())) == {}
+    assert _busy(berth(state(T2))) == {"coder": False}    # loaded again, no new request

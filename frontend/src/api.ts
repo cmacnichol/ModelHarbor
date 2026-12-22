@@ -357,7 +357,7 @@ export interface ImportRequest {
 }
 
 export type Mode = "off" | "propose" | "auto";
-export type MoveSource = "ui" | "api" | "agent" | "mcp";
+export type MoveSource = "ui" | "api" | "agent" | "mcp" | "front_door";
 
 export interface Automation {
   demand: Mode;

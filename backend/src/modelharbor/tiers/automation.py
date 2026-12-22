@@ -18,7 +18,8 @@ from modelharbor.tiers.policy import REDOWNLOAD, UPDATE, UPDATE_COPY
 
 KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
-Source = Literal["ui", "api", "agent", "mcp"]
+PublicSource = Literal["ui", "api", "agent", "mcp"]
+Source = Literal[PublicSource, "front_door"]
 
 # Rules whose actions come from the user's own explicit choice and so are queued at once:
 # an assignment (pinned, policy, assigned, retire), an approved move request, the archive
@@ -40,6 +41,7 @@ class Requests(BaseModel):
     ui: Mode = "auto"      # the user, in the app
     api: Mode = "auto"     # a script or another service
     agent: Mode = "auto"   # an agent on a host (for example on a model an engine asks for)
+    front_door: Mode = "auto"  # the front door prepares a model (Berth, via its host agent)
     mcp: Mode = "propose"  # an MCP client, usually a model: it suggests, the user approves
 
 

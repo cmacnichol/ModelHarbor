@@ -415,13 +415,14 @@ def _removal_out(p: removal.Plan) -> RemovalOut:
 
 
 @router.get("/artifacts/{artifact_id}/removal", response_model=RemovalOut)
-def removal_preview(artifact_id: int, session: SessionDep) -> RemovalOut:
+def removal_preview(artifact_id: int, session: SessionDep,
+                    cfg: Annotated[Settings, Depends(deps.settings)]) -> RemovalOut:
     """What Remove model would delete: every copy of the artifact on every tier, the
     archive copy included, and the dependencies that go with it; or why it is refused."""
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
-    return _removal_out(removal.plan(session, art))
+    return _removal_out(removal.plan(session, art, cfg.agents.engine_interval_s))
 
 
 @router.post("/artifacts/{artifact_id}/remove", response_model=RemovalOut)
@@ -437,7 +438,7 @@ def remove_model(artifact_id: int, body: RemoveIn, request: Request, session: Se
     if body.confirm != art.label:
         raise HTTPException(422, f"confirm with the model's name, {art.label}")
     try:
-        p = removal.remove(session, art)
+        p = removal.remove(session, art, cfg.agents.engine_interval_s)
     except removal.RemovalError as e:
         session.rollback()
         raise HTTPException(e.status, e.detail) from e

@@ -16,12 +16,14 @@ import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePath
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import yaml
 
 from modelharbor.agent.engines import Engine, adapter, by_id, locate
 from modelharbor.agent.engines.swap import config_commands, ready_alias
+from modelharbor.listen import is_loopback
 
 # ---------------------------------------------------------------- counters
 
@@ -29,6 +31,8 @@ from modelharbor.agent.engines.swap import config_commands, ready_alias
 _LAST: dict[str, dict[str, tuple[int | None, int | None, int | None]]] = {}
 # engine name -> highest activity id seen (llama-swap)
 _LAST_ACTIVITY: dict[str, int] = {}
+# engine name -> load (engine, name, alias) -> its last request time (Berth)
+_LAST_REQUEST: dict[str, dict[tuple[Any, Any, str], Any]] = {}
 _LOCK = threading.Lock()
 
 
@@ -39,6 +43,7 @@ def counters_unchanged():
     with _LOCK:
         last = {k: dict(v) for k, v in _LAST.items()}
         activity = dict(_LAST_ACTIVITY)
+        asked = {k: dict(v) for k, v in _LAST_REQUEST.items()}
     try:
         yield
     finally:
@@ -47,6 +52,8 @@ def counters_unchanged():
             _LAST.update(last)
             _LAST_ACTIVITY.clear()
             _LAST_ACTIVITY.update(activity)
+            _LAST_REQUEST.clear()
+            _LAST_REQUEST.update(asked)
 
 
 def reset_counters() -> None:
@@ -54,6 +61,7 @@ def reset_counters() -> None:
     with _LOCK:
         _LAST.clear()
         _LAST_ACTIVITY.clear()
+        _LAST_REQUEST.clear()
 
 
 def _delta(engine: Engine, model: str, requests: int | None, tokens_in: int | None,
@@ -608,3 +616,59 @@ def _swap_entry(engine: Engine, roots: Mapping[str, Path], name: str, cmd: Any,
         c = counts or [0, 0, 0]
         out.update(requests=c[0], tokens_in=c[1], tokens_out=c[2])
     return out
+
+
+@adapter("berth")
+def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """Berth's `GET /v1/state` (its docs/hook-contract.md). From the contract; unverified
+    against a running Berth.
+
+    Every load in `loaded` or `loading`, and each dependency it names, is reported loaded by
+    alias and revision, even when Berth loaded it from its cached inventory. `workloads` go
+    along as they are. A state that lacks any of what the guard needs raises, so Berth reads
+    as not reachable and its last report keeps guarding (fail safe).
+
+    Berth has no request counter, so `requests` is None and the service estimates use from
+    `busy`: a request in flight or queued now, or a `last_request_at` that moved since the
+    previous read (a short request between two reads). The first read only sets the
+    baseline.
+    """
+    endpoint = urlsplit(engine.url)
+    if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
+        raise ValueError("Berth state requires a loopback HTTP endpoint and a hook token")
+    state = _get(http, f"{engine.url}/v1/state", {"Authorization": f"Bearer {engine.key}"})
+    workloads = [{"name": _berth_text(w, "name"), "alias": _berth_text(w, "alias"),
+                  "draft": None if w["draft"] is None else _berth_text(w, "draft")}
+                 for w in _berth_list(state, "workloads")]
+    with _LOCK:
+        before = _LAST_REQUEST.get(engine.name)
+    asked = dict(before or {})
+    models: dict[tuple[str, str], dict] = {}
+    for load in (*_berth_list(state, "loaded"), *_berth_list(state, "loading")):
+        key = (load.get("engine"), load.get("name"), _berth_text(load, "alias"))
+        at = load.get("last_request_at")
+        used = bool(load.get("in_flight") or load.get("queued"))
+        if at is not None:
+            used = used or (before is not None and before.get(key) != at)
+            asked[key] = at
+        for entry in (load, *_berth_list(load, "dependencies")):
+            alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
+            busy = used or models.get((alias, revision), {}).get("busy", False)
+            models[alias, revision] = {
+                "model": alias, "alias": alias, "revision": revision, "loaded": True,
+                "requests": None, "busy": busy}
+    with _LOCK:
+        _LAST_REQUEST[engine.name] = asked
+    return {"models": list(models.values()), "workloads": workloads}
+
+
+def _berth_list(data: dict, key: str) -> list:
+    if not isinstance(data[key], list):
+        raise ValueError(f"Berth state has no list of {key}")
+    return data[key]
+
+
+def _berth_text(data: dict, key: str) -> str:
+    if not isinstance(data[key], str) or not data[key]:
+        raise ValueError(f"Berth state has an entry without {key}")
+    return data[key]

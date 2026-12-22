@@ -175,6 +175,24 @@ Body (application/json): [ScanReportIn](#scanreportin)
 
 Answers: `200` dict[str, any] (application/json).
 
+### `GET /api/agent/serving/inventory`
+
+Access: agent token.
+
+Every model the front door may serve, by alias, with every matching draft. Paths are relative to the serving tier's root.
+
+Answers: `200` dict[str, any] (application/json).
+
+### `POST /api/agent/serving/prepare`
+
+Access: agent token.
+
+Make one model, what it always needs and, when named, one of its drafts ready.
+
+Body (application/json): [PrepareIn](#preparein)
+
+Answers: `200` any (application/json); `202` no body; `409` no body.
+
 ### `GET /api/agent/tiers`
 
 Access: agent token.
@@ -1489,6 +1507,14 @@ What notes leave ModelHarbor through, and whether an MCP client may report usage
 | `version` | string \| null | no |  |
 | `uptime_s` | number \| null | no |  |
 
+### PrepareIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `alias` | string | yes |  |
+| `draft` | string \| null | yes |  |
+| `request_id` | string | yes |  |
+
 ### ProfileOut
 
 | Field | Type | Required | Default |
@@ -1630,6 +1656,7 @@ What a move request from each kind of requester does.
 | `ui` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `api` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `agent` | "off" \| "propose" \| "auto" | no | `"auto"` |
+| `front_door` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `mcp` | "off" \| "propose" \| "auto" | no | `"propose"` |
 
 ### RevisionOut

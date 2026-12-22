@@ -13,6 +13,7 @@ Every environment variable the `modelharbor` package reads by name, and where. S
 | `MODELHARBOR_AGENT_TOKEN` | modelharbor/agent/config.py: load_secrets |
 | `MODELHARBOR_AGENT_TOKEN_FILE` | modelharbor/agent/config.py: load_secrets |
 | `MODELHARBOR_BEHIND_SSO_PROXY` | modelharbor/config.py: Settings.behind_sso_proxy |
+| `MODELHARBOR_BERTH_TOKEN` | modelharbor/agent/cli.py: cmd_run |
 | `MODELHARBOR_CONFIG` | modelharbor/config.py: config_path<br>modelharbor/config.py: config_source |
 | `MODELHARBOR_DATABASE_URL` | modelharbor/config.py: load_settings |
 | `MODELHARBOR_HOME` | modelharbor/config.py: config_path<br>modelharbor/config.py: home_dir |
