@@ -1111,6 +1111,7 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 | `variant` | string | no | `"default"` |
 | `revision` | string \| null | no |  |
 | `alias` | string \| null | no |  |
+| `table` | string \| null | no |  |
 | `tier_id` | integer \| null | no |  |
 | `assignment` | integer \| "automatic" \| null | no |  |
 | `personal_use` | boolean \| null | no |  |
@@ -1133,6 +1134,7 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `variant` | string | no | `"default"` |
 | `revision` | string \| null | no |  |
 | `alias` | string \| null | no |  |
+| `table` | string \| null | no |  |
 | `tier` | string \| null | no |  |
 | `source` | "api" \| "mcp" | no | `"api"` |
 | `note` | string \| null | no |  |
@@ -1305,6 +1307,7 @@ What a GGUF header says: untrusted text from a file, shown as plain text.
 | `protected` | boolean \| null | no |  |
 | `personal_use` | boolean \| null | no |  |
 | `new_alias` | boolean | no | `false` |
+| `table` | string \| null | no |  |
 
 ### ImportOut
 
@@ -1755,6 +1758,19 @@ What a move request from each kind of requester does.
 | `mcp_assistant` | [McpAssistant](#mcpassistant) | yes |  |
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
 
+### TableInfo
+
+A companion table a split build may be downloaded with.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `size` | integer \| null | no |  |
+| `sha256` | string \| null | no |  |
+| `blob_id` | string \| null | no |  |
+| `total_bytes` | integer | no | `0` |
+| `fit` | string | no | `""` |
+
 ### TagChangeOut
 
 | Field | Type | Required | Default |
@@ -1959,6 +1975,8 @@ The last update check (docs/tiering.md, "Updates").
 | `files` | list[[FileInfo](#fileinfo)] | yes |  |
 | `dependencies` | list[[FileInfo](#fileinfo)] | yes |  |
 | `include` | list[string] | yes |  |
+| `tables` | list[[TableInfo](#tableinfo)] | no | `[]` |
+| `suggested_table` | string \| null | no |  |
 
 ### WaitingOut
 

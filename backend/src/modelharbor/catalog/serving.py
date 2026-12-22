@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.agent.transfer import TransferError, checked_relative
 from modelharbor.catalog.models import Artifact, Copy, CopyState, DependencyKind, Tier
-from modelharbor.sources.variants import MTP_SUFFIX, build_folder
+from modelharbor.sources.variants import MTP_SUFFIX, build_folder, is_companion_table
 from modelharbor.tiers import dispatch, roots
 from modelharbor.tiers.moves import MoveError
 
@@ -119,6 +119,14 @@ def available(artifact: Artifact, tier: Tier) -> bool:
         artifact.assigned_tier is not None and artifact.assigned_tier.id != tier.id))
 
 
+def _companion_table(artifact: Artifact) -> str | None:
+    """The companion table in the artifact's own files (a split or Strata build), if any.
+    The contract has no role for one, so such a build cannot be described to the front door."""
+    if artifact.format != "gguf":
+        return None
+    return next((f.path for f in artifact.files if is_companion_table(f.path)), None)
+
+
 def _primary(artifact: Artifact) -> str:
     paths = sorted(f.path for f in artifact.files)
     if artifact.format == "gguf":
@@ -149,7 +157,8 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
         if (link.kind != DependencyKind.draft or not available(draft, tier)
                 or (draft.format == "gguf") != (artifact.format == "gguf")
                 # The contract has no role for a draft's own dependencies.
-                or any(d.kind != DependencyKind.draft for d in draft.dependencies)):
+                or any(d.kind != DependencyKind.draft for d in draft.dependencies)
+                or _companion_table(draft) is not None):
             continue
         path = _primary(draft)
         if path or draft.format != "gguf":
@@ -165,6 +174,9 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
                         "assigned elsewhere")
     if not artifact.files:
         raise MoveError(f"{artifact.label} has no files in its lock")
+    if (table := _companion_table(artifact)) is not None:
+        raise MoveError(f"{artifact.label} is served with the companion table {table}, which "
+                        "the front door cannot be told about yet")
     primary = _primary(artifact)
     if artifact.format == "gguf" and not primary:
         raise MoveError(f"{artifact.label} has no GGUF target in its lock")

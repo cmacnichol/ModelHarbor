@@ -9,6 +9,7 @@ import DownloadPanel from "./DownloadPanel";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
+import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
 const CAPABILITY: Record<string, { label: string; hint: string }> = {
@@ -39,6 +40,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [revealRequest, setRevealRequest] = useState(0);
+  // The companion table the user chose for a split build, by variant id; a variant not in
+  // it shows its initial selection (variantTable.ts).
+  const [tables, setTables] = useState<Record<string, string>>({});
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -58,6 +62,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     setLibrary(null);
     setError(null);
     setChosen(null);
+    setTables({});
     setAdvice(null);
     setSummary(null);
     api
@@ -88,10 +93,19 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
       .catch(() => setLibrary([]));
   }
 
-  const chosenVariant = useMemo(
-    () => detail?.variants.find((v) => v.id === chosen) ?? null,
-    [detail, chosen],
-  );
+  // Every variant as it would download: a split build with its chosen table, so its row,
+  // size, fit and files count that table. The entry already in the library decides the
+  // first selection (the table it is locked with).
+  const variants = useMemo(() => {
+    const locked = (v: Variant) =>
+      (library ?? [])
+        .filter((a) => !a.superseded && a.repo === v.repo && (a.quantization ?? "default") === (v.quantization ?? "default"))
+        .flatMap((a) => (a.files ?? []).map((f) => f.path));
+    return (detail?.variants ?? []).map((v) => withTable(v, tables[v.id] ?? initialTable(v, locked(v))));
+  }, [detail, library, tables]);
+  const chosenVariant = useMemo(() => variants.find((v) => v.id === chosen) ?? null, [variants, chosen]);
+  // The table that makes the chosen variant what it is shown as (null: it takes none).
+  const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
 
   async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
     setBusy(label);
@@ -235,7 +249,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               label="Download options"
               groupByFormat
               revealRequest={revealRequest}
-              variants={detail.variants}
+              variants={variants}
               family={s.family}
               chosen={chosen}
               onChoose={setChosen}
@@ -276,8 +290,28 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                 </div>
+                {(chosenVariant.tables?.length ?? 0) > 0 && (
+                  <label className="table-choice small">
+                    Companion table
+                    <select
+                      value={chosenTable ?? ""}
+                      onChange={(e) => setTables({ ...tables, [chosenVariant.id]: e.target.value })}
+                    >
+                      {chosenVariant.tables?.map((t) => (
+                        <option key={t.path} value={t.path} title={t.path}>
+                          {tableName(t.path)} · {gb(t.size)}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="muted">
+                      A split build is served with one table from its repository. It downloads with the model; the
+                      size and fit above include it.
+                    </span>
+                  </label>
+                )}
                 <DownloadPanel
                   variant={chosenVariant}
+                  table={chosenTable}
                   existing={inLibrary(chosenVariant)}
                   onChanged={() => loadLibrary(detail.repos)}
                 />
