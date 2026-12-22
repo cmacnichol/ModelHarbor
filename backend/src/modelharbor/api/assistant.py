@@ -1,7 +1,7 @@
 """Assistant endpoints: LLM suggestions only.
 
-They read the catalog (a Library model's note among it) and write nothing: no reply can
-create, change or clear a note, approve or start anything.
+They read the catalog (a Library model's note and tags among it) and write nothing: no reply
+can create, change or clear a note or a tag, approve or start anything.
 """
 
 from __future__ import annotations
@@ -31,17 +31,27 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 
 def _notes(session: Session, *where: Any) -> list[dict[str, Any]]:
-    """The notes of the current Library models matching `where`, or none when the user
-    turned notes off for the assistant. Read only."""
-    if not mcp_assistant(session).assistant_notes:
+    """The notes and tags of the current Library models matching `where`, each left out
+    when the user turned it off for the assistant. Read only."""
+    allowed = mcp_assistant(session)
+    if not (allowed.assistant_notes or allowed.assistant_tags):
         return []
     arts = session.scalars(select(Artifact).where(
         Artifact.superseded_by_id.is_(None), Artifact.removed_at.is_(None),
-        Artifact.user_note.is_not(None), *where,
+        *where,
     ).order_by(Artifact.alias))
-    # Alias, repository and quantization tie each note to the variant it is about.
-    return [{"alias": a.alias, "repo": a.repo, "quantization": a.quantization,
-             "note": a.user_note} for a in arts]
+    out = []
+    for a in arts:
+        said: dict[str, Any] = {}
+        if allowed.assistant_notes and a.user_note:
+            said["note"] = a.user_note
+        if allowed.assistant_tags and a.tags:
+            said["tags"] = list(a.tags)
+        if said:
+            # Alias, repository and quantization tie each entry to the variant it is about.
+            out.append({"alias": a.alias, "repo": a.repo, "quantization": a.quantization}
+                       | said)
+    return out
 
 
 class RepoIn(BaseModel):

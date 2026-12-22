@@ -24,7 +24,7 @@ export function RemovedState({ artifact: a }: { artifact: Artifact }) {
   return (
     <p className="small">
       Removed from the library{a.removed_at ? ` on ${new Date(a.removed_at).toLocaleDateString()}` : ""}. Its
-      alias, lock and note are kept.{" "}
+      alias, lock, note and tags are kept.{" "}
       {isLocal(a) ? (
         "It has no source to download from: scan a tier and import its files to bring it back."
       ) : (
@@ -79,7 +79,7 @@ export default function RemoveModel({ artifact: a, onRemoved }: { artifact: Arti
     <div className="remove-model">
       <strong>Remove model</strong>
       <p className="muted small">
-        Deletes every copy of this model, its archive copy included. The alias, lock and note stay, so Download
+        Deletes every copy of this model, its archive copy included. The alias, lock, note and tags stay, so Download
         again restores it.
       </p>
       {!open && (

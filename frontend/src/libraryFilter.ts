@@ -15,11 +15,12 @@ export const FLAGS: { id: Flag; label: string; hint: string }[] = [
 ];
 
 export interface Filters {
-  text: string; // alias, repository or note contains this, ignoring case
+  text: string; // alias, repository, note or a tag contains this, ignoring case
   formats: string[];
   quants: string[];
   tiers: string[]; // a tier holding a verified copy
   policies: string[]; // storage policy
+  tags: string[]; // the user's tags, compared ignoring case
   showSuperseded: boolean;
   flags: Flag[]; // every chosen flag must hold
   minGb: number | null; // total size, decimal GB
@@ -27,8 +28,25 @@ export interface Filters {
 }
 
 export const emptyFilters = (): Filters => ({
-  text: "", formats: [], quants: [], tiers: [], policies: [], showSuperseded: false, flags: [], minGb: null, maxGb: null,
+  text: "", formats: [], quants: [], tiers: [], policies: [], tags: [], showSuperseded: false, flags: [], minGb: null, maxGb: null,
 });
+
+// Tags compare ignoring case, as the service compares them.
+export const sameTag = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const hasTag = (tags: string[], tag: string) => tags.some((t) => sameTag(t, tag));
+export const tagsInUse = (rows: Artifact[]) => distinct(rows.flatMap((a) => a.tags));
+
+export const toggleTag = (f: Filters, tag: string): Filters => ({
+  ...f, tags: hasTag(f.tags, tag) ? f.tags.filter((t) => !sameTag(t, tag)) : [...f.tags, tag],
+});
+
+// After a tag was renamed (`to`: its name now) or deleted (null) across the library: a filter
+// on it follows the new name, once, or drops it.
+export function followTag(f: Filters, tag: string, to: string | null): Filters {
+  if (!hasTag(f.tags, tag)) return f;
+  const rest = f.tags.filter((t) => !sameTag(t, tag) && !(to !== null && sameTag(t, to)));
+  return { ...f, tags: to === null ? rest : [...rest, to] };
+}
 
 const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
   protected: (a) => a.protected,
@@ -40,7 +58,7 @@ const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
 };
 
 const textMatches = (a: Artifact, text: string) =>
-  [a.label, a.repo, a.note ?? ""].some((s) => s.toLowerCase().includes(text));
+  [a.label, a.repo, a.note ?? "", ...a.tags].some((s) => s.toLowerCase().includes(text));
 
 // Visibility is applied separately so the page can also count the models before filtering.
 export function matches(a: Artifact, f: Filters): boolean {
@@ -49,6 +67,7 @@ export function matches(a: Artifact, f: Filters): boolean {
   if (f.formats.length && !f.formats.includes(a.format)) return false;
   if (f.quants.length && !(a.quantization !== null && f.quants.includes(a.quantization))) return false;
   if (f.policies.length && !f.policies.includes(a.storage_policy)) return false;
+  if (f.tags.length && !f.tags.some((t) => hasTag(a.tags, t))) return false;
   if (f.tiers.length && !a.copies.some((c) => c.state === "verified" && f.tiers.includes(c.tier))) return false;
   if (f.minGb !== null || f.maxGb !== null) {
     if (a.total_bytes === null) return false; // no known size cannot be in a range
@@ -83,6 +102,7 @@ export function quickViews(rows: Artifact[], filters: Filters, showRemoved: bool
 
 export const activeCount = (f: Filters) =>
   (f.text.trim() ? 1 : 0) + f.formats.length + f.quants.length + f.tiers.length + f.policies.length +
+  f.tags.length +
   Number(f.showSuperseded) + f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
 
 // The distinct values a filter can offer, from the catalog itself.
@@ -101,6 +121,7 @@ export function toQuery(f: Filters, sort: SortState | null): string {
   for (const v of f.quants) p.append("quant", v);
   for (const v of f.tiers) p.append("tier", v);
   for (const v of f.policies) p.append("policy", v);
+  for (const v of f.tags) p.append("tag", v);
   if (f.showSuperseded) p.set("showSuperseded", "1");
   for (const v of f.flags) p.append("is", v);
   if (f.minGb !== null) p.set("min", String(f.minGb));
@@ -131,6 +152,7 @@ export function fromQuery(query: string): { filters: Filters; sort: SortState | 
       quants: p.getAll("quant"),
       tiers: p.getAll("tier"),
       policies: p.getAll("policy"),
+      tags: p.getAll("tag").filter((v, i, all) => v.trim() !== "" && all.findIndex((x) => sameTag(x, v)) === i),
       showSuperseded: p.get("showSuperseded") === "1",
       flags: p.getAll("is").filter((v): v is Flag => known.has(v)),
       minGb: num(p.get("min")),
@@ -149,6 +171,7 @@ export function chips(f: Filters): Chip[] {
   for (const v of f.quants) out.push({ label: `quant ${v}`, remove: (x) => ({ ...x, quants: x.quants.filter((y) => y !== v) }) });
   for (const v of f.tiers) out.push({ label: `on ${v}`, remove: (x) => ({ ...x, tiers: x.tiers.filter((y) => y !== v) }) });
   for (const v of f.policies) out.push({ label: `policy ${v}`, remove: (x) => ({ ...x, policies: x.policies.filter((y) => y !== v) }) });
+  for (const v of f.tags) out.push({ label: `tag ${v}`, remove: (x) => ({ ...x, tags: x.tags.filter((y) => y !== v) }) });
   if (f.showSuperseded) out.push({ label: "Show superseded", remove: (x) => ({ ...x, showSuperseded: false }) });
   for (const v of f.flags) {
     const label = FLAGS.find((x) => x.id === v)?.label ?? v;

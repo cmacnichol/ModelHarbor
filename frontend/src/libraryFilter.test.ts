@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quickViews } from "./libraryFilter.ts";
-import { activeCount, apply, chips, emptyFilters, fromQuery, matches, toQuery } from "./libraryFilter.ts";
+import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagsInUse, toggleTag, toQuery } from "./libraryFilter.ts";
 
 // Only the fields the filters read; the rest of an Artifact is not needed here.
 function art(over: Record<string, unknown> = {}) {
   return {
     id: 1, alias: "a", label: "a", repo: "o/a", format: "gguf", quantization: "Q4_K_M",
     total_bytes: 10e9, storage_policy: "cached", protected: false, held: false, superseded: false,
-    removed: null, in_use: [], update: null, note: null, copies: [], ...over,
+    removed: null, in_use: [], update: null, note: null, tags: [], copies: [], ...over,
   } as never;
 }
 const f = (over: Record<string, unknown>) => ({ ...emptyFilters(), ...over });
@@ -102,7 +102,7 @@ test("removed models show only with Show removed or the Removed flag", () => {
 test("the URL round-trips every filter and the sort", () => {
   const filters = f({
     text: "qwen", formats: ["gguf", "mlx"], quants: ["Q4_K_M"], tiers: ["nas-flash"],
-    policies: ["pinned"], flags: ["held", "update"], minGb: 5, maxGb: 80.5,
+    policies: ["pinned"], tags: ["long context", "C++ & Q/A"], flags: ["held", "update"], minGb: 5, maxGb: 80.5,
   });
   const sort = { key: "size" as const, desc: true };
   const query = toQuery(filters, sort);
@@ -125,4 +125,43 @@ test("each active filter value is one chip that removes only itself", () => {
   const after = list[0].remove(filters);
   assert.deepEqual(after.formats, ["mlx"]);
   assert.deepEqual(after.flags, ["held"]);
+});
+
+test("the tags filter matches any chosen tag, ignoring case, and every other filter too", () => {
+  const coding = art({ tags: ["coding", "fast"] });
+  const writing = art({ tags: ["Writing"], format: "mlx", held: true });
+  const rows = [coding, writing, art()];
+  assert.deepEqual(apply(rows, f({ tags: ["CODING"] }), false), [coding]);
+  assert.deepEqual(apply(rows, f({ tags: ["coding", "writing"] }), false), [coding, writing]);
+  assert.deepEqual(apply(rows, f({ tags: ["coding", "writing"], formats: ["mlx"] }), false), [writing]);
+  assert.deepEqual(quickViews(rows, f({ tags: ["coding", "writing"] }), false).map((v) => v.count), [2, 0, 0, 0, 1]);
+  assert.deepEqual(tagsInUse(rows), ["coding", "fast", "Writing"]);
+});
+
+test("a tag in a link that no model has matches nothing and is still a chip", () => {
+  const { filters } = fromQuery("?tag=gone&tag=Gone&tag=");
+  assert.deepEqual(filters, f({ tags: ["gone"] }));
+  assert.deepEqual(apply([art({ tags: ["coding"] }), art()], filters, false), []);
+  const [chip, ...rest] = chips(filters);
+  assert.equal(chip.label, "tag gone");
+  assert.equal(rest.length, activeCount(filters) - 1);
+  assert.deepEqual(chip.remove(filters), emptyFilters());
+});
+
+test("the text box matches a tag, ignoring case", () => {
+  assert.ok(matches(art({ tags: ["Long context"] }), f({ text: "long CON" })));
+  assert.ok(!matches(art({ tags: ["coding"] }), f({ text: "long" })));
+});
+
+test("choosing a tag again, in any letter case, clears it", () => {
+  assert.deepEqual(toggleTag(f({ tags: ["a"] }), "b").tags, ["a", "b"]);
+  assert.deepEqual(toggleTag(f({ tags: ["A", "b"] }), "a").tags, ["b"]);
+});
+
+test("a filter follows a renamed tag, merges it once and drops a deleted one", () => {
+  const filters = f({ tags: ["codign", "Coding", "x"], text: "q" });
+  assert.deepEqual(followTag(filters, "Codign", "coding"), f({ tags: ["x", "coding"], text: "q" }));
+  assert.deepEqual(followTag(filters, "x", null), f({ tags: ["codign", "Coding"], text: "q" }));
+  assert.equal(followTag(filters, "other", "y"), filters);
+  assert.deepEqual(followTag(f({ tags: ["a"] }), "a", "A").tags, ["A"]);
 });

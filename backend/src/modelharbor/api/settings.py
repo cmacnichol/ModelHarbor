@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
@@ -42,15 +42,29 @@ MCP_ASSISTANT_KEY = "mcp_assistant"
 
 
 class McpAssistant(BaseModel):
-    """What notes leave ModelHarbor through, and whether an MCP client may report usage.
+    """What notes and tags leave ModelHarbor through, and whether an MCP client may report
+    usage.
 
     A database without this row (every install from before it) gets these defaults, so
-    usage reports from MCP clients are off after an upgrade.
+    usage reports from MCP clients are off after an upgrade. A row saved before tags
+    existed takes each tags switch from the notes switch beside it, so an upgrade sends no
+    tags where the user had turned notes off.
     """
 
     mcp_notes: bool = True        # the MCP server's model list includes each model's note
     assistant_notes: bool = True  # the assistant's prompt includes Library models' notes
+    mcp_tags: bool = True         # as mcp_notes, for the user's tags
+    assistant_tags: bool = True   # as assistant_notes, for the user's tags
     mcp_usage: bool = False       # a usage report with source "mcp" counts (else refused)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tags_follow_notes(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        return {to: data[of] for of, to in (("mcp_notes", "mcp_tags"),
+                                            ("assistant_notes", "assistant_tags"))
+                if of in data} | data
 
 
 class LLMProviderOut(BaseModel):

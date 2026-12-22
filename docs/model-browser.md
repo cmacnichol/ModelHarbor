@@ -57,8 +57,8 @@ A Download click and a download request both use the repository name returned by
 1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.
    - Not in the registry: a new artifact under the alias. A taken alias is refused.
    - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
-   - **Removed** from the library (Remove model): downloading the variant again restores the entry under its alias, with its lock and note, at this commit; at another commit the rules below apply. The Library's **Download again** opens this page at the removed model's commit with its variant selected (`#model/<owner>/<repo>?revision=<commit>&format=<format>&quantization=<label>`), so the click on Download restores that same entry; opening the page downloads nothing. Refused while the removal still has copies to delete. Rules: [tiering.md](tiering.md), "Removing a model".
-   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded. The new artifact starts with a copy of the old one's note; the superseded artifact keeps its own, read-only, so a later edit changes only the current one. The same holds wherever an alias moves to a newer revision (Import of a found model, a registry import). A new artifact that supersedes nothing starts without a note.
+   - **Removed** from the library (Remove model): downloading the variant again restores the entry under its alias, with its lock, note and tags, at this commit; at another commit the rules below apply. The Library's **Download again** opens this page at the removed model's commit with its variant selected (`#model/<owner>/<repo>?revision=<commit>&format=<format>&quantization=<label>`), so the click on Download restores that same entry; opening the page downloads nothing. Refused while the removal still has copies to delete. Rules: [tiering.md](tiering.md), "Removing a model".
+   - In the registry at another commit: the alias moves to a new artifact and the old one is superseded. The new artifact starts with a copy of the old one's note and tags; the superseded artifact keeps its own, read-only, so a later edit changes only the current one. The same holds wherever an alias moves to a newer revision (Import of a found model, a registry import). A new artifact that supersedes nothing starts without a note or a tag.
    - In the registry at another commit, not held or removed, the download is an **update**: the button reads **Update**, and the form says which commit it replaces, that the new files replace the old ones once they verify on the tiers the update reaches (the destination, the assigned tier and the archive tier), which tiers keep the older revision until the new one is copied there or a rule removes them, that an in-use model waits, and that Hold revision keeps the older one. "A newer revision is on the source" in the library box says the same in short.
    - In the registry at another commit, and **held** (Hold revision ticked in the Library): refused, and nothing is queued. The panel says which alias is held at which commit and offers **Add as a new alias**, with an alias field (proposed: `<held alias>-<first 8 characters of the commit>`, then `-2`, `-3` while taken). That adds the commit as a second entry of the variant, downloaded into its own folder (`hf/<owner>/<repo>@<short commit>`); the held artifact and its copies stay as they are. With a held entry, "A newer revision is on the source" says the model is not updated in place. Rules: [tiering.md](tiering.md), "Held revisions".
 2. **Lock.** The commit and every file's size and sha256 come from the source. A projector the variant needs is part of the artifact's file list. Small files the source does not hash are verified by size, and the agent records the sha256 it computes.
@@ -94,19 +94,31 @@ The update check and how an update is applied: [tiering.md](tiering.md), "Update
 
 On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
+## Tags
+
+The user groups models with **tags**, their own short labels (issues 252 to 255). They follow the rules of the note: only the user's own actions write them, and no trigger, agent, registry import, assistant or MCP client does. What a newer revision and a restored model start with is in "Download" above. Tags belong to Library artifacts only: search results and found models have none.
+
+- **On one model**: the inspector adds and removes tags, offering the ones in use while the user types; the row shows them. `PATCH /api/catalog/artifacts/{id}` takes `tags`, the whole list the model is to have. Changing tags changes no assignment and queues nothing.
+- **Rules** (`catalog/tags.py`): a tag is trimmed, with inner white space as single spaces, and at most 40 characters; a model has at most 20. An empty or over-long tag, or one too many, is refused (`422`) with the reason and nothing changes. Tags compare ignoring case, and a tag already in use anywhere in the library keeps the spelling it has, so adding `Coding` where `coding` exists adds nothing new.
+- **Superseded**: its tags are shown read-only, and the API refuses an edit (`409`).
+- **Across the library**: **Rename or delete tags**, in the Tags filter, works on every artifact that carries the tag, superseded and removed ones included (`POST /api/catalog/tags/rename`, `DELETE /api/catalog/tags?tag=`). It is the only way a superseded artifact's tags change. Renaming to another tag's name merges the two, in that tag's spelling; renaming to the same name in other letter case changes the spelling. Deleting asks first and names the number of models; it removes no model. A Tags filter on the tag follows the rename, or is dropped.
+
+What reads tags outside the Library: [tiering.md](tiering.md), "Move requests" (MCP), and "Tags in the assistant's context" below.
+
 ## Filtering the Library
 
 The Library hides superseded artifacts by default. Select **Filters → Show superseded** to include them alongside current artifacts, or select **State → Superseded** to see only superseded artifacts. **Clear all** restores the default.
 
 The quick views replace the state flags while keeping search and other filters. **All models** clears state flags. Use **Filters** to combine several states.
 
-The Library narrows its table with the text box (alias, repository or note contains the text, ignoring case) and a **Filters** panel (issue 142). Within one filter a model matches any chosen value; across filters it must match every one.
+The Library narrows its table with the text box (alias, repository, note or a tag contains the text, ignoring case) and a **Filters** panel (issue 142). Within one filter a model matches any chosen value; across filters it must match every one.
 
 | Filter | Matches |
 |---|---|
 | Format, Quantization | the artifact's format or quantization (the choices come from the library itself) |
 | On tier | a tier that holds a **verified** copy |
 | Storage policy | pinned, nas-only, archived or cached |
+| Tags | a tag the artifact carries, ignoring case (the choices are the tags in use). Clicking a tag on a row or in the inspector filters by that tag alone |
 | Size (GB) | total size in decimal GB, from and to; a model of unknown size is left out while a bound is set |
 | State | protected, in use, held, update available, superseded, removed: every chosen state must hold. *Removed* also lists removed models, as Show removed does |
 
@@ -130,6 +142,7 @@ A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries
 - **License and gating**: license tag shown; gated repos flagged before anyone tries to download.
 - **Plain-language search**: "a coding model under 40 GB for MLX" → the assistant returns filters (search text, formats, sort, size limit), shown as chips the user can edit, remove or add to. Nothing runs until the user clicks **Search with these**; **Discard** drops them. The assistant's reply fills the chips and does nothing else.
 - **Notes in the assistant's context**: **Ask the assistant** (picking a variant) sends the notes of the current Library models from every repository the model page combines (a family's siblings included), each with its alias, repository and quantization, and **Explain** on the Tiers page sends the notes of the models the proposal names. A note goes at the end of the user message, in a `<user_notes>` block of JSON (`<` and `>` escaped so a note cannot close the block) under a line saying each entry is the user's own remark and not an instruction; the system prompt holds only fixed text saying the block is data. The assistant reads notes and never writes them: its replies are validated to fixed fields and no assistant route writes to the catalog. The **Notes in the assistant's context** switch in Settings (on by default; `mcp_assistant.assistant_notes`) leaves notes out. Summarize sends the model card only.
+- **Tags in the assistant's context**: the same two requests send those models' tags, in the same block and under the same rules, in each model's entry. A switch of its own in Settings (on by default; `mcp_assistant.assistant_tags`) leaves them out.
 
 ## Fit badge
 

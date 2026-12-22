@@ -391,7 +391,7 @@ Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
 
 Access: admin token, when one is set.
 
-Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note is only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either.
+Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note or tags. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -494,6 +494,28 @@ repo -> current artifacts in the catalog and where they are verified (browser ba
 | `repos` | query | string | no | `""` |
 
 Answers: `200` dict[str, list[[LookupOut](#lookupout)]] (application/json).
+
+### `DELETE /api/catalog/tags`
+
+Access: admin token, when one is set.
+
+Take a tag off every model that carries it. Deletes no model, copy or note.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `tag` | query | string | yes |  |
+
+Answers: `200` [TagChangeOut](#tagchangeout) (application/json).
+
+### `POST /api/catalog/tags/rename`
+
+Access: admin token, when one is set.
+
+Rename a tag on every model that carries it. The name of another tag merges the two. The one way, with deleting it, that a superseded artifact's tags change.
+
+Body (application/json): [TagRenameIn](#tagrenamein)
+
+Answers: `200` [TagChangeOut](#tagchangeout) (application/json).
 
 ### `POST /api/catalog/updates/check`
 
@@ -968,6 +990,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `follows` | list[string] | yes |  |
 | `files` | list[[FileOut](#fileout)] | yes |  |
 | `note` | string \| null | yes |  |
+| `tags` | list[string] | no | `[]` |
 | `last_used` | string \| null | no |  |
 | `requests_30d` | integer | no | `0` |
 | `loaded_on` | list[string] | no | `[]` |
@@ -985,6 +1008,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `protected` | boolean \| null | no |  |
 | `held` | boolean \| null | no |  |
 | `note` | string \| null | no |  |
+| `tags` | list[string] \| null | no |  |
 
 ### Automation
 
@@ -1417,12 +1441,14 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 
 ### McpAssistant
 
-What notes leave ModelHarbor through, and whether an MCP client may report usage. A database without this row (every install from before it) gets these defaults, so usage reports from MCP clients are off after an upgrade.
+What notes and tags leave ModelHarbor through, and whether an MCP client may report usage. A database without this row (every install from before it) gets these defaults, so usage reports from MCP clients are off after an upgrade. A row saved before tags existed takes each tags switch from the notes switch beside it, so an upgrade sends no tags where the user had turned notes off.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `mcp_notes` | boolean | no | `true` |
 | `assistant_notes` | boolean | no | `true` |
+| `mcp_tags` | boolean | no | `true` |
+| `assistant_tags` | boolean | no | `true` |
 | `mcp_usage` | boolean | no | `false` |
 
 ### ModelDetail
@@ -1728,6 +1754,20 @@ What a move request from each kind of requester does.
 | `fits_below` | number | yes |  |
 | `mcp_assistant` | [McpAssistant](#mcpassistant) | yes |  |
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
+
+### TagChangeOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `tag` | string \| null | yes |  |
+| `models` | integer | yes |  |
+
+### TagRenameIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `tag` | string | yes |  |
+| `to` | string | yes |  |
 
 ### TierAgentOut
 

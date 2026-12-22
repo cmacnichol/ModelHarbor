@@ -141,8 +141,8 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
 
     The new artifact starts with what the old one had beyond its revision and files: role,
     engines, purpose, personal use, protected, the assigned tier, its folder, its
-    dependencies and the user's note (a copy: ``old`` keeps its own, read-only from here
-    on). Not the hold: a held artifact is never superseded, and a hold the user cleared to
+    dependencies and the user's note and tags (copies: ``old`` keeps its own, read-only from
+    here on). Not the hold: a held artifact is never superseded, and a hold the user cleared to
     update stays cleared. The current
     artifacts that depended on ``old`` depend on the new one from here on, because
     dependencies move with their artifact and a superseded artifact is never promoted. The
@@ -172,6 +172,7 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     new.update_files = new.update_checked_at = new.update_approved = None
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
     new.personal_use, new.user_note = old.personal_use, old.user_note
+    new.tags = list(old.tags or []) or None
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id

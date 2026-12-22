@@ -93,6 +93,10 @@ Another artifact an artifact needs to serve: a speculative-decoding draft, a vis
 The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.
 _Avoid_: "notes" for this (the registry entry's `notes` field is the provisioning repo's remark, not the user's)
 
+**Tag**:
+A short label the user puts on an artifact in the Library, to group and find models. An artifact can have several; tags compare ignoring case, and the library holds one spelling of each. Nothing but the user writes one; a superseded artifact's tags are read-only, except that renaming or deleting a tag reaches every artifact that carries it.
+_Avoid_: "tag" for a source's own labels on a repository (say "source tag"), "category"
+
 **Workload**:
 A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus an engine and an engine profile. Workloads belong to the front door, which reports them; ModelHarbor does not edit them. Changing what a workload points to is how a model is swapped without touching clients.
 _Avoid_: "alias" for this; alias names an artifact
@@ -131,7 +135,7 @@ To assign an artifact to the archive tier: its working copies are removed once i
 _Avoid_: "archive" as a verb
 
 **Remove model**:
-To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock and note, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use, pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
+To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock, note and tags, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use, pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
 _Avoid_: "delete" for removing one copy (say which copy)
 
 **Download staging**:

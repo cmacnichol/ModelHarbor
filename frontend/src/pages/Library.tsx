@@ -16,9 +16,10 @@ import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactC
 import LibraryFilters from "../components/LibraryFilters";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
+import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
 import { downloadAgainHref } from "../modelLink";
-import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
+import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
@@ -207,6 +208,8 @@ export default function Library({ visible, feed, onAddress }: {
     if (kind === "move") moveOnce(a, id);
     else assign(a, id);
   }
+
+  const filterByTag = (tag: string) => setFilters({ ...filters, tags: [tag] });
 
   function toggleNote(a: Artifact) {
     inspect(a.id);
@@ -501,6 +504,13 @@ export default function Library({ visible, feed, onAddress }: {
             )}
           </>
         )}
+        {(!a.superseded || a.tags.length > 0) && (
+          <>
+            <h4>Tags</h4>
+            <TagEditor artifact={a} inUse={tagsInUse(rows ?? [])} onFilter={filterByTag}
+              onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
+          </>
+        )}
         {checkable(a) && (
           <div className="update-detail small">
             <strong>Update</strong> <UpdateText a={a} auto={autoUpdates} jobs={jobs} />{" "}
@@ -530,7 +540,7 @@ export default function Library({ visible, feed, onAddress }: {
         <span className="muted">{shown.length}</span>
         <span className="spacer" />
         {removedCount > 0 && (
-          <label className="check small" title="Models removed from the library: alias, lock and note are kept">
+          <label className="check small" title="Models removed from the library: alias, lock, note and tags are kept">
             <input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} />
             Show removed ({removedCount})
           </label>
@@ -568,8 +578,8 @@ export default function Library({ visible, feed, onAddress }: {
             type="search"
             className="library-filter"
             value={filters.text}
-            placeholder="Filter by alias, repository or note"
-            aria-label="Filter models by alias, repository or note"
+            placeholder="Filter by alias, repository, note or tag"
+            aria-label="Filter models by alias, repository, note or tag"
             onChange={(e) => setFilters({ ...filters, text: e.target.value })}
           />
         )}
@@ -585,7 +595,8 @@ export default function Library({ visible, feed, onAddress }: {
           onClick={() => onSort(sort.key)}>{sort.desc ? "↓" : "↑"}</button>}
         <button onClick={() => setPanel("transfers")}>⇄ {feed.active.count} active</button>
       </div>
-      {rows && rows.length > 0 && <LibraryFilters rows={rows} tiers={tiers} filters={filters} onChange={setFilters} />}
+      {rows && rows.length > 0 && <LibraryFilters rows={rows} tiers={tiers} filters={filters} onChange={setFilters}
+        onTagsChanged={loadCatalog} />}
       {note && <div className="note" role="status">{note}</div>}
       {heldUpdate && (
         <div className="note" role="status">
@@ -644,6 +655,14 @@ export default function Library({ visible, feed, onAddress }: {
                         </button>
                       )}
                       <div className="repo muted small" title={a.repo}>{a.repo}</div>
+                      {a.tags.length > 0 && (
+                        <div className="tags">
+                          {a.tags.map((t) => (
+                            <button key={t} className="tag" title={`Show the models tagged ${t}`}
+                              onClick={() => filterByTag(t)}>{t}</button>
+                          ))}
+                        </div>
+                      )}
                       {a.removed === "removed" && !isSelected(a) &&
                         !a.superseded && !a.repo.startsWith("local/") && (
                         <a
@@ -669,7 +688,7 @@ export default function Library({ visible, feed, onAddress }: {
                           title={
                             a.removed === "removing"
                               ? `Being removed: ${a.copies.length} copy record(s) left`
-                              : "Removed from the library; alias, lock and note are kept"
+                              : "Removed from the library; alias, lock, note and tags are kept"
                           }
                         >
                           {a.removed}
