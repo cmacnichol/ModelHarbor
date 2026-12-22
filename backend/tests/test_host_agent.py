@@ -1266,6 +1266,111 @@ def test_remove_model_needs_a_front_door_report_that_is_not_stale(world):
     assert len(preview()) == 1 and "stale" in preview()[0]
 
 
+# An engine behind the front door is read twice: by its own adapter and in Berth's state.
+
+def _omlx(*models: dict, **kw) -> dict:
+    """A direct report on the oMLX that Berth fronts."""
+    return {"name": "omlx", "type": "omlx", "url": "http://127.0.0.1:8001", "loads": "itself",
+            "front_door": "berth", "models": list(models), **kw}
+
+
+def _direct(alias: str, **kw) -> dict:
+    return {"model": f"{alias}-mlx", "tier": "ssd", "dir": f"hf/org/{alias}", "loaded": True,
+            **kw}
+
+
+def _drafted(roots) -> tuple[int, int]:
+    from modelharbor.catalog.models import Dependency, DependencyKind
+    model, draft = (_artifact(roots, on="ssd", alias=a) for a in ("m", "draft"))
+    with new_session() as session:
+        session.add(Dependency(artifact_id=model, requires_id=draft, kind=DependencyKind.draft))
+        session.commit()
+    return model, draft
+
+
+@pytest.mark.parametrize("door_first", [True, False])
+def test_a_model_an_engine_and_its_front_door_both_report_is_one_load(world, door_first):
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    model, draft = _drafted(roots)
+    both = [_berth(loaded=[("m", _rev("m"))]), _omlx(_direct("m"))]
+    _report(client, token, *(both if door_first else both[::-1]))
+    assert _in_use() == {model}                       # the front door names no draft
+    assert _fresh(agent_id, draft, *both) is None
+    assert _fresh(agent_id, model, *both) == "berth has m loaded"
+    in_use = {a["label"]: a["in_use"] for a in client.get("/api/catalog/artifacts").json()}
+    assert [r["name"] for r in in_use["m"]] == ["berth"]
+
+    drafting = [_berth(loaded=[("m", _rev("m")), ("draft", _rev("draft"))]), both[1]]
+    assert _fresh(agent_id, draft, *drafting) == "berth has draft loaded"
+    _report(client, token, _berth(), _omlx())         # unloaded: nothing lingers
+    assert _in_use() == set()
+
+
+def test_what_only_the_engine_reports_keeps_the_full_guard(world):
+    """Loaded past the front door, or the front door is not the engine's: the engine does not
+    name its draft, so every linked one stays in use."""
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    model, draft = _drafted(roots)
+    held = _berth(loaded=[("m", _rev("m"))])
+    for reports in (
+            [_berth(), _omlx(_direct("m"))],                         # not in Berth's state
+            [held, _omlx(_direct("m"), front_door=None)],            # not said to be behind it
+            [held, _omlx(_direct("m"), front_door="other")],         # behind one not reported
+            [_berth(loaded=[("draft", _rev("draft"))]), _omlx(_direct("m"))]):
+        _report(client, token, *reports)
+        assert _in_use() == {model, draft}, reports
+        assert _fresh(agent_id, model, *reports) == "omlx has m loaded", reports
+
+
+def test_only_the_same_agents_front_door_covers_an_engine(world):
+    client, _, roots = world
+    _, one = _add_agent(client)
+    _, two = _add_agent(client, "ai-02")
+    model, draft = _drafted(roots)
+    _report(client, one, _berth(loaded=[("m", _rev("m"))]))
+    _report(client, two, _omlx(_direct("m")))
+    assert _in_use() == {model, draft}
+
+
+def test_an_engine_behind_a_silent_front_door_still_guards(world):
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    model, draft = _drafted(roots)
+    _report(client, token, _berth(), _omlx())
+    _report(client, token, SILENT, _omlx(_direct("m")))
+    assert _in_use() == {model, draft}
+    assert "did not answer" in _fresh(agent_id, draft, SILENT, _omlx(_direct("m")))
+
+
+@pytest.mark.parametrize("door_first", [True, False])
+def test_use_both_report_is_counted_once(world, door_first):
+    """The engine's own counters win; without any, the front door's estimate counts."""
+    from modelharbor.catalog.models import UsageHour
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    model = _artifact(roots, on="ssd")
+
+    def report(door_busy, **counts):
+        door = _berth(loaded=[("m", _rev("m"))])
+        door["models"][0] |= {"requests": None, "busy": door_busy}
+        pair = [door, _omlx(_direct("m", **counts))]
+        _report(client, token, *(pair if door_first else pair[::-1]))
+        with new_session() as session:
+            rows = session.scalars(select(UsageHour).where(UsageHour.artifact_id == model)).all()
+            return (sum(r.requests for r in rows), sum(r.tokens_out for r in rows),
+                    sum(r.seconds_loaded for r in rows) / 15)
+
+    assert report(True, requests=3, tokens_out=70) == (3, 70, 1)
+    assert report(True, requests=0) == (3, 70, 2)             # the engine counts it next time
+    assert report(True, requests=None, tokens_out=5) == (4, 75, 3)
+    assert report(True, requests=None) == (5, 75, 4)
+    assert report(False, requests=None, busy=True) == (6, 75, 5)
+    assert report(False, requests=None) == (6, 75, 6)
+
+
 def _usage_rows(art):
     from modelharbor.catalog.models import UsageHour
     with new_session() as session:

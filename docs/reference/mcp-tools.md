@@ -59,8 +59,9 @@ No parameters.
 
 The inference engines the agents watch, grouped by host: each engine's status
 (reachable, not reachable, stale or not reported), type, the models it reports
-loaded, and its active engine profile. Read-only: nothing here starts, stops or
-changes an engine.
+loaded, its active engine profile, and `front_door`: the engine on that host it is
+behind. A model both of those report is one load. Read-only: nothing here starts,
+stops or changes an engine.
 
 No parameters.
 

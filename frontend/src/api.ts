@@ -504,6 +504,7 @@ export interface MonitoredEngine {
   ui_url: string | null; // its web UI: only a URL configured for it
   activity: "api" | "log" | null; // where its activity is read from
   loads: string | null; // itself | at-start
+  front_door: string | null; // the front door on this host that it is behind
   configured: boolean; // its agent lists it now
   models: { model: string; artifact_id: number | null; artifact: string | null; loaded: boolean; busy: boolean }[];
   profile: { name: string; artifact_id: number | null; artifact: string | null } | null;

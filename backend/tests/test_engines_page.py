@@ -355,3 +355,20 @@ def test_the_agent_reports_the_engine_endpoint():
     without = Engine.from_dict({"name": "llama", "type": "llama-server",
                                 "url": "http://127.0.0.1:8002"})
     assert engine_io.read(without, {}, http)["ui_url"] is None
+
+
+def test_an_engine_behind_a_front_door_says_so(client):
+    """From its entry in agent.yml, before its first report too; the agent sends the name
+    with each report, where the in-use guard reads it."""
+    entry = {"name": "omlx", "type": "omlx", "url": "http://127.0.0.1:8001",
+             "front_door": "berth"}
+    _agent(client, "ai-01", [entry, {"name": "llama", "type": "llama-server",
+                                     "url": "http://127.0.0.1:8002"}])
+    page = _page(client)
+    assert _engine(page, "ai-01", "omlx")["front_door"] == "berth"
+    assert _engine(page, "ai-01", "llama")["front_door"] is None
+    answer = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    with httpx.Client(transport=answer) as http:
+        sent = engine_io.read_all([entry], {}, http)[0]
+    assert sent["reachable"] and sent["front_door"] == "berth"
+    assert engines.EngineReport.from_dict(sent).front_door == "berth"

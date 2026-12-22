@@ -52,6 +52,9 @@ class Engine:
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
     # Its web UI, for the Engines page's link (issue 139). Only reported, never called.
     ui_url: str | None = None
+    # The `berth` engine on this agent that sends this engine its requests: a model both
+    # report is one load. Only reported; the service acts on it.
+    front_door: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Engine:
@@ -61,7 +64,8 @@ class Engine:
                    profile=data.get("profile"), models=dict(data.get("models") or {}),
                    key_env=data.get("key_env"),
                    config=None if data.get("config") is None else str(data["config"]),
-                   ui_url=str(data.get("ui_url") or "").strip() or None)
+                   ui_url=str(data.get("ui_url") or "").strip() or None,
+                   front_door=str(data.get("front_door") or "").strip() or None)
 
     @property
     def key(self) -> str | None:
@@ -131,7 +135,7 @@ def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = 
     # adapter built so far reads the engine's API (none reads a log file yet).
     base = {"name": engine.name, "type": engine.type, "loads": engine.loads,
             "profile": engine.profile, "url": engine.url, "ui_url": engine.ui_url,
-            "activity": "api", "models": []}
+            "front_door": engine.front_door, "activity": "api", "models": []}
     fn = ADAPTERS.get(engine.type)
     if fn is None:
         return {**base, "reachable": False, "error": f"no adapter for {engine.type}"}

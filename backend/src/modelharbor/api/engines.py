@@ -86,6 +86,7 @@ class EngineOut(BaseModel):
     ui_url: str | None          # its web UI: only a URL configured for it
     activity: str | None        # api | log; None: not reported
     loads: str | None           # itself | at-start
+    front_door: str | None      # the front door on this host that it is behind
     configured: bool            # its agent lists it now (hello, or harbor.yml for local)
     models: list[LoadedModelOut]
     profile: ProfileOut | None  # the active engine profile
@@ -174,7 +175,7 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             ui_url=row.ui_url if row else engines.web_url(conf.get("ui_url")),
             activity=row.activity if row else None,
             loads=row.loads if row and row.loads else _text(conf.get("loads")),
-            configured=name in config,
+            front_door=_text(conf.get("front_door")), configured=name in config,
             models=[LoadedModelOut(model=s.model, artifact_id=s.artifact_id,
                                    artifact=s.artifact.label if s.artifact else None,
                                    loaded=s.loaded, busy=s.busy) for s in held],

@@ -136,6 +136,7 @@ class EngineConfig(BaseModel):
     key_env: str | None = None  # the environment variable holding its admin key
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
     ui_url: str | None = None   # its web UI, linked on the Engines page (issue 139)
+    front_door: str | None = None  # the `berth` engine in this list that it is behind
 
 
 class Settings(BaseModel):

@@ -144,6 +144,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | A model that an engine and the front door it is behind both report is one load: use is counted once, and a linked draft Berth does not name is free (part of #232). The engine's entry says so with `front_door:` ([host-agent.md](host-agent.md#front-door-hooks)). Tested with recorded reports, not with a live Berth. |
 | 2026-12-21 | Built the front door hooks by alias (#264, [host-agent.md](host-agent.md#front-door-hooks)): inventory with every matching draft and an exact revision per artifact, prepare with an optional draft, and the in-use guard reading the workloads and loads Berth reports. A Berth that does not answer blocks removals and replacements on the serving tier, and Remove model. |
 | 2026-12-21 | Decided that the front door owns workloads, engine choice and engine profiles ([ADR 0007](adr/0007-the-front-door-owns-workloads.md), changing parts of ADR 0006). ModelHarbor keeps artifacts, drafts, copies and tiers, and guards what the front door reports using. `CONTEXT.md`: Workload, Engine profile, Front door and In use. Documents only. |
 | 2026-12-19 | Issue 260. Mixed-format Download options use collapsible sections ([model browser](model-browser.md#model-detail-page)). Verified in Edge with local fixtures, including pinned selections and assistant suggestions. Set match keeps its flat list. |

@@ -38,6 +38,9 @@
 #               `ui_url` (optional, any engine) is the engine's web interface as you open it
 #               in a browser; the Engines page links to it. The agent only reports it, never
 #               calls it, and the page shows no link without it (an http(s) URL only).
+#               `front_door` (optional) names the `berth` engine in this list that sends the
+#               engine its requests, so a model both report counts as one load
+#               (docs/host-agent.md, "Front door hooks").
 #   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
 #               start command), as host:port. Off unless set; loopback only (127.0.0.1, ::1
 #               or localhost), since it takes no credential.

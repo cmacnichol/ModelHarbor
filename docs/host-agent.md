@@ -897,6 +897,13 @@ How Berth learns which models exist, has them made ready, and reports what it us
 
 **State.** The `berth` adapter reports each load and each dependency it names by alias and exact revision, and every workload with its alias and draft. A state that lacks any of these reads as not reachable. Berth has no request counter: a request in flight or queued, or a `last_request_at` that moved since the previous read, counts as one estimated use, which is what the idle rule reads.
 
+**Engines behind Berth.** Keep the direct entry of an engine Berth sends requests to: oMLX's is needed for its [refresh](#omlx-on-macos-researched-2026-12-11), and it shows what was loaded past Berth. Give it `front_door:` with the name of the `berth` entry in the same list. A model both report loaded, matched to the same artifact, is then one load:
+
+- Berth's report alone says what is in use, so a linked draft Berth does not name is free. The direct report still guards what Berth does not report loaded, with every linked draft.
+- Use is counted once: from the engine's own counters where it has any, else from Berth's estimate.
+
+Without `front_door:` both reports count, which keeps too much and never too little. The agent refuses a name that is not a `berth` engine in its list; in `harbor.yml` such a name has no effect. The Engines page shows it as "Behind".
+
 **What the guard does with it:**
 
 - A load keeps its exact revision in use. A revision the catalog does not know keeps every revision of the alias in use, and an unknown alias guards the whole serving tier, as any unknown load does.

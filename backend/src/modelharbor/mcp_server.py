@@ -188,13 +188,14 @@ def build(client: httpx.Client) -> MCPServer:
     def list_engines() -> list[dict]:
         """The inference engines the agents watch, grouped by host: each engine's status
         (reachable, not reachable, stale or not reported), type, the models it reports
-        loaded, and its active engine profile. Read-only: nothing here starts, stops or
-        changes an engine."""
+        loaded, its active engine profile, and `front_door`: the engine on that host it is
+        behind. A model both of those report is one load. Read-only: nothing here starts,
+        stops or changes an engine."""
         return [
             {"host": h["host"], "agent_status": h["agent_status"],
              "engines": [
                  {"name": e["name"], "type": e["type"], "status": e["status"],
-                  "seen": e["seen"], "error": e["error"],
+                  "seen": e["seen"], "error": e["error"], "front_door": e["front_door"],
                   "models": [{"model": m["model"], "artifact": m["artifact"],
                               "loaded": m["loaded"], "busy": m["busy"]}
                              for m in e["models"]],
