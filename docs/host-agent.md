@@ -622,7 +622,7 @@ Part 3. Needs part 1; part 2 is not required.
 
 ## Long-term goal: answer model requests
 
-**Superseded 2026-12-19.** A separate front door answers model requests, not the agent: see [ADR 0006](adr/0006-serving-moves-to-a-front-door.md). The agent's part becomes two hooks (inventory and prepare), reading the front door's state, and a release request. The text below is the earlier design; its make-ready logic is reused by prepare, and llama-swap stays in use until the front door replaces it.
+**Superseded 2026-12-19.** A separate front door answers model requests, not the agent: see [ADR 0006](adr/0006-serving-moves-to-a-front-door.md). The agent's part becomes two hooks (inventory and prepare, by alias), reading the front door's state, its workloads included, and a release request ([ADR 0007](adr/0007-the-front-door-owns-workloads.md)). The text below is the earlier design; its make-ready logic is reused by prepare, and llama-swap stays in use until the front door replaces it.
 
 Not scheduled. Decided 2026-12-11: the agent may listen for requests on its own machine. It answers a request for a model, moves the model to the serving tier if it is not there, and starts the engine if the engine cannot load the model itself.
 
