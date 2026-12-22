@@ -41,6 +41,9 @@
 #               `front_door` (optional) names the `berth` engine in this list that sends the
 #               engine its requests, so a model both report counts as one load
 #               (docs/host-agent.md, "Front door hooks").
+#               `client_url` and `restrictions` (optional, any engine) say where clients may
+#               reach the engine and who may, in your own words. The Engines page shows them;
+#               they open and limit nothing. `url` is only where this agent reads it.
 #   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
 #               start command), as host:port. Off unless set; loopback only (127.0.0.1, ::1
 #               or localhost), since it takes no credential.
@@ -73,6 +76,8 @@ engines:
     url: http://127.0.0.1:8001
     loads: itself               # loads any model it holds when a request names it
     ui_url: https://omlx.example.lan/   # optional: its web UI, linked on the Engines page
+    client_url: https://omlx.example.lan/v1   # optional: where clients may reach it
+    restrictions: Local network only          # optional: who may use it
     key_env: OMLX_ADMIN_KEY     # the admin key's variable name; the value is in agent.env
     models:                     # engine model id -> tier:folder under the model folder,
       chat-small: mac-ssd:hf/example-org/chat-small-4bit   # where the engine gives no path

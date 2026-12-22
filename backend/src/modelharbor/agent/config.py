@@ -117,6 +117,21 @@ def _text(value: object) -> bool:
     return isinstance(value, (str, int, float)) and not isinstance(value, bool)
 
 
+def client_address(value: object) -> str | None:
+    """`client_url` of an engine, or None when it cannot be shown to everyone who may open
+    the Engines page: anything but an http(s) address with a host and no user name, password
+    or query (either may carry a key)."""
+    text = str(value).strip() if _text(value) else ""
+    try:
+        url = urlparse(text)
+        host = url.hostname
+    except ValueError:
+        return None
+    plain = url.scheme in ("http", "https") and host and not (
+        "@" in url.netloc or url.query or url.fragment)
+    return text if plain and len(text) <= 500 else None
+
+
 def _engines(path: Path, value: object) -> list[dict]:
     if value is None:
         return []
@@ -135,6 +150,12 @@ def _engines(path: Path, value: object) -> list[dict]:
         if engine.get("models") is not None and not isinstance(engine["models"], dict):
             raise ConfigError(f"`models` of {label} in {path} must be a mapping, not "
                               f"{_kind(engine['models'])}")
+        if engine.get("client_url") is not None and not client_address(engine["client_url"]):
+            raise ConfigError(f"`client_url` of {label} in {path} must be an http(s) address "
+                              "without a user name, password or query")
+        if engine.get("restrictions") is not None and not _text(engine["restrictions"]):
+            raise ConfigError(f"`restrictions` of {label} in {path} must be text, not "
+                              f"{_kind(engine['restrictions'])}")
     doors = {str(e["name"]).strip() for e in value if e["type"] == "berth"}
     for engine in value:
         door = engine.get("front_door")

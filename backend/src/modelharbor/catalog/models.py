@@ -593,6 +593,8 @@ class EngineState(Base):
     # The front door this engine is behind, by its name on the same agent (`front_door` in
     # agent.yml): a model both report is one load (tiers/engines.py, reported_twice).
     front_door: Mapped[str | None] = mapped_column(String(60))
+    # The engine that really runs the model, where the report shows it; unset: not reported.
+    backend: Mapped[str | None] = mapped_column(String(120))
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     artifact: Mapped[Artifact | None] = relationship()
@@ -628,6 +630,8 @@ class EngineStatus(Base):
     ui_url: Mapped[str | None] = mapped_column(String(500))    # its web UI, as configured
     activity: Mapped[str | None] = mapped_column(String(20))   # api | log
     loads: Mapped[str | None] = mapped_column(String(20))      # itself | at-start
+    # Its last answer's capability report (tiers/engines.py, capabilities); unset: not known.
+    capabilities: Mapped[dict | None] = mapped_column(JSON)
     reachable: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report

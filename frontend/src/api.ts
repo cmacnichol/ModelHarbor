@@ -491,6 +491,8 @@ export type AgentStatus = "active" | "inactive" | "never connected" | "revoked";
 // The Engines page (issue 139): what agents reported of each engine they watch.
 export type EngineStatus = "reachable" | "not reachable" | "stale" | "not reported" | "needs upgrade";
 
+export type Capability = "loaded" | "busy" | "requests" | "tokens" | "backend" | "refresh";
+
 export interface MonitoredEngine {
   undiscovered?: string[];
   pending_refresh?: { engine_id: number; change: string; approved: boolean } | null;
@@ -505,8 +507,20 @@ export interface MonitoredEngine {
   activity: "api" | "log" | null; // where its activity is read from
   loads: string | null; // itself | at-start
   front_door: string | null; // the front door on this host that it is behind
+  lifecycle_owner: "front_door" | "engine" | "host" | null; // who has models loaded and unloaded
+  client_url: string | null; // where clients may reach it: only as configured
+  restrictions: string | null; // who may use it and how, as configured
+  // What its agent can read or do, by its last answer; null: not reported. A name in neither list is not known.
+  capabilities: { version: number; supported: Capability[]; unsupported: Capability[] } | null;
   configured: boolean; // its agent lists it now
-  models: { model: string; artifact_id: number | null; artifact: string | null; loaded: boolean; busy: boolean }[];
+  models: {
+    model: string;
+    artifact_id: number | null;
+    artifact: string | null;
+    loaded: boolean;
+    busy: boolean;
+    backend: string | null; // the engine that really runs it; null: not reported
+  }[];
   profile: { name: string; artifact_id: number | null; artifact: string | null } | null;
 }
 

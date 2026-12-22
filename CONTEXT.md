@@ -181,6 +181,10 @@ The agent built into the ModelHarbor service, working on the service's own machi
 How one engine is reached and read: its engine type, local URL, and where its activity comes from (an API or a log file). An agent watches the engine endpoints of its host; the local agent watches those of the service's own machine. The service itself never polls an engine endpoint.
 _Avoid_: "endpoint profile" (a profile says what an engine serves; see Engine profile)
 
+**Client address**:
+Where clients may send requests to an engine, as the user wrote it in the engine's entry. An engine endpoint that answers its agent says nothing about it.
+_Avoid_: "endpoint" or "URL" alone for this
+
 ## Serving and LLM calls
 
 **Engine**:

@@ -15,6 +15,7 @@ from pydantic import BaseModel, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from modelharbor.agent.config import client_address
 from modelharbor.api import deps
 from modelharbor.api.agents import status_of
 from modelharbor.catalog.models import (
@@ -41,12 +42,22 @@ class LoadedModelOut(BaseModel):
     artifact: str | None        # its label
     loaded: bool
     busy: bool
+    backend: str | None         # the engine that really runs it; None: not reported
 
 
 class ProfileOut(BaseModel):
     name: str
     artifact_id: int | None
     artifact: str | None
+
+
+class CapabilitiesOut(BaseModel):
+    """What its agent can read from the engine or do to it, by its last answer. A name in
+    neither list is not known."""
+
+    version: int
+    supported: list[str]
+    unsupported: list[str]
 
 
 class RefreshTarget(BaseModel):
@@ -87,6 +98,12 @@ class EngineOut(BaseModel):
     activity: str | None        # api | log; None: not reported
     loads: str | None           # itself | at-start
     front_door: str | None      # the front door on this host that it is behind
+    # Who has models loaded and unloaded: front_door | engine (it loads what a request
+    # names) | host (its process serves the model it was started with); None: not known
+    lifecycle_owner: str | None
+    client_url: str | None      # where clients may reach it: only as configured
+    restrictions: str | None    # who may use it and how, as configured
+    capabilities: CapabilitiesOut | None    # None: its agent reported none
     configured: bool            # its agent lists it now (hello, or harbor.yml for local)
     models: list[LoadedModelOut]
     profile: ProfileOut | None  # the active engine profile
@@ -111,6 +128,24 @@ def _iso(value: dt.datetime | None) -> str | None:
 
 def _text(value: Any) -> str | None:
     return None if value is None or value == "" else str(value)
+
+
+RESTRICTIONS_SIZE = 300
+
+
+def _owner(front_door: str | None, loads: str | None) -> str | None:
+    if front_door:
+        return "front_door"
+    return {"itself": "engine", "at-start": "host"}.get(loads or "")
+
+
+def _capabilities(row: EngineStatus | None) -> CapabilitiesOut | None:
+    kept = engines.capabilities(row.capabilities) if row else None
+    if kept is None:
+        return None
+    return CapabilitiesOut(version=kept["version"],
+                           supported=[k for k, v in kept["can"].items() if v],
+                           unsupported=[k for k, v in kept["can"].items() if not v])
 
 
 NEEDS_UPGRADE = "needs upgrade"
@@ -161,6 +196,9 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             known = set(row.discovered or ())
             missing = sorted(path for key, (_, path) in refresh.placements(session).items()
                              if key not in known)
+        loads = row.loads if row and row.loads else _text(conf.get("loads"))
+        front_door = _text(conf.get("front_door"))
+        restrictions = _text(conf.get("restrictions"))
         out.append(EngineOut(
             undiscovered=missing,
             name=name, pending_refresh=pending,
@@ -174,11 +212,17 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             # first report, as its agent lists it.
             ui_url=row.ui_url if row else engines.web_url(conf.get("ui_url")),
             activity=row.activity if row else None,
-            loads=row.loads if row and row.loads else _text(conf.get("loads")),
-            front_door=_text(conf.get("front_door")), configured=name in config,
+            loads=loads, front_door=front_door, configured=name in config,
+            lifecycle_owner=_owner(front_door, loads),
+            # Only the agent's list says who may reach it. That its agent reads it over
+            # loopback proves nothing about clients, and a report cannot claim it.
+            client_url=client_address(conf.get("client_url")),
+            restrictions=restrictions and restrictions[:RESTRICTIONS_SIZE],
+            capabilities=_capabilities(row),
             models=[LoadedModelOut(model=s.model, artifact_id=s.artifact_id,
                                    artifact=s.artifact.label if s.artifact else None,
-                                   loaded=s.loaded, busy=s.busy) for s in held],
+                                   loaded=s.loaded, busy=s.busy, backend=s.backend)
+                    for s in held],
             profile=ProfileOut(name=profile.name, artifact_id=profile.artifact_id,
                                artifact=profile.artifact.label if profile.artifact else None)
             if profile else None))

@@ -10,10 +10,11 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
      "profile": "/path/to/profile.yml" | None,
      "url": "http://127.0.0.1:8002", "ui_url": "http://127.0.0.1:8002" | None,
      "activity": "api",
+     "capabilities": {"version": 1, "can": {"loaded": true, "requests": false, ...}},
      "models": [{"model": "<as the engine names it>", "tier": "mac-ssd" | None,
                  "dir": "hf/owner/repo" | None, "file": "model.gguf" | None,
                  "alias": "coder-large" | None,
-                 "loaded": true, "busy": false,
+                 "loaded": true, "busy": false, "backend": "llama-server" | None,
                  "requests": 3 | None, "tokens_in": 0, "tokens_out": 0}]}
 
 `alias` is optional (llama-swap only, no protocol bump): the alias a model's `cmd` makes
@@ -23,6 +24,17 @@ artifact by `tier` and `dir` first, and by `alias` only when they name no copy.
 `requests` and the token counts are differences since the previous read. `requests` is
 None when the engine has no request counter; the token counts are then still sent (0 when
 the engine has no token counters either), and the service estimates use from them.
+
+`capabilities` says what this agent can read from the engine, or do to it, as its last
+answer showed: true, false (not supported), or left out (not known). `loaded`: which models
+are loaded; `busy`: whether one is serving now; `requests` and `tokens`: counters;
+`backend`: which engine really runs each model; `refresh`: have it reread its model folder.
+A name may be added without a new version; the version goes up when a name's meaning
+changes, and the service reads no version it does not know. Loading and unloading are not
+listed: no agent does either.
+
+`backend` names the engine that runs the model where the engine's answer shows it. One that
+may hand a model to another engine without saying so reports None.
 """
 
 from __future__ import annotations
@@ -38,6 +50,9 @@ import httpx
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
                  "berth": "itself",
                  "llama-server": "at-start", "splash": "at-start"}
+
+
+CAPABILITIES_VERSION = 1
 
 
 @dataclass
@@ -152,7 +167,8 @@ def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = 
     finally:
         if http is None:
             client.close()
-    return {**base, "reachable": True, **out}
+    return {**base, "reachable": True, **out,
+            "capabilities": {"version": CAPABILITIES_VERSION, "can": out["capabilities"]}}
 
 
 def read_all(engines: list[dict], roots: Mapping[str, Path],

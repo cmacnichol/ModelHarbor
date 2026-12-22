@@ -1,5 +1,5 @@
 """Engine adapters, one per engine type. Each reads its engine over localhost and returns
-the `models` part of a report (see modelharbor.agent.engines).
+the `models` and `capabilities` parts of a report (see modelharbor.agent.engines).
 
 See docs/host-agent.md for the versions checked against live engines. Parsing
 is lenient: a missing field falls back to a default, but an engine that did not answer
@@ -147,7 +147,7 @@ def _items(data: Any, *keys: str) -> list[dict]:
 def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | None,
            loaded: bool, busy: bool, requests: int | None = None,
            tokens_in: int | None = None, tokens_out: int | None = None,
-           *, directory: bool = False) -> dict:
+           *, directory: bool = False, backend: str | None = None) -> dict:
     """One model of a report: located by its path where the engine gives one under a tier
     root, else by the id map in agent.yml."""
     tier = folder = file = None
@@ -160,12 +160,21 @@ def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | No
             file = PurePath(path).name
     r, ti, to = _delta(engine, model, requests, tokens_in, tokens_out)
     entry = {"model": model, "tier": tier, "dir": folder, "file": file,
-             "loaded": bool(loaded), "busy": bool(busy),
+             "loaded": bool(loaded), "busy": bool(busy), "backend": backend,
              "requests": r, "tokens_in": ti, "tokens_out": to}
     # An id mapping alone cannot prove that oMLX discovered the folder.
     if directory and found:
         entry["discovered"] = True
     return entry
+
+
+def _can(loaded: bool = True, busy: bool | None = False, requests: bool | None = False,
+         tokens: bool | None = False, backend: bool = False, refresh: bool = False,
+         ) -> dict[str, bool]:
+    """What can be read from an engine or done to it; None (not known) is left out."""
+    said = {"loaded": loaded, "busy": busy, "requests": requests, "tokens": tokens,
+            "backend": backend, "refresh": refresh}
+    return {k: v for k, v in said.items() if v is not None}
 
 
 _LOADED_WORDS = {"loaded", "ready", "running", "active", "loading", "starting"}
@@ -239,7 +248,7 @@ def lm_studio(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> 
             if key:
                 models.append(_entry(engine, roots, key, _first(m, "path", "model_path"),
                                      bool(m.get("loaded_instances")), False))
-        return {"models": models}
+        return {"models": models, "capabilities": _can()}
     except httpx.HTTPError as e:
         if not _is_status(e, 404):
             raise
@@ -250,7 +259,7 @@ def lm_studio(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> 
         if key:
             models.append(_entry(engine, roots, key, _first(m, "path", "model_path"),
                                  str(m.get("state", "")).lower() == "loaded", False))
-    return {"models": models}
+    return {"models": models, "capabilities": _can()}
 
 
 # ---------------------------------------------------------------- llama-server
@@ -295,6 +304,16 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
     except ValueError:
         pass  # not JSON: not router mode
     metrics = _llama_metrics(engine, http)
+
+    def has(*names: str) -> bool | None:
+        """Whether these counters are there. A router may list none until it has served."""
+        if metrics is None:
+            return False
+        return _metric(metrics, *names) is not None or (None if router else False)
+
+    counters = {"requests": has("llamacpp:requests_total"), "backend": True,
+                "tokens": has("llamacpp:prompt_tokens_total",
+                              "llamacpp:tokens_predicted_total")}
     if router:
         models = []
         for m in router:
@@ -313,19 +332,21 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
                                              model=mid) or 0) > 0)
             models.append(_entry(engine, roots, mid, path,
                                  _state_loaded(_first(m, "status", "state")), busy,
-                                 req, tin, tout))
-        return {"models": models}
+                                 req, tin, tout, backend=engine.type))
+        return {"models": models, "capabilities": _can(
+            busy=has("llamacpp:requests_processing"), **counters)}
 
     props = _get(http, f"{engine.url}/props")
     if not isinstance(props, dict):
         raise ValueError("llama-server /props did not answer with an object")
     path = _first(props, "model_path", "model")
     name = str(_first(props, "model_alias", "model_path", "model") or engine.name)
-    busy = False
+    busy, sees_busy = False, True
     try:
         slots = _get(http, f"{engine.url}/slots")
         busy = any(_slot_busy(s) for s in _items(slots, "slots"))
     except httpx.HTTPStatusError:
+        sees_busy = has("llamacpp:requests_processing")
         if metrics:
             busy = (_metric(metrics, "llamacpp:requests_processing") or 0) > 0
     req = tin = tout = None
@@ -333,7 +354,9 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
         req = _metric(metrics, "llamacpp:requests_total")
         tin = _metric(metrics, "llamacpp:prompt_tokens_total")
         tout = _metric(metrics, "llamacpp:tokens_predicted_total")
-    return {"models": [_entry(engine, roots, name, path, True, busy, req, tin, tout)]}
+    return {"models": [_entry(engine, roots, name, path, True, busy, req, tin, tout,
+                              backend=engine.type)],
+            "capabilities": _can(busy=sees_busy, **counters)}
 
 
 def _model_arg(args: Iterable[str]) -> str | None:
@@ -406,15 +429,18 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
     load state) and `running`/`active`/`requests` (entries naming a model: busy).
     GET /admin/api/stats?scope=session&model=<id>: `requests`/`total_requests`,
     `prompt_tokens`/`input_tokens`, `completion_tokens`/`output_tokens`. Activity and
-    stats are optional; the models call must answer.
+    stats are optional; the models call must answer. Nothing here says which engine runs a
+    model (oMLX may start another one for it), so no backend is reported.
     """
     headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
     rows = _items(_get(http, f"{engine.url}/admin/api/models", headers), "models", "data")
     loaded_ids: set[str] = set()
     busy_ids: set[str] = set()
+    sees_busy = False
     try:
         act = _get(http, f"{engine.url}/admin/api/activity", headers)
         if isinstance(act, dict):
+            sees_busy = True
             loaded_ids = _omlx_ids(_first(act, "loaded_models", "loaded") or [])
             busy_ids = _omlx_ids(_first(act, "running", "active", "requests",
                                         "in_flight") or [])
@@ -433,6 +459,7 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
     listed = {str(_first(m, "id", "model_id", "name")) for m in rows}
     rows.extend({"id": mid} for mid in sorted((loaded_ids | busy_ids) - listed))
     models = []
+    counted: list[tuple[bool, bool]] = []   # (requests, tokens) counters, per model asked
     for m in rows:
         mid = str(_first(m, "id", "model_id", "name") or "")
         if not mid:
@@ -452,6 +479,7 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
                                    "total_completion_tokens"))
         except (httpx.HTTPStatusError, ValueError):
             pass
+        counted.append((req is not None, tin is not None or tout is not None))
         path = m.get("model_path") or m.get("path")
         directory = bool(m.get("model_path"))
         if (directory and not locate(path, roots, directory=True)
@@ -460,7 +488,10 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
         models.append(_entry(engine, roots, mid, path,
                              loaded or mid in busy_ids, mid in busy_ids, req, tin, tout,
                              directory=directory))
-    return {"models": models}
+    return {"models": models, "capabilities": _can(
+        busy=sees_busy, refresh=True,
+        requests=any(r for r, _ in counted) if counted else None,
+        tokens=any(t for _, t in counted) if counted else None)}
 
 
 # ---------------------------------------------------------------- splash
@@ -502,11 +533,12 @@ def splash(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dic
         r.raise_for_status()
     path = _profile_model(engine.profile)
     if path:
-        name = ids[0] if len(ids) == 1 else PurePath(path).name
-        return {"models": [_entry(engine, roots, name, path, True, False)],
-                "profile": engine.profile}
-    return {"models": [_entry(engine, roots, mid, None, True, False) for mid in ids],
-            "profile": engine.profile}
+        found = [(ids[0] if len(ids) == 1 else PurePath(path).name, path)]
+    else:
+        found = [(mid, None) for mid in ids]
+    return {"models": [_entry(engine, roots, name, p, True, False, backend=engine.type)
+                       for name, p in found],
+            "profile": engine.profile, "capabilities": _can(loaded=False, backend=True)}
 
 
 # ---------------------------------------------------------------- llama-swap
@@ -605,7 +637,8 @@ def llama_swap(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) ->
         if name not in seen and counts[0]:
             models.append(_swap_entry(engine, roots, name, configured.get(name), False,
                                       counts, True))
-    return {"models": models}
+    counted = activity is not None
+    return {"models": models, "capabilities": _can(requests=counted, tokens=counted)}
 
 
 def _swap_entry(engine: Engine, roots: Mapping[str, Path], name: str, cmd: Any,
@@ -631,7 +664,7 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     Berth has no request counter, so `requests` is None and the service estimates use from
     `busy`: a request in flight or queued now, or a `last_request_at` that moved since the
     previous read (a short request between two reads). The first read only sets the
-    baseline.
+    baseline. A load's `engine` is the backend, by the name Berth's host config gives it.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -644,6 +677,7 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
         before = _LAST_REQUEST.get(engine.name)
     asked = dict(before or {})
     models: dict[tuple[str, str], dict] = {}
+    backends: dict[tuple[str, str], list[str]] = {}   # a shared dependency may be in several
     for load in (*_berth_list(state, "loaded"), *_berth_list(state, "loading")):
         key = (load.get("engine"), load.get("name"), _berth_text(load, "alias"))
         at = load.get("last_request_at")
@@ -654,12 +688,16 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
         for entry in (load, *_berth_list(load, "dependencies")):
             alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
             busy = used or models.get((alias, revision), {}).get("busy", False)
+            runs = backends.setdefault((alias, revision), [])
+            if isinstance(load.get("engine"), str) and load["engine"] not in ("", *runs):
+                runs.append(load["engine"])
             models[alias, revision] = {
                 "model": alias, "alias": alias, "revision": revision, "loaded": True,
-                "requests": None, "busy": busy}
+                "requests": None, "busy": busy, "backend": ", ".join(runs) or None}
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
-    return {"models": list(models.values()), "workloads": workloads}
+    return {"models": list(models.values()), "workloads": workloads,
+            "capabilities": _can(busy=True, backend=True)}
 
 
 def _berth_list(data: dict, key: str) -> list:

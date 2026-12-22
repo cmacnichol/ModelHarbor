@@ -322,9 +322,11 @@ Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /
 |---|---|
 | Status | `reachable` or `not reachable` by the last report (with the engine's error and when it last answered); `stale` when no report came for three engine intervals (`agents.engine_interval_s`), so its agent stopped reporting, and the last report still guards (fail safe); `not reported` when its agent lists it in `hello` and has not reported it yet. An engine its agent no longer lists is gone from the page (see "Fail safe", step 10); a badge says when the agent does not list an engine whose report is kept (an agent refused for its protocol lists none) |
 | Last seen | The age of the last report |
-| Engine endpoint | Engine type, the URL the agent reads, where its activity comes from (`api`; `log` for a log file, which no adapter reads yet), and `loads` |
+| Engine endpoint | Engine type, the URL the agent reads, where its activity comes from (`api`; `log` for a log file, which no adapter reads yet), and who has its models loaded and unloaded: the front door it is behind, else the engine itself (`loads: itself`) or the host that started it with its model (`at-start`) |
+| Clients use | `client_url` and `restrictions` from the engine's entry, and nothing else ("Client access", step 10) |
+| Supported, Not supported | The [capability report](#10-engine-monitoring-which-models-are-in-use) of its last answer; "not reported" for an older agent |
 | Web UI | A link to `ui_url` from the engine's entry in `agent.yml` (`engines` in `harbor.yml` for the local agent), only when the user configured one: the agent reports it with each engine and never calls it, and the service keeps it only as an `http(s)` URL that fits its column whole, else no link |
-| Models | The in-use guard's own rows (`engine_state`), each with the artifact it was matched to or "unknown model" (see the [guard](tiering.md#guards)), loaded and busy |
+| Models | The in-use guard's own rows (`engine_state`), each with the artifact it was matched to or "unknown model" (see the [guard](tiering.md#guards)), loaded and busy, and for a loaded one the engine that really runs it where the report says so |
 | Active profile | The active engine profile its reports made, or one written by hand for that host, with its artifact |
 
 The service keeps how each engine is reached and whether it answered in an `engine_status` table (one row per agent and engine, written on every report, reachable or not). The guard reads `engine_state`, so an unreachable engine still keeps its last loaded models; it reads this table only to know whether a [front door](#front-door-hooks) answers. Removing an agent deletes its rows, and an engine its agent no longer lists loses its row ("Fail safe", step 10).
@@ -529,9 +531,29 @@ engines:
     key_env: LLAMA_SWAP_KEY   # optional: a key that may read /running and /api/metrics/activity
     config: /opt/ai/llama-swap/config.yaml   # optional: llama-swap's config file, for each model's cmd
     ui_url: https://swap.example.lan/ui      # optional, any engine: its web UI, for the Engines page
+    client_url: https://swap.example.lan/v1  # optional, any engine: where clients may reach it
+    restrictions: Local network only         # optional, any engine: who may use it, in your words
 ```
 
 An agent may have engines and no tiers, tiers and no engines, or both. An engine's admin key, where it has one, comes from the agent's environment. Each report also carries the engine endpoint (`url`, `ui_url`, `activity`) for the Engines page (see "Engines page"); an older agent sends none of them, and the page then shows only what it has.
+
+**Client access.** Three addresses stay apart: `url` is where the agent reads the engine, `ui_url` is its web UI, and `client_url` is where clients may send requests. Only the user's entry gives `client_url` and `restrictions`. An engine that answers its agent over loopback is not open to clients by that, and nothing in a report can say it is. Neither key opens or limits anything: they are shown on the Engines page. The agent refuses a `client_url` that is not `http(s)` or that carries a user name, a password or a query; in `harbor.yml` such an address is not shown.
+
+**Capability reports** (issue 232, built 2026-12-22). Each answer carries `capabilities: {"version": 1, "can": {...}}`: what this agent can read from that engine, or do to it. `true` is supported, `false` is not supported, and a name left out is not known.
+
+| Name | Meaning |
+|---|---|
+| `loaded` | The engine says which models are loaded. Splash does not: its model counts as loaded while it answers |
+| `busy` | It says whether a model is serving now |
+| `requests`, `tokens` | It has these counters. Without `requests`, use is an estimate (step 11) |
+| `backend` | It shows which engine really runs each model |
+| `refresh` | The agent can have it reread its model folder (oMLX) |
+
+- They describe the engine as it is running: `llama-server` without `--metrics` reports no counters, and a key that may not read llama-swap's activity leaves them out too.
+- An engine that does not answer keeps the capabilities of its last answer. An agent that sends none, or a version the service does not know, reads as not reported, never as not supported. The guard does not read them.
+- A name can be added without a new version. The version goes up when a name's meaning changes.
+- Loading and unloading are not listed, since no agent does either.
+- `backend` on a model names the engine that runs it: its own type for `llama-server` and `splash`, and for Berth the engine each load names. oMLX, LM Studio and llama-swap may use another engine without saying so, so they report none ([#242](https://github.com/cmacnichol/ModelHarbor/issues/242) covers oMLX).
 
 Engines differ in how a model gets loaded, so each engine says which kind it is with `loads`:
 

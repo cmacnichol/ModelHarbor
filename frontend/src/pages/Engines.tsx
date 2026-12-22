@@ -1,6 +1,6 @@
 // Agents report engine state and perform oMLX refreshes on their own machines.
 import { useEffect, useState } from "react";
-import { api, since, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
+import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
 
 const STATUS_CLASS: Record<EngineStatus, string> = {
   reachable: "copy copy-verified",
@@ -26,6 +26,30 @@ function statusHint(e: MonitoredEngine, staleAfter: number): string {
 }
 
 const ACTIVITY: Record<string, string> = { api: "API", log: "log file" };
+
+const CAPABILITY: Record<Capability, string> = {
+  loaded: "which models are loaded",
+  busy: "whether a model is serving",
+  requests: "request counts",
+  tokens: "token counts",
+  backend: "which engine runs a model",
+  refresh: "refresh of its model folder",
+};
+
+const named = (names: Capability[]) => names.map((n) => CAPABILITY[n]).join(", ");
+
+function lifecycle(e: MonitoredEngine): string {
+  switch (e.lifecycle_owner) {
+    case "front_door":
+      return `the front door, ${e.front_door}`;
+    case "engine":
+      return "the engine itself, when a request names a model";
+    case "host":
+      return "the host: it serves the model it was started with";
+    default:
+      return "not reported";
+  }
+}
 
 function RefreshControl({ e, host }: { e: MonitoredEngine; host: string }) {
   const [sending, setSending] = useState(false);
@@ -109,19 +133,47 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
           </dd>
         </div>
         <div>
-          <dt>URL</dt>
-          <dd className="mono">{e.url ?? "—"}</dd>
+          <dt>Agent reads</dt>
+          <dd className="mono" title="Where the agent on that host reads it. It says nothing about who else can reach it.">
+            {e.url ?? "—"}
+          </dd>
         </div>
+        <div>
+          <dt>Clients use</dt>
+          <dd title="Only as configured (client_url). An engine that answers its agent is not open to clients by that.">
+            {e.client_url ? (
+              <span className="mono">{e.client_url}</span>
+            ) : (
+              <span className="muted">{e.front_door ? `through ${e.front_door}` : "no address configured"}</span>
+            )}
+          </dd>
+        </div>
+        {e.restrictions && (
+          <div>
+            <dt>Restrictions</dt>
+            <dd>{e.restrictions}</dd>
+          </div>
+        )}
         <div>
           <dt>Activity from</dt>
           <dd>{e.activity ? ACTIVITY[e.activity] ?? e.activity : "—"}</dd>
         </div>
         <div>
-          <dt>Loads</dt>
-          <dd title={e.loads === "at-start" ? "serves the one model it was started with" : e.loads === "itself" ? "loads any model it holds when a request names it" : undefined}>
-            {e.loads ?? "—"}
+          <dt>Models loaded by</dt>
+          <dd>{lifecycle(e)}</dd>
+        </div>
+        <div>
+          <dt>Supported</dt>
+          <dd title="What the agent can read from it or do to it, by its last answer">
+            {e.capabilities ? named(e.capabilities.supported) || "nothing" : <span className="muted">not reported</span>}
           </dd>
         </div>
+        {!!e.capabilities?.unsupported.length && (
+          <div>
+            <dt>Not supported</dt>
+            <dd>{named(e.capabilities.unsupported)}</dd>
+          </div>
+        )}
         {e.front_door && (
           <div>
             <dt>Behind</dt>
@@ -162,6 +214,9 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
               )}{" "}
               {m.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
               {m.busy && <span className="badge warn">busy</span>}
+              {m.loaded && (
+                <span className="muted small"> {m.backend ? `runs on ${m.backend}` : "backend not reported"}</span>
+              )}
             </li>
           ))}
         </ul>
