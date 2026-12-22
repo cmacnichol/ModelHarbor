@@ -149,7 +149,8 @@ def _check_same_table(before: Artifact | None, v: VariantInfo, revision: str,
                       table: str | None) -> None:
     """Refuse a table other than the one the entry is locked with at this same commit: the
     entry keeps its lock, so the download would bring the table it has, not the one asked
-    for. A removed entry included: it is restored with its lock."""
+    for. A removed entry included, and so is an earlier revision of the alias that the
+    download makes current again: each is restored with its lock."""
     if before is None or not table or before.revision != revision:
         return
     locked = {f.path for f in before.files}
@@ -200,10 +201,14 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
                                                         body.alias)
     except EntryError:
         before = None   # _entry answers with the same error
-    _check_same_table(before, v, revision, body.table)
     updating = (before is not None and before.revision not in (None, revision)
                 and not before.removed)
     art = _entry(session, body, v, revision, license_)
+    try:   # the entry as resolved: the alias may have gone back to an earlier revision
+        _check_same_table(art, v, revision, body.table)
+    except HTTPException:
+        session.rollback()
+        raise
     if updating and before is not None and before.superseded_by_id == art.id:
         art.update_approved = True
     try:

@@ -202,6 +202,26 @@ def test_another_table_at_the_same_commit_is_refused(env):
     assert _lock(client, "split") == sorted([MAIN, T_Q8, "mmproj-m-F16.gguf"])
 
 
+def test_going_back_to_a_commit_with_another_table_is_refused(env):
+    """The alias's earlier revision keeps its own lock, so it is not restored for a request
+    that names another table; with the table it has, it is."""
+    client, worker, hub, _ = env
+    rev = _start(client, table=T_Q8, alias="split").json()["artifact"]["revision"]
+    worker.tick()
+    hub.commit(REPO, REV2, **{MAIN: b"M" * 3100})
+    assert _start(client, table=T_BF16, alias="split").status_code == 201
+    worker.tick()
+    before = client.get("/api/catalog/artifacts").json()
+
+    r = _start(client, table=T_BF16, alias="split", revision=rev)
+    assert r.status_code == 409 and T_Q8 in r.json()["detail"]
+    assert client.get("/api/catalog/artifacts").json() == before   # the alias did not move
+
+    assert _start(client, table=T_Q8, alias="split", revision=rev).status_code == 201
+    assert _artifact(client, "split")["revision"] == rev
+    assert T_Q8 in _lock(client, "split")
+
+
 def test_a_download_request_names_the_table_and_still_waits_for_the_user(env):
     client, worker, hub, _ = env
     body = {"repo": REPO, "variant": "Q8_0", "source": "mcp"}
