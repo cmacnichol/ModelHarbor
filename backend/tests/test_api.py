@@ -92,7 +92,8 @@ def test_assistant_reports_disabled(client):
     assert r.status_code == 503
 
 
-MCP_ASSISTANT_DEFAULTS = {"mcp_notes": True, "assistant_notes": True, "mcp_usage": False}
+MCP_ASSISTANT_DEFAULTS = {"mcp_notes": True, "assistant_notes": True, "mcp_tags": True,
+                          "assistant_tags": True, "mcp_usage": False}
 
 
 def test_mcp_and_assistant_switches_default_and_save(client):
@@ -100,12 +101,14 @@ def test_mcp_and_assistant_switches_default_and_save(client):
     notes go to both paths, usage reports from MCP clients are off."""
     assert client.get("/api/settings").json()["mcp_assistant"] == MCP_ASSISTANT_DEFAULTS
 
-    changed = {"mcp_notes": False, "assistant_notes": False, "mcp_usage": True}
+    changed = {"mcp_notes": False, "assistant_notes": False, "mcp_tags": True,
+               "assistant_tags": False, "mcp_usage": True}
     r = client.put("/api/settings/mcp-assistant", json=changed)
     assert r.status_code == 200 and r.json() == changed
     assert client.get("/api/settings").json()["mcp_assistant"] == changed
 
-    back = {"mcp_notes": True, "assistant_notes": False, "mcp_usage": False}
+    back = {"mcp_notes": True, "assistant_notes": False, "mcp_tags": False,
+            "assistant_tags": True, "mcp_usage": False}
     assert client.put("/api/settings/mcp-assistant", json=back).json() == back
     assert client.get("/api/settings").json()["mcp_assistant"] == back
     assert client.put("/api/settings/mcp-assistant",

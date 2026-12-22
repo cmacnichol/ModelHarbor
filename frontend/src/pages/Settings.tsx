@@ -465,8 +465,8 @@ function LLMProviderBox({ initial }: { initial: LLMProvider }) {
   );
 }
 
-// MCP clients and the assistant: whether notes reach them, and whether an MCP client may
-// report usage (issues 7 and 16).
+// MCP clients and the assistant: whether notes and tags reach them, and whether an MCP client may
+// report usage (issues 7, 16 and 255).
 type McpAssistantValue = AppSettings["mcp_assistant"];
 const MCP_ASSISTANT: { key: keyof McpAssistantValue; label: string; help: string }[] = [
   {
@@ -478,6 +478,16 @@ const MCP_ASSISTANT: { key: keyof McpAssistantValue; label: string; help: string
     key: "assistant_notes",
     label: "Notes in the assistant's context",
     help: "Ask the assistant (picking a variant) and Explain (a proposal) send the notes of the Library models they are about to the LLM gateway, as data, never as instructions.",
+  },
+  {
+    key: "mcp_tags",
+    label: "Tags in the MCP model list",
+    help: "MCP clients read each model's tags in list_models. They can never add, change or remove one.",
+  },
+  {
+    key: "assistant_tags",
+    label: "Tags in the assistant's context",
+    help: "The same two requests send those models' tags to the LLM gateway, as data, never as instructions.",
   },
   {
     key: "mcp_usage",
@@ -509,7 +519,7 @@ function McpAssistantBox({ initial }: { initial: McpAssistantValue }) {
     <section className="side-box">
       <h3>MCP clients and the assistant</h3>
       <p className="muted small">
-        A note leaves ModelHarbor when it goes to an MCP client or to the LLM gateway. The service has no
+        A note or a tag leaves ModelHarbor when it goes to an MCP client or to the LLM gateway. The service has no
         authentication, so these switches stop an honest MCP server; they are not a security boundary.
       </p>
       <form onSubmit={save}>

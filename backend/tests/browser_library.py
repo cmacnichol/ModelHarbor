@@ -106,3 +106,92 @@ def test_registry_import_explains_held_alias(library: Library) -> None:
     expect(page.get_by_text(f"big: held at {REV[:8]}", exact=False)).to_be_visible()
     assert _artifact(client, "big")["revision"] == REV
     assert _artifact(client, "small")["revision"] == REV2
+
+
+def test_library_tags(library: Library, tmp_path: Path) -> None:
+    """Add, filter by, rename, merge and delete a tag, and the switches in Settings."""
+    page, client, worker, hub, _ = library
+    page.set_viewport_size({"width": 1400, "height": 900})
+    for variant, alias in (("Q4", "four"), ("Q8", "eight")):
+        assert _start(client, variant=variant, alias=alias).status_code == 201
+    worker.tick()
+
+    def tags(alias: str) -> list[str]:
+        return _artifact(client, alias)["tags"]
+
+    page.goto("http://testserver/#library")
+    panel = page.get_by_role("complementary", name="Inspector")
+    rows = page.locator("table.library-models tbody tr")
+
+    def add(alias: str, tag: str) -> None:
+        page.get_by_role("button", name=alias, exact=True).click()
+        panel.get_by_role("textbox", name=f"Add a tag to {alias}").or_(
+            panel.get_by_role("combobox", name=f"Add a tag to {alias}")).fill(tag)
+        panel.get_by_role("button", name="Add", exact=True).click()
+
+    add("four", "  coding ")
+    expect(rows.filter(has_text="four").get_by_role("button", name="coding")).to_be_visible()
+    add("four", "Long context")
+    expect(panel.get_by_role("list", name="Tags of four").get_by_role("listitem")).to_have_count(2)
+    page.get_by_role("button", name="eight", exact=True).click()
+    offered = panel.locator("#tags-in-use option")
+    assert offered.evaluate_all("o => o.map(x => x.value)") == ["coding", "Long context"]
+    add("eight", "CODING")
+    expect(panel.get_by_role("button", name="Remove tag coding from eight")).to_be_visible()
+    assert (tags("four"), tags("eight")) == (["coding", "Long context"], ["coding"])
+    add("eight", "x" * 41)
+    expect(panel.get_by_role("alert")).to_contain_text("a tag is at most 40 characters")
+    add("eight", "codign")
+    expect(panel.get_by_role("list", name="Tags of eight").get_by_role("listitem")).to_have_count(2)
+
+    # Filter: from a row, through the address, a chip and the text box.
+    rows.filter(has_text="four").get_by_role("button", name="Long context").click()
+    expect(rows).to_have_count(1)
+    assert page.evaluate("location.hash") == "#library?tag=Long+context"
+    page.reload()
+    expect(rows).to_have_count(1)
+    page.get_by_role("button", name="Remove filter tag Long context").click()
+    expect(rows).to_have_count(2)
+    search = page.get_by_role("searchbox", name="Filter models", exact=False)
+    search.fill("LONG con")
+    expect(rows).to_have_count(1)
+    search.fill("")
+
+    # Across the library: a merge with the filter following it, then a delete.
+    page.get_by_text("Filters", exact=True).click()
+    page.get_by_role("checkbox", name="codign").check()
+    expect(rows).to_have_count(1)
+    page.get_by_role("button", name="Rename or delete tags").click()
+    page.screenshot(path=tmp_path / "tags.png")
+    page.get_by_role("button", name="Rename tag codign").click()
+    page.get_by_role("textbox", name="New name for tag codign").fill("Coding")
+    expect(page.get_by_text("Merges codign into coding.")).to_be_visible()
+    page.get_by_role("button", name="Merge", exact=True).click()
+    expect(page.get_by_role("button", name="Remove filter tag coding")).to_be_visible()
+    expect(rows).to_have_count(2)
+    assert (tags("four"), tags("eight")) == (["coding", "Long context"], ["coding"])
+    page.get_by_role("button", name="Delete tag coding").click()
+    expect(page.get_by_text("Delete this tag from 2 models?")).to_be_visible()
+    page.screenshot(path=tmp_path / "delete.png")
+    page.get_by_role("button", name="Delete tag", exact=True).click()
+    expect(page.get_by_role("button", name="Remove filter tag coding")).to_have_count(0)
+    expect(page.get_by_role("checkbox", name="coding")).to_have_count(0)
+    assert (tags("four"), tags("eight")) == (["Long context"], [])
+
+    # A newer revision takes the tags; the superseded one shows them read-only.
+    hub.revision = REV2
+    assert _start(client, variant="Q4", alias="four").status_code == 201
+    page.goto("http://testserver/#library?showSuperseded=1")
+    page.get_by_role("button", name=f"four@{REV[:8]}", exact=True).click()
+    expect(panel.get_by_role("button", name="Long context")).to_be_visible()
+    expect(panel.get_by_text("The tags of a superseded revision are read-only.")).to_be_visible()
+    expect(panel.get_by_role("button", name="Add", exact=True)).to_have_count(0)
+    assert tags("four") == ["Long context"]
+
+    page.goto("http://testserver/#settings")
+    box = page.locator("section", has=page.get_by_role("heading", name="MCP clients and the"))
+    expect(box.get_by_role("checkbox", name="Tags in the assistant's context")).to_be_checked()
+    box.get_by_role("checkbox", name="Tags in the MCP model list").uncheck()
+    box.get_by_role("button", name="Save").click()
+    expect(box.get_by_text("Saved.")).to_be_visible()
+    assert client.get("/api/settings").json()["mcp_assistant"]["mcp_tags"] is False

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
+from modelharbor.catalog import tags as tagging
 from modelharbor.catalog import updates
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -108,6 +109,7 @@ class ArtifactOut(BaseModel):
     follows: list[str]  # the models whose tier this dependency takes; empty for others
     files: list[FileOut]  # the lock
     note: str | None  # the user's own text; read-only on a superseded artifact
+    tags: list[str] = []  # the user's own tags; read-only on a superseded artifact
     last_used: str | None = None   # last time an engine or client reported it used
     requests_30d: int = 0          # requests over 30 days (estimates included)
     loaded_on: list[str] = []      # engines that report it loaded now
@@ -238,7 +240,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         follows=[] if a.superseded or a.removed
         else sorted(u.label for u in users.get(a.id, [])),
         files=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in a.files],
-        note=a.user_note,
+        note=a.user_note, tags=list(a.tags or []),
         last_used=a.last_used.isoformat() if a.last_used else None,
         requests_30d=usage.requests.get(a.id, 0) if usage else 0,
         loaded_on=sorted(set(usage.loaded.get(a.id, []))) if usage else [],
@@ -281,6 +283,8 @@ class ArtifactPatch(BaseModel):
     protected: bool | None = None
     held: bool | None = None  # Hold revision in the Library
     note: str | None = None  # the user's note; empty or null clears it
+    # Every tag the model is to have, in place of those it has; empty or null clears them.
+    tags: list[str] | None = None
 
 
 class RevisionOut(BaseModel):
@@ -310,12 +314,12 @@ def change_artifact(
     cfg: Annotated[Settings, Depends(deps.settings)],
 ) -> ArtifactOut:
     """Assign an artifact to a tier (or to automatic placement), set protected, or write
-    the user's note.
+    the user's note or tags.
 
     The assignment is the approval for moving this artifact: the transfers it needs are
     queued at once and run in the background when no guard (such as in use) blocks them.
-    A note is only text: writing one changes no assignment and queues nothing. Setting or
-    clearing the hold (Hold revision) changes nothing else either.
+    A note and a tag are only text: writing one changes no assignment and queues nothing.
+    Setting or clearing the hold (Hold revision) changes nothing else either.
     """
     art = session.get(Artifact, artifact_id)
     if art is None:
@@ -353,9 +357,16 @@ def change_artifact(
             raise HTTPException(
                 422, f"a note is at most {NOTE_MAX} characters; this one has {len(note)}")
         art.user_note = note or None
+    if "tags" in body.model_fields_set:
+        if art.superseded:
+            raise HTTPException(409, "the tags of a superseded artifact are read-only")
+        try:
+            art.tags = tagging.normalise(session, body.tags or []) or None
+        except tagging.TagError as e:
+            raise HTTPException(422, str(e)) from e
     session.commit()
     session.expire_all()
-    if body.model_fields_set - {"note", "held"}:
+    if body.model_fields_set - {"note", "tags", "held"}:
         reconcile(session, cfg.policy.idle_days)
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
@@ -363,6 +374,41 @@ def change_artifact(
     art = session.get(Artifact, artifact_id)
     return _out(art, labels, dependents(session), Usage.read(session),
                 archive_states(session, [art], cfg.policy.idle_days, cfg))
+
+
+class TagRenameIn(BaseModel):
+    tag: str
+    to: str
+
+
+class TagChangeOut(BaseModel):
+    tag: str | None  # the name as stored now; None once deleted
+    models: int      # the artifacts it changed, superseded and removed ones included
+
+
+@router.post("/tags/rename", response_model=TagChangeOut)
+def rename_tag(body: TagRenameIn, session: SessionDep) -> TagChangeOut:
+    """Rename a tag on every model that carries it. The name of another tag merges the two.
+    The one way, with deleting it, that a superseded artifact's tags change."""
+    try:
+        name, count = tagging.rename(session, body.tag, body.to)
+    except tagging.UnknownTag as e:
+        raise HTTPException(404, str(e)) from e
+    except tagging.TagError as e:
+        raise HTTPException(422, str(e)) from e
+    session.commit()
+    return TagChangeOut(tag=name, models=count)
+
+
+@router.delete("/tags", response_model=TagChangeOut)
+def delete_tag(tag: str, session: SessionDep) -> TagChangeOut:
+    """Take a tag off every model that carries it. Deletes no model, copy or note."""
+    try:
+        count = tagging.delete(session, tag)
+    except tagging.UnknownTag as e:
+        raise HTTPException(404, str(e)) from e
+    session.commit()
+    return TagChangeOut(tag=None, models=count)
 
 
 class RemovalCopyOut(BaseModel):

@@ -85,10 +85,12 @@ export interface Hardware {
   source: "manual" | "config" | "detected";
 }
 
-// What notes leave ModelHarbor through, and whether an MCP client may report usage.
+// What notes and tags leave ModelHarbor through, and whether an MCP client may report usage.
 export interface McpAssistant {
   mcp_notes: boolean;
   assistant_notes: boolean;
+  mcp_tags: boolean;
+  assistant_tags: boolean;
   mcp_usage: boolean;
 }
 
@@ -157,6 +159,7 @@ export interface Artifact {
   files?: { path: string; size: number; sha256: string | null }[]; // the lock
   follows: string[]; // a dependency takes the tier of these models; empty otherwise
   note: string | null; // the user's own text; read-only on a superseded artifact
+  tags: string[]; // the user's own tags, sorted; read-only on a superseded artifact
   last_used: string | null; // last time an engine or client reported it used
   requests_30d: number; // requests over 30 days, estimates included
   loaded_on: string[]; // engines that report it loaded now
@@ -768,6 +771,14 @@ export const api = {
     req<RemovalPreview>(`/api/catalog/artifacts/${id}/remove`, post({ confirm })),
   setNote: (id: number, note: string | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
+  // Every tag the model is to have, in place of those it has.
+  setTags: (id: number, tags: string[]) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ tags }) }),
+  // On every model that carries the tag; `models` counts them, superseded and removed included.
+  renameTag: (tag: string, to: string) =>
+    req<{ tag: string; models: number }>("/api/catalog/tags/rename", post({ tag, to })),
+  deleteTag: (tag: string) =>
+    req<{ tag: null; models: number }>(`/api/catalog/tags?tag=${encodeURIComponent(tag)}`, { method: "DELETE" }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
   downloadOptions: (repo: string, quantization: string | null) =>
     req<DownloadOptions>(

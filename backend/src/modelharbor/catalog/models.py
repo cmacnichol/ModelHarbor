@@ -94,6 +94,8 @@ class TierRole(StrEnum):
 
 TIER_LEVELS = range(1, 11)  # Tier 1 (hottest) .. Tier 10 (coldest)
 NOTE_MAX = 4000  # characters in the user's note on an artifact
+TAG_MAX = 40     # characters in one of the user's tags
+TAGS_MAX = 20    # tags on one artifact
 
 
 class Tier(Base):
@@ -286,6 +288,8 @@ class Artifact(Base):
     notes: Mapped[str | None] = mapped_column(String(2000))
     # The note: the user's own text about this model. Nothing but the user writes it.
     user_note: Mapped[str | None] = mapped_column(Text)
+    # The user's tags, sorted (catalog/tags.py). Nothing but the user writes them.
+    tags: Mapped[list[str] | None] = mapped_column(JSON)
 
     last_used: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)

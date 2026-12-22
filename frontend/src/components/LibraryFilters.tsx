@@ -1,8 +1,12 @@
 // The Library's structured filters (issue 142): format, quantization, the tiers holding a
-// verified copy, storage policy, size and state flags, with a removable chip per choice. The
+// verified copy, storage policy, tags, size and state flags, with a removable chip per choice. The
 // rules live in ../libraryFilter.ts; this only draws them.
+import { useState } from "react";
 import type { Artifact, Tier } from "../api";
-import { FLAGS, activeCount, chips, distinct, emptyFilters, type Filters, type Flag } from "../libraryFilter";
+import {
+  FLAGS, activeCount, chips, distinct, emptyFilters, followTag, hasTag, tagsInUse, toggleTag, type Filters, type Flag,
+} from "../libraryFilter";
+import TagManager from "./TagManager";
 
 function toggle<T>(list: T[], v: T): T[] {
   return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
@@ -40,11 +44,14 @@ const gbParse = (s: string) => {
   return Number.isFinite(n) && n >= 0 ? n : null;
 };
 
-export default function LibraryFilters({ rows, tiers, filters, onChange }: {
+export default function LibraryFilters({ rows, tiers, filters, onChange, onTagsChanged }: {
   rows: Artifact[]; tiers: Tier[]; filters: Filters; onChange: (f: Filters) => void;
+  onTagsChanged: () => void; // a tag was renamed or deleted across the library
 }) {
   const active = activeCount(filters);
   const list = chips(filters);
+  const tags = tagsInUse(rows);
+  const [managing, setManaging] = useState(false);
   return (
     <div className="library-filters">
       <details>
@@ -75,6 +82,15 @@ export default function LibraryFilters({ rows, tiers, filters, onChange }: {
             <Checks values={distinct(rows.map((a) => a.storage_policy))} chosen={filters.policies}
                     onToggle={(v) => onChange({ ...filters, policies: toggle(filters.policies, v) })} />
           </Group>
+          <Group title="Tags">
+            <Checks values={tags} chosen={tags.filter((t) => hasTag(filters.tags, t))}
+                    onToggle={(v) => onChange(toggleTag(filters, v))} />
+            {tags.length > 0 && (
+              <button className="link small" aria-expanded={managing} onClick={() => setManaging(!managing)}>
+                {managing ? "Done" : "Rename or delete tags"}
+              </button>
+            )}
+          </Group>
           <Group title="Size (GB)">
             <label className="small">
               from{" "}
@@ -99,6 +115,12 @@ export default function LibraryFilters({ rows, tiers, filters, onChange }: {
             ))}
           </Group>
         </div>
+        {managing && tags.length > 0 && (
+          <TagManager rows={rows} onChanged={(tag, to) => {
+            onChange(followTag(filters, tag, to));
+            onTagsChanged();
+          }} />
+        )}
       </details>
       {list.length > 0 && (
         <div className="filter-chips" aria-label="Active filters">

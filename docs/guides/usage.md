@@ -14,10 +14,11 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 
 ## Library
 
-Select a model to see its copies, usage, dependencies and note in the inspector. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
+Select a model to see its copies, usage, dependencies, note and tags in the inspector. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
 
 - **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
+- **Tags** are your own labels for grouping models: add them in the inspector, click one to filter by it, and rename or delete one everywhere under **Filters → Tags**: [model-browser.md](../model-browser.md), "Tags".
 - **Updates**: [model-browser.md](../model-browser.md), "Updates in the Library", and [tiering.md](../tiering.md), "Updates".
 - **Filters**: [model-browser.md](../model-browser.md), "Filtering the Library".
 - **Remove model** deletes every copy after you type the alias: [tiering.md](../tiering.md), "Removing a model".
@@ -60,7 +61,7 @@ The inference engines the agents watch, grouped by host, with what each has load
 - **Move requests**: for each kind of requester (the UI, an API client, an agent, an MCP client), whether a request is approved at once or waits for you: [tiering.md](../tiering.md), "Move requests".
 - **Inference host memory**: the memory budget the fit badge reads: [model-browser.md](../model-browser.md), "Fit badge".
 - **Assistant provider**: where the assistant's LLM calls go: [architecture.md](../architecture.md), "The assistant's provider".
-- **MCP clients and the assistant**: whether notes reach MCP clients and the assistant, and whether MCP clients may report usage: [tiering.md](../tiering.md), "Move requests".
+- **MCP clients and the assistant**: whether notes and tags reach MCP clients and the assistant, and whether MCP clients may report usage: [tiering.md](../tiering.md), "Move requests".
 
 A value saved here overrides `harbor.yml` until you reset it ([ADR 0005](../adr/0005-ui-settings-override-harbor-yml.md)). The file's keys and defaults: [configuration reference](../reference/config.md).
 

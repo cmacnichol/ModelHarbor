@@ -77,14 +77,18 @@ def test_the_service_starts_on_an_older_database_and_serves_the_new_column(setti
     init_db(settings.database_url)
     client = TestClient(create_app(settings))
     client.post("/api/catalog/import/registry")
-    with new_session() as session:   # as a version before notes left it
+    with new_session() as session:   # as a version before notes and tags left it
         session.execute(text("ALTER TABLE artifact DROP COLUMN user_note"))
+        session.execute(text("ALTER TABLE artifact DROP COLUMN tags"))
         session.commit()
-        assert "user_note" not in {
+        assert not {"user_note", "tags"} & {
             c["name"] for c in inspect(session.get_bind()).get_columns("artifact")}
 
     client = TestClient(create_app(settings))   # the service starts again
     arts = {a["alias"]: a for a in client.get("/api/catalog/artifacts").json()}
     assert set(arts) == {"big", "big-draft"} and arts["big"]["note"] is None
-    r = client.patch(f"/api/catalog/artifacts/{arts['big']['id']}", json={"note": "fast"})
+    assert arts["big"]["tags"] == []
+    r = client.patch(f"/api/catalog/artifacts/{arts['big']['id']}",
+                     json={"note": "fast", "tags": ["coding"]})
     assert r.status_code == 200 and r.json()["note"] == "fast"
+    assert r.json()["tags"] == ["coding"]
