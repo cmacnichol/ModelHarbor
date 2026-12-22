@@ -63,9 +63,12 @@ function FormatSection({ format, initiallyOpen, ...props }: ListProps & { format
   const selected = rows.find((v) => v.id === chosen);
   const best = rows.some((v) => v.id === bestFit);
   const [open, setOpen] = useState(initiallyOpen || !!selected || best);
+  // By id: a split build is a new object whenever its table or the Library is read again,
+  // and that must not reopen a section the user collapsed.
+  const selectedId = selected?.id;
   useEffect(() => {
-    if (selected) setOpen(true);
-  }, [selected, revealRequest]);
+    if (selectedId) setOpen(true);
+  }, [selectedId, revealRequest]);
 
   return (
     <div className="format-section">

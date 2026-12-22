@@ -41,11 +41,12 @@ from modelharbor.catalog.registry import (
     pick_entry,
     resolve_entry,
     suggest_alias,
+    table_needed,
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.filenames import model_path_problem
-from modelharbor.sources.base import Source, SourceError
+from modelharbor.sources.base import Source, SourceError, VariantInfo
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import removal
 from modelharbor.tiers.paths import copy_folder
@@ -305,6 +306,9 @@ class ImportIn(BaseModel):
     # Add as a new alias: the match's commit becomes a new registry entry beside the held
     # one, and the files move into its own folder (hf/<owner>/<repo>@<short commit>).
     new_alias: bool = False
+    # A split build only: the companion table it is imported with, one of the matched
+    # variant's tables. Needed when the found files hold none or several of them.
+    table: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
 
 
 class ImportOut(BaseModel):
@@ -384,6 +388,28 @@ def _check_older_copy(current: Artifact, row: FoundModel) -> None:
                          f"{row.tier.name}; the two would share one folder")
 
 
+def _found_table(row: FoundModel, repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
+    """A matched split build with its table: the one the import names, else the one table
+    of the variant found beside the main file. None found, or several, is refused: an
+    import never chooses a table."""
+    if not v.tables:
+        if table:
+            raise EntryError(422, f"{v.quantization or v.key} of {repo} is not a split "
+                             "build: it takes no companion table")
+        return v
+    there = matching.tables_found(row, v)
+    pick = table or (there[0] if len(there) == 1 else None)
+    if pick is None:
+        what = "holds several of its companion tables" if there else \
+            "holds none of its companion tables"
+        raise EntryError(422, f"{table_needed(repo, v)}. The found folder {what}")
+    try:
+        return v.with_table(pick)
+    except KeyError:
+        raise EntryError(422, f"{pick} is not a companion table of {repo}. "
+                         f"{table_needed(repo, v)}") from None
+
+
 def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Source) -> Artifact:
     entry, problem = store.registry_match(session, row)
     if problem:
@@ -418,6 +444,7 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
               if x.key == best["variant"] and x.repo in ("", repo)), None)
     if v is None:
         raise EntryError(404, f"variant {best['variant']} is not in {repo}")
+    v = _found_table(row, repo, v, body.table)
     same = None if body.new_alias else pick_entry(session, repo, v, revision, body.alias)
     check_held(session, same, revision)   # before the folder check: say it is held
     older = False
