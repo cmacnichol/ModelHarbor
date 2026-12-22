@@ -137,6 +137,8 @@ class EngineConfig(BaseModel):
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
     ui_url: str | None = None   # its web UI, linked on the Engines page (issue 139)
     front_door: str | None = None  # the `berth` engine in this list that it is behind
+    client_url: str | None = None  # the address clients may use, if any; only shown
+    restrictions: str | None = None  # who may use it and how, in your own words; only shown
 
 
 class Settings(BaseModel):

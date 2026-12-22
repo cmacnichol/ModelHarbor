@@ -63,11 +63,22 @@ def test_a_mistake_further_down_names_its_own_line(tmp_path):
     (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
             " front_door: swap}\n  - {name: swap, type: llama-swap,"
             " url: http://127.0.0.1:8080}\n", "`front_door` of engine omlx"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " client_url: 'ai-01.example.lan:8001'}\n", "`client_url` of engine omlx"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " client_url: 'https://me:secret@ai-01.example.lan/v1'}\n",
+     "`client_url` of engine omlx"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " client_url: 'https://ai-01.example.lan/v1?key=secret'}\n",
+     "`client_url` of engine omlx"),
+    (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
+            " restrictions: [lan]}\n", "`restrictions` of engine omlx"),
     ("service: http://127.0.0.1:8765\nname: [a]\n", "`name`"),
 ])
 def test_a_value_of_the_wrong_type_names_its_key(tmp_path, text, key):
     reason = _reason(tmp_path, text)
     assert key in reason, reason
+    assert "secret" not in reason, reason
 
 
 def test_a_file_that_is_not_utf8_says_so(tmp_path):

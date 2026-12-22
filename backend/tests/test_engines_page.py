@@ -104,7 +104,8 @@ def test_engines_are_grouped_by_host(client):
     # Loaded models mapped to their artifacts, and the active engine profile its
     # report made: the in-use guard's own rows.
     assert llama["models"] == [{"model": "chat-small.gguf", "artifact_id": art,
-                                "artifact": "chat-small", "loaded": True, "busy": True}]
+                                "artifact": "chat-small", "loaded": True, "busy": True,
+                                "backend": None}]
     assert llama["profile"] == {"name": "reported", "artifact_id": art,
                                 "artifact": "chat-small"}
     assert page["stale_after_s"] == engines.STALE_INTERVALS * page["engine_interval_s"]
@@ -372,3 +373,130 @@ def test_an_engine_behind_a_front_door_says_so(client):
         sent = engine_io.read_all([entry], {}, http)[0]
     assert sent["reachable"] and sent["front_door"] == "berth"
     assert engines.EngineReport.from_dict(sent).front_door == "berth"
+
+
+# ------------------------------------------------------------------ what an engine can say
+CAN = {"version": 1, "can": {"loaded": True, "busy": True, "requests": False, "tokens": True}}
+
+
+def test_what_an_engine_supports_and_does_not(client):
+    """Unsupported is said by the agent. What it does not name is not known, and neither is
+    anything from an agent that sends no capability report."""
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "capabilities": CAN},
+            {"name": "old", "type": "omlx", "url": "http://127.0.0.1:8001"})
+    page = _page(client)
+    assert _engine(page, "ai-01", "llama")["capabilities"] == {
+        "version": 1, "supported": ["loaded", "busy", "tokens"], "unsupported": ["requests"]}
+    assert _engine(page, "ai-01", "old")["capabilities"] is None
+
+    # No answer says nothing new: the last ones stay, as its models do.
+    _report(client, token, {**LLAMA, "models": [], "reachable": False, "error": "refused"})
+    assert _engine(_page(client), "ai-01", "llama")["capabilities"]["unsupported"] == ["requests"]
+    # An answer without them (an agent put back to an older version) does.
+    _report(client, token, LLAMA)
+    assert _engine(_page(client), "ai-01", "llama")["capabilities"] is None
+
+
+@pytest.mark.parametrize("capabilities", [
+    "all", [], {}, {"version": 2, "can": {"busy": True}}, {"version": True, "can": {}},
+    {"version": 1}, {"version": 1, "can": ["busy"]}])
+def test_a_capability_report_it_cannot_read_is_not_known(client, capabilities):
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "capabilities": capabilities})
+    llama = _engine(_page(client), "ai-01", "llama")
+    assert llama["capabilities"] is None
+    assert llama["status"] == "reachable" and llama["models"][0]["loaded"]
+
+
+def test_a_capability_it_does_not_know_is_left_out(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "capabilities": {
+        "version": 1, "can": {"busy": True, "teleport": True, "tokens": "yes"}}})
+    assert _engine(_page(client), "ai-01", "llama")["capabilities"] == {
+        "version": 1, "supported": ["busy"], "unsupported": []}
+
+
+def test_another_engine_under_the_same_name_starts_over(client):
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "capabilities": CAN})
+    _report(client, token, {"name": "llama", "type": "omlx", "reachable": False,
+                            "url": "http://127.0.0.1:8001"})
+    assert _engine(_page(client), "ai-01", "llama")["capabilities"] is None
+
+
+def test_the_agent_and_the_service_name_capabilities_alike():
+    answer = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    with httpx.Client(transport=answer) as http:
+        sent = engine_io.read(Engine.from_dict(
+            {"name": "o", "type": "omlx", "url": "http://127.0.0.1:8001"}), {}, http)
+    assert engines.capabilities(sent["capabilities"]) == sent["capabilities"]
+
+
+def test_a_model_shows_the_engine_that_runs_it(client):
+    _artifact()
+    token = _agent(client, "ai-01")
+    model = LLAMA["models"][0]
+    _report(client, token,
+            {**LLAMA, "models": [{**model, "backend": "llama-server"}]},
+            {**LLAMA, "name": "omlx", "type": "omlx", "models": [model]},
+            {**LLAMA, "name": "bad", "models": [{**model, "backend": {"a": 1}}]})
+    page = _page(client)
+    assert [_engine(page, "ai-01", n)["models"][0]["backend"]
+            for n in ("llama", "omlx", "bad")] == ["llama-server", None, None]
+
+
+@pytest.mark.parametrize("entry,owner", [
+    ({"type": "berth", "loads": "itself"}, "engine"),
+    ({"type": "omlx", "loads": "itself"}, "engine"),
+    ({"type": "omlx", "loads": "itself", "front_door": "berth"}, "front_door"),
+    ({"type": "llama-server", "loads": "at-start", "front_door": "berth"}, "front_door"),
+    ({"type": "llama-server", "loads": "at-start"}, "host"),
+    ({"type": "llama-server"}, None),
+])
+def test_who_loads_and_unloads_an_engines_models(client, entry, owner):
+    _agent(client, "ai-01", [{"name": "e", "url": "http://127.0.0.1:8001", **entry}])
+    assert _engine(_page(client), "ai-01", "e")["lifecycle_owner"] == owner
+
+
+# ------------------------------------------------------------------ client access
+def test_an_engine_that_answers_its_agent_is_not_open_to_clients(client):
+    """Only the configuration says which address clients may use. Neither a loopback read
+    that works nor anything in a report does."""
+    token = _agent(client, "ai-01", [{"name": "llama", "type": "llama-server",
+                                      "url": "http://127.0.0.1:8002"}])
+    _report(client, token, {**LLAMA, "ui_url": "https://llama.example.lan/",
+                            "client_url": "http://127.0.0.1:8002/v1",
+                            "restrictions": "none"})
+    llama = _engine(_page(client), "ai-01", "llama")
+    assert llama["status"] == "reachable" and llama["url"] == "http://127.0.0.1:8002"
+    assert llama["client_url"] is None and llama["restrictions"] is None
+
+
+def test_client_access_is_shown_as_configured(client):
+    base = {"type": "omlx", "url": "http://127.0.0.1:8001"}
+    _agent(client, "ai-01", [
+        {**base, "name": "open", "client_url": "https://omlx.example.lan/v1",
+         "restrictions": "Local network only"},
+        {**base, "name": "script", "client_url": "javascript:alert(1)"},
+        {**base, "name": "login", "client_url": "https://me:secret@omlx.example.lan/v1"},
+        {**base, "name": "query", "client_url": "https://omlx.example.lan/v1?key=secret"},
+        {**base, "name": "long", "restrictions": "x" * 5000}])
+    page = _page(client)
+    shown = _engine(page, "ai-01", "open")
+    assert (shown["client_url"], shown["restrictions"]) == (
+        "https://omlx.example.lan/v1", "Local network only")
+    assert shown["status"] == "not reported"       # configured is not the same as working
+    assert [_engine(page, "ai-01", n)["client_url"] for n in ("script", "login", "query")] \
+        == [None, None, None]
+    assert len(_engine(page, "ai-01", "long")["restrictions"]) <= 300
+
+
+def test_the_local_agents_engines_take_the_same_keys(tmp_path):
+    entry = EngineConfig(name="omlx", type="omlx", url="http://127.0.0.1:8001",
+                         client_url="https://omlx.example.lan/v1", restrictions="LAN only")
+    s = Settings(database_url=database_url(tmp_path), engines=[entry])
+    s.llm.enabled = False
+    omlx = _engine(_page(TestClient(create_app(s))), "local", "omlx")
+    assert (omlx["client_url"], omlx["restrictions"]) == ("https://omlx.example.lan/v1",
+                                                          "LAN only")

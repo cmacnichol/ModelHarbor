@@ -1044,6 +1044,16 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `alias` | string \| null | no |  |
 | `by_hash` | boolean | no | `false` |
 
+### CapabilitiesOut
+
+What its agent can read from the engine or do to it, by its last answer. A name in neither list is not known.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `version` | integer | yes |  |
+| `supported` | list[string] | yes |  |
+| `unsupported` | list[string] | yes |  |
+
 ### ClaimIn
 
 | Field | Type | Required | Default |
@@ -1377,6 +1387,7 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 | `artifact` | string \| null | yes |  |
 | `loaded` | boolean | yes |  |
 | `busy` | boolean | yes |  |
+| `backend` | string \| null | yes |  |
 
 ### LocalOut
 
@@ -1966,6 +1977,10 @@ The last update check (docs/tiering.md, "Updates").
 | `activity` | string \| null | yes |  |
 | `loads` | string \| null | yes |  |
 | `front_door` | string \| null | yes |  |
+| `lifecycle_owner` | string \| null | yes |  |
+| `client_url` | string \| null | yes |  |
+| `restrictions` | string \| null | yes |  |
+| `capabilities` | [CapabilitiesOut](#capabilitiesout) \| null | yes |  |
 | `configured` | boolean | yes |  |
 | `models` | list[[LoadedModelOut](#loadedmodelout)] | yes |  |
 | `profile` | [ProfileOut](#profileout) \| null | yes |  |

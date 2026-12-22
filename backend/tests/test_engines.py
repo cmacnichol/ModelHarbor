@@ -582,3 +582,77 @@ def test_berth_request_between_two_reads_counts_as_use(berth):
     assert _busy(berth(state(T2, _load("chat")))) == {"coder": False, "chat": True}
     assert _busy(berth(_state())) == {}
     assert _busy(berth(state(T2))) == {"coder": False}    # loaded again, no new request
+
+
+def test_berth_names_the_engine_each_load_runs_in(berth):
+    out = berth(_state([_load("coder", "shared"), _load("chat", "shared", engine="omlx"),
+                        _load("odd", engine=None)]))
+    assert {m["alias"]: m["backend"] for m in out["models"]} == {
+        "coder": "llama-server", "chat": "omlx", "shared": "llama-server, omlx", "odd": None}
+
+
+# ---------------------------------------------------------------- capability reports
+
+LLAMA_ROUTES = {"/props": {"model_path": "/x/m.gguf"}, "/slots": []}
+ROUTER = {"/models": {"data": [{"id": "a", "status": {"value": "unloaded"}}]}}
+OMLX_ROUTES = {"/admin/api/models": [{"id": "a", "loaded": True}]}
+
+
+@pytest.mark.parametrize("kind,routes,can,cannot", [
+    ("lm-studio", {"/api/v1/models": LMS_V1}, {"loaded"},
+     {"busy", "requests", "tokens", "backend", "refresh"}),
+    ("llama-server", LLAMA_ROUTES, {"loaded", "busy", "backend"},
+     {"requests", "tokens", "refresh"}),
+    ("llama-server", {**LLAMA_ROUTES, "/metrics": metrics(1, 1)},
+     {"loaded", "busy", "backend", "tokens"}, {"requests", "refresh"}),
+    ("llama-server", {"/props": {"model_path": "/x/m.gguf"}, "/slots": (501, {}),
+                      "/metrics": metrics(1, 1, requests=1)},
+     {"loaded", "busy", "backend", "tokens", "requests"}, {"refresh"}),
+    ("llama-server", {"/props": {"model_path": "/x/m.gguf"}, "/slots": (501, {})},
+     {"loaded", "backend"}, {"busy", "requests", "tokens", "refresh"}),
+    ("llama-server", ROUTER, {"loaded", "backend"},
+     {"busy", "requests", "tokens", "refresh"}),
+    # A router that has served nothing yet may list no counters: not known, not "no".
+    ("llama-server", {**ROUTER, "/metrics": "# nothing yet\n"}, {"loaded", "backend"},
+     {"refresh"}),
+    ("omlx", OMLX_ROUTES, {"loaded", "refresh"}, {"busy", "requests", "tokens", "backend"}),
+    ("omlx", {**OMLX_ROUTES, "/admin/api/activity": {}, "/admin/api/stats": {
+        "requests": 1, "prompt_tokens": 1}},
+     {"loaded", "refresh", "busy", "requests", "tokens"}, {"backend"}),
+    ("omlx", {"/admin/api/models": [], "/admin/api/activity": {}},     # no model to ask about
+     {"loaded", "refresh", "busy"}, {"backend"}),
+    ("splash", {"/v1/models": {"data": [{"id": "a"}]}}, {"backend"},
+     {"loaded", "busy", "requests", "tokens", "refresh"}),
+    ("llama-swap", {"/running": []}, {"loaded"},
+     {"busy", "requests", "tokens", "backend", "refresh"}),
+    ("llama-swap", {"/running": [], "/api/metrics/activity": []},
+     {"loaded", "requests", "tokens"}, {"busy", "backend", "refresh"}),
+])
+def test_an_engine_report_says_what_can_and_cannot_be_read(roots, kind, routes, can, cannot):
+    r = engines.read(engine(kind), roots, client(routes))
+    assert r["reachable"], r
+    assert r["capabilities"]["version"] == 1
+    said = r["capabilities"]["can"]
+    assert {k for k, v in said.items() if v} == can
+    assert {k for k, v in said.items() if not v} == cannot
+
+
+def test_berth_says_what_can_and_cannot_be_read(berth):
+    assert berth(_state())["capabilities"] == {"version": 1, "can": {
+        "loaded": True, "busy": True, "requests": False, "tokens": False, "backend": True,
+        "refresh": False}}
+
+
+def test_an_engine_that_did_not_answer_says_nothing_of_its_capabilities(roots):
+    assert "capabilities" not in engines.read(engine("omlx"), roots, down())
+    assert "capabilities" not in engines.read(engine("unheard-of"), roots, down())
+
+
+def test_the_backend_is_only_what_the_engine_shows(roots):
+    """One process with one model runs it itself. oMLX and llama-swap may hand it to
+    another engine and do not say so: not reported, never guessed from the type."""
+    assert only(engines.read(engine("llama-server"), roots,
+                             client(LLAMA_ROUTES)))["backend"] == "llama-server"
+    assert only(engines.read(engine("splash"), roots, client(
+        {"/v1/models": {"data": [{"id": "a"}]}})))["backend"] == "splash"
+    assert only(engines.read(engine("omlx"), roots, client(OMLX_ROUTES)))["backend"] is None

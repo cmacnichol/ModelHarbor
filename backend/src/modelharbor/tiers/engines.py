@@ -50,6 +50,10 @@ PROFILE_COLUMNS = (EngineProfile.name,)
 FRONT_DOOR = "berth"   # the engine type of a front door (ADR 0007)
 # Where an engine's activity is read from (CONTEXT.md, "Engine endpoint").
 ACTIVITY = ("api", "log")
+# What a capability report may name (docs/host-agent.md, "Capability reports"), and the only
+# version of it this service reads.
+CAPABILITIES = ("loaded", "busy", "requests", "tokens", "backend", "refresh")
+CAPABILITIES_VERSION = 1
 
 
 @dataclass
@@ -60,6 +64,7 @@ class ModelReport:
     file: str | None = None
     alias: str | None = None        # the alias `ready` made ready for it (llama-swap)
     revision: str | None = None     # the exact artifact, as the inventory named it (Berth)
+    backend: str | None = None      # the engine that really runs it, where the report says
     discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
     busy: bool = False
@@ -71,6 +76,8 @@ class ModelReport:
         # A report is JSON from an agent: a null or non-number token count reads as 0.
         self.tokens_in = _count(self.tokens_in)
         self.tokens_out = _count(self.tokens_out)
+        if not isinstance(self.backend, str) or not self.backend.strip():
+            self.backend = None
 
 
 def _count(v: object) -> int:
@@ -98,6 +105,7 @@ class EngineReport:
     activity: str | None = None     # where its activity is read from: api | log
     front_door: str | None = None   # the front door on the same agent that it is behind
     error: str | None = None        # why it did not answer
+    capabilities: dict | None = None  # what can be read from it; None: not known
 
     @classmethod
     def from_dict(cls, data: dict) -> EngineReport:
@@ -117,10 +125,23 @@ class EngineReport:
                        for w in workloads or []] if reachable else [], loads=data.get("loads"),
             profile=text("profile"), url=text("url"), ui_url=text("ui_url"),
             activity=text("activity"), error=error,
+            capabilities=capabilities(data.get("capabilities")),
             front_door=None if kind == FRONT_DOOR else text("front_door"),
             models=[ModelReport(**{k: v for k, v in m.items()
                                    if k in ModelReport.__dataclass_fields__})
                     for m in data.get("models") or []])
+
+
+def capabilities(value: object) -> dict | None:
+    """A capability report as it is kept, or None (not known): an older agent sends none,
+    and one of another version may mean something else by the same names. A name this service
+    does not know, or one that is neither true nor false, is left out."""
+    if not isinstance(value, dict) or type(value.get("version")) is not int \
+            or value["version"] != CAPABILITIES_VERSION or not isinstance(value.get("can"), dict):
+        return None
+    return {"version": CAPABILITIES_VERSION, "can": {
+        name: value["can"][name] for name in CAPABILITIES
+        if isinstance(value["can"].get(name), bool)}}
 
 
 def web_url(value: object) -> str | None:
@@ -452,6 +473,7 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         served: Artifact | None = None
         behind = limits.cut(report.front_door, EngineState.front_door)
         for m, artifact, alias_only in models:
+            runs_on = limits.cut(m.backend, EngineState.backend)
             if alias_only and artifact is not None:
                 # An alias says nothing of the revision: the older ones that still have a
                 # copy stay guarded too (no usage is counted for them).
@@ -460,13 +482,13 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                         agent_id=agent_id, engine=report.name,
                         model=limits.cut(m.model, EngineState.model), artifact=older,
                         loaded=m.loaded, busy=m.busy, scoped=report.type == FRONT_DOOR,
-                        front_door=behind, seen=now))
+                        front_door=behind, backend=runs_on, seen=now))
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),
                                     artifact=artifact, loaded=m.loaded, busy=m.busy,
                                     scoped=report.type == FRONT_DOOR, front_door=behind,
-                                    seen=now))
+                                    backend=runs_on, seen=now))
             if artifact is None:
                 continue
             if m.loaded:
@@ -539,6 +561,7 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     if row.url != report.url or row.type != report.type:
         row.discovered = None
         row.discovery_polls = 0  # a previously refreshed URL may return
+        row.capabilities = None
     row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
     row.url = limits.cut(report.url, EngineStatus.url)
     row.ui_url = web_url(report.ui_url)
@@ -549,6 +572,7 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     row.seen = now
     if report.reachable:
         row.answered = now
+        row.capabilities = report.capabilities
     if row.type == "omlx" and row.refreshed_change:
         seen = {(m.tier, m.dir) for m in report.models
                 if report.reachable and m.discovered is True and m.tier and m.dir}

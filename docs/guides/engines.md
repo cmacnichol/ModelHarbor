@@ -7,7 +7,7 @@ ModelHarbor never starts, stops or polls an engine itself. An agent on the engin
 - **On a host agent**: an entry under `engines:` in that host's `agent.yml` (template: [deploy/agent/agent.example.yml](../../deploy/agent/agent.example.yml)).
 - **On the service's own machine**: an entry under `engines` in `harbor.yml`, read by the local agent. The keys are the same; see `engines[]` in the [configuration reference](../reference/config.md#engines).
 
-Each entry names the engine, its `type` (below), the `url` the agent reads, and optionally `loads`, `profile`, `models`, `key_env`, `config` and `ui_url`. What `loads` means, how a loaded model is matched to an artifact, and the fail-safe rules: [host-agent.md](../host-agent.md), step 10 ("Engine monitoring"). An admin key is never written in the file: `key_env` names the environment variable on the agent's host that holds it.
+Each entry names the engine, its `type` (below), the `url` the agent reads, and optionally `loads`, `profile`, `models`, `key_env`, `config`, `ui_url`, `front_door`, `client_url` and `restrictions`. What `loads` means, how a loaded model is matched to an artifact, and the fail-safe rules: [host-agent.md](../host-agent.md), step 10 ("Engine monitoring"). An admin key is never written in the file: `key_env` names the environment variable on the agent's host that holds it.
 
 For a `llama-swap` entry, `modelharbor-agent check` makes the same calls the agent does and says what it found ([command line](../reference/cli.md#modelharbor-agent-check)).
 
