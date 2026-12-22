@@ -94,7 +94,7 @@ The user's own free text about one artifact, written in the Library. Nothing but
 _Avoid_: "notes" for this (the registry entry's `notes` field is the provisioning repo's remark, not the user's)
 
 **Workload**:
-A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus an engine and an engine profile. Changing what a workload points to is how a model is swapped without touching clients.
+A stable name a client asks for (`coding-default`, `writing-quality`, `automation-fast`) mapped to one artifact plus an engine and an engine profile. Workloads belong to the front door, which reports them; ModelHarbor does not edit them. Changing what a workload points to is how a model is swapped without touching clients.
 _Avoid_: "alias" for this; alias names an artifact
 
 ## Storage
@@ -165,7 +165,7 @@ One approved action queued for an agent: copy an artifact to a tier, remove a co
 _Avoid_: "task"
 
 **In use**:
-An artifact an engine reports as loaded or is configured to serve, or one a workload points to, together with its dependencies. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
+An artifact an engine reports as loaded or is configured to serve, or one a workload points to, together with its dependencies and the draft it is served with. Being out of memory does not make an artifact idle: an engine may free memory and reload on the next request.
 _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 
 **Guard**:
@@ -191,7 +191,7 @@ _Avoid_: "engine" for one running process (that is an engine instance)
 One running process of an engine.
 
 **Engine profile**:
-The load settings a workload carries for its artifact on its engine, such as context length, a draft model and how many requests run at once.
+The load settings the front door uses for one model on one engine, such as context length, whether drafting is on and how many requests run at once. Kept in the front door, by a workload or as a model's default. ModelHarbor only says which drafts match.
 _Avoid_: "engine profile" for what an engine is set up to serve on its own (say the engine is configured to serve the artifact)
 
 **Resident**:
@@ -199,7 +199,7 @@ A mark in an engine profile: the front door keeps the model loaded and never unl
 _Avoid_: "pinned" for this (pinned is a storage policy: the copy stays on the serving tier, loaded or not)
 
 **Front door**:
-The service on the inference host that receives model requests, picks the engine, makes the model ready, loads it and forwards the request. It decides which loaded models leave memory. A separate project from ModelHarbor, which it asks what can be served and to make an artifact ready.
+The service on the inference host that receives model requests, picks the engine, has the model made ready, loads it and forwards the request. It owns the workloads and decides which loaded models leave memory. A separate project from ModelHarbor, which it can ask which models exist and to make an artifact ready.
 _Avoid_: "gateway" for this (the LLM gateway routes between the front door and cloud providers), "proxy"
 
 **LLM gateway**:

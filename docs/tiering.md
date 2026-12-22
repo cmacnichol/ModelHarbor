@@ -152,7 +152,7 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 | Guard | Blocks |
 |---|---|
 | Unknown loaded model (issue 181) | Block removals and replacements on the affected serving tier while any loaded model there is unidentified. Show the engine and the reason. Unrelated downloads, new copies and inventory may continue. |
-| In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Colder copies of it may still be removed if the other guards allow. The Library shows the same reasons per artifact (`in_use` on `GET /api/catalog/artifacts`, read from the rows this guard reads) |
+| In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Workloads are to come from the front door's report ([ADR 0007](adr/0007-the-front-door-owns-workloads.md), not built); until then they are the rows of the `workload` table. Colder copies of it may still be removed if the other guards allow. The Library shows the same reasons per artifact (`in_use` on `GET /api/catalog/artifacts`, read from the rows this guard reads) |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |
 | Archive copy | Removing a copy on the archive tier. No rule, assignment, move request or job kind removes one; only Remove model does (rule 10) |

@@ -53,7 +53,7 @@ flowchart LR
 3. **Lock**: the same request resolves the exact commit and file list from the source.
 4. **Download**: a download job is queued for the tier the user chose (default: the hottest ready tier). The agent on that tier's host fetches into download staging, verifies every file, and renames them into the tier. The catalog gains a verified copy there. See [model browser](model-browser.md), "Download".
 5. **Promote**: a trigger or the user asks for the artifact on `mac-ssd`; the policy engine proposes promotions (with dependencies) and any demotions needed for budget; after approval the inference host's agent copies, verifies and reports.
-6. **Serve**: the engine profile or workload is pointed at the artifact. Usage events update `last_used`.
+6. **Serve**: a workload in the front door, or an engine's own configuration, is pointed at the artifact. Usage events update `last_used`.
 7. **Demote**: idle or space pressure triggers a proposal; guards stop it if the copy is loaded, pinned, transferring or the last verified copy.
 
 ## Deployment

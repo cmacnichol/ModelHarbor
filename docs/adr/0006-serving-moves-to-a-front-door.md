@@ -1,5 +1,7 @@
 # Serving moves to a separate front door
 
+**Changed 2026-12-21 by [ADR 0007](0007-the-front-door-owns-workloads.md):** workloads, engine choice, engine profiles and the gateway sync belong to the front door, and the hooks work by alias. Where the text below says otherwise, ADR 0007 wins.
+
 ModelHarbor's long-term goal was for its host agent to answer model requests: llama-swap in front of engines started by a command, and a small proxy inside the agent ("the agent in the path") for engines that load models themselves. We decided instead that a separate project, [Berth](https://github.com/cmacnichol/Berth), is the **front door** on the inference host. It receives model requests, starts or loads the model, holds the request until it is ready, and decides which loaded models leave memory. ModelHarbor stays a model and storage manager and answers the front door's questions. Decided in a design session on 2026-12-18 and 2026-12-19. Nothing is built; see [the plan](../plan.md#decisions) for status and Berth's own design document for the front door's side.
 
 - **ModelHarbor does not sit on the request path.** It starts no engine, holds no request and unloads nothing itself. A request for a loaded model reaches no ModelHarbor code.

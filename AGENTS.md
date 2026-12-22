@@ -1,6 +1,6 @@
 # ModelHarbor repository guidelines
 
-ModelHarbor is a model browser, catalog and storage-tier manager for a self-hosted inference host. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: **alias** names an artifact, **workload** names what clients ask for; **promote/demote** say which copy survives; "download staging" is the NAS folder, never a tier; "LLM gateway" and "model manifest" are different things.
+ModelHarbor is a model browser, catalog and storage-tier manager for a self-hosted inference host. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: **alias** names an artifact, **workload** names what clients ask for and belongs to the front door, not to ModelHarbor; **promote/demote** say which copy survives; "download staging" is the NAS folder, never a tier; "LLM gateway" and "model manifest" are different things.
 
 ## Local context (private)
 
