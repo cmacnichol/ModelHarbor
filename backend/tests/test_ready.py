@@ -1348,6 +1348,35 @@ def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
     assert _moves() == []
 
 
+def test_the_listener_tells_a_refusal_from_no_answer(env, tmp_path):
+    """Berth's hook contract: a 409 with its state is a refusal; 502 is no answer, and Berth
+    then uses its cached inventory."""
+    def ask(client):
+        listener = ReadyListener(("127.0.0.1", 0), client, berth_token="test-hook",
+                                 roots={"ssd": tmp_path}).start()
+        try:
+            base = f"http://127.0.0.1:{listener.port}"
+            args = {"headers": _auth("test-hook"), "trust_env": False, "timeout": 30}
+            return (httpx.get(base + "/v1/inventory", **args),
+                    httpx.post(base + "/v1/prepare", **args,
+                               json={"alias": "nope", "draft": None, "request_id": "smoke"}))
+        finally:
+            listener.stop()
+
+    inventory, prepare = ask(env[3])
+    assert inventory.status_code == 200
+    assert prepare.status_code == 409
+    assert prepare.json() == {"state": "refused", "reason": "unknown alias 'nope'"}
+
+    def down(request):
+        raise httpx.ConnectError("refused")
+
+    with httpx.Client(transport=httpx.MockTransport(down)) as http:
+        answers = ask(ServiceClient("http://service.example.lan", "x", http=http))
+    assert [r.status_code for r in answers] == [502, 502]
+    assert all("state" not in r.json() for r in answers)
+
+
 def test_an_artifact_without_a_commit_is_named_by_its_lock(env):
     model = _add("m")
     with new_session() as session:
