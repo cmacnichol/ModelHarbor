@@ -29,6 +29,7 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
+from modelharbor.tiers import engines
 from modelharbor.tiers.state import InUse, in_use_reasons, unknown_load, with_dependencies
 
 USER_OPS = ("download", "import")
@@ -76,8 +77,9 @@ def users(session: Session, dep: Artifact) -> list[Artifact]:
     return sorted((a for a in rows if not a.superseded or a.copies), key=lambda a: a.label)
 
 
-def plan(session: Session, art: Artifact) -> Plan:
-    """What removing `art` would delete, and every reason it is refused now."""
+def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
+    """What removing `art` would delete, and every reason it is refused now. `interval_s` is
+    the engine interval, by which a front door's last report is stale."""
     from modelharbor.tiers.dispatch import copy_filename_problem
 
     p = Plan(artifact=art)
@@ -114,6 +116,9 @@ def plan(session: Session, art: Artifact) -> Plan:
     serving = any(c.tier.role == TierRole.serving for g in p.going for c in g.copies)
     if serving and (why := unknown_load(session)):
         p.refusals.append(why)
+    # Every copy goes, so this holds without one on the serving tier too (ADR 0007).
+    if why := engines.front_door_silent(session, interval_s):
+        p.refusals.append(why)
     reasons = with_dependencies(session, in_use_reasons(session))
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
@@ -142,7 +147,7 @@ def plan(session: Session, art: Artifact) -> Plan:
     return p
 
 
-def remove(session: Session, art: Artifact) -> Plan:
+def remove(session: Session, art: Artifact, interval_s: float) -> Plan:
     """The user confirmed Remove model: mark the artifact, and the dependencies that go with
     it, removed. That is the approval of the removal jobs rule `remove-model` makes; the
     caller reconciles. Proposed and queued copies and removals of them are withdrawn by that
@@ -151,7 +156,7 @@ def remove(session: Session, art: Artifact) -> Plan:
     Each artifact keeps its row, lock, note and alias. Its assignment goes back to automatic
     and its hold is cleared: there are no files left to hold, and Download again is the
     user's explicit choice of commit. Raises RemovalError when refused."""
-    p = plan(session, art)
+    p = plan(session, art, interval_s)
     if p.refusals:
         raise RemovalError("; ".join(p.refusals))
     now = utcnow()

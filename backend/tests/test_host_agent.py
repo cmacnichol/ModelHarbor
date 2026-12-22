@@ -540,6 +540,9 @@ REFUSED_BELOW_5 = {
     ("POST", "/api/agent/engines"): {"engines": []},
     ("POST", "/api/agent/ready"): {"artifact": "m"},
     ("GET", "/api/agent/ready"): None,
+    ("GET", "/api/agent/serving/inventory"): None,
+    ("POST", "/api/agent/serving/prepare"): {"alias": "m", "draft": None,
+                                             "request_id": "r"},
 }
 
 
@@ -1049,6 +1052,218 @@ def test_unknown_load_blocks_replacement_but_not_new_copy(world):
         session.add(job)
         session.flush()
         assert jobs.blocked(session, job) is None
+
+
+# ------------------------------------------------------------------ the front door's report
+
+def _rev(alias: str, commit: str = "a") -> str:
+    return f"{alias}@{commit * 40}"
+
+
+def _berth(*, loaded=(), workloads=(), **kw) -> dict:
+    """A report on Berth: `loaded` as (alias, revision), `workloads` as (name, alias, draft)."""
+    return {"name": "berth", "type": "berth", "url": "http://127.0.0.1:8769",
+            "models": [{"model": a, "alias": a, "revision": r, "loaded": True}
+                       for a, r in loaded],
+            "workloads": [{"name": n, "alias": a, "draft": d} for n, a, d in workloads], **kw}
+
+
+SILENT = {"name": "berth", "type": "berth", "reachable": False, "error": "refused",
+          "models": []}
+
+
+def _report(client, token, *engines) -> None:
+    r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": list(engines)})
+    assert r.status_code == 204, r.text
+
+
+def _updated(roots) -> tuple[int, int]:
+    """Alias `m` moved to a newer revision on flash; the older one is still on ssd."""
+    old = _artifact(roots, on="ssd")
+    new = _artifact(roots, on="flash", alias="new")
+    with new_session() as session:
+        previous, current = session.get(Artifact, old), session.get(Artifact, new)
+        previous.superseded_by_id = new
+        session.flush()
+        current.alias, current.repo, current.revision = "m", "org/m", "b" * 40
+        session.commit()
+    return old, new
+
+
+def _in_use() -> set[int]:
+    from modelharbor.tiers.state import in_use_ids
+    with new_session() as session:
+        return in_use_ids(session)
+
+
+def _fresh(agent_id: int, artifact: int, *reports: dict, op: str = "remove") -> str | None:
+    """What the check just before a serving-tier job changes files says."""
+    from modelharbor.catalog.models import Tier
+    from modelharbor.tiers.engines import fresh_guard
+    with new_session() as session:
+        job = TransferJob(artifact=session.get(Artifact, artifact), op=op, agent_id=agent_id,
+                          tier=session.scalars(select(Tier).where(Tier.name == "ssd")).one())
+        reason = fresh_guard(session, job, list(reports))
+        session.rollback()
+        return reason
+
+
+def test_a_front_doors_workload_keeps_its_model_and_named_draft(world):
+    from modelharbor.catalog.models import Dependency, DependencyKind
+
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    model, draft, other, projector = (
+        _artifact(roots, on="ssd", alias=a) for a in ("m", "draft", "other-draft", "mmproj"))
+    with new_session() as session:
+        for needs, kind in ((draft, "draft"), (other, "draft"), (projector, "projector")):
+            session.add(Dependency(artifact_id=model, requires_id=needs,
+                                   kind=DependencyKind(kind)))
+        session.commit()
+
+    plain = _berth(workloads=[("chat", "m", None)])
+    drafting = _berth(workloads=[("coding", "m", "draft")])
+    _report(client, token, plain)
+    assert _in_use() == {model, projector}
+    assert _fresh(agent_id, draft, plain) is None
+    assert "in use" in _fresh(agent_id, draft, drafting)      # changed since the last report
+    assert _fresh(agent_id, model, plain) == "workload chat points to m"
+    assert "dependency of m" in _fresh(agent_id, projector, plain)
+
+    _report(client, token, drafting)
+    assert _in_use() == {model, projector, draft}
+    refused = client.get(f"/api/catalog/artifacts/{model}/removal").json()["refusals"]
+    assert "workload coding points to m: point it at another model first" in refused
+
+    _report(client, token, SILENT)
+    assert _in_use() == {model, projector, draft}             # the last report still guards
+    _report(client, token, {k: v for k, v in _berth().items() if k != "workloads"})
+    assert _in_use() == {model, projector, draft}             # and no list is not an empty one
+    _report(client, token, _berth())
+    assert _in_use() == set()
+
+
+def test_a_load_guards_its_exact_revision_and_a_workload_the_current_one(world):
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    old, new = _updated(roots)
+
+    workload = _berth(workloads=[("chat", "m", None)])
+    _report(client, token, workload)
+    assert _in_use() == {new}                                 # the update is not held back
+    assert _fresh(agent_id, new, workload, op="copy") is None
+    assert _fresh(agent_id, old, workload) is None
+
+    loaded_old = _berth(loaded=[("m", _rev("m", "a"))])
+    _report(client, token, loaded_old)
+    assert _in_use() == {old}
+    assert "loaded" in _fresh(agent_id, new, loaded_old, op="copy")   # it replaces old
+    assert "loaded" in _fresh(agent_id, old, loaded_old)
+
+    loaded_new = _berth(loaded=[("m", _rev("m", "b"))])
+    _report(client, token, loaded_new)
+    assert _in_use() == {new}
+    assert _fresh(agent_id, old, loaded_new) is None
+
+    unknown = _berth(loaded=[("m", "m@never-seen")])          # protects every revision
+    _report(client, token, unknown)
+    assert _in_use() == {old, new}
+    assert "loaded" in _fresh(agent_id, old, unknown)
+
+
+def test_a_silent_front_door_stops_changes_on_the_serving_tier(world):
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    other_id, other = _add_agent(client, name="watcher", tiers=())
+    art = _artifact(roots, on="ssd")
+    assert _fresh(agent_id, art) is None                      # no front door here
+    assert "did not answer" in _fresh(agent_id, art, SILENT)  # not even reported yet
+    _report(client, token, _berth())
+    assert _fresh(agent_id, art, _berth()) is None
+    assert "did not answer" in _fresh(agent_id, art, SILENT)
+    assert "did not answer" in _fresh(agent_id, art)
+    # Only the agent beside the front door can read it, whatever another one sends.
+    assert "did not answer" in _fresh(other_id, art, _berth())
+
+
+def test_a_removal_waits_until_the_front_door_answers_or_is_taken_out(world, monkeypatch):
+    from modelharbor.agent.engines import adapters
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    monkeypatch.setenv("BERTH_TEST_TOKEN", "test-hook")
+    answers = {"state": None}
+
+    def state(*_):
+        if answers["state"] is None:
+            raise OSError("refused")
+        return answers["state"]
+
+    monkeypatch.setattr(adapters, "_get", state)
+    agent = _host(client, token, roots)
+    agent.cfg.engines = [{"name": "berth", "type": "berth", "url": "http://127.0.0.1:8769",
+                          "key_env": "BERTH_TEST_TOKEN"}]
+    agent.hello()                                             # listed, never read yet
+    art = _artifact(roots, on="ssd")
+    refusals = client.get(f"/api/catalog/artifacts/{art}/removal").json()["refusals"]
+    assert any("berth cannot be read (not reported)" in r for r in refusals)
+    _assign(client, art, "flash")
+    assert agent.once()                                       # copying out changes nothing
+    _assign(client, art, "flash")
+    assert not agent.once()
+
+    def attempt() -> str | None:
+        """The agent claims the removal and runs it as far as the check lets it."""
+        with new_session() as session:   # past the wait a released job gets
+            session.scalars(select(TransferJob).where(
+                TransferJob.op == "remove")).one().not_before = None
+            session.commit()
+        assert agent.once()
+        return next(j for j in client.get("/api/jobs").json()["jobs"]
+                    if j["op"] == "remove")["detail"]
+
+    # It answered the last poll and is silent at the check just before deleting.
+    empty = {"workloads": [], "loaded": [], "loading": []}
+    answers["state"] = empty
+    agent.poll_engines()
+    answers["state"] = None
+    assert "berth did not answer" in attempt()
+    # A workload saved since the last poll is seen by that check too.
+    answers["state"] = empty | {"workloads": [{"name": "chat", "alias": "m", "draft": None}]}
+    assert "workload chat points to m" in attempt()
+    assert _copies(client) == {"ssd": "verified", "flash": "verified"}
+    assert (roots["ssd"] / "hf/org/m/sub/config.json").exists()
+
+    answers["state"] = None
+    agent.poll_engines()
+    agent.cfg.engines = []                                    # the user says it is gone
+    agent.hello()
+    assert attempt() is None
+    assert _copies(client) == {"flash": "verified"}
+
+
+def test_remove_model_needs_a_front_door_report_that_is_not_stale(world):
+    from modelharbor.catalog.models import EngineStatus
+
+    client, _, roots = world
+    _, token = _add_agent(client)
+    art = _artifact(roots)                                    # no copy on the serving tier
+
+    def preview():
+        return client.get(f"/api/catalog/artifacts/{art}/removal").json()["refusals"]
+
+    _report(client, token, _berth())
+    assert preview() == []
+    _report(client, token, SILENT)
+    assert len(preview()) == 1 and "not reachable" in preview()[0]
+    assert client.post(f"/api/catalog/artifacts/{art}/remove",
+                       json={"confirm": "m"}).status_code == 409
+    _report(client, token, _berth())
+    with new_session() as session:
+        session.scalars(select(EngineStatus)).one().seen -= dt.timedelta(minutes=5)
+        session.commit()
+    assert len(preview()) == 1 and "stale" in preview()[0]
 
 
 def _usage_rows(art):

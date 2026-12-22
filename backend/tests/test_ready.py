@@ -36,8 +36,11 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Copy,
     CopyState,
+    Dependency,
+    DependencyKind,
     MoveRequest,
     Tier,
+    utcnow,
 )
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
@@ -130,6 +133,7 @@ def _add(alias: str, on: tuple[str, ...] = ("flash",), size: int = 2048) -> int:
     with new_session() as session:
         art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision="a" * 40,
                        total_bytes=size)
+        session.add(art)
         art.files.append(ArtifactFile(path="model.safetensors", size=size,
                                       sha256=hashlib.sha256(data).hexdigest()))
         for name in on:
@@ -1175,3 +1179,181 @@ def test_windows_an_engine_status_code_reaches_the_caller_unchanged(procs, tmp_p
         assert p.returncode == 0xC000013A, p.stderr.read()
     finally:
         daemon.close()
+
+
+# ------------------------------------------------------------------ the front door's hooks
+@pytest.fixture
+def draft_pair(env):
+    model = _add("target")
+    draft = _add("matching-draft")
+    _link(model, draft)
+    return model, draft
+
+
+def _link(model: int, needs: int, kind: DependencyKind = DependencyKind.draft) -> None:
+    with new_session() as session:
+        session.add(Dependency(artifact_id=model, requires_id=needs, kind=kind))
+        session.commit()
+
+
+def _prepare(client, token, alias, draft=None):
+    return client.post("/api/agent/serving/prepare", headers=_auth(token),
+                       json={"alias": alias, "draft": draft, "request_id": "smoke"})
+
+
+def _inventory(sc) -> dict[str, dict]:
+    return {m["alias"]: m for m in sc.serving_inventory()["models"]}
+
+
+REV = "a" * 40
+
+
+def test_inventory_lists_models_by_alias_with_every_matching_draft(env, draft_pair):
+    _, _, _, sc = env
+    model, _ = draft_pair
+    _link(model, _add("other-draft", on=("ssd",)))
+    gguf = _add("gguf-draft")
+    _link(model, gguf)
+    with new_session() as session:
+        session.get(Artifact, gguf).format = "gguf"    # cannot draft for an MLX model
+        session.commit()
+    assert _inventory(sc) == {"target": {
+        "alias": "target", "revision": f"target@{REV}", "format": "mlx", "engines": ["omlx"],
+        "bytes": 2048, "on_serving_tier": False, "dependencies": [],
+        "drafts": [
+            {"alias": "matching-draft", "revision": f"matching-draft@{REV}",
+             "engines": ["omlx"], "bytes": 2048, "on_serving_tier": False},
+            {"alias": "other-draft", "revision": f"other-draft@{REV}", "engines": ["omlx"],
+             "bytes": 2048, "on_serving_tier": True, "file": "ssd/hf/org/other-draft"},
+        ]}}
+
+
+def test_inventory_lists_only_what_the_catalog_can_bring(env):
+    _, _, _, sc = env
+    _add("served")
+    _add("no-copy", on=())
+    retired, removed, old = _add("retired"), _add("removed"), _add("old")
+    newer = _add("newer", on=())
+    needs = _add("needs-projector", on=("ssd",))
+    _link(needs, _add("projector"), DependencyKind.projector)
+    with new_session() as session:
+        session.get(Artifact, retired).assigned_tier = session.scalars(
+            select(Tier).where(Tier.name == "archive")).one()
+        session.get(Artifact, removed).removed_at = utcnow()
+        session.get(Artifact, old).superseded_by_id = newer
+        session.commit()
+    found = _inventory(sc)
+    assert set(found) == {"served", "needs-projector"}
+    # The model is on the serving tier, what it always needs is not.
+    assert found["needs-projector"]["on_serving_tier"] is False
+    assert "files" not in found["needs-projector"]
+    assert found["needs-projector"]["dependencies"] == [
+        {"alias": "projector", "revision": f"projector@{REV}", "bytes": 2048, "role": "mmproj"}]
+
+
+def test_prepare_brings_the_draft_only_when_it_is_named(env, draft_pair):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, worker, token, sc = env
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        plain = list(pool.map(lambda _: _prepare(client, token, "target"), range(2)))
+    assert [r.status_code for r in plain] == [202, 202]
+    assert [m.members for m in _moves()] == [[]]    # the two calls share one move
+    worker.tick()
+    ready = _prepare(client, token, "target").json()
+    assert ready["files"] == {"model": "ssd/hf/org/target"}
+    assert ready["revisions"] == {"model": f"target@{REV}"}
+    listed = _inventory(sc)["target"]
+    assert listed["on_serving_tier"] and not listed["drafts"][0]["on_serving_tier"]
+
+    r = _prepare(client, token, "target", "matching-draft")
+    assert r.status_code == 202, r.text
+    assert (r.json()["done_bytes"], r.json()["total_bytes"]) == (2048, 4096)
+    assert _prepare(client, token, "target", "matching-draft").status_code == 202
+    assert len(_moves()) == 2
+    assert _prepare(client, token, "target").status_code == 200   # does not wait for a draft
+    worker.tick()
+    ready = _prepare(client, token, "target", "matching-draft")
+    assert ready.status_code == 200, ready.text
+    assert ready.json()["files"] == {"model": "ssd/hf/org/target",
+                                     "draft": "ssd/hf/org/matching-draft"}
+    assert ready.json()["revisions"] == {"model": f"target@{REV}",
+                                         "draft": f"matching-draft@{REV}"}
+
+
+def test_prepare_refuses_with_the_reason(env, draft_pair):
+    client, _, token, _ = env
+    _, draft = draft_pair
+    _add("unrelated")
+
+    def reason(alias, draft=None):
+        r = _prepare(client, token, alias, draft)
+        assert r.status_code == 409 and r.json()["state"] == "refused", r.text
+        return r.json()["reason"]
+
+    assert "unknown alias" in reason("nope")
+    assert "not a draft that matches" in reason("target", "unrelated")
+    with new_session() as session:
+        session.get(Artifact, draft).format = "gguf"
+        session.commit()
+    assert "not a draft that matches" in reason("target", "matching-draft")
+    assert _moves() == []
+    _set(client, requests={"front_door": "propose"})
+    assert "approval" in reason("target")
+    assert _moves()[0].state == "pending"
+
+
+def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
+    _, _, _, sc = env
+    model = _add("bundled", on=("ssd",))
+    with new_session() as session:
+        art = session.get(Artifact, model)
+        art.files[0].path = "mlx-8bit/model.safetensors"
+        art.files.extend([
+            ArtifactFile(path="mlx-8bit-mtp/config.json", size=10, sha256="a" * 64),
+            ArtifactFile(path="mlx-8bit-mtp/model.safetensors", size=90, sha256="b" * 64),
+        ])
+        art.total_bytes += 100
+        session.commit()
+
+    listener = ReadyListener(("127.0.0.1", 0), sc, berth_token="test-hook",
+                             roots={"ssd": tmp_path}).start()
+    try:
+        base = f"http://127.0.0.1:{listener.port}"
+        assert httpx.get(base + "/v1/inventory", trust_env=False).status_code == 401
+        auth = _auth("test-hook")
+        main, mtp = (str(tmp_path / "ssd" / "hf/org/bundled" / f)
+                     for f in ("mlx-8bit", "mlx-8bit-mtp"))
+        out = httpx.get(base + "/v1/inventory", headers=auth, trust_env=False).json()
+        assert "tier" not in out
+        listed = out["models"][0]
+        assert (listed["bytes"], listed["files"]) == (2048, {"model": main})
+        assert listed["drafts"] == [{"alias": "bundled", "revision": f"bundled@{REV}",
+                                     "engines": ["omlx"], "bytes": 100,
+                                     "on_serving_tier": True, "file": mtp}]
+
+        def prepare(body):
+            return httpx.post(base + "/v1/prepare", headers=auth, trust_env=False, json=body)
+
+        r = prepare({"alias": "bundled", "draft": "bundled", "request_id": "smoke"})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"state": "ready", "files": {"model": main, "draft": mtp},
+                            "revisions": {"model": f"bundled@{REV}", "draft": f"bundled@{REV}"}}
+        r = prepare({"alias": "bundled", "draft": None, "request_id": "smoke"})
+        assert r.json()["files"] == {"model": main}
+        assert prepare({"alias": "bundled", "request_id": "smoke"}).status_code == 400
+        assert prepare({"name": "bundled", "request_id": "smoke"}).status_code == 400
+    finally:
+        listener.stop()
+    assert _moves() == []
+
+
+def test_an_artifact_without_a_commit_is_named_by_its_lock(env):
+    model = _add("m")
+    with new_session() as session:
+        art = session.get(Artifact, model)
+        art.revision = None
+        first = art.exact_revision
+        assert first.startswith("m@lock-") and first == art.exact_revision
+        art.files[0].sha256 = "c" * 64
+        assert art.exact_revision != first

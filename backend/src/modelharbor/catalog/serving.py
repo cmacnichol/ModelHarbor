@@ -1,0 +1,208 @@
+"""What the front door may serve, by alias: each model's files, what it always needs and every
+draft that matches it (Berth's docs/hook-contract.md). How a model is served (workload,
+engine, engine profile, drafting on or off) is the front door's (ADR 0007)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from modelharbor.agent.transfer import TransferError, checked_relative
+from modelharbor.catalog.models import Artifact, Copy, CopyState, DependencyKind, Tier
+from modelharbor.sources.variants import MTP_SUFFIX, build_folder
+from modelharbor.tiers import dispatch, roots
+from modelharbor.tiers.moves import MoveError
+
+DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
+LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
+
+
+@dataclass(frozen=True)
+class Part:
+    """One role's files: a path in the artifact's library folder ("" is the folder)."""
+
+    artifact: Artifact
+    path: str
+    bytes: int
+
+    def entry(self) -> dict:
+        return {"alias": self.artifact.alias, "revision": self.artifact.exact_revision,
+                "bytes": self.bytes}
+
+
+@dataclass(frozen=True)
+class Model:
+    artifact: Artifact
+    required: dict[str, Part]          # "model" and what it always needs, by role
+    drafts: tuple[Part, ...] = ()      # every matching draft; the front door picks one
+    unavailable: str | None = None     # why a required part cannot be made ready
+
+    def parts(self, draft: str | None) -> dict[str, Part]:
+        """The roles of one load: the required ones and, when asked for, the draft with
+        that alias. Raises MoveError when the draft does not match or a part is gone."""
+        if self.unavailable is not None:
+            raise MoveError(self.unavailable)
+        if draft is None:
+            return self.required
+        match = next((p for p in self.drafts if p.artifact.alias == draft), None)
+        if match is None:
+            raise MoveError(f"{draft!r} is not a draft that matches {self.artifact.label}")
+        return self.required | {"draft": match}
+
+    def inventory(self, session: Session, tier: Tier) -> dict:
+        found = None if self.unavailable else files(session, tier, self.required)
+        drafts = []
+        for part in self.drafts:
+            if not has_copy(part.artifact):
+                continue
+            path = files(session, tier, {"draft": part})
+            drafts.append(part.entry() | {
+                "engines": ["omlx"] if part.artifact is self.artifact
+                else engine_types(part.artifact),
+                "on_serving_tier": path is not None,
+                **({"file": path["draft"]} if path is not None else {})})
+        return self.required["model"].entry() | {
+            "format": self.artifact.format, "engines": engine_types(self.artifact),
+            "on_serving_tier": found is not None,
+            **({"files": found} if found is not None else {}),
+            "dependencies": [part.entry() | {"role": role}
+                             for role, part in self.required.items() if role != "model"],
+            "drafts": drafts,
+        }
+
+
+def members(artifact: Artifact, parts: dict[str, Part]) -> list[int]:
+    """The other artifacts these parts are in: what a move brings with `artifact`."""
+    return sorted({p.artifact.id for p in parts.values()} - {artifact.id})
+
+
+def files(session: Session, tier: Tier, parts: dict[str, Part]) -> dict[str, str] | None:
+    """Each part's path under the tier root, or None unless all have a verified copy there."""
+    out = {}
+    for role, part in parts.items():
+        copy = session.scalar(select(Copy).where(
+            Copy.artifact_id == part.artifact.id, Copy.tier_id == tier.id,
+            Copy.state == CopyState.verified, Copy.path_mismatch.is_not(True)))
+        if copy is None:
+            return None
+        folder = dispatch.folder_of(copy)
+        if folder is None:
+            raise MoveError(f"the recorded copy path for {part.artifact.alias} is invalid")
+        try:
+            path = checked_relative(roots.shown(tier, folder))
+            if part.path:
+                path /= checked_relative(part.path)
+        except TransferError as error:
+            raise MoveError(
+                f"invalid serving path for {part.artifact.alias}: {error}") from error
+        out[role] = path.as_posix()
+    return out
+
+
+def has_copy(artifact: Artifact) -> bool:
+    return any(c.state == CopyState.verified for c in artifact.copies)
+
+
+def engine_types(artifact: Artifact) -> list[str]:
+    """The engine types the artifact is known to work with: a hint, possibly empty."""
+    default = DEFAULT_ENGINES.get(artifact.format)
+    names = artifact.engines or ([default] if default else [])
+    return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
+
+
+def available(artifact: Artifact, tier: Tier) -> bool:
+    """Whether the catalog would serve it from `tier`: not removed, superseded, retired or
+    assigned to another tier."""
+    return not (artifact.removed or artifact.superseded or (
+        artifact.assigned_tier is not None and artifact.assigned_tier.id != tier.id))
+
+
+def _primary(artifact: Artifact) -> str:
+    paths = sorted(f.path for f in artifact.files)
+    if artifact.format == "gguf":
+        return next((p for p in paths if p.lower().endswith(".gguf") and not _is_projector(p)), "")
+    return build_folder(paths) or ""
+
+
+def _is_projector(path: str) -> bool:
+    return "mmproj" in PurePosixPath(path).name.lower() and path.lower().endswith(".gguf")
+
+
+def _bundled(artifact: Artifact, root: str) -> Part | None:
+    """The draft in an MLX build's own `<build>-mtp` folder."""
+    if not root or artifact.format != "mlx":
+        return None
+    main = root.lower() + MTP_SUFFIX + "/"
+    found = [f for f in artifact.files if f.path.lower().startswith(main)]
+    if not any(f.path.lower().endswith("/config.json") for f in found) or not any(
+            f.path.lower().endswith(".safetensors") for f in found):
+        return None
+    return Part(artifact, found[0].path.split("/", 1)[0], sum(f.size or 0 for f in found))
+
+
+def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
+    out = []
+    for link in artifact.dependencies:
+        draft = link.requires
+        if (link.kind != DependencyKind.draft or not available(draft, tier)
+                or (draft.format == "gguf") != (artifact.format == "gguf")
+                # The contract has no role for a draft's own dependencies.
+                or any(d.kind != DependencyKind.draft for d in draft.dependencies)):
+            continue
+        path = _primary(draft)
+        if path or draft.format != "gguf":
+            out.append(Part(draft, path, draft.total_bytes or 0))
+    return out
+
+
+def describe(artifact: Artifact, tier: Tier) -> Model:
+    """`artifact` as the front door may load it from `tier`. Raises MoveError when it cannot
+    be served or its lock does not say which file plays which role."""
+    if not available(artifact, tier):
+        raise MoveError(f"{artifact.label} cannot be served: removed, superseded or "
+                        "assigned elsewhere")
+    if not artifact.files:
+        raise MoveError(f"{artifact.label} has no files in its lock")
+    primary = _primary(artifact)
+    if artifact.format == "gguf" and not primary:
+        raise MoveError(f"{artifact.label} has no GGUF target in its lock")
+
+    needs: dict[str, Part] = {}
+    unavailable = None
+    seen = {artifact.id}
+    pending = [artifact]
+    while pending:
+        for link in pending.pop().dependencies:
+            dep = link.requires
+            if link.kind == DependencyKind.draft or dep.id in seen:
+                continue
+            role = "mmproj" if link.kind == DependencyKind.projector else link.kind.value
+            if role in needs:
+                raise MoveError(f"more than one required {role} for {artifact.label}")
+            path = _primary(dep)
+            if role == "mmproj":
+                path = next((f.path for f in dep.files if _is_projector(f.path)), path)
+            needs[role] = Part(dep, path, dep.total_bytes or 0)
+            if not available(dep, tier):
+                unavailable = unavailable or (
+                    f"required {role} {dep.label} is unavailable on the serving tier")
+            seen.add(dep.id)
+            pending.append(dep)
+
+    # `bytes` counts each file once: a projector or draft in the model's own files is
+    # listed as its own part.
+    own = 0
+    projectors = [f for f in artifact.files if _is_projector(f.path)]
+    if "mmproj" not in needs and projectors:
+        if len(projectors) > 1:
+            raise MoveError(f"more than one projector in the lock for {artifact.label}")
+        needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
+        own += needs["mmproj"].bytes
+    drafts = _linked_drafts(artifact, tier)
+    if (bundled := _bundled(artifact, primary)) is not None:
+        drafts.insert(0, bundled)
+        own += bundled.bytes
+    model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
+    return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable)

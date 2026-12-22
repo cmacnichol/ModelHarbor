@@ -7,6 +7,7 @@ requirements). One artifact = one exact repo + commit + variant.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import uuid
 from enum import StrEnum
 
@@ -338,6 +339,15 @@ class Artifact(Base):
         """Unique display name: the alias, or alias@revision for a superseded artifact."""
         return f"{self.alias}@{(self.revision or '?')[:8]}" if self.superseded else self.alias
 
+    @property
+    def exact_revision(self) -> str:
+        """The name of this exact artifact in the front door's hooks: it never changes and
+        no other artifact has it. An artifact without a commit is named by its lock."""
+        if self.revision:
+            return f"{self.alias}@{self.revision}"
+        lock = "\n".join(sorted(f"{f.sha256} {f.path}" for f in self.files))
+        return f"{self.alias}@lock-{hashlib.sha256(lock.encode()).hexdigest()}"
+
     # Ordered by id, the order they were written: PostgreSQL returns rows without ORDER BY
     # in no fixed order (an updated row moves), and downloads fetch files in this order.
     files: Mapped[list[ArtifactFile]] = relationship(
@@ -536,7 +546,9 @@ class MoveRequest(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
-    source: Mapped[str] = mapped_column(String(20))  # ui | api | agent | mcp
+    source: Mapped[str] = mapped_column(String(20))  # ui | api | agent | mcp | front_door
+    # Exactly which dependencies a front door's prepare needs; other moves bring them all.
+    members: Mapped[list[int] | None] = mapped_column(JSON)
     assign: Mapped[bool] = mapped_column(default=False)
     remove_hotter: Mapped[bool] = mapped_column(default=False)
     state: Mapped[str] = mapped_column(String(20), default=MoveState.pending.value)
@@ -576,9 +588,25 @@ class EngineState(Base):
     artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifact.id"))
     loaded: Mapped[bool] = mapped_column(Boolean, default=True)
     busy: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The engine names every artifact it uses (Berth): linked drafts it does not name are free.
+    scoped: Mapped[bool] = mapped_column(Boolean, default=False)
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     artifact: Mapped[Artifact | None] = relationship()
+
+
+class FrontDoorWorkload(Base):
+    """One workload a front door reported last (ADR 0007). It names aliases, so it follows
+    an alias to a newer revision; the in-use guard resolves them when it reads."""
+
+    __tablename__ = "front_door_workload"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"), index=True)  # unset: local
+    engine: Mapped[str] = mapped_column(String(60))  # the front door's name in agent.yml
+    name: Mapped[str] = mapped_column(String(100))
+    alias: Mapped[str] = mapped_column(String(100))
+    draft: Mapped[str | None] = mapped_column(String(100))
 
 
 class EngineStatus(Base):

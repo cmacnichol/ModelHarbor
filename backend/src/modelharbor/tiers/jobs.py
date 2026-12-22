@@ -134,12 +134,16 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     """`blocked` with what kind of wait it is (policy.JobWait): "room" only while removals
     on the tier are queued or running, which is what the job then waits for; "guard" when
     nothing queued clears it."""
+    from modelharbor.tiers import engines
     from modelharbor.tiers.state import in_use_ids, unknown_load
 
     replaced = replaced_copies(session, job.artifact, job.tier) if job.op != "remove" else []
     if (job.tier.role == TierRole.serving and (job.op == "remove" or replaced)
             and (why := unknown_load(session))):
         return "guard", f"waiting: {why}"
+    if (job.tier.role == TierRole.serving and (job.op == "remove" or replaced)
+            and (why := engines.front_door_silent(session))):
+        return "guard", f"waiting: {why}"   # the fresh read would release the job
     if job.op == "remove":
         return None  # the planner checks the remaining removal guards at claim time
     busy = in_use_ids(session) if replaced else set()

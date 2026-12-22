@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
+                 "berth": "itself",
                  "llama-server": "at-start", "splash": "at-start"}
 
 
@@ -217,9 +218,10 @@ def loaded_under(reports: list[dict], tier: str, folder: str,
     or, given the copy's `alias`, one an engine started through `modelharbor-agent ready`
     for that alias (fail safe: either is enough, whichever revision of the alias the engine
     loaded). An engine that could not be read adds nothing here: its last report, kept by
-    the service, already guarded the claim (fail safe)."""
+    the service, already guarded the claim (fail safe). Berth is left to the service
+    (tiers/engines.fresh_guard): it names exact revisions, which only the service knows."""
     for r in reports:
-        if not r.get("reachable", False):
+        if not r.get("reachable", False) or r.get("type") == "berth":
             continue
         for m in r.get("models") or []:
             if not m.get("loaded"):

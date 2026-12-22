@@ -10,10 +10,14 @@ reads, copies and removes no file.
     GET  /ready?alias=<alias>[&move=<id>]          -> how it is going
 
 Both answer `{"alias", "ready", "move", "phase", "reason", "progress"}`, or `{"error"}`.
+
+With a Berth hook token set, and only for callers that send it, it also answers the front
+door's `GET /v1/inventory` and `POST /v1/prepare` (docs/host-agent.md, "Front door hooks").
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import socket
@@ -21,9 +25,11 @@ import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
+from modelharbor.agent.transfer import TransferError, safe_relative
 from modelharbor.listen import is_loopback
 
 log = logging.getLogger("modelharbor.agent.ready")
@@ -125,11 +131,67 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._answer(200, {"alias": alias} | {k: out.get(k) for k in FIELDS})
 
+    def _berth(self, path: str) -> None:
+        token = self.server.berth_token
+        if token is None:
+            self._answer(404, {"error": "Berth hooks are disabled"})
+            return
+        supplied = self.headers.get("Authorization", "").encode()
+        if not hmac.compare_digest(supplied, b"Bearer " + token):
+            self._answer(401, {"error": "Berth hook token required"})
+            return
+        try:
+            if path == "/v1/inventory":
+                data = self.server.client.serving_inventory()
+                tier = data.pop("tier")
+                for item in data["models"]:
+                    self._absolute_files(item, tier)
+                self._answer(200, data)
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._answer(415, {"error": "the body must be application/json"})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_BODY:
+                raise ValueError("invalid request length")
+            raw = self.rfile.read(length)
+            self._body_read = len(raw)
+            body = json.loads(raw)
+            if not isinstance(body, dict) or set(body) != {"alias", "draft", "request_id"}:
+                raise ValueError("expected alias, draft and request_id")
+            status, data = self.server.client.serving_prepare(body)
+            if status == 200:
+                self._absolute_files(data, data.pop("tier"))
+            self._answer(status, data)
+        except Refused as error:
+            self._answer(error.status if error.status in PASSED else 502,
+                         {"error": error.detail if error.status in PASSED else "catalog refused"})
+        except Unreachable:
+            self._answer(502, {"error": "catalog is not reachable"})
+        except (KeyError, TransferError):
+            self._answer(502, {"error": "catalog returned an invalid serving path"})
+        except ValueError:
+            self._answer(400, {"error": "invalid Berth hook request"})
+
+    def _absolute_files(self, item: dict, tier: str) -> None:
+        def absolute(path: str) -> str:
+            return str(self.server.roots[tier] / safe_relative(path))
+
+        if "files" in item:
+            item["files"] = {role: absolute(path) for role, path in item["files"].items()}
+        for draft in item.get("drafts") or ():
+            if "file" in draft:
+                draft["file"] = absolute(draft["file"])
+
     def do_POST(self) -> None:  # noqa: N802 (http.server's name)
         self._body_read = 0
         if not self._local():
             return
-        if urlsplit(self.path).path != "/ready":
+        path = urlsplit(self.path).path
+        if path == "/v1/prepare":
+            self._berth(path)
+            return
+        if path != "/ready":
             self._answer(404, {"error": "only /ready is served here"})
             return
         # JSON only: a browser cannot send it across origins without a preflight, which is
@@ -164,6 +226,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._local():
             return
         url = urlsplit(self.path)
+        if url.path == "/v1/inventory":
+            self._berth(url.path)
+            return
         if url.path != "/ready":
             self._answer(404, {"error": "only /ready is served here"})
             return
@@ -188,8 +253,11 @@ class _Handler(BaseHTTPRequestHandler):
 class ReadyServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], client: ServiceClient):
+    def __init__(self, address: tuple[str, int], client: ServiceClient,
+                 berth_token: str | None, roots: dict[str, Path] | None):
         self.client = client
+        self.berth_token = berth_token.encode() if berth_token else None
+        self.roots = roots or {}
         if ":" in address[0]:
             import socket
             self.address_family = socket.AF_INET6
@@ -206,8 +274,9 @@ class ReadyServer(ThreadingHTTPServer):
 class ReadyListener:
     """The listener on its own thread. `port` is the bound port (useful with port 0)."""
 
-    def __init__(self, address: tuple[str, int], client: ServiceClient):
-        self.server = ReadyServer(address, client)
+    def __init__(self, address: tuple[str, int], client: ServiceClient, *,
+                 berth_token: str | None = None, roots: dict[str, Path] | None = None):
+        self.server = ReadyServer(address, client, berth_token, roots)
         self.port: int = self.server.server_address[1]
         self._thread = threading.Thread(target=self.server.serve_forever,
                                         name="modelharbor-agent-ready", daemon=True)

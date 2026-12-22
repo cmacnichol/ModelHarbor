@@ -144,10 +144,19 @@ class ServiceClient:
             data = r.json()
         except ValueError:
             data = {"detail": r.text[:200]}
+        if (path == "/api/agent/serving/prepare" and r.status_code == 409
+                and isinstance(data, dict) and data.get("state") == "refused"):
+            return 409, data
         if r.status_code >= 400:
             detail = data.get("detail") if isinstance(data, dict) else str(data)
             raise Refused(r.status_code, str(detail))
         return r.status_code, data
+
+    def serving_inventory(self) -> dict:
+        return self._call("GET", "/api/agent/serving/inventory")[1]
+
+    def serving_prepare(self, body: dict) -> tuple[int, dict]:
+        return self._call("POST", "/api/agent/serving/prepare", body)
 
     def hello(self, body: dict) -> dict:
         return self._call("POST", "/api/agent/hello", body)[1]

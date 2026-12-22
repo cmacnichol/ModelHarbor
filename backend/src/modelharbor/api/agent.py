@@ -8,14 +8,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.spec import OPS, OPS_V2, SCAN, JobResult
 from modelharbor.api import deps
 from modelharbor.api.auth import current_agent
 from modelharbor.api.jobs import wake
-from modelharbor.catalog import limits
+from modelharbor.catalog import limits, serving
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
@@ -465,7 +465,7 @@ def progress(job_id: int, body: ProgressIn, agent: AgentDep, session: SessionDep
         raise HTTPException(409, str(e)) from e
     if body.guard_reports is not None:
         try:
-            reason = engines.fresh_guard(session, job.artifact.alias, body.guard_reports)
+            reason = engines.fresh_guard(session, job, body.guard_reports)
         except (KeyError, TypeError, ValueError, AttributeError) as e:
             raise HTTPException(422, f"invalid guard report: {e}") from e
         return {"cancel": cancel, "guard": reason}
@@ -652,8 +652,9 @@ def make_ready(body: ReadyIn, agent: AgentDep, session: SessionDep, cfg: Setting
         return _ready_out(session, cfg, art, tier, None)
     req = session.scalars(select(MoveRequest).where(
         MoveRequest.artifact_id == art.id, MoveRequest.tier_id == tier.id,
-        MoveRequest.agent_id == agent.id, MoveRequest.assign.is_(False),
-        MoveRequest.state.in_(moves.OPEN)).order_by(MoveRequest.id.desc())).first()
+        MoveRequest.agent_id == agent.id, MoveRequest.source == "agent",
+        MoveRequest.assign.is_(False), MoveRequest.state.in_(moves.OPEN))
+        .order_by(MoveRequest.id.desc())).first()
     if req is None:
         try:
             req = moves.request_move(session, art.id, tier.id, "agent",
@@ -678,8 +679,108 @@ def follow_ready(agent: AgentDep, session: SessionDep, cfg: SettingsDep, artifac
     req = None
     if move is not None:
         req = session.get(MoveRequest, move)
-        if req is None or req.agent_id != agent.id or req.artifact_id != art.id:
+        if (req is None or req.agent_id != agent.id or req.artifact_id != art.id
+                or req.source != "agent"):
             raise HTTPException(404, f"{agent.name} has no move request {move} for {artifact}")
     elif moves.missing_on(session, art, tier) and art.assigned_tier_id != tier.id:
         raise HTTPException(409, f"nothing makes {artifact} ready: ask with POST")
     return _ready_out(session, cfg, art, tier, req)
+
+
+# ------------------------------------------------------------------ front door hooks
+
+class PrepareIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    alias: str = Field(min_length=1, max_length=100)
+    draft: str | None = Field(min_length=1, max_length=100)  # null: drafting is off
+    request_id: str = Field(min_length=1, max_length=200)
+
+
+@router.get("/serving/inventory")
+def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
+    """Every model the front door may serve, by alias, with every matching draft. Paths are
+    relative to the serving tier's root."""
+    tier = _serving_for(session, agent)
+    excluded = set(dependents(session))
+    models = []
+    for art in session.scalars(select(Artifact).where(
+            Artifact.superseded_by_id.is_(None)).order_by(Artifact.alias)):
+        if (art.id in excluded or not serving.available(art, tier)
+                or not serving.has_copy(art)):
+            continue
+        try:
+            models.append(serving.describe(art, tier).inventory(session, tier))
+        except moves.MoveError:
+            # Prepare gives the reason to a caller who asks for this alias explicitly.
+            continue
+    return {"host": tier.host, "generated_at": utcnow().isoformat(),
+            "tier": tier.name, "models": models}
+
+
+def _prepare_move(session: Session, tier: Tier, art: Artifact, members: list[int],
+                  agent: Agent) -> MoveRequest:
+    # Serialize the lookup and insert across workers. An already approved matching
+    # request at this destination is sufficient even when another caller started it.
+    session.execute(update(Tier).where(Tier.id == tier.id).values(id=Tier.id))
+    requests = session.scalars(select(MoveRequest).where(
+        MoveRequest.artifact_id == art.id, MoveRequest.tier_id == tier.id,
+        MoveRequest.assign.is_(False), MoveRequest.state.in_(moves.OPEN))
+        .order_by(MoveRequest.state, MoveRequest.id)).all()
+    needed = set(members)
+    for req in requests:
+        if req.state == MoveState.approved.value and needed == {
+                member.id for member in moves.request_members(session, req.artifact, req.members)
+                if member.id != art.id}:
+            return req
+        if (req.source == "front_door" and req.agent_id == agent.id
+                and req.members == members):
+            return req
+    return moves.request_move(session, art.id, tier.id, "front_door",
+                              note=f"the front door on {agent.name} asked for it",
+                              members=members, agent_id=agent.id)
+
+
+@router.post("/serving/prepare", responses={202: {"description": "Copies are being prepared"},
+                                           409: {"description": "Readiness refused"}})
+def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep,
+                    request: Request) -> Response:
+    """Make one model, what it always needs and, when named, one of its drafts ready."""
+    try:
+        tier = _serving_for(session, agent)
+        art = engines.by_alias(session, body.alias)
+        if art is None:
+            raise moves.MoveError(f"unknown alias {body.alias!r}")
+        _eligible(session, art, tier)
+        parts = serving.describe(art, tier).parts(body.draft)
+        members = serving.members(art, parts)
+
+        def ready() -> Response | None:
+            files = serving.files(session, tier, parts)
+            return None if files is None else JSONResponse({
+                "state": "ready", "tier": tier.name, "files": files,
+                "revisions": {k: p.artifact.exact_revision for k, p in parts.items()}})
+
+        if (done := ready()) is not None:
+            return done
+        req = _prepare_move(session, tier, art, members, agent)
+        wake(request)
+        st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))
+        if (done := ready()) is not None:
+            return done
+        if st.phase in {"pending", "blocked", "failed", "cancelled", "done"}:
+            return JSONResponse({"state": "refused", "reason": st.reason
+                                 or "the required copies are not verified"}, status_code=409)
+        needed = moves.request_members(session, art, members)
+        missing = {a.id for a in moves.missing_on(session, art, tier, members)}
+        total = sum(a.total_bytes or 0 for a in needed)
+        copied = sum(a.total_bytes or 0 for a in needed if a.id not in missing)
+        copied += sum(j.bytes_done or 0 for j in session.scalars(select(TransferJob).where(
+            TransferJob.artifact_id.in_(missing), TransferJob.tier_id == tier.id,
+            TransferJob.op.in_(("copy", "download")), TransferJob.state == JobState.running)))
+        return JSONResponse({"state": "preparing", "done_bytes": min(copied, total),
+                             "total_bytes": total, "retry_after_s": 5}, status_code=202)
+    except moves.MoveError as error:
+        return JSONResponse({"state": "refused", "reason": str(error)}, status_code=409)
+    except HTTPException as error:
+        return JSONResponse({"state": "refused", "reason": error.detail}, status_code=409)

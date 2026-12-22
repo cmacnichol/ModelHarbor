@@ -298,7 +298,7 @@ class LocalAgent:
                 from modelharbor.tiers.engines import fresh_guard
 
                 session.commit()  # read the latest reports after a long transfer
-                if reason := fresh_guard(session, spec.alias or "", reports):
+                if reason := fresh_guard(session, session.get_one(TransferJob, spec.job), reports):
                     raise executor.Released(reason)
             return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir,
                                           spec.alias)
