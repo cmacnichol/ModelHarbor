@@ -31,8 +31,10 @@ export const emptyFilters = (): Filters => ({
   text: "", formats: [], quants: [], tiers: [], policies: [], tags: [], showSuperseded: false, flags: [], minGb: null, maxGb: null,
 });
 
-// Tags compare ignoring case, as the service compares them.
-export const sameTag = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+// Tags compare ignoring case and extra white space, by the same key as the service's
+// (`key` in catalog/tags.py): what it holds to be one tag is one tag here.
+export const tagKey = (tag: string) => tag.trim().split(/\s+/).join(" ").toLowerCase();
+export const sameTag = (a: string, b: string) => tagKey(a) === tagKey(b);
 export const hasTag = (tags: string[], tag: string) => tags.some((t) => sameTag(t, tag));
 export const tagsInUse = (rows: Artifact[]) => distinct(rows.flatMap((a) => a.tags));
 

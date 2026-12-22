@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quickViews } from "./libraryFilter.ts";
-import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagsInUse, toggleTag, toQuery } from "./libraryFilter.ts";
+import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagKey, tagsInUse, toggleTag, toQuery } from "./libraryFilter.ts";
 
 // Only the fields the filters read; the rest of an Artifact is not needed here.
 function art(over: Record<string, unknown> = {}) {
@@ -164,4 +164,11 @@ test("a filter follows a renamed tag, merges it once and drops a deleted one", (
   assert.deepEqual(followTag(filters, "x", null), f({ tags: ["codign", "Coding"], text: "q" }));
   assert.equal(followTag(filters, "other", "y"), filters);
   assert.deepEqual(followTag(f({ tags: ["a"] }), "a", "A").tags, ["A"]);
+});
+
+// The same cases as test_tags.py, "test_the_key_two_tags_are_compared_by".
+test("tags are compared by the same key as the service's", () => {
+  const cases = [["  Long \t context ", "long context"], ["STRASSE", "strasse"], ["Straße", "straße"],
+    ["ÉTÉ", "été"], ["ΟΔΟΣ", "οδος"], ["İ", "i\u0307"]];
+  for (const [tag, key] of cases) assert.equal(tagKey(tag), key);
 });

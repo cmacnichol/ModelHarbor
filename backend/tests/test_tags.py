@@ -20,6 +20,7 @@ from test_remove import _downloaded, _id, _preview, _remove
 from test_remove import env as removal_env  # noqa: F401
 
 from modelharbor.api.settings import McpAssistant
+from modelharbor.catalog import tags as tagging
 from modelharbor.catalog.models import TAG_MAX, TAGS_MAX, Artifact
 from modelharbor.db import new_session
 from modelharbor.mcp_server import build
@@ -72,6 +73,15 @@ def test_tags_compare_ignoring_case_and_the_library_keeps_one_spelling(lib):
     assert _tag(lib, "big", "coding", "Coding", " CODING ") == ["coding"]
     assert _tag(lib, "big", "coding", "Coding") == ["coding"]
     assert _tag(lib, "big-draft", "CODING", "Draft") == ["coding", "Draft"]
+
+
+def test_the_key_two_tags_are_compared_by():
+    """The same cases as libraryFilter.test.ts, "tags are compared by the same key as the
+    service's": the Library's filters must agree with the service."""
+    for tag, key in (("  Long \t context ", "long context"), ("STRASSE", "strasse"),
+                     ("Straße", "straße"), ("ÉTÉ", "été"), ("ΟΔΟΣ", "οδος"),
+                     ("İ", "i\u0307")):
+        assert tagging.key(tag) == key
 
 
 @pytest.mark.parametrize(("tags", "why"), [

@@ -36,8 +36,9 @@ def clean(tag: str) -> str:
 
 
 def key(tag: str) -> str:
-    """What two tags are compared by."""
-    return " ".join(tag.split()).casefold()
+    """What two tags are compared by. `lower`, not `casefold`: the Library's filters compare
+    tags in the browser, which has only the former (`tagKey` in libraryFilter.ts)."""
+    return " ".join(tag.split()).lower()
 
 
 def _tagged(session: Session) -> list[Artifact]:
