@@ -21,6 +21,16 @@ const LABEL: Record<ModelType, string> = {
   unknown: "Unknown type",
 };
 
+// What a Discover search can ask for: "any", or a type the source has tasks for.
+export type TypeFilter = "any" | Exclude<ModelType, "other" | "unknown">;
+export const TYPE_FILTERS: { value: TypeFilter; label: string }[] = [
+  { value: "any", label: "Any type" },
+  ...(["text", "embedding", "reranker", "image", "video", "audio"] as const).map((value) => ({
+    value,
+    label: LABEL[value],
+  })),
+];
+
 export const MODEL_TYPE_HINT = "Model type: what the model produces, by the task the source gives";
 
 // The badge text; a type the service did not send, or one this page does not know, is unknown.
