@@ -729,6 +729,9 @@ def test_an_update_takes_the_view_and_makes_it_again_under_its_name(host, monkey
         session.flush()
         session.get(Artifact, new).alias = "m"
         session.commit()
+    before = _seen(roots["ssd"])
+    agent.tend_views(force=True)      # the older revision may be loaded: its view stays
+    assert _seen(roots["ssd"]) == before and list(before) == [name]
     _assign(client, new, "ssd")
     seen = []
     _deletions(monkeypatch, lambda: seen.append((_seen(roots["ssd"]), _ask(agent)[0])))
