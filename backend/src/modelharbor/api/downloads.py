@@ -38,7 +38,7 @@ from modelharbor.catalog.registry import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
-from modelharbor.sources.variants import is_table
+from modelharbor.sources.variants import is_projector, is_table
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import default_tier, list_tiers
@@ -152,7 +152,8 @@ def _with_table(repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
 def _with_projector(v: VariantInfo, before: Artifact | None, revision: str,
                     projector: str | None) -> VariantInfo:
     """The variant with the one projector it is locked with: the one the request names, else
-    the one the entry it moves to another commit has, else the default."""
+    the one the entry it moves to another commit has, else the default. Refused when that
+    commit offers none at all: the update would take image support from every copy."""
     label = f"{v.quantization or v.key} of {v.repo}"
     offered = [p.path for p in v.projectors]
     if projector:
@@ -163,7 +164,16 @@ def _with_projector(v: VariantInfo, before: Artifact | None, revision: str,
             raise HTTPException(422, why)
         return v.with_projector(projector)
     has = updates.locked_projectors(before) if before is not None else []
-    if before is None or before.revision == revision or len(has) != 1 or not offered:
+    if before is None or not has or before.revision == revision or before.held:
+        return v   # a held entry is refused as such (_entry), which offers a new alias
+    if not offered:
+        if before.removed or any(is_projector(d.path) for d in v.dependencies):
+            return v   # no copy is left to lose one, or the variant brings its own
+        raise HTTPException(409, f"{before.alias} has the projector {', '.join(has)}, and "
+                                 f"{v.repo} has no projector at {revision[:8]}: the model could "
+                                 "no longer read images. Keep the revision you have, or hold it "
+                                 "in the Library and add this commit as a new alias")
+    if len(has) != 1:
         return v
     if has[0] not in offered:
         raise HTTPException(409, f"{before.alias} has the projector {has[0]}, which {v.repo} "

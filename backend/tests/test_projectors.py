@@ -255,6 +255,57 @@ def test_an_update_whose_projector_went_after_the_check_is_refused(env):
     assert _lock(client, "eye") == [Q4, P8]
 
 
+@pytest.mark.parametrize("several", [False, True])
+def test_a_download_of_a_commit_without_any_projector_is_refused(env, several):
+    client, worker, hub, root = env
+    assert _start(client).status_code == 201
+    _settle(worker)
+    if several:   # as a download before issue 280 locked it
+        with new_session() as s:
+            art = s.scalars(select(Artifact).where(Artifact.alias == "eye")).one()
+            art.files.append(ArtifactFile(path=P8, size=120, sha256=sha(DATA[P8])))
+            s.commit()
+    locked = _lock(client, "eye")
+    hub.commit(REPO, REV2, **{Q4: b"5" * 3000, P16: None, P8: None})
+    r = _start(client, revision=REV2)
+    assert r.status_code == 409, r.text
+    assert P16 in r.json()["detail"] and "no projector" in r.json()["detail"]
+    assert (_artifact(client, "eye")["revision"], _lock(client, "eye")) == (REV, locked)
+    _settle(worker)
+    assert (root / "flash" / FOLDER / P16).is_file()
+
+
+@pytest.mark.parametrize("left", [{P16: None, P8: None}, {P16: None}])
+def test_a_held_entry_whose_projector_went_is_offered_a_new_alias(env, left):
+    client, worker, hub, _ = env
+    assert _start(client).status_code == 201
+    _settle(worker)
+    art = _artifact(client, "eye")
+    assert client.patch(f"/api/catalog/artifacts/{art['id']}",
+                        json={"held": True}).status_code == 200
+    hub.commit(REPO, REV2, **{Q4: b"5" * 3000, **left})
+    r = _start(client, revision=REV2)
+    assert r.status_code == 409 and r.json()["detail"]["held"]["alias"] == "eye", r.text
+    r = _start(client, revision=REV2, alias="eye-new", new_alias=True)
+    assert r.status_code == 201, r.text
+    assert _lock(client, "eye-new") == ([Q4] if P8 in left else [Q4, P8])
+    assert _lock(client, "eye") == [Q4, P16]
+
+
+def test_a_removed_model_comes_back_at_a_commit_without_a_projector(env):
+    client, worker, hub, _ = env
+    assert _start(client).status_code == 201
+    _settle(worker)
+    art = _artifact(client, "eye")
+    assert client.post(f"/api/catalog/artifacts/{art['id']}/remove",
+                       json={"confirm": "eye"}).status_code == 200
+    _settle(worker)
+    hub.commit(REPO, REV2, **{Q4: b"5" * 3000, P16: None, P8: None})
+    r = _start(client, revision=REV2)
+    assert r.status_code == 201, r.text   # no copy is left that would lose its projector
+    assert _lock(client, "eye") == [Q4]
+
+
 # ------------------------------------------------------------------ found models
 def _put(root, tier: str, *paths: str) -> None:
     for p in paths:
