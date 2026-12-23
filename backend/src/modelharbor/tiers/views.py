@@ -148,15 +148,21 @@ def placed(row: Copy, replaced: Iterable[Copy]) -> None:
 
 
 def in_the_way(session: Session, job: TransferJob, agent: Agent | None) -> str | None:
-    """Why this agent must not run a job on the serving tier: a build in the job's folder may
-    have a view, and the agent does not know to take it away first."""
+    """Why this agent must not run a job on the serving tier: a build in a folder the job works
+    in may have a view, and the agent does not know to take it away first. A removal works in
+    the folder its copy is recorded in, which an older record can have elsewhere."""
     from modelharbor.tiers import dispatch
 
     if agent is None or job.tier.role != TierRole.serving or dispatch.supports(agent, VIEWS):
         return None
-    folder = folder_key(job.artifact.library_folder)
-    for row in session.scalars(select(Copy).where(Copy.tier_id == job.tier_id)):
-        if _known(row)["names"] and folder_key(dispatch.folder_of(row) or folder) == folder:
+    copies = session.scalars(select(Copy).where(Copy.tier_id == job.tier_id)).all()
+    changed = {c.id for c in dispatch.changed_copies(session, job)} | {
+        c.id for c in copies if c.artifact_id == job.artifact_id}
+    library = job.artifact.library_folder
+    folders = {folder_key(library)} | {
+        folder_key(dispatch.folder_of(c) or library) for c in copies if c.id in changed}
+    for row in copies:
+        if _known(row)["names"] and folder_key(dispatch.folder_of(row) or library) in folders:
             return (f"does not know the view of {row.artifact.alias} on {job.tier.name}, which "
                     "must go before its files change: upgrade it")
     return None

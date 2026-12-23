@@ -852,6 +852,31 @@ def test_an_older_agent_keeps_step_one_and_changes_no_build_that_has_a_view(host
     assert _copies(client) == {"flash": "verified"}
 
 
+def test_an_older_agent_changes_no_build_with_a_view_in_another_recorded_folder(host):
+    """A removal works in the folder the copy is recorded in, not in the library folder a new
+    copy would get."""
+    client, agent, settings, roots = host
+    art, old = _catalog(roots, ("ssd", "flash")), "hf/org/m-before"
+    os.rename(roots["ssd"] / "hf/org/m", roots["ssd"] / old)
+    with new_session() as session:
+        session.scalars(select(Copy).join(Tier).where(
+            Copy.artifact_id == art, Tier.name == "ssd")).one().path = old
+        session.commit()
+    agent.once()
+    assert list(_seen(roots["ssd"])) and _kept(art)["ready"]
+    hello = agent.client.hello
+    agent.client.hello = lambda body: hello(body | {"ops": [o for o in OPS if o != VIEWS]})
+    agent.hello()
+    _to_flash(client, settings)
+    assert agent.client.claim([]) is None
+    assert "does not know the view of m on ssd" in (
+        client.get("/api/jobs").json()["jobs"][0]["waits_for"])
+    agent.client.hello = hello
+    agent.hello()
+    assert agent.once() is True
+    assert _copies(client) == {"flash": "verified"} and _seen(roots["ssd"]) == {}
+
+
 def test_an_agent_that_never_made_a_view_serves_as_before(host):
     client, agent, settings, roots = host
     hello = agent.client.hello
