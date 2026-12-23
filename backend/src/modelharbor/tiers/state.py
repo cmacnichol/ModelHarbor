@@ -22,7 +22,7 @@ from modelharbor.catalog.models import (
     TierRole,
 )
 from modelharbor.config import GB
-from modelharbor.tiers import access
+from modelharbor.tiers import access, release
 from modelharbor.tiers.engines import counted, reported_twice, workload_use
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
@@ -202,6 +202,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     labels = {a.id: a.label for a in rows}
     direct = in_use_reasons(session, loaded_ids)
     busy = with_dependencies(session, direct)
+    releasable = release.front_door_only(session, direct)
     itself = {i for i, reasons in direct.items() if any(r.kind != "dependency" for r in reasons)}
     pending = _pending_copies(session)
     # Where an older revision of each alias has a verified copy: what a copy of the current
@@ -223,6 +224,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
                            if d.requires_id in labels and d.kind != DependencyKind.draft],
             in_use=a.id in itself,
             dependency_in_use=a.id in busy and a.id not in itself,
+            releasable=a.id in releasable and release.leaving(a),
             protected=a.protected,
             superseded=a.superseded,
             last_used=a.last_used,

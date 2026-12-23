@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
-from front_door import FrontDoor
+from front_door import load_elsewhere
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker
@@ -572,12 +572,11 @@ def test_superseding_takes_the_personal_use_flag_the_request_sends(env):
     assert new["personal_use"] is False
 
 
-def test_a_newer_commit_waits_while_the_older_revision_is_in_use(env, monkeypatch):
+def test_a_newer_commit_waits_while_the_older_revision_is_in_use(env):
     client, worker, hub, _ = env
-    _start(client)
+    old = _start(client).json()["artifact"]["id"]
     worker.tick()
-    FrontDoor(monkeypatch, worker).report(("chat", "m-gguf-q4", None),
-                                          loaded=(("m-gguf-q4", REV),))
+    load_elsewhere(old)
     hub.revision = REV2
     job = _start(client).json()["job"]
     hub.fetched.clear()

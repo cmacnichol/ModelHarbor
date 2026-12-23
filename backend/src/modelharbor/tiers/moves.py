@@ -190,7 +190,8 @@ def _apply(session: Session, req: MoveRequest) -> None:
     one-time move stays approved until its copies are in place."""
     _replace(session, req, OPEN)
     if req.assign:
-        req.artifact.assigned_tier = req.tier
+        # Another client's request stays that client's, also once the user approved it.
+        req.artifact.assign(req.tier, by_user=req.source == "ui")
         _finish(req, MoveState.done, f"assigned to {req.tier.name}")
     else:
         req.state = MoveState.approved.value

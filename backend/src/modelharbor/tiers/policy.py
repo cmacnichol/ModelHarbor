@@ -146,6 +146,9 @@ class ArtifactView:
     # Tier -> bytes of the files its copy has that the lock no longer lists: the projectors
     # the user gave up, whose removal the choice approved (rule `projector`).
     extras: dict[str, int] = field(default_factory=dict)
+    # In use only because a front door has it loaded, and the user retired it or removed the
+    # model: its serving copy may go, once the front door released it (tiers/release.py).
+    releasable: bool = False
 
 
 @dataclass(frozen=True)
@@ -325,7 +328,7 @@ class _Planner:
             return TRANSFERRING
         if self.tier[tier].unknown_load:
             return self.tier[tier].unknown_load
-        if tier == self.hot and alias in self.in_use:
+        if tier == self.hot and alias in self.in_use and not a.releasable:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
             return "pinned"
@@ -958,7 +961,7 @@ class _Planner:
             return TRANSFERRING
         if self.tier[tier].unknown_load:
             return self.tier[tier].unknown_load
-        if a.alias in self.in_use:
+        if a.alias in self.in_use and not (tier == self.hot and a.releasable):
             return "in use" if a.in_use else "in use as a dependency"
         staying = [x for x in self._dependents_staying(a.alias, tier)
                    if not self.arts[x].removed]

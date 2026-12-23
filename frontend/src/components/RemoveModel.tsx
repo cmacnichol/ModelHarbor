@@ -143,6 +143,11 @@ export default function RemoveModel({ artifact: a, onRemoved }: { artifact: Arti
               {preview.kept.map((k) => `${k.label} (used by ${k.used_by.join(", ")})`).join("; ")}.
             </p>
           )}
+          {preview.notes.map((n) => (
+            <p key={n} className="small">
+              {n}.
+            </p>
+          ))}
           <p className="small warn-text">
             {gb(total)} in all. The files cannot be recovered from ModelHarbor: the archive copy goes too, and
             the archive keeps no snapshots. Files another model on the same tier also lists are kept.

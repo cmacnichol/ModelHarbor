@@ -376,9 +376,11 @@ def change_artifact(
             names = ", ".join(sorted(u.label for u in using))
             raise HTTPException(409, f"{art.alias} is a dependency and follows {names}: "
                                 "change the tier of the model that uses it")
-        if body.assigned_tier_id is not None and session.get(Tier, body.assigned_tier_id) is None:
+        tier = (session.get(Tier, body.assigned_tier_id)
+                if body.assigned_tier_id is not None else None)
+        if body.assigned_tier_id is not None and tier is None:
             raise HTTPException(404, f"no tier {body.assigned_tier_id}")
-        art.assigned_tier_id = body.assigned_tier_id
+        art.assign(tier, by_user=True)
     if body.protected is not None and body.protected != art.protected:
         if art.superseded:
             raise HTTPException(409, "the protected mark of a superseded artifact is read-only")
@@ -487,6 +489,7 @@ class RemovalOut(BaseModel):
     artifact: str
     allowed: bool
     refusals: list[str]
+    notes: list[str]             # what confirming also does: a front door unloads the model
     going: list[RemovalItemOut]  # the model first, then the dependencies that go with it
     kept: list[KeptOut]          # its dependencies that stay, and why
 
@@ -506,6 +509,7 @@ def _removal_out(p: removal.Plan) -> RemovalOut:
             for c in sorted(a.copies, key=lambda c: c.tier.level)])
 
     return RemovalOut(artifact=p.artifact.label, allowed=not p.refusals, refusals=p.refusals,
+                      notes=[] if p.refusals else p.notes,
                       going=[item(a) for a in p.going],
                       kept=[KeptOut(label=a.label, used_by=u) for a, u in p.kept])
 
@@ -715,7 +719,8 @@ def apply_update(artifact_id: int, request: Request, session: SessionDep,
         raise HTTPException(404, f"no artifact {artifact_id}")
     try:
         with reading_source():
-            new, job = au.apply(session, src, art, "Update approved in the Library")
+            new, job = au.apply(session, src, art, "Update approved in the Library",
+                                by_user=True)
     except au.UpdateError as e:
         session.rollback()
         raise HTTPException(e.status, e.detail) from e

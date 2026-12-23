@@ -266,7 +266,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         session.rollback()
         raise
     if updating and before is not None and before.superseded_by_id == art.id:
-        art.update_approved = True
+        art.update_approved = art.updated_by_user = True
     try:
         # Download again: a removed model comes back under its alias, with its lock and note
         # (another commit follows the usual revision rules in resolve_entry).
@@ -293,10 +293,10 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         raise HTTPException(409, f"{art.alias} already has a verified copy on {tier.name}")
 
     if body.assignment is not None:
-        art.assigned_tier = assign
+        art.assign(assign, by_user=True)
     elif tier.role == TierRole.archive and not any(
             c.state == CopyState.verified for c in art.copies):
-        art.assigned_tier = tier  # a download straight to the archive starts it retired
+        art.assign(tier, by_user=True)  # a download straight to the archive starts it retired
     archive = next((t for t in list_tiers(session) if t.role == TierRole.archive), None)
     if archive is not None and tier.id != archive.id:
         # The same click approves the copy to the archive tier once this download

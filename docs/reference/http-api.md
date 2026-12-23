@@ -1770,6 +1770,7 @@ What Remove model would delete, and why it is refused now (docs/tiering.md, "Rem
 | `artifact` | string | yes |  |
 | `allowed` | boolean | yes |  |
 | `refusals` | list[string] | yes |  |
+| `notes` | list[string] | yes |  |
 | `going` | list[[RemovalItemOut](#removalitemout)] | yes |  |
 | `kept` | list[[KeptOut](#keptout)] | yes |  |
 

@@ -51,7 +51,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.filenames import filename_problem, model_path_problem
-from modelharbor.tiers import access, roots
+from modelharbor.tiers import access, release, roots
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
@@ -772,7 +772,8 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
                        markers=markers, folders=folders, alias=artifact.alias,
-                       guard_serving=tier.role == TierRole.serving)
+                       guard_serving=tier.role == TierRole.serving,
+                       by_user=release.by_user(job))
     if not artifact.files:
         raise _Fail("the artifact has no locked file list")
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
@@ -783,6 +784,7 @@ def describe(session: Session, job: TransferJob, settings: Settings,
     if tier.role == TierRole.serving and changed_copies(session, job):
         spec.guard_serving = True
         spec.alias = artifact.alias
+        spec.by_user = release.by_user(job)
     if job.op == IMPORT:
         from modelharbor.catalog.found import file_map
 
@@ -856,12 +858,21 @@ def go_ahead(session: Session, job: TransferJob, claim_id: str,
 
     With a front door the first answer is a reason and the aliases it has to release. The
     agent asks it, reads the engines again and asks here again, naming them in `released`.
-    An agent that does not know this step sees the reason and changes nothing."""
+    An agent that does not know this step sees the reason and changes nothing.
+
+    For an action the user started (release.by_user) the first answer also names them while
+    the front door has the job's alias loaded: the release unloads it (issue 267). The second
+    question is answered as for any other job."""
     from modelharbor.tiers import engines
 
-    if reason := engines.fresh_guard(session, job, reports):
+    user = release.by_user(job)
+    unload = user and not released
+    if unload and (job.state != JobState.running or job.claim_id != claim_id):
+        return "the job was cancelled, or its claim has ended", []
+    if reason := engines.fresh_guard(session, job, reports, unload=unload,
+                                     released=user and not unload):
         return reason, []
-    reason, aliases = engines.to_release(session, job, reports)
+    reason, aliases = engines.to_release(session, job, reports, unload=unload)
     if reason:
         return reason, []
     if missing := sorted(set(aliases) - set(released or ())):

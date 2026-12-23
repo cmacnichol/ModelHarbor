@@ -101,11 +101,14 @@ def _open_download(session: Session, alias: str) -> TransferJob | None:
 
 
 def apply(session: Session, source: Source, art: Artifact, reason: str,
-          job: TransferJob | None = None) -> tuple[Artifact, TransferJob]:
+          job: TransferJob | None = None, *,
+          by_user: bool = False) -> tuple[Artifact, TransferJob]:
     """Apply the artifact's recorded update now: supersede it at the update's commit and
-    queue the download. With `job`, a proposed update of this artifact: it is re-pointed to
-    the new artifact and queued. Flushes; the caller commits, or rolls back on UpdateError
-    or SourceError (raised before anything is written, but for an entry the source refuses)."""
+    queue the download. `by_user`: the user clicked Update or approved the proposal, so the
+    front door may be asked to unload the older revision (tiers/release.py). With `job`, a
+    proposed update of this artifact: it is re-pointed to the new artifact and queued.
+    Flushes; the caller commits, or rolls back on UpdateError or SourceError (raised before
+    anything is written, but for an entry the source refuses)."""
     commit = check(session, art)
     tier = landing_tier(session, art)
     if tier is None:
@@ -149,6 +152,7 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     # (rule 12) and, as a Download click, the archive copy once the download verifies
     # (rule 9). A retired artifact lands on the archive tier itself.
     new.update_approved = True
+    new.updated_by_user = by_user or None
     archive = next((t for t in list_tiers(session) if t.role == TierRole.archive), None)
     if archive is not None and tier.id != archive.id:
         new.archive_approved = True
@@ -178,7 +182,8 @@ def approve(session: Session, source: Source, job: TransferJob) -> Artifact:
                                "the latest: check for updates again")
     try:
         new, _ = apply(session, source, art,
-                       f"Update to {_short(job.revision)} approved by the user", job)
+                       f"Update to {_short(job.revision)} approved by the user", job,
+                       by_user=True)
     except (UpdateError, SourceError):
         session.rollback()
         raise

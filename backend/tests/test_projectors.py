@@ -565,10 +565,16 @@ def test_an_agent_sees_a_removal_that_lists_only_the_extra_file(served):
     assert spec["op"] == "remove" and [f["path"] for f in spec["files"]] == [P8]
 
 
-def test_the_files_stay_on_the_serving_tier_while_the_model_is_in_use(served, monkeypatch):
+@pytest.mark.parametrize("updated", [False, True])
+def test_the_files_stay_on_the_serving_tier_while_the_model_is_in_use(
+        served, monkeypatch, updated):
     from modelharbor.agent import runner
 
     front, agent, client, settings, roots, art = served
+    if updated:   # the user's update may unload the model (issue 267), and this may not
+        with new_session() as s:
+            s.get_one(Artifact, art).updated_by_user = True
+            s.commit()
     loads = [("eye", "eye@" + REV)]
     monkeypatch.setattr(runner.engine_io, "read_all", lambda *_a, **_k: [front.report(*loads)])
     agent.cfg.engines = [{"name": "berth", "type": "berth", "url": "http://127.0.0.1:8767"}]
@@ -578,6 +584,7 @@ def test_the_files_stay_on_the_serving_tier_while_the_model_is_in_use(served, mo
     assert _present(roots["ssd"] / FOLDER) == [Q4, P16, P8]   # loaded: it waits
     assert _present(roots["flash"] / FOLDER) == [Q4, P16]     # nothing is served from there
     assert _trims(client).get("ssd") != "done"
+    assert front.released == []   # nobody asked the front door to unload it
     loads.clear()
     _reconcile(settings)
     agent.once()

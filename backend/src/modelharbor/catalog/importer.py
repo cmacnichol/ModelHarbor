@@ -191,7 +191,9 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     # its update copies (rule 12) are approved by whoever moved the alias (the caller).
     new.update_state = new.update_revision = new.update_error = None
     new.update_files = new.update_checked_at = new.update_approved = None
+    new.updated_by_user = None
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
+    new.retired_by_user = old.retired_by_user
     new.personal_use, new.user_note = old.personal_use, old.user_note
     new.tags = list(old.tags or []) or None
     new.incompatible_engines = list(old.incompatible_engines or []) or None

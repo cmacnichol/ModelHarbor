@@ -233,6 +233,7 @@ export interface RemovalPreview {
   artifact: string; // the label the confirmation names
   allowed: boolean;
   refusals: string[];
+  notes: string[]; // what confirming also does, such as having the front door unload the model
   going: { label: string; total_bytes: number | null; copies: RemovalCopy[] }[]; // the model, then its dependencies
   kept: { label: string; used_by: string[] }[]; // its dependencies that stay
 }

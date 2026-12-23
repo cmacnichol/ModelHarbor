@@ -85,7 +85,7 @@ export default function ArtifactControls({
           </ul>
         )}
         {a.in_use.length > 0 && (
-          <p className="muted small">While it is in use, its copy on the serving tier is not removed: a move that would remove it waits.</p>
+          <p className="muted small">While it is in use, its copy on the serving tier is not removed: a move that would remove it waits. When only the front door has it loaded, an update, Remove model or assigning it to the archive tier has the front door unload it first.</p>
         )}
       </div>
       <div className="protect">

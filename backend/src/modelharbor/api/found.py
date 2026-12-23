@@ -511,9 +511,9 @@ def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> T
 
     new = art.id not in known
     if body.assignment is not None:
-        art.assigned_tier = assign
+        art.assign(assign, by_user=True)
     elif new and not art.superseded and row.tier.role == TierRole.archive:
-        art.assigned_tier = row.tier
+        art.assign(row.tier, by_user=True)
     if body.protected is not None:
         art.protected = body.protected
     if body.personal_use is not None:
