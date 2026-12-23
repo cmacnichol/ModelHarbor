@@ -1379,6 +1379,34 @@ def test_a_load_guards_its_exact_revision_and_a_workload_the_current_one(world):
     assert "loaded" in _fresh(agent_id, old, unknown)
 
 
+def test_a_load_no_name_points_to_guards_its_revision_and_dependencies(world, monkeypatch):
+    """An edit pointed the workload at another model; the load is only finishing its requests."""
+    from modelharbor.agent.engines import adapters
+
+    client, _, roots = world
+    agent_id, token = _add_agent(client)
+    old, new = _updated(roots)
+    draft, other = (_artifact(roots, on="ssd", alias=a) for a in ("draft", "other"))
+    monkeypatch.setenv("BERTH_TEST_TOKEN", "test-hook")
+    load = {"id": "7f3c", "names": [], "alias": "m", "revision": _rev("m"),
+            "engine": "llama-server", "in_flight": 0, "queued": 0, "last_request_at": None,
+            "dependencies": [{"alias": "draft", "revision": _rev("draft"), "role": "draft"}]}
+    state = {"workloads": [{"name": "coding", "alias": "other", "draft": None}],
+             "loaded": [load], "loading": []}
+    monkeypatch.setattr(adapters, "_get", lambda *_: state)
+    agent = _host(client, token, roots)
+    agent.cfg.engines = [{"name": "berth", "type": "berth", "url": "http://127.0.0.1:8769",
+                          "key_env": "BERTH_TEST_TOKEN"}]
+    agent.poll_engines()
+    assert _in_use() == {old, draft, other}                   # not `new`, m's current revision
+    report = agent.engine_reports()
+    assert _fresh(agent_id, old, *report) == "berth has m@aaaaaaaa loaded"
+    assert _fresh(agent_id, draft, *report) == "berth has draft loaded"
+    state["loaded"] = []
+    agent.poll_engines()
+    assert _in_use() == {other}
+
+
 def test_a_silent_front_door_stops_changes_on_the_serving_tier(world):
     client, _, roots = world
     agent_id, token = _add_agent(client)

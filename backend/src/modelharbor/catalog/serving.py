@@ -3,7 +3,7 @@ draft that matches it (Berth's docs/hook-contract.md). How a model is served (wo
 engine, engine profile, drafting on or off) is the front door's (ADR 0007)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from modelharbor.tiers.moves import MoveError
 
 DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
 LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
+OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX looks for models
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class Model:
     required: dict[str, Part]          # "model" and what it always needs, by role
     drafts: tuple[Part, ...] = ()      # every matching draft; the front door picks one
     unavailable: str | None = None     # why a required part cannot be made ready
+    withheld: dict[str, str] = field(default_factory=dict)  # unlisted drafts: alias → reason
 
     def parts(self, draft: str | None) -> dict[str, Part]:
         """The roles of one load: the required ones and, when asked for, the draft with
@@ -46,6 +48,8 @@ class Model:
             raise MoveError(self.unavailable)
         if draft is None:
             return self.required
+        if draft in self.withheld:
+            raise MoveError(f"the draft {draft} cannot be served: {self.withheld[draft]}")
         match = next((p for p in self.drafts if p.artifact.alias == draft), None)
         if match is None:
             raise MoveError(f"{draft!r} is not a draft that matches {self.artifact.label}")
@@ -134,12 +138,48 @@ def _primary(artifact: Artifact) -> str:
     return build_folder(paths) or ""
 
 
+def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
+    """Why oMLX does not find the model at `path` in the artifact's library folder on `tier`,
+    or None when it does (issue 268). oMLX takes a folder with a `config.json` for a model and
+    looks `OMLX_LEVELS` levels below `hf`: `hf/<owner>/<repo>` is found, a build folder in it
+    is not. Judged by the folder the copy on `tier` has, or would get."""
+    if artifact.format == "gguf":
+        return None
+    folder = next((found for c in artifact.copies
+                   if c.tier_id == tier.id and c.state == CopyState.verified
+                   and (found := dispatch.folder_of(c))), artifact.library_folder)
+    model = PurePosixPath(folder, path)
+    where = str(model)
+    if len(model.parts) - 1 <= OMLX_LEVELS:   # the first part is `hf` itself
+        names = {f.path for f in artifact.files}
+        if path or "config.json" in names or not any(
+                n.endswith("/config.json") for n in names):
+            return None
+        where = f"a folder inside {model}"    # nothing at the top for oMLX to find
+    return (f"its model files are in {where}, and oMLX looks for models at most "
+            f"{OMLX_LEVELS} folders below hf")
+
+
+def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | None:
+    """Why the front door is not offered this artifact because of its folder: as a model, or
+    as a draft of the `users` that depend on it. None for one left out for another reason."""
+    if users:
+        offered = any(d.requires_id == artifact.id and d.kind == DependencyKind.draft
+                      for u in users if u.format == "mlx" for d in u.dependencies)
+    else:
+        offered = artifact.format == "mlx"
+    if not offered or not available(artifact, tier):
+        return None
+    return out_of_reach(artifact, tier, _primary(artifact))
+
+
 def _is_projector(path: str) -> bool:
     return "mmproj" in PurePosixPath(path).name.lower() and path.lower().endswith(".gguf")
 
 
 def _bundled(artifact: Artifact, root: str) -> Part | None:
-    """The draft in an MLX build's own `<build>-mtp` folder."""
+    """The draft in an MLX build's own `<build>-mtp` folder. It is as deep as the build, so
+    oMLX finds both or neither: `describe` has already refused a build out of reach."""
     if not root or artifact.format != "mlx":
         return None
     main = root.lower() + MTP_SUFFIX + "/"
@@ -180,6 +220,9 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
     primary = _primary(artifact)
     if artifact.format == "gguf" and not primary:
         raise MoveError(f"{artifact.label} has no GGUF target in its lock")
+    # Of the formats the front door serves, only MLX goes to oMLX.
+    if artifact.format == "mlx" and (why := out_of_reach(artifact, tier, primary)) is not None:
+        raise MoveError(f"{artifact.label} cannot be served: {why}")
 
     needs: dict[str, Part] = {}
     unavailable = None
@@ -213,8 +256,12 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
         needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
         own += needs["mmproj"].bytes
     drafts = _linked_drafts(artifact, tier)
+    hidden = {} if artifact.format != "mlx" else {
+        p.artifact.alias: why for p in drafts
+        if (why := out_of_reach(p.artifact, tier, p.path)) is not None}
+    drafts = [p for p in drafts if p.artifact.alias not in hidden]
     if (bundled := _bundled(artifact, primary)) is not None:
         drafts.insert(0, bundled)
         own += bundled.bytes
     model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
-    return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable)
+    return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable, hidden)

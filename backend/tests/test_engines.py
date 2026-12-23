@@ -496,11 +496,12 @@ def test_counters_are_per_engine(roots):
 
 # ---------------------------------------------------------------- berth
 
-T1, T2 = "2026-12-21T10:00:00Z", "2026-12-21T10:00:05Z"
+T1, T2, T3 = "2026-12-21T10:00:00Z", "2026-12-21T10:00:05Z", "2026-12-21T10:00:10Z"
 
 
 def _load(alias: str, *deps: str, **kw) -> dict:
-    return {"name": alias, "alias": alias, "revision": f"{alias}@1", "engine": "llama-server",
+    return {"id": f"id-{alias}", "names": [alias], "alias": alias, "revision": f"{alias}@1",
+            "engine": "llama-server",
             "dependencies": [{"alias": d, "revision": f"{d}@1", "role": "draft"} for d in deps],
             "in_flight": 0, "queued": 0, "last_request_at": T1, "resident": False, **kw}
 
@@ -534,8 +535,14 @@ def test_berth_reports_loaded_and_loading_with_dependencies(berth):
         "coder@1", "draft@1", "chat@1", "chat-draft@1", "idle@1"}
 
 
+def test_berth_load_without_a_name_still_reports_its_files(berth):
+    out = berth(_state([_load("coder", "draft", names=[], revision="coder@old")]))
+    assert _busy(out) == {"coder": False, "draft": False}
+    assert {m["revision"] for m in out["models"]} == {"coder@old", "draft@1"}
+
+
 def test_berth_reports_two_revisions_of_one_alias(berth):
-    out = berth(_state([_load("m", in_flight=1), _load("m", name="w", revision="m@2")]))
+    out = berth(_state([_load("m", in_flight=1), _load("m", id="w", revision="m@2")]))
     assert {m["revision"]: m["busy"] for m in out["models"]} == {"m@1": True, "m@2": False}
 
 
@@ -560,6 +567,12 @@ def _without(key: str, data: dict) -> dict:
     _state() | {"loaded": {}},
     _state([_without("dependencies", _load("coder"))]),     # its draft is not known
     _state([_without("revision", _load("coder"))]),
+    _state([_without("id", _load("coder"))]),
+    _state([_load("coder", id="")]),
+    _state([_load("coder", id=7)]),
+    _state([_without("names", _load("coder"))]),
+    _state(loading=[_load("coder", names=None)]),
+    _state([_load("coder", names="coding")]),
     _state(loading=[_load("coder", dependencies=[{"alias": "draft", "role": "draft"}])]),
     _state([_load("")]),
     _state(workloads=[{"name": "coding", "draft": None}]),
@@ -581,7 +594,73 @@ def test_berth_request_between_two_reads_counts_as_use(berth):
     assert _busy(berth(state(T2))) == {"coder": False}
     assert _busy(berth(state(T2, _load("chat")))) == {"coder": False, "chat": True}
     assert _busy(berth(_state())) == {}
-    assert _busy(berth(state(T2))) == {"coder": False}    # loaded again, no new request
+
+
+def test_berth_tells_two_loads_of_one_alias_apart_by_id(berth):
+    """After a workload's settings are edited, its old and new loads differ only by id."""
+    def state(new_at=T2):
+        return _state([_load("coder", id="old", names=[], last_request_at=T1),
+                       _load("coder", id="new", names=["coding"], last_request_at=new_at)])
+
+    assert [_busy(berth(state())) for _ in range(3)] == [{"coder": False}] * 3
+    assert _busy(berth(state(T3))) == {"coder": True}
+    assert _busy(berth(state(T3))) == {"coder": False}
+
+
+def test_berth_load_keeps_its_id_when_it_has_loaded(berth):
+    assert _busy(berth(_state(loading=[_load("coder", names=[])]))) == {"coder": False}
+    assert _busy(berth(_state([_load("coder", names=["coding"])]))) == {"coder": False}
+    assert _busy(berth(_state([_load("coder", last_request_at=T2)]))) == {"coder": True}
+
+
+def test_berth_forgets_the_request_times_of_loads_no_longer_listed(berth):
+    def known() -> dict:
+        return adapters._LAST_REQUEST["berth"]
+
+    berth(_state([_load("coder", id="1")], [_load("coder", id="2", last_request_at=T2)]))
+    assert known() == {"1": T1, "2": T2}
+    berth(_state([_load("coder", id="2", last_request_at=T2)]), counters=False)
+    assert known() == {"1": T1, "2": T2}                  # the fresh read before a removal
+    berth(_state([_load("coder", id="2", last_request_at=T2)]))
+    assert known() == {"2": T2}
+    berth(_state())
+    assert known() == {}
+
+
+def test_a_berth_state_that_cannot_be_read_forgets_nothing(berth):
+    idle = _load("chat")
+    berth(_state([_load("coder"), idle]))
+    asked = _load("coder", last_request_at=T2)
+    for unreadable in ((503, "starting"), _without("loading", _state()),
+                       _state([asked, _without("id", idle)])):
+        assert not berth(unreadable)["reachable"]
+    assert _busy(berth(_state([asked, idle]))) == {"coder": True, "chat": False}
+
+
+def test_berth_request_times_are_kept_per_engine_entry(monkeypatch, roots):
+    monkeypatch.setenv("BERTH_TEST_TOKEN", "test-hook")
+
+    def read(name: str, at: str) -> dict:
+        return _busy(engines.read(engine("berth", name=name, key_env="BERTH_TEST_TOKEN"), roots,
+                                  client({"/v1/state": _state([_load("m", last_request_at=at)])})))
+
+    for _ in range(2):                                    # the same id behind both
+        assert read("one", T1) == read("two", T2) == {"m": False}
+
+
+def test_berth_load_that_was_never_asked_is_idle_until_it_is(berth):
+    berth(_state())
+    for at, busy in ((None, False), (T1, True), (None, False), (T1, False), (T2, True)):
+        assert _busy(berth(_state([_load("coder", last_request_at=at)]))) == {"coder": busy}
+
+
+def test_berth_load_shared_by_two_names_is_one_load(berth):
+    def state(at, names):
+        return _state([_load("coder", "draft", names=names, last_request_at=at)])
+
+    assert _busy(berth(state(T1, ["coding", "coder"]))) == {"coder": False, "draft": False}
+    assert _busy(berth(state(T2, ["coding", "coder"]))) == {"coder": True, "draft": True}
+    assert _busy(berth(state(T2, ["coder"]))) == {"coder": False, "draft": False}
 
 
 def test_berth_names_the_engine_each_load_runs_in(berth):

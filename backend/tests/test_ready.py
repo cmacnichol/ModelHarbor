@@ -1327,11 +1327,120 @@ def test_a_build_with_a_companion_table_is_not_offered(env, model, table):
     assert _moves() == []
 
 
+def _files(artifact: int, *paths: str, format: str = "mlx", folder: str | None = None) -> None:
+    """Give it these files, and `folder` as its library folder, in the records only."""
+    with new_session() as session:
+        art = session.get(Artifact, artifact)
+        art.format, art.folder = format, folder
+        art.files.clear()
+        session.flush()   # a new file may have the path of an old one
+        art.files = [ArtifactFile(path=p, size=10, sha256="a" * 64) for p in paths]
+        for copy in art.copies:
+            copy.path = art.library_folder
+        session.commit()
+
+
+def _shown(client) -> dict[str, str | None]:
+    """What the Library says of each model and the front door."""
+    return {a["label"]: a["not_offered"] for a in client.get("/api/catalog/artifacts").json()}
+
+
+BUILD = ("mlx-8bit/config.json", "mlx-8bit/model.safetensors")
+MTP = ("mlx-8bit-mtp/config.json", "mlx-8bit-mtp/model.safetensors")
+
+
+@pytest.mark.parametrize("on", [("ssd",), ("flash",)])
+@pytest.mark.parametrize("files, where", [
+    (BUILD, "hf/org/build/mlx-8bit"),
+    (BUILD + MTP, "hf/org/build/mlx-8bit"),                  # with its bundled draft
+    (("weights/config.json", "weights/model.safetensors"), "hf/org/build/weights"),
+    (("LICENSE", *BUILD), "a folder inside hf/org/build"),   # no model at the top either
+    ((*BUILD, "mlx-4bit/config.json", "mlx-4bit/model.safetensors"),
+     "a folder inside hf/org/build"),
+])
+def test_an_mlx_build_omlx_cannot_reach_is_not_offered(env, on, files, where):
+    client, _, token, sc = env
+    _files(_add("build", on=on), *files)
+    assert _inventory(sc) == {}
+    for draft in (None, "build"):
+        refused = _prepare(client, token, "build", draft)
+        assert refused.status_code == 409 and refused.json() == {
+            "state": "refused", "reason": f"build cannot be served: its model files are in "
+            f"{where}, and oMLX looks for models at most 2 folders below hf"}
+    assert _moves() == []   # nothing is copied for it
+
+
+@pytest.mark.parametrize("format, folder, files, model", [
+    ("mlx", None, ("config.json", "model.safetensors"), "hf/org/m"),
+    ("mlx", None, ("config.json", "model.safetensors", "1_Pooling/config.json"), "hf/org/m"),
+    ("mlx", "hf/org/m@aaaaaaaa", ("config.json", "model.safetensors"), "hf/org/m@aaaaaaaa"),
+    ("gguf", None, ("Q4_K_M/m-Q4_K_M.gguf",), "hf/org/m/Q4_K_M/m-Q4_K_M.gguf"),
+    ("gguf", None, ("config.json", "m-Q4_K_M.gguf"), "hf/org/m/m-Q4_K_M.gguf"),
+])
+def test_a_model_its_engine_can_reach_is_still_offered(env, format, folder, files, model):
+    client, _, token, sc = env
+    _files(_add("m", on=("ssd",)), *files, format=format, folder=folder)
+    assert _inventory(sc)["m"]["files"] == {"model": f"ssd/{model}"}
+    assert _prepare(client, token, "m").json()["files"] == {"model": f"ssd/{model}"}
+
+
+def test_a_build_is_judged_by_the_folder_its_serving_copy_has(env):
+    """Not by its label or its other copies: the path the engine would get."""
+    _, _, _, sc = env
+    build = _add("build", on=("ssd", "flash"))
+    _files(build, *BUILD)
+    with new_session() as session:
+        on_ssd = next(c for c in session.get(Artifact, build).copies if c.tier.name == "ssd")
+        on_ssd.path = "hf/build"
+        session.commit()
+    assert _inventory(sc)["build"]["files"] == {"model": "ssd/hf/build/mlx-8bit"}
+
+
+@pytest.mark.parametrize("format", ["mlx", "safetensors"])
+def test_a_linked_draft_omlx_cannot_reach_is_not_listed(env, draft_pair, format):
+    client, _, token, sc = env
+    model, draft = draft_pair
+    _link(model, _add("other-draft"))
+    _files(draft, *BUILD, format=format)
+    assert [d["alias"] for d in _inventory(sc)["target"]["drafts"]] == ["other-draft"]
+    refused = _prepare(client, token, "target", "matching-draft")
+    assert refused.status_code == 409
+    assert "hf/org/matching-draft/mlx-8bit" in refused.json()["reason"]
+    assert _moves() == []
+    assert _prepare(client, token, "target").status_code == 202   # the model itself is served
+
+
+def test_the_library_says_why_a_build_is_not_offered(env, draft_pair):
+    client, _, token, _ = env
+    _, draft = draft_pair
+    gguf, retired, old = _add("gguf"), _add("retired"), _add("old")
+    for build in (_add("build"), draft, retired, old):
+        _files(build, *BUILD)
+    _files(gguf, "Q4_K_M/m-Q4_K_M.gguf", format="gguf")
+    with new_session() as session:
+        session.get(Artifact, retired).assigned_tier = session.scalars(
+            select(Tier).where(Tier.name == "archive")).one()
+        session.get(Artifact, old).superseded_by_id = gguf
+        session.commit()
+    assert set(_shown(client).values()) == {None}   # no agent lists a front door
+
+    r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": [
+        {"name": "berth", "type": "berth", "reachable": False, "models": []}]})
+    assert r.status_code == 204, r.text
+    shown = {alias: why for alias, why in _shown(client).items() if why}
+    assert set(shown) == {"build", "matching-draft"}   # the others are left out for another reason
+    assert shown["build"] == ("its model files are in hf/org/build/mlx-8bit, and oMLX looks for "
+                              "models at most 2 folders below hf")
+
+
 def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
+    """Only a repository without an owner has its builds where oMLX looks: `hf/<repo>/<build>`."""
     _, _, _, sc = env
     model = _add("bundled", on=("ssd",))
     with new_session() as session:
         art = session.get(Artifact, model)
+        art.repo = "bundled"
+        art.copies[0].path = art.library_folder
         art.files[0].path = "mlx-8bit/model.safetensors"
         art.files.extend([
             ArtifactFile(path="mlx-8bit-mtp/config.json", size=10, sha256="a" * 64),
@@ -1346,7 +1455,7 @@ def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
         base = f"http://127.0.0.1:{listener.port}"
         assert httpx.get(base + "/v1/inventory", trust_env=False).status_code == 401
         auth = _auth("test-hook")
-        main, mtp = (str(tmp_path / "ssd" / "hf/org/bundled" / f)
+        main, mtp = (str(tmp_path / "ssd" / "hf/bundled" / f)
                      for f in ("mlx-8bit", "mlx-8bit-mtp"))
         out = httpx.get(base + "/v1/inventory", headers=auth, trust_env=False).json()
         assert "tier" not in out
