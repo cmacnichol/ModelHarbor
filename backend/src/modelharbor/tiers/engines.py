@@ -37,7 +37,7 @@ from modelharbor.catalog.models import (
     UsageHour,
     utcnow,
 )
-from modelharbor.tiers import refresh
+from modelharbor.tiers import refresh, views
 
 if TYPE_CHECKING:
     from modelharbor.tiers.state import InUse
@@ -64,6 +64,7 @@ class ModelReport:
     dir: str | None = None
     file: str | None = None
     alias: str | None = None        # the alias `ready` made ready for it (llama-swap)
+    view: str | None = None         # the view it was listed under; `dir` is what that shows
     revision: str | None = None     # the exact artifact, as the inventory named it (Berth)
     backend: str | None = None      # the engine that really runs it, where the report says
     discovered: bool = False        # oMLX reported model_path under a tier root
@@ -245,6 +246,9 @@ def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None
             if a.exact_revision == model.revision:
                 return a, False
     hits = matching_copies(session, model.tier, model.dir, model.file)
+    if len(hits) > 1 and model.view:
+        # Two aliases can have one build's files; each has a view of its own (issue 268).
+        hits = [a for a in hits if model.view in views.names(a).values()] or hits
     if len(hits) == 1:
         return hits[0], False
     # Multiple owners of a shared folder or file need a matching alias. Otherwise

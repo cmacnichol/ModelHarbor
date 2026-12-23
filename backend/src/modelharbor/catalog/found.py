@@ -13,6 +13,7 @@ from sqlalchemy import null, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.agent.scan import Found
+from modelharbor.agent.views import is_view_path
 from modelharbor.catalog import limits, match
 from modelharbor.catalog.match import file_map as file_map
 from modelharbor.catalog.models import (
@@ -130,6 +131,8 @@ def record(session: Session, tier: Tier, found: list[Found]) -> tuple[int, str |
     seen: set[tuple[str, str]] = set()
     skipped: list[str] = []
     for f in found:
+        if is_view_path(f.path):   # links to files the library has already (issue 268)
+            continue
         err = oversize(f)
         if err is not None:
             skipped.append(str(err))

@@ -22,7 +22,7 @@ import httpx
 
 from modelharbor import __version__
 from modelharbor.agent import engines as engine_io
-from modelharbor.agent import executor
+from modelharbor.agent import executor, views
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
@@ -363,6 +363,12 @@ class Agent:
         self._sent: dict[str, tuple] = {}
         self._down: set[str] = set()
         self._resend = False
+        # Views (issue 268): a pass is due at the start and after each job; where the last
+        # one was; False once the service answered that it has no such route.
+        self._views_due = True
+        self._views_last = 0.0
+        self._views_root: Path | None = None
+        self._views_known = True
         self._report_lock = threading.RLock()
 
     def read_only(self, name: str) -> bool:
@@ -594,6 +600,7 @@ class Agent:
         self.lease_s = float(out.get("lease_s", self.lease_s))
         self.engine_s = float(out.get("engine_interval_s", self.engine_s))
         self.need_hello.clear()
+        self._views_due = self._views_known = True   # the service may be a newer one now
         if "folders" in out and self.learn_folders(out["folders"]):
             self.need_hello.set()   # the folders changed since GET tiers: report again
         self.do_cleanup(out.get("cleanup") or [])
@@ -766,6 +773,55 @@ class Agent:
                 time.sleep(min(delay, 60))
                 delay *= 2
 
+    # ------------------------------------------------------------ views
+    def tend_views(self, force: bool = False) -> None:
+        """Make the views the serving tier needs and clear away the others (agent/views.py):
+        due at the start, after each job, when one was found broken and every EVERY_S;
+        otherwise the service says whether one is missing. Only between jobs."""
+        if not self.execute:
+            return
+        try:
+            if self._views_root is not None and views.hide_broken(self._views_root):
+                force = True
+        except (TransferError, OSError) as e:
+            log.warning("views not checked: %s", e)
+        started = time.monotonic()
+        self._views_due = (self._views_due or force
+                           or started - self._views_last >= views.EVERY_S)
+        if not self._views_known:
+            return
+        try:
+            claimed = self.client.claim_views(self._views_due)
+            self.answered()
+            if not claimed:
+                return   # not this agent's tier, a job is running there, or nothing to do
+            tended, whole = self._views_pass(claimed, started)
+            self.client.report_views(claimed["claim"], tended.made, tended.problems)
+            self._views_due, self._views_last = not whole, started
+        except Refused as e:
+            if e.status in (404, 405):
+                self._views_known = False   # an older service: it is offered no such build
+            else:
+                log.warning("views: the service refused: %s", e)
+        except Unreachable as e:
+            log.debug("views not reported: %s", e)
+
+    def _views_pass(self, claimed: dict, started: float) -> tuple[views.Tended, bool]:
+        """What the pass left, and whether the tier could be worked on."""
+        name = str(claimed["tier"])
+        loc = self.locate(name, claimed.get("folder"))
+        if loc is None or not loc.present or loc.path is None:
+            why = loc.why if loc is not None and loc.why else "the tier's folder is not there"
+            return views.none_made(claimed, why), False
+        if self.read_only(name):
+            return views.none_made(claimed, f"{name} is read-only for this agent"), False
+        try:
+            executor.check_marker(loc.path, name, claimed.get("marker"))
+        except executor.Released as e:
+            return views.none_made(claimed, str(e)), False
+        self._views_root = loc.path
+        return views.run_pass(loc.path, claimed, started, self.stop), True
+
     # ------------------------------------------------------------ scans
     def run_scan(self, desc: dict) -> str:
         """Run one scan the service gave this agent: check the tier marker, list the tier
@@ -880,6 +936,7 @@ class Agent:
                 log.info("dry run: would claim job %s (%s %s to %s); claiming nothing",
                          job["job"], job["op"], job["artifact"], job["tier"])
             return False
+        self.tend_views()
         try:
             scan = self.client.claim_scan()
             if scan:
@@ -898,6 +955,7 @@ class Agent:
             return False
         self.do_cleanup(out.get("cleanup") or [])
         self.run_job(JobSpec.from_dict(out["spec"]))
+        self.tend_views(force=True)
         return True
 
     def start_threads(self) -> None:

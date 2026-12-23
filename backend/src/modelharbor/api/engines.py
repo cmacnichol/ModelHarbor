@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.config import client_address
+from modelharbor.agent.spec import VIEWS_ROOT
 from modelharbor.api import deps
 from modelharbor.api.agents import status_of
 from modelharbor.catalog.models import (
@@ -24,11 +25,14 @@ from modelharbor.catalog.models import (
     EngineState,
     EngineStatus,
     FrontDoorWorkload,
+    Tier,
+    TierRole,
     utcnow,
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import engines, refresh
+from modelharbor.tiers import engines, refresh, roots
+from modelharbor.tiers.paths import display_path
 
 router = APIRouter(prefix="/api/engines", tags=["engines"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -103,11 +107,19 @@ def approve_refresh(body: RefreshApproval, session: SessionDep, cfg: SettingsDep
         raise HTTPException(409, why)
 
 
+class UnlistedViews(BaseModel):
+    """oMLX lists none of the views on the serving tier (issue 268)."""
+
+    folder: str                 # what it needs as a second model folder
+    aliases: list[str]
+
+
 class EngineOut(BaseModel):
     undiscovered: list[str] = []    # folders a refresh should have found: a warning
     # Behind a front door: folders oMLX has not been seen to list. Not a fault, since the
     # front door has it look for new models only when a request needs one.
     unlisted: list[str] = []
+    unlisted_views: UnlistedViews | None = None
     pending_refresh: PendingRefresh | None = None
     name: str
     type: str | None
@@ -189,8 +201,19 @@ def _workloads(types: set[str | None], row: EngineStatus | None, kept: list[Fron
 NEEDS_UPGRADE = "needs upgrade"
 
 
+def _views_folder(session: Session, agent: Agent | None, cfg: Settings) -> str:
+    """The views folder as this host's oMLX is to be given it."""
+    tier = session.scalar(select(Tier).where(Tier.role == TierRole.serving))
+    base = None
+    if tier is not None:
+        base = roots.local_path(tier, cfg) if agent is None else (
+            (agent.tiers or {}).get(tier.name) or {}).get("path")
+    return display_path(str(base), VIEWS_ROOT) if base else \
+        f"{VIEWS_ROOT} in the serving tier's model folder"
+
+
 def _engines(session: Session, agent: Agent | None, configured: list[dict[str, Any]],
-             interval_s: float, now: dt.datetime) -> list[EngineOut]:
+             cfg: Settings, now: dt.datetime) -> list[EngineOut]:
     """One host's engines: those its agent lists, those it has reported, and any whose
     loaded models are still kept from an earlier report (the guard still reads those)."""
     agent_id = agent.id if agent else None
@@ -219,6 +242,7 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
     config = {str(c["name"]): c for c in configured if isinstance(c, dict) and c.get("name")}
 
     change = refresh.serving_change(session)
+    views_folder = _views_folder(session, agent, cfg)
     out: list[EngineOut] = []
     for name in sorted(set(rows) | set(states) | set(config)):
         row, conf, held = rows.get(name), config.get(name, {}), states.get(name, [])
@@ -239,14 +263,18 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             unlisted = refresh.unlisted(session, row)
         elif row and row.type == "omlx" and row.refreshed_change and not pending:
             missing = refresh.unlisted(session, row)
+        no_views = refresh.unlisted_views(session, row) if row and row.type == "omlx" and (
+            door or (row.refreshed_change and not pending)) else []
         loads = row.loads if row and row.loads else _text(conf.get("loads"))
         restrictions = _text(conf.get("restrictions"))
         out.append(EngineOut(
             undiscovered=missing, unlisted=unlisted,
+            unlisted_views=UnlistedViews(folder=views_folder, aliases=no_views)
+            if no_views else None,
             name=name, pending_refresh=pending,
             type=row.type if row else _text(conf.get("type")),
             status=NEEDS_UPGRADE if agent is not None and agent.refused
-            else engines.status(seen, reachable, now, interval_s),
+            else engines.status(seen, reachable, now, cfg.agents.engine_interval_s),
             seen=_iso(seen), answered=_iso(row.answered if row else None),
             error=row.error if row else None,
             url=row.url if row and row.url else _text(conf.get("url")),
@@ -280,7 +308,7 @@ def list_engines(request: Request, session: SessionDep, cfg: SettingsDep) -> Eng
     now = utcnow()
     interval = cfg.agents.engine_interval_s
     hosts: list[HostOut] = []
-    local = _engines(session, None, [e.model_dump() for e in cfg.engines], interval, now)
+    local = _engines(session, None, [e.model_dump() for e in cfg.engines], cfg, now)
     if local:
         # The local agent has no ping: active while the worker runs, as on the Agents page.
         worker = getattr(request.app.state, "worker", None)
@@ -288,7 +316,7 @@ def list_engines(request: Request, session: SessionDep, cfg: SettingsDep) -> Eng
         hosts.append(HostOut(agent_id=None, host=LOCAL,
                              agent_status="active" if active else "inactive", engines=local))
     for agent in session.scalars(select(Agent).order_by(Agent.name)):
-        found = _engines(session, agent, list(agent.engines or []), interval, now)
+        found = _engines(session, agent, list(agent.engines or []), cfg, now)
         if found:
             hosts.append(HostOut(agent_id=agent.id, host=agent.name,
                                  agent_status=status_of(agent, cfg), engines=found))

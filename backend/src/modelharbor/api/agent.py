@@ -38,7 +38,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.tiers import access as tier_access
-from modelharbor.tiers import dispatch, engines, moves, refresh, roots
+from modelharbor.tiers import dispatch, engines, moves, refresh, roots, views
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import MovePhase, MoveStatus
 
@@ -130,6 +130,16 @@ class ProgressIn(BaseModel):
 class FinishIn(BaseModel):
     claim: str
     result: dict[str, Any]
+
+
+class ViewsClaimIn(BaseModel):
+    force: bool = False   # it started or ran a job: look even when nothing seems missing
+
+
+class ViewsReportIn(BaseModel):
+    claim: str
+    made: list[str] = Field(default_factory=list, max_length=10000)
+    problems: dict[str, str] = Field(default_factory=dict)
 
 
 class EnginesIn(BaseModel):
@@ -318,6 +328,22 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
                           "marker_written": tier.marker_written is not None,
                           "read_only": tier_access.set_read_only(tier, agent)}
     return {"agent": agent.name, "tiers": out}
+
+
+@router.post("/views/claim", response_model=None)
+def views_claim(body: ViewsClaimIn, agent: AgentDep, session: SessionDep,
+                cfg: SettingsDep) -> dict | Response:
+    """The views the serving tier needs (issue 268), for the agent that writes it: no job
+    starts on the tier until its report, or for `lease_s` seconds. `204`: not this agent's
+    work, a job is running there, or nothing to do."""
+    return views.claim(session, cfg, agent, body.force) or Response(status_code=204)
+
+
+@router.post("/views/report", status_code=204)
+def views_report(body: ViewsReportIn, agent: AgentDep, session: SessionDep) -> None:
+    """Which of those views exist now. `409` when the tier is no longer held for the claim."""
+    if not views.report(session, body.claim, body.made, body.problems):
+        raise HTTPException(409, "the tier is no longer held for this claim")
 
 
 ALIASES_MAX = 500   # names one `GET /api/agent/aliases` may ask about
@@ -785,8 +811,9 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if held := set(session.scalars(select(Copy.artifact_id).where(
                 Copy.id.in_(dispatch.changing(session, tier)),
                 Copy.state == CopyState.verified,
-                Copy.artifact_id.in_([art.id, *members])))):
-            return preparing(held)
+                Copy.artifact_id.in_([art.id, *members])))
+                    ) | serving.awaiting_view(tier, parts):
+            return preparing(held)   # or for the view that was taken away meanwhile
         req = _prepare_move(session, tier, art, members, agent)
         wake(request)
         st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))

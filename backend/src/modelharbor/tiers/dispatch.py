@@ -51,7 +51,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.filenames import filename_problem, model_path_problem
-from modelharbor.tiers import access, release, roots
+from modelharbor.tiers import access, release, roots, views
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
@@ -330,6 +330,18 @@ def scan_runner(scan: Scan, settings: Settings,
 def runner(job: TransferJob, settings: Settings,
            now: dt.datetime | None = None) -> tuple[Runner | None, str | None]:
     """Who runs a job now, or None and the reason it waits ("Which agent runs a job")."""
+    who, why = _runner(job, settings, now)
+    session = object_session(job)
+    if who is None or who.local or session is None:
+        return who, why
+    agent = session.get(Agent, who.agent_id)
+    if lack := views.in_the_way(session, job, agent):
+        return None, f"waiting for agent {agent.name}, which {lack}"
+    return who, why
+
+
+def _runner(job: TransferJob, settings: Settings,
+            now: dt.datetime | None = None) -> tuple[Runner | None, str | None]:
     tier, source = job.tier, job.source_tier
     if job.op == jobq.IMPORT:
         session = object_session(job)
@@ -593,14 +605,15 @@ def _join(folder: str, path: str) -> str:
 
 
 def held_folders(session: Session) -> tuple[set[tuple[int, str]], set[int]]:
-    """Folders held by claimed jobs and running imports, and tiers held whole by a scan."""
+    """Folders held by claimed jobs and running imports, and tiers held whole: by a scan, or
+    while an agent makes views there."""
     held: set[tuple[int, str]] = set()
     for job in session.scalars(select(TransferJob).where(
             TransferJob.state.in_(CLAIMED_JOB_STATES))):
         held.update(job_folders(job))
     scanning = set(session.scalars(select(Scan.tier_id).where(
         Scan.state == ScanState.running.value)))
-    return held, scanning
+    return held, scanning | views.held(session)
 
 
 # ------------------------------------------------------------------ claim
@@ -706,7 +719,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
         got = session.execute(
             update(TransferJob)
             .where(TransferJob.id == job.id, TransferJob.state == JobState.queued,
-                   TransferJob.source_tier_id == job.source_tier_id)
+                   TransferJob.source_tier_id == job.source_tier_id,
+                   TransferJob.tier_id.not_in(select(Tier.id).where(Tier.views_until > now)))
             .values(state=JobState.running, claim_id=claim_id,
                     agent_id=agent.id if agent else None,
                     lease_until=now + dt.timedelta(seconds=settings.agents.lease_s),
@@ -730,6 +744,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
             session.commit()
             continue
         job.untouched = True if asks and spec.guard_serving else None
+        if not job.untouched:   # nothing more is asked before it changes files
+            views.take_back(session, job)
         session.commit()
         return job, spec
     return None
@@ -882,6 +898,8 @@ def go_ahead(session: Session, job: TransferJob, claim_id: str,
         .where(TransferJob.id == job.id, TransferJob.claim_id == claim_id,
                TransferJob.state == JobState.running)
         .values(untouched=False).execution_options(synchronize_session=False))
+    if got.rowcount == 1:
+        views.take_back(session, job)
     session.commit()
     session.refresh(job)
     if got.rowcount != 1:
@@ -953,7 +971,9 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
                 row = Copy(artifact_id=artifact.id, tier_id=tier.id, state=CopyState.verified)
                 session.add(row)
             _mark_verified(row, job, now)
-            for old in jobq.replaced_copies(session, artifact, tier):
+            replaced = jobq.replaced_copies(session, artifact, tier)
+            views.placed(row, replaced)
+            for old in replaced:
                 session.delete(old)
             if job.op == jobq.DOWNLOAD and job.staging:
                 pass  # placed: the staging folder is gone with the rename
@@ -1034,6 +1054,8 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
             row = Copy(artifact_id=artifact.id, tier_id=tier.id)
             session.add(row)
         _mark_verified(row, job, now)
+        views.placed(row, [] if artifact.superseded
+                     else jobq.replaced_copies(session, artifact, tier))
         if found is not None:
             found.state, found.artifact_id = FoundState.imported.value, artifact.id
         if not artifact.superseded:

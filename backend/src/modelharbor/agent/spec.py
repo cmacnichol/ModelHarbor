@@ -42,10 +42,15 @@ from modelharbor.agent.transfer import FileSpec
 # model may carry `alias`, the one `modelharbor-agent ready` made ready for it (llama-swap,
 # issue 97). No new version: an agent that sends or reads neither guards by folder as
 # before, and a service that does not know the fields ignores them.
+# An agent whose hello lists the op `views` makes views (agent/views.py, issue 268): it asks
+# `POST /api/agent/views/claim` which ones the serving tier needs and answers
+# `/api/agent/views/report`. No new version: a service that does not know the op drops it and
+# has no such routes, so the agent makes none, and an agent that does not list it is given
+# none, nor a job that changes a build that has one.
 PROTOCOL = 5
 MIN_PROTOCOL = 5
-SCAN, IMPORT = "scan", "import"
-OPS = ("copy", "remove", "download", SCAN, IMPORT)
+SCAN, IMPORT, VIEWS = "scan", "import", "views"
+OPS = ("copy", "remove", "download", SCAN, IMPORT, VIEWS)
 OPS_V2 = ("copy", "remove", "download")  # what an agent that lists no ops can run
 # A scan report is sent in pages of found models, never splitting one: a page holds up to
 # SCAN_PAGE_FILES file entries (files and extras together), or one found model if it alone
@@ -59,6 +64,9 @@ SCAN_PAGE_MODELS = 500
 IMPORT_HASHES_MAX = SCAN_PAGE_FILES   # at most 2,000 x (path + 64) characters a result
 MARKER_FILE = ".modelharbor-tier"
 STAGING_ROOT = ".modelharbor-staging"
+# Both in the model folder, beside `hf`: the views an engine may list, and the folder one is
+# built in and taken away to. A name that starts with a dot is one no engine and no scan reads.
+VIEWS_ROOT, VIEWS_HIDDEN = "mlx-views", ".modelharbor-views"
 PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
 ACCESS_INTERVAL_S = 1800.0             # the read and write checks run this often
 REACH_RECHECK_S = 60.0                 # a tier reported not reached is looked at this often

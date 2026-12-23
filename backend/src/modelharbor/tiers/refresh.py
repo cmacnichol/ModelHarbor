@@ -118,6 +118,19 @@ def unlisted(session: Session, row: EngineStatus) -> list[str]:
     return sorted(path for key, (_, path) in placements(session).items() if key not in known)
 
 
+def unlisted_views(session: Session, row: EngineStatus) -> list[str]:
+    """The aliases whose views this engine has not been seen to list, when it lists none at
+    all: it was most likely never given the views folder (issue 268). Empty otherwise."""
+    from modelharbor.tiers import views
+
+    known, there = set(row.discovered or ()), placements(session)
+    rows = [c for c in session.scalars(select(Copy).where(Copy.discovery_id.in_(there)))
+            if views.any_shown(c)]
+    if any(c.discovery_id in known for c in rows):
+        return []
+    return sorted(c.artifact.alias for c in rows)
+
+
 def _inside(placement: tuple[str, str], seen: set[tuple[str, str]]) -> bool:
     """Whether the engine listed a folder inside this placement's library folder: a build
     folder of the repository (issue 249). Builds of one repository share the library folder,

@@ -17,6 +17,7 @@ from typing import Any
 
 from modelharbor.agent import gguf
 from modelharbor.agent.transfer import long_path
+from modelharbor.agent.views import is_view_path
 from modelharbor.filenames import model_path_problem
 from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
@@ -92,7 +93,8 @@ class Found:
 
 
 def _skipped(parts: tuple[str, ...]) -> bool:
-    if any(p.startswith(".") for p in parts) or parts[0] in _SKIP_ROOTS:
+    if any(p.startswith(".") for p in parts) or parts[0] in _SKIP_ROOTS \
+            or is_view_path(parts[0]):
         return True
     return parts[-1].lower().endswith(_PARTIAL_SUFFIXES)
 
@@ -177,7 +179,9 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
     for base, dirs, names in os.walk(root, followlinks=False):
         if check is not None:
             check()
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        # The views folder holds only links to files this listing has already (issue 268).
+        dirs[:] = [d for d in dirs if not d.startswith(".")
+                   and not (Path(base) == root and is_view_path(d))]
         for name in names:
             full = Path(base) / name
             try:

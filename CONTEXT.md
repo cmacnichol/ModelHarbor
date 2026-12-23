@@ -148,6 +148,10 @@ _Avoid_: "archive" as a verb
 To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock, note and tags, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use (unless only the front door has it loaded, which then unloads it first), pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
 _Avoid_: "delete" for removing one copy (say which copy)
 
+**View**:
+A folder of links to the files of one MLX build on the serving tier, made by the agent where oMLX can find it because the build itself is stored deeper than oMLX looks. It holds no file, so it is never a copy, a found model or part of a tier's usage.
+_Avoid_: "copy", "link folder"
+
 **Download staging**:
 A folder on the destination tier's filesystem where a download sits until every file is checked (example: `staging/hf/...` on the flash share). Never a tier, never read by the inference host.
 
