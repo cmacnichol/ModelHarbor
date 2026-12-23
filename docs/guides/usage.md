@@ -14,7 +14,7 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 
 ## Library
 
-Select a model to see its copies, usage, dependencies, note and tags in the inspector. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
+Select a model to see its copies, usage, dependencies, note and tags in the inspector. **Model card** opens its page in Discover at the card. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
 
 - **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
