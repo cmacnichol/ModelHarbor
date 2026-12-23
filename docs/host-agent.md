@@ -547,7 +547,7 @@ An agent may have engines and no tiers, tiers and no engines, or both. An engine
 | `busy` | It says whether a model is serving now |
 | `requests`, `tokens` | It has these counters. Without `requests`, use is an estimate (step 11) |
 | `backend` | It shows which engine really runs each model |
-| `refresh` | The agent can have it reread its model folder (oMLX) |
+| `refresh` | The agent can have it reread its model folder (oMLX). `false` for one [behind Berth](#omlx-behind-berth) |
 
 - They describe the engine as it is running: `llama-server` without `--metrics` reports no counters, and a key that may not read llama-swap's activity leaves them out too.
 - An engine that does not answer keeps the capabilities of its last answer. An agent that sends none, or a version the service does not know, reads as not reported, never as not supported. The guard does not read them.
@@ -880,7 +880,7 @@ From the [oMLX repository](https://github.com/jundot/omlx): its README, `docs/ad
 Integration based on the macOS run below (2026-12-16 decision, issue 203).
 
 1. **Model folder.** Point oMLX at `<model folder>/hf` under the serving tier, for example `/opt/ai/models/hf`. A verified copy can still be waiting for discovery. The service account must be able to read every model folder. In the macOS check on 2026-12-13, oMLX 0.8.6rc2 discovered MLX models two levels down and exited at startup if a folder was unreadable.
-2. **Pending refresh.** A verified addition, replacement or removal on the serving tier marks each monitored oMLX engine as pending on the Engines page. The agent automatically calls `POST /admin/api/reload` only when fresh activity and model responses confirm that nothing is loaded or busy. Unknown or conflicting state defers the refresh. **Refresh now** warns that every loaded model will unload. Confirming allows one immediate attempt on the next agent poll, for this engine and change only. A transfer never authorizes an unload. Refresh approval does not bypass [transfer guards](tiering.md#guards).
+2. **Pending refresh.** A verified addition, replacement or removal on the serving tier marks each monitored oMLX engine as pending on the Engines page. The agent automatically calls `POST /admin/api/reload` only when fresh activity and model responses confirm that nothing is loaded or busy. Unknown or conflicting state defers the refresh. **Refresh now** warns that every loaded model will unload. Confirming allows one immediate attempt on the next agent poll, for this engine and change only. A transfer never authorizes an unload. Refresh approval does not bypass [transfer guards](tiering.md#guards). None of this holds for an oMLX [behind Berth](#omlx-behind-berth).
 3. **Discovery after reload** (issue 215). Engines shows **Discovery unconfirmed** until a subsequent `GET /admin/api/models` report lists each new verified MLX copy by its serving tier and relative folder. Only an observed `model_path` counts: the copy's folder, or a folder inside it (a build folder, [model-browser.md](model-browser.md), "Variant parsing"; builds of one repository share the library folder, so one listed build confirms each of them). The folder cannot identify a revision. Each placement has a new identifier, so replacing a copy in place requires a fresh observation. Removed copies drop out. The service checks reports 1, 2, 4, 8 and every eighth report thereafter, starting over on progress or another reload. Ordinary load checks continue every poll. A missing folder or unreadable response leaves the warning in place without another reload or transfer. If it persists, check the agent version, tier mapping, oMLX model directory, read permissions and admin key.
 4. **oMLX is left running on its own**; llama-swap does not start it. Unlike LM Studio, its value is the pool of several loaded models and its cache, and one process per model under llama-swap would give both up.
 5. **Monitoring and usage** (steps 10 and 11) read `/admin/api/activity` and `/admin/api/stats`; the agent sends the differences between polls.
@@ -889,7 +889,19 @@ The service stores the latest serving change on the tier and the last acknowledg
 
 The explicit approval expires after one minute and is consumed on claim, even if the call fails. A claim also expires after one minute. A failed or lost refresh remains pending for an idle check or another confirmation. The idle check and reload are separate calls, so a new request can still arrive between them.
 
-A request for a missing model fails at oMLX until the copy is verified and oMLX has discovered it. A future proxy could hold the request through promotion and any pending refresh, subject to the same refresh policy.
+A request for a missing model fails at oMLX until the copy is verified and oMLX has discovered it. Berth holds such a request, and has oMLX rescan for it.
+
+#### oMLX behind Berth
+
+**Set `front_door:` on the entry of an oMLX that Berth sends requests to** ("Engines behind Berth", [Front door hooks](#front-door-hooks)). Berth alone refreshes that oMLX (user decision 2026-12-22, [#242](https://github.com/cmacnichol/ModelHarbor/issues/242)): when a request needs a model oMLX does not list, Berth has it rescan by its own rules, which spare running answers and resident models. Without `front_door:` ModelHarbor goes on refreshing it, and can unload a model Berth is loading or using.
+
+- **No reload.** With `front_door:` set, ModelHarbor never calls oMLX's reload: not after a change on the serving tier, and not while Berth does not answer. The service offers the agent no refresh and refuses an approval (`409`). An approval given before is dropped. The agent also asks for none, by its own entry, so it holds when either of the two is an older version. The service goes by the agent's list in `hello` or its last report, whichever names a front door.
+- **Any name counts.** In `harbor.yml` a `front_door:` that names no `berth` entry is not refused, and it stops the refresh too.
+- **Engines page.** No pending refresh, no **Refresh now** and no **Discovery unconfirmed**. It says that Berth has oMLX look for new models when a request needs one, and names the folders not yet seen in oMLX's list (`unlisted` in the API). A model no request has needed yet is one of them, and that is no fault.
+- **Discovery** compares every report, since Berth's rescan comes without notice. It says only that oMLX lists the folder: for a copy replaced in place that can be the listing from before.
+- **Taking `front_door:` out again** (and restarting the agent or service) brings the behaviour above back. Changes made on the serving tier meanwhile are then one pending refresh, carried out once nothing is loaded, after which every folder has to be confirmed anew. Without such changes nothing is pending, unless ModelHarbor had never refreshed that oMLX.
+
+Tested with stand-in engines for both agents, not with a live oMLX and Berth.
 
 Checked on the Mac (issue 94, second run, 2026-12-14, oMLX 0.8.6rc2 on a scratch folder):
 
@@ -919,12 +931,12 @@ How Berth learns which models exist, has them made ready, and reports what it us
 
 **State.** The `berth` adapter reports each load and each dependency it names by alias and exact revision, and every workload with its alias and draft. A state that lacks any of these reads as not reachable. Berth has no request counter: a request in flight or queued, or a `last_request_at` that moved since the previous read, counts as one estimated use, which is what the idle rule reads.
 
-**Engines behind Berth.** Keep the direct entry of an engine Berth sends requests to: oMLX's is needed for its [refresh](#omlx-on-macos-researched-2026-12-11), and it shows what was loaded past Berth. Give it `front_door:` with the name of the `berth` entry in the same list. A model both report loaded, matched to the same artifact, is then one load:
+**Engines behind Berth.** Keep the direct entry of an engine Berth sends requests to: it shows what was loaded past Berth, and which models oMLX lists. Give it `front_door:` with the name of the `berth` entry in the same list. For oMLX this is required: it leaves the [refresh](#omlx-behind-berth) to Berth. A model both report loaded, matched to the same artifact, is then one load:
 
 - Berth's report alone says what is in use, so a linked draft Berth does not name is free. The direct report still guards what Berth does not report loaded, with every linked draft.
 - Use is counted once: from the engine's own counters where it has any, else from Berth's estimate.
 
-Without `front_door:` both reports count, which keeps too much and never too little. The agent refuses a name that is not a `berth` engine in its list; in `harbor.yml` such a name has no effect. The Engines page shows it as "Behind".
+Without `front_door:` both reports count, which keeps too much and never too little. The agent refuses a name that is not a `berth` engine in its list; in `harbor.yml` such a name changes nothing here. The Engines page shows it as "Behind".
 
 **What the guard does with it:**
 

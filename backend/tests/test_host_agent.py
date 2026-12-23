@@ -429,6 +429,214 @@ def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy
     assert next_task["change"] != task["change"] and not next_task["immediate"]
 
 
+# ------------------------------------------------------------------ oMLX behind Berth
+BERTH = {"name": "berth", "type": "berth", "url": "http://127.0.0.1:8767",
+         "key_env": "BERTH_TEST_TOKEN"}
+
+
+def _behind(agent, door: str | None = "berth") -> None:
+    """The agent restarted with its oMLX entry behind `door`, or behind none."""
+    agent.cfg.engines = [{"name": "mlx", "type": "omlx", "url": "http://testserver",
+                          **({"front_door": door} if door else {})},
+                         *([BERTH] if door else [])]
+    agent.hello()
+
+
+def _mlx(client) -> dict:
+    return next(e for h in client.get("/api/engines").json()["hosts"]
+                for e in h["engines"] if e["type"] == "omlx")
+
+
+def _listed(roots, *names: str) -> list[dict]:
+    return [{"id": n, "loaded": False, "model_path": str(roots["ssd"] / "hf/org" / n)}
+            for n in names]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_an_omlx_behind_berth_is_never_refreshed(mlx_copy, world, omlx, monkeypatch, answers):
+    client, agent, pending = mlx_copy
+    _, _, roots = world
+    monkeypatch.setenv("BERTH_TEST_TOKEN", "test-hook")
+    _behind(agent)
+    assert _mlx(client)["pending_refresh"] is None   # by its agent's list, before any report
+
+    def endpoint(req):
+        if answers and req.url.path == "/v1/state":
+            return httpx.Response(200, json={"workloads": [], "loaded": [], "loading": []})
+        return omlx(req)
+
+    with httpx.Client(transport=httpx.MockTransport(endpoint)) as http:
+        agent.poll_engines(http)
+        door = next(e for e in client.get("/api/engines").json()["hosts"][0]["engines"]
+                    if e["name"] == "berth")
+        assert door["status"] == ("reachable" if answers else "not reachable")
+        # A copy no request has needed yet: named, and no fault.
+        engine = _mlx(client)
+        assert engine["pending_refresh"] is None and engine["undiscovered"] == []
+        assert engine["unlisted"] == ["hf/org/m"]
+        r = client.post("/api/engines/refresh", json={**pending, "confirm_unload": True})
+        assert r.status_code == 409 and "behind the front door berth" in r.json()["detail"]
+        _assign(client, _artifact(roots, alias="second"), "ssd")
+        assert agent.once()
+        for _ in range(3):
+            agent.poll_engines(http)
+        assert _mlx(client)["unlisted"] == ["hf/org/m", "hf/org/second"]
+        # Berth had oMLX rescan: the next report shows it, however many came before.
+        omlx.inventory = _listed(roots, "second")
+        agent.poll_engines(http)
+        assert _mlx(client)["unlisted"] == ["hf/org/m"]
+        omlx.inventory = None   # not answering is not "no longer listed"
+        agent.poll_engines(http)
+        assert _mlx(client)["unlisted"] == ["hf/org/m"]
+        omlx.inventory = _listed(roots, "second", "m")
+        agent.poll_engines(http)
+    engine = _mlx(client)
+    assert engine["unlisted"] == engine["undiscovered"] == []
+    assert engine["pending_refresh"] is None
+    assert omlx.reloads == []
+
+
+def test_an_approval_from_before_the_front_door_is_not_carried_out(mlx_copy, world, omlx):
+    client, agent, pending = mlx_copy
+    _, _, roots = world
+    confirm = {**pending, "confirm_unload": True}
+    assert client.post("/api/engines/refresh", json=confirm).status_code == 204
+    _behind(agent)
+    assert agent.client.claim_refresh("mlx", "http://testserver") is None
+    omlx.inventory = [{**_listed(roots, "m")[0], "loaded": True}]
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        _behind(agent, None)   # taken out within the minute the approval lasts
+        agent.poll_engines(http)
+        engine = _mlx(client)
+        assert engine["pending_refresh"] and not engine["pending_refresh"]["approved"]
+        assert omlx.reloads == []
+
+
+def test_an_older_agent_is_given_no_refresh_behind_a_front_door(mlx_copy):
+    """It lists `front_door:` as it is in its agent.yml, never reports it, and asks."""
+    client, agent, _ = mlx_copy
+    _behind(agent)
+    report = {"name": "mlx", "type": "omlx", "url": "http://testserver", "models": []}
+    for _ in range(2):
+        agent.client.engines([report], 15)
+        assert agent.client.claim_refresh("mlx", "http://testserver") is None
+    # And an agent whose list the service has not read again since: its report says it.
+    agent.cfg.engines = [{"name": "mlx", "type": "omlx", "url": "http://testserver"}]
+    agent.hello()
+    agent.client.engines([{**report, "front_door": "berth"}], 15)
+    assert agent.client.claim_refresh("mlx", "http://testserver") is None
+    assert _mlx(client)["pending_refresh"] is None
+    agent.client.engines([report], 15)
+    assert agent.client.claim_refresh("mlx", "http://testserver")
+
+
+def test_an_agent_refuses_a_refresh_behind_a_front_door_from_an_older_service(
+        mlx_copy, omlx, monkeypatch):
+    from modelharbor.agent import engines as engine_io
+
+    _, agent, _ = mlx_copy
+    _behind(agent)
+    asked = []
+    monkeypatch.setattr(agent.client, "claim_refresh", lambda *a: asked.append(a) or {
+        "claim": "c", "change": "v", "immediate": True})
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        assert asked == []
+        entry = engine_io.Engine.from_dict(agent.cfg.engines[0])
+        assert not engine_io.refresh_omlx(entry, immediate=True, http=http)
+        assert not engine_io.refresh_omlx(entry, immediate=False, http=http)
+    assert omlx.reloads == []
+
+
+def test_changes_made_behind_berth_are_one_refresh_once_it_is_taken_out(mlx_copy, world, omlx):
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+    _behind(agent)
+    omlx.inventory = _listed(roots, "m")
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        for alias in ("second", "third"):
+            _assign(client, _artifact(roots, alias=alias), "ssd")
+            assert agent.once()
+        agent.poll_engines(http)
+        assert _mlx(client)["unlisted"] == ["hf/org/second", "hf/org/third"]
+        _behind(agent, None)
+        omlx.inventory[0]["loaded"] = True
+        agent.poll_engines(http)
+        engine = _mlx(client)
+        assert engine["pending_refresh"] and engine["unlisted"] == []
+        assert omlx.reloads == []   # as for any oMLX: not while a model is loaded
+        omlx.inventory = []
+        agent.poll_engines(http)
+        assert omlx.reloads == ["POST"]
+        # What was seen behind Berth does not count for this refresh.
+        assert _mlx(client)["undiscovered"] == ["hf/org/m", "hf/org/second", "hf/org/third"]
+        omlx.inventory = _listed(roots, "m", "second", "third")
+        agent.poll_engines(http)
+        agent.poll_engines(http)
+    assert _mlx(client)["undiscovered"] == []
+    assert omlx.reloads == ["POST"]
+
+
+def test_a_time_behind_berth_without_changes_needs_no_refresh(mlx_copy, world, omlx):
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)
+        omlx.inventory = _listed(roots, "m")
+        agent.poll_engines(http)
+        assert omlx.reloads == ["POST"]
+        _behind(agent)
+        agent.poll_engines(http)
+        _behind(agent, None)
+        agent.poll_engines(http)
+    engine = _mlx(client)
+    assert engine["pending_refresh"] is None and engine["undiscovered"] == []
+    assert omlx.reloads == ["POST"]
+
+
+def test_the_local_agent_never_refreshes_an_omlx_behind_berth(mlx_copy, world, omlx):
+    from modelharbor.agent.local import Worker
+    from modelharbor.config import EngineConfig
+
+    client, _, _ = mlx_copy
+    _, settings, roots = world
+    settings.local_roots["ssd"] = str(roots["ssd"].parent)
+    assert client.patch(f"/api/tiers/{_tier_id(client, 'ssd')}",
+                        json={"local_agent": True}).status_code == 200
+    alone = EngineConfig(name="local-mlx", type="omlx", url="http://localhost")
+    settings.agents.engine_interval_s = 0
+    worker = Worker(settings)
+
+    def local():
+        return client.get("/api/engines").json()["hosts"][0]["engines"][0]
+
+    def confirm():
+        return client.post("/api/engines/refresh",
+                           json={**pending, "confirm_unload": True}).status_code
+
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http, new_session() as session:
+        settings.engines = [alone]
+        omlx.inventory = [{**_listed(roots, "m")[0], "loaded": True}]
+        worker.watch_engines(session, http)
+        pending = local()["pending_refresh"]
+        assert confirm() == 204
+        # harbor.yml changed; a name that is no Berth there keeps the refresh off all the same.
+        settings.engines = [alone.model_copy(update={"front_door": "berth"})]
+        assert local()["pending_refresh"] is None and confirm() == 409   # before any pass
+        omlx.inventory = []
+        worker.watch_engines(session, http)
+        assert local()["unlisted"] == ["hf/org/m"] and confirm() == 409
+        omlx.inventory = _listed(roots, "m")
+        worker.watch_engines(session, http)
+        assert local()["unlisted"] == local()["undiscovered"] == []
+        assert omlx.reloads == []
+        settings.engines = [alone]
+        worker.watch_engines(session, http)
+        assert omlx.reloads == ["POST"]   # taken out again: the change is still owed one
+
+
 def test_a_dry_run_claims_nothing(world):
     client, _, roots = world
     _, token = _add_agent(client)

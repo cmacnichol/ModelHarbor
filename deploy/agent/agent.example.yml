@@ -40,7 +40,9 @@
 #               calls it, and the page shows no link without it (an http(s) URL only).
 #               `front_door` (optional) names the `berth` engine in this list that sends the
 #               engine its requests, so a model both report counts as one load
-#               (docs/host-agent.md, "Front door hooks").
+#               (docs/host-agent.md, "Front door hooks"). Set it for an oMLX behind Berth:
+#               ModelHarbor then never has that oMLX reload, which would unload what Berth
+#               is using. Berth has it look for new models itself.
 #               `client_url` and `restrictions` (optional, any engine) say where clients may
 #               reach the engine and who may, in your own words. The Engines page shows them;
 #               they open and limit nothing. `url` is only where this agent reads it.
