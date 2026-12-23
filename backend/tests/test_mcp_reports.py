@@ -251,7 +251,7 @@ def test_no_jobs_and_a_period_the_api_refuses(client):
 def test_the_two_tools_only_read_and_show_nothing_private(client, monkeypatch):
     """No row changes, no program starts, nothing is asked of an engine, the source or any
     other host, and no address, token or job text comes back."""
-    marker = "PLANTED-MARKER-247"
+    marker = "PLANTED-MARK-247"   # 16 characters: what the shortest column it goes in holds
     entry = {**BERTH, "url": f"http://{marker}.example.lan:8769",
              "ui_url": f"http://{marker}.example.lan/ui",
              "client_url": f"http://{marker}.example.lan:8080", "restrictions": marker}

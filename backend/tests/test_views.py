@@ -105,6 +105,15 @@ def links(request, tmp_path, monkeypatch):
     return "fake"
 
 
+def test_a_link_is_written_with_the_separator_its_system_follows(monkeypatch, tmp_path):
+    """Runs where no real link can be made, too: Windows follows only backslashes."""
+    made = []
+    monkeypatch.setattr(os, "symlink", lambda target, path: made.append(target))
+    views.make_link("../../hf/org/m/config.json", tmp_path / "config.json")
+    assert made == [os.path.join("..", "..", "hf", "org", "m", "config.json")]
+    assert views._leads_to("v", "config.json", made[0]) == "hf/org/m/config.json"
+
+
 def _file(path: Path, data: bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
