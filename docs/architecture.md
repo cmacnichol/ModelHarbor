@@ -29,7 +29,7 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint); values saved in Settings override some of them ("Deployment") | 0 |
-| `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, Workload, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
+| `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
@@ -45,6 +45,7 @@ flowchart LR
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads, and propose requested ones | 0, 2, 4 |
 | `tiers/dispatch.py` | Which agent runs a job, claims with leases, job descriptions, applying an agent's result | 3 |
+| `tiers/transfer_stats.py` | Transfer statistics from the stored transfer jobs ([tiering.md](tiering.md#transfer-statistics)) | 4 |
 | `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `executor.py` runs a job description for any agent; `local.py` the local agent and the background worker; `cli.py`, `client.py`, `runner.py` the `modelharbor-agent` host agent ([host-agent.md](host-agent.md)); `engines/` engine adapters | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
@@ -68,6 +69,17 @@ A value saved on the Settings page is kept in the database and overrides the fil
 The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control").
+
+### The old workload table
+
+A database made before issue 269 has a table `workload`. The front door owns workloads ([ADR 0007](adr/0007-the-front-door-owns-workloads.md)) and nothing reads this table any more. Startup drops no table, so it stays, and it may be left there: ModelHarbor never wrote a row to it, and empty it has no effect. A new database does not get it.
+
+If it does hold rows, they put nothing in use, but the foreign key still protects the artifacts they point to. A failed or cancelled import or a dismissed download request then keeps its registry entry, and the job's detail says so. To drop the table, stop the service, back up the database, then:
+
+- SQLite, with the database file (`data/modelharbor.db` under the home folder by default): `python -c "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('DROP TABLE IF EXISTS workload')" <database file>`
+- PostgreSQL, as the service's database user: `psql -h <host> -U <user> -d <database> -c "DROP TABLE IF EXISTS workload"`
+
+Do not drop `front_door_workload`: it holds what the front door reports, which the in-use guard reads. An older version started on the database makes an empty `workload` table again.
 
 ### The assistant's provider
 

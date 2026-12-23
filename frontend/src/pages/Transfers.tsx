@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, gb, type Job, type MovePhase } from "../api";
+import TransferStats from "../components/TransferStats";
 import { transferTimes } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
@@ -253,6 +254,9 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
           </ul>
         </section>
       ))}
+      <TransferStats
+        ended={(feed.jobs?.jobs ?? []).filter((j) => j.finished).map((j) => `${j.id}:${j.finished}`).join()}
+      />
       <p className="muted small">Showing recent jobs and open move requests from the latest 30 of each, plus current waits.</p>
     </div>
   );
