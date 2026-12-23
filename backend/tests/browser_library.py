@@ -13,6 +13,8 @@ from test_hold import _hold, _provisioning
 from test_import import REPO, Source, _headed, _make, _one, _put
 
 from modelharbor.agent.local import Worker
+from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.db import new_session
 
 Library = tuple[Page, TestClient, Worker, Source, Path]
 
@@ -195,3 +197,34 @@ def test_library_tags(library: Library, tmp_path: Path) -> None:
     box.get_by_role("button", name="Save").click()
     expect(box.get_by_text("Saved.")).to_be_visible()
     assert client.get("/api/settings").json()["mcp_assistant"]["mcp_tags"] is False
+
+
+def test_library_says_why_a_build_is_not_offered(library: Library, tmp_path: Path) -> None:
+    page, client, _, _, _ = library
+    with new_session() as session:
+        for alias, folder in (("build", "mlx-8bit/"), ("whole", "")):
+            art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision=REV)
+            art.files = [ArtifactFile(path=folder + f, size=10, sha256="a" * 64)
+                         for f in ("config.json", "model.safetensors")]
+            session.add(art)
+        session.commit()
+    panel = page.get_by_role("complementary", name="Inspector")
+    line = panel.get_by_text("Not offered to the front door", exact=False)
+
+    def inspect(alias: str) -> None:
+        page.goto("http://testserver/")
+        page.goto("http://testserver/#library")
+        page.get_by_role("button", name=alias, exact=True).click()
+        expect(panel.get_by_role("heading", name=alias, exact=True)).to_be_visible()
+
+    inspect("build")
+    expect(line).to_have_count(0)   # no agent lists a front door
+    token = client.post("/api/agents", json={"name": "ai-01"}).json()["token"]
+    r = client.post("/api/agent/engines", headers={"Authorization": f"Bearer {token}"}, json={
+        "engines": [{"name": "berth", "type": "berth", "reachable": False, "models": []}]})
+    assert r.status_code == 204, r.text
+    inspect("build")
+    expect(line).to_contain_text("its model files are in hf/org/build/mlx-8bit")
+    page.screenshot(path=tmp_path / "not-offered.png")
+    inspect("whole")
+    expect(line).to_have_count(0)

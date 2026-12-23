@@ -349,6 +349,9 @@ export default function Library({ visible, feed, onAddress }: {
           )}
           {a.personal_use && <span className="badge warn" title="personal-use license">personal</span>}
         </div>
+        {a.not_offered && (
+          <p className="small warn-text">Not offered to the front door: {a.not_offered}.</p>
+        )}
         <RevisionHistory key={a.id} artifact={a} />
         <h4>Copies</h4>
         <div className="tier-cell">

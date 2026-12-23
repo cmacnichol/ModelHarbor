@@ -999,6 +999,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `removed` | "removing" \| "removed" \| null | no |  |
 | `removed_at` | string \| null | no |  |
 | `update` | [UpdateOut](#updateout) \| null | no |  |
+| `not_offered` | string \| null | no |  |
 
 ### ArtifactPatch
 

@@ -171,6 +171,7 @@ export interface Artifact {
   removed_at: string | null;
   // The update check's last result (docs/tiering.md, "Updates"); null: never checked, or an older service
   update?: UpdateState | null;
+  not_offered?: string | null; // why the front door is not offered it; null too with no front door
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
