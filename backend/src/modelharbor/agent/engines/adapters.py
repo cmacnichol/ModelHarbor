@@ -31,8 +31,8 @@ from modelharbor.listen import is_loopback
 _LAST: dict[str, dict[str, tuple[int | None, int | None, int | None]]] = {}
 # engine name -> highest activity id seen (llama-swap)
 _LAST_ACTIVITY: dict[str, int] = {}
-# engine name -> load (engine, name, alias) -> its last request time (Berth)
-_LAST_REQUEST: dict[str, dict[tuple[Any, Any, str], Any]] = {}
+# engine name -> id of a load it lists -> its last request time (Berth)
+_LAST_REQUEST: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 
 
@@ -664,7 +664,9 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     Berth has no request counter, so `requests` is None and the service estimates use from
     `busy`: a request in flight or queued now, or a `last_request_at` that moved since the
     previous read (a short request between two reads). The first read only sets the
-    baseline. A load's `engine` is the backend, by the name Berth's host config gives it.
+    baseline. Loads are told apart by `id` alone: one alias can have several at once, and
+    an id is never reused, so the times of loads no longer listed are forgotten. A load's
+    `engine` is the backend, by the name Berth's host config gives it.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -675,16 +677,17 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                  for w in _berth_list(state, "workloads")]
     with _LOCK:
         before = _LAST_REQUEST.get(engine.name)
-    asked = dict(before or {})
+    asked: dict[str, Any] = {}     # only the loads this state lists
     models: dict[tuple[str, str], dict] = {}
     backends: dict[tuple[str, str], list[str]] = {}   # a shared dependency may be in several
     for load in (*_berth_list(state, "loaded"), *_berth_list(state, "loading")):
-        key = (load.get("engine"), load.get("name"), _berth_text(load, "alias"))
-        at = load.get("last_request_at")
+        load_id, at = _berth_text(load, "id"), load.get("last_request_at")
+        _berth_list(load, "names")      # may be empty: the load still holds its files
+        known = (before or {}).get(load_id)
         used = bool(load.get("in_flight") or load.get("queued"))
         if at is not None:
-            used = used or (before is not None and before.get(key) != at)
-            asked[key] = at
+            used = used or (before is not None and known != at)
+        asked[load_id] = known if at is None else at
         for entry in (load, *_berth_list(load, "dependencies")):
             alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
             busy = used or models.get((alias, revision), {}).get("busy", False)
