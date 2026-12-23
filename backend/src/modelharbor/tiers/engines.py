@@ -284,6 +284,8 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
     A front door must have answered this read: it alone knows its workloads, and one may
     have changed since its last report (ADR 0007). It names exact revisions, so it guards
     only the copies the job deletes or replaces; any other engine guards the whole alias.
+    Another engine that does not answer holds the job too, unless it is known to be down or
+    the front door it is behind answered (issue 295).
 
     `unload`: the job's alias is about to be released for an action the user started, so
     what a front door has loaded does not hold it back yet; everything else does. `released`:
@@ -320,6 +322,9 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
         if not report.reachable:
             if report.type == FRONT_DOOR:
                 return f"{report.name} did not answer, so what it uses is not known"
+            if report.front_door not in answered and not known_down(
+                    session, job.agent_id, report.name):
+                return f"{report.name} did not answer, so what it has loaded is not known"
             continue
         for m in report.models:
             if not m.loaded:
@@ -417,6 +422,15 @@ def front_doors(session: Session) -> list[tuple[int | None, str]]:
         out |= {(agent.id, str(e["name"])) for e in agent.engines or ()
                 if isinstance(e, dict) and e.get("name") and e.get("type") == FRONT_DOOR}
     return sorted(out, key=lambda k: (k[0] or 0, k[1]))
+
+
+def known_down(session: Session, agent_id: int | None, engine: str) -> bool:
+    """Whether the agent's last regular report says this engine did not answer. Without a
+    report it is not known. Only `record` writes that, never a fresh read, or the retry of a
+    job this engine holds would pass at once."""
+    return session.scalar(select(EngineStatus.reachable).where(
+        EngineStatus.agent_id.is_not_distinct_from(agent_id),
+        EngineStatus.engine == engine)) is False
 
 
 def front_door_silent(session: Session, interval_s: float | None = None,
@@ -634,6 +648,8 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
         row.discovered = None
         row.discovery_polls = 0  # a previously refreshed URL may return
         row.capabilities = None
+    if row.type != report.type and report.type == FRONT_DOOR:
+        row.answered = None   # what answered was another engine, which has no workloads
     row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
     row.url = limits.cut(report.url, EngineStatus.url)
     row.ui_url = web_url(report.ui_url)

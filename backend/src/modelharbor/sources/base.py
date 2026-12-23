@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 SortKey = Literal["best", "downloads", "likes", "updated", "trending"]
 FormatFilter = Literal["any", "gguf", "mlx", "safetensors"]
+# "any", or a model type a search can ask for: every one but Other and Unknown.
+TypeFilter = Literal["any", "text", "embedding", "reranker", "image", "video", "audio"]
 
 
 class ModelSummary(BaseModel):
@@ -226,10 +228,11 @@ class Source(Protocol):
 
     def search(
         self, query: str, fmts: Sequence[FormatFilter], sort: SortKey, limit: int,
-        max_gb: float | None = None,
+        max_gb: float | None = None, kind: TypeFilter = "any",
     ) -> list[ModelSummary]:
         """Models with any of `fmts` (none, or "any": every format). With `max_gb`, only
-        repositories with a variant of at most that many GB."""
+        repositories with a variant of at most that many GB. With `kind`, only those whose
+        `model_type` is that one."""
         ...
 
     def detail(self, repo: str, revision: str | None, memory_budget_gb: float) -> ModelDetail: ...
@@ -255,16 +258,25 @@ class Source(Protocol):
     def card(self, repo: str, revision: str | None) -> str: ...
 
 
-def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
-    """`detail`, its unknown model type read from the base model: at most one more request,
-    and none when the repository names a task itself. The type is only a hint, so a base
-    that cannot be read leaves it unknown, and a rate limit is not waited out."""
+def read_base_type(source: Source, detail: ModelDetail) -> ModelType | None:
+    """The type by the base model `detail` names: at most one request. "unknown" when no
+    base or no task is named; None when the base could not be read. The type is only a hint,
+    so that never raises, and a rate limit is not waited out."""
     read = getattr(source, "base_type", None)
-    if detail.summary.model_type == "unknown" and read is not None:
-        try:
-            with no_waiting():
-                detail.summary.model_type = read(detail)
-        except Exception as e:
-            log.info("the base model of %s was not read for its type: %s",
-                     detail.summary.repo, e)
+    if read is None:
+        return "unknown"
+    try:
+        with no_waiting():
+            return read(detail)
+    except Exception as e:
+        log.info("the base model of %s was not read for its type: %s",
+                 detail.summary.repo, e)
+        return None
+
+
+def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
+    """`detail`, its unknown model type read from the base model (`read_base_type`); no
+    request when the repository names a task itself."""
+    if detail.summary.model_type == "unknown":
+        detail.summary.model_type = read_base_type(source, detail) or "unknown"
     return detail

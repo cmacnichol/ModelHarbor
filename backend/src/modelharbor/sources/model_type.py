@@ -28,8 +28,9 @@ TASKS: dict[ModelType, tuple[str, ...]] = {
 # Rerankers are often published under this task, or under an embedding one: a model is a
 # reranker when a repository name says so. Any other text classifier is Other.
 CLASSIFIER_TASK = "text-classification"
-_RERANKER_TASKS = frozenset((CLASSIFIER_TASK, *TASKS["embedding"]))
+_RERANKER_TASKS = (CLASSIFIER_TASK, *TASKS["embedding"])
 _RERANKER_NAME = re.compile(r"rerank|(?<![a-z])re-rank", re.IGNORECASE)
+_RERANKER_WORD = "rerank"  # as a search word it finds both spellings (checked 2026-12-23)
 
 # The Hub's other tasks, to know one among a repository's source tags. Two are left out
 # there, since models of every kind carry them as a topic: `reinforcement-learning` and
@@ -66,3 +67,14 @@ def model_type(task: str | None, *repos: str) -> ModelType:
             _RERANKER_NAME.search(r.rsplit("/", 1)[-1]) for r in repos):
         return "reranker"
     return _TYPE_OF.get(task, "other")
+
+
+def search_tasks(kind: ModelType) -> list[tuple[str, str]]:
+    """What to ask the source for to find models of this type: each task `model_type` can
+    give it for, with a word to add to the search text ("" for none). The tasks that make a
+    reranker only by name are searched with that word, or other models would fill the list.
+    Empty for Other and Unknown, which no search can find."""
+    asks = [(task, "") for task in TASKS.get(kind, ())]
+    if kind == "reranker":
+        asks += [(task, _RERANKER_WORD) for task in _RERANKER_TASKS]
+    return asks

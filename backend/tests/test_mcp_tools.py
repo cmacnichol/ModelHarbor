@@ -23,8 +23,9 @@ from modelharbor.db import new_session
 from modelharbor.mcp_server import build
 from modelharbor.sources.base import ModelSummary
 
-READ_TOOLS = ("get_model", "get_source_model", "list_engines", "list_in_use", "list_jobs",
-              "list_models", "list_moves", "list_tiers", "search_models")
+READ_TOOLS = ("get_model", "get_source_model", "get_transfer_stats", "list_engines",
+              "list_in_use", "list_jobs", "list_models", "list_moves", "list_tiers",
+              "list_workloads", "search_models")
 REQUEST_TOOLS = ("report_usage", "request_download", "request_move")
 
 
@@ -79,7 +80,9 @@ def test_read_tools_send_only_reads(env, hub):  # noqa: F811
     _call(server, "get_model", model="m")
     _call(server, "list_in_use")
     _call(server, "list_engines")
+    _call(server, "list_workloads")
     _call(server, "list_jobs")
+    _call(server, "get_transfer_stats")
     _call(server, "list_moves")
     _call(server, "search_models", query="m")
     _call(server, "get_source_model", repo="org/m-GGUF")

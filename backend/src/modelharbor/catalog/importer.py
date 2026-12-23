@@ -15,7 +15,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog import limits
+from modelharbor.catalog import artifact_type, limits
 from modelharbor.catalog.folders import folder_clash
 from modelharbor.catalog.models import (
     Artifact,
@@ -161,8 +161,9 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
 
     The new artifact starts with what the old one had beyond its revision and files: role,
     engines, purpose, personal use, protected, the assigned tier, its folder, its
-    dependencies and the user's note, tags and incompatible engine types (copies: ``old``
-    keeps its own, read-only from here on). Not the hold: a held artifact is never superseded,
+    dependencies, its model type (a revived row keeps a type of its own) and the user's note,
+    tags and incompatible engine types (copies: ``old`` keeps its own, read-only from here
+    on). Not the hold: a held artifact is never superseded,
     and a hold the user cleared to update stays cleared. Nor what engines loaded: that was
     seen for ``old``. The current
     artifacts that depended on ``old`` depend on the new one from here on, because
@@ -197,6 +198,8 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     new.personal_use, new.user_note = old.personal_use, old.user_note
     new.tags = list(old.tags or []) or None
     new.incompatible_engines = list(old.incompatible_engines or []) or None
+    if new.repo == old.repo:
+        artifact_type.inherit(new, old)
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id
@@ -318,6 +321,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             )
         if other_model:   # the alias was given to another model: the marks were not about it
             art.incompatible_engines = None
+        if art.repo != entry["repo"]:   # another repository: its type is not known yet
+            art.model_type = None
         art.repo = entry["repo"]
         art.format = entry.get("format", "unknown")
         art.role = entry.get("role", "target")

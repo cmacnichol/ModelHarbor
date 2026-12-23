@@ -17,6 +17,7 @@ from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source
 from modelharbor.catalog import limits, updates
+from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -113,7 +114,9 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
     )
 
 
-def _variant(src: Source, body: DownloadIn) -> tuple[VariantInfo, str, str | None]:
+def _variant(
+    src: Source, body: DownloadIn,
+) -> tuple[VariantInfo, str, str | None, SourceType]:
     with reading_source():
         detail = src.detail(body.repo, body.revision, 0)
     # The source may correct the spelling. Only its own variants qualify, even
@@ -128,7 +131,7 @@ def _variant(src: Source, body: DownloadIn) -> tuple[VariantInfo, str, str | Non
     revision = v.revision or detail.revision
     if not revision:
         raise HTTPException(502, f"the source gave no commit for {repo}")
-    return v, revision, detail.license
+    return v, revision, detail.license, SourceType(src, detail)
 
 
 def _with_table(repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
@@ -246,7 +249,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         assign = session.get(Tier, body.assignment)
         if assign is None:
             raise HTTPException(404, f"no tier {body.assignment}")
-    v, revision, license_ = _variant(src, body)
+    v, revision, license_, kind = _variant(src, body)
 
     # The current entry this download moves to another commit, if any: then it is an update,
     # and the click approves replacing the older revision on every tier (rule 12).
@@ -258,7 +261,9 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     v = _with_projector(v, before, revision, body.projector)
     updating = (before is not None and before.revision not in (None, revision)
                 and not before.removed)
+    kind.ask(before)
     art = _entry(session, body, v, revision, license_)
+    kind.record(art)
     try:   # the entry as resolved: the alias may have gone back to an earlier revision
         _check_same_table(art, v, revision, body.table)
         _check_same_projector(art, revision, body.projector)
@@ -342,7 +347,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
                       alias=body.alias, table=body.table, projector=body.projector)
-    v, revision, license_ = _variant(src, want)
+    v, revision, license_, kind = _variant(src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:
@@ -358,12 +363,14 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
                                  "another commit, or without one: only the user changes its "
                                  "lock")
     asked_by = _ASKED_BY[body.source]
+    kind.ask(before)
     try:
         art = resolve_entry(session, v.repo, v, revision, license_, body.alias,
                             note=f"Requested by {asked_by}.")
     except EntryError as e:
         session.rollback()
         raise HTTPException(e.status, e.payload()) from e
+    kind.record(art)
     if not art.files:
         session.rollback()
         raise HTTPException(422, "the source lists no files for this variant")

@@ -3,9 +3,10 @@
 An update is a newer commit of a current artifact's variant whose files differ from the
 lock. This module only looks and records what it saw on the artifact (`update_*`); it
 queues nothing, moves no alias and changes no lock but for filling in blob ids a lock
-written before they were recorded lacks. Metadata calls only: one source request per
-repository at its latest commit, plus one at the lock's own commit when blob ids must be
-filled in.
+written before they were recorded lacks, and the model type (catalog/artifact_type.py).
+Metadata calls only: one source request per repository at its latest commit, plus one at the
+lock's own commit when blob ids must be filled in, and one for the base model when neither
+the repository nor the artifact has a type.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
 from modelharbor.catalog import limits
+from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import Artifact, ArtifactFile, JobState, TierRole, TransferJob
 from modelharbor.config import Settings
 from modelharbor.sources.base import (
@@ -378,8 +380,10 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
 def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
                  now: dt.datetime) -> None:
     """Check artifacts of one repository against its detail at the latest commit, already
-    read. A source request is made only to fill in blob ids at a lock's own commit."""
+    read, and record their model type. A source request is made only to fill in blob ids at a
+    lock's own commit, and one to read the base model for a type nothing else gives."""
     at_commit: dict[str, ModelDetail | None] = {}
+    kind = SourceType(source, latest)
     for art in arts:
         try:
             _check_one(art, latest, source, at_commit, now)
@@ -387,6 +391,7 @@ def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
             raise
         except SourceError as e:
             _record_error(art, str(e), now)
+        kind.record(art)
 
 
 def interval_hours(settings: Settings, automation: Any) -> float:
