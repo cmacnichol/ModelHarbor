@@ -45,6 +45,7 @@ flowchart LR
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads, and propose requested ones | 0, 2, 4 |
 | `tiers/dispatch.py` | Which agent runs a job, claims with leases, job descriptions, applying an agent's result | 3 |
+| `tiers/transfer_stats.py` | Transfer statistics from the stored transfer jobs ([tiering.md](tiering.md#transfer-statistics)) | 4 |
 | `agent/` | `transfer.py` copy to download staging, sha256, place by rename, remove, verify-and-move for imports; `scan.py` lists a tier and recognises folder layouts (pure); `executor.py` runs a job description for any agent; `local.py` the local agent and the background worker; `cli.py`, `client.py`, `runner.py` the `modelharbor-agent` host agent ([host-agent.md](host-agent.md)); `engines/` engine adapters | 0 (local), 3 (host agents) |
 
 ## Data flow for one model
