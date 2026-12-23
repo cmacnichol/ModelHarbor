@@ -258,9 +258,9 @@ class Artifact(Base):
     license: Mapped[str | None] = mapped_column(String(100))
     personal_use: Mapped[bool] = mapped_column(default=False)
     total_bytes: Mapped[int | None] = mapped_column(BigInteger)
-    # The model type its source gives (sources/model_type.py); written through
-    # catalog/artifact_type.py only. Empty: no source read has settled it (a local artifact,
-    # or not checked yet); "unknown": one did, and found no type.
+    # The model type its source gives (catalog/artifact_type.py says when it is recorded).
+    # Empty: no source read has settled it (a local artifact, not checked yet, or the base
+    # model could not be read); "unknown": one did, and found no type.
     model_type: Mapped[str | None] = mapped_column(String(20))
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
