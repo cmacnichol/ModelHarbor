@@ -271,6 +271,15 @@ def test_a_failed_check_or_a_missing_task_clears_no_type(checks):  # noqa: F811
         assert session.get(Artifact, art).update_state == "error"
 
 
+def test_a_base_read_for_one_artifact_replaces_no_type_of_another(checks):  # noqa: F811
+    _, hub, _ = checks
+    Typed(hub, base="text")
+    ids = [_lock(hub, "four", GGUF, "Q4_K_M"),
+           _lock(hub, "eight", GGUF, "Q8_0", model_type="embedding")]
+    _check_at(hub, *ids)
+    assert _stored("four") | _stored("eight") == {"four": "text", "eight": "embedding"}
+
+
 def test_the_type_is_recorded_when_the_variant_is_gone_and_for_a_held_model(checks):  # noqa: F811
     _, hub, _ = checks
     Typed(hub, "embedding")
