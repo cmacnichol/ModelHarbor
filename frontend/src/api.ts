@@ -1,4 +1,5 @@
 // Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
+import type { ModelType } from "./modelType";
 
 export type Format = "gguf" | "mlx" | "safetensors"; // none selected: any format
 // Search filters, as the assistant suggests them and the Discover screen runs them.
@@ -22,6 +23,7 @@ export interface ModelSummary {
   likes: number | null;
   last_modified: string | null;
   pipeline_tag: string | null;
+  model_type?: ModelType; // what the model produces; absent from an older service
   library: string | null;
   formats: string[];
   gated: boolean | string | null;
@@ -186,6 +188,7 @@ export interface Artifact {
   not_offered?: string | null; // why the front door is not offered it; null too with no front door
   // The vision projectors to choose one of, the default first; empty when there is no choice.
   choose_projector?: { path: string; size: number }[];
+  engine_support?: EngineSupport[]; // every engine type and its state; absent from an older service
 }
 
 // What choosing one projector would remove, or why the service refuses it now.
@@ -195,6 +198,13 @@ export interface ProjectorPreview {
   refusals: string[];
   projectors: { path: string; size: number }[];
   copies: { tier: string; role: string; state: string; kept: string[] }[];
+}
+
+// Whether a model works with one engine type (CONTEXT.md, "Engine support").
+export interface EngineSupport {
+  type: string;
+  state: "incompatible" | "verified" | "compatible" | "unknown";
+  last_seen: string | null; // when an engine of the type last reported it loaded
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
@@ -829,6 +839,11 @@ export const api = {
   // Every tag the model is to have, in place of those it has.
   setTags: (id: number, tags: string[]) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ tags }) }),
+  // Every engine type the user marks as not working with it, in place of those marked before.
+  setIncompatibleEngines: (id: number, types: string[]) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, {
+      method: "PATCH", body: JSON.stringify({ incompatible_engines: types }),
+    }),
   // On every model that carries the tag; `models` counts them, superseded and removed included.
   renameTag: (tag: string, to: string) =>
     req<{ tag: string; models: number }>("/api/catalog/tags/rename", post({ tag, to })),

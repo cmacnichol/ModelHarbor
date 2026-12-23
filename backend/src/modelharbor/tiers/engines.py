@@ -21,11 +21,12 @@ from urllib.parse import urlparse
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from modelharbor.catalog import limits
+from modelharbor.catalog import engine_support, limits
 from modelharbor.catalog.models import (
     Agent,
     Artifact,
     Copy,
+    CopyState,
     EngineProfile,
     EngineState,
     EngineStatus,
@@ -67,6 +68,7 @@ class ModelReport:
     backend: str | None = None      # the engine that really runs it, where the report says
     discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
+    loading: bool = False           # counted as loaded, but not seen to have loaded yet
     busy: bool = False
     requests: int | None = None     # since the last report; None: the engine has no counter
     tokens_in: int = 0              # since the last report; 0 also when it has no counter
@@ -246,6 +248,23 @@ def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None
         return None, False
     artifact = by_alias(session, model.alias)
     return artifact, artifact is not None
+
+
+def ran_exactly(report: EngineReport, model: ModelReport,
+                artifact: Artifact | None, alias_only: bool) -> bool:
+    """Whether this report shows that an engine of its type loaded this exact artifact: a
+    finished load, from the path of the artifact's own model in its verified copy. What is
+    good enough for the in-use guard (an alias, a shared folder) is not enough here."""
+    if (artifact is None or alias_only or model.dir is None or model.loaded is not True
+            or model.loading or report.type not in engine_support.ENGINE_TYPES):
+        return False
+    from modelharbor.tiers.dispatch import folder_of
+
+    copy = next((c for c in artifact.copies if c.tier.name == model.tier
+                 and c.state == CopyState.verified), None)
+    folder = folder_of(copy) if copy is not None else None
+    path = f"{model.dir}/{model.file}" if model.file else model.dir
+    return folder is not None and engine_support.is_model_path(artifact, folder, path)
 
 
 def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str | None:
@@ -480,6 +499,9 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         if report.reachable:
             resolved.append((report, [(m, *resolve_model(session, m)) for m in report.models]))
     skip, busy = _count_once(resolved)
+    engine_support.record(session, [
+        (a, report.type) for report, models in resolved for m, a, alias_only in models
+        if ran_exactly(report, m, a, alias_only)], now)
     for report, models in resolved:
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else

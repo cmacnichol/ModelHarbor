@@ -229,18 +229,21 @@ def build(client: httpx.Client) -> MCPServer:
     @server.tool()
     def search_models(query: str, format: str = "any", limit: int = 10) -> list[dict]:  # noqa: A002
         """Search the model source (Hugging Face) for repositories. `format`: any, gguf,
-        mlx or safetensors. Returns each repository with its formats, quantizations,
-        downloads and likes. Use get_source_model for a repository's variants and card."""
+        mlx or safetensors. Returns each repository with its model type (`model_type`:
+        text, embedding, reranker, image, video, audio, other or unknown; what it produces,
+        a hint from the source), formats, quantizations, downloads and likes. Use
+        get_source_model for a repository's variants and card."""
         params: dict[str, Any] = {"q": query, "format": format,
                                   "limit": max(1, min(limit, 50))}
         return [{k: m.get(k) for k in ("repo", "author", "downloads", "likes", "pipeline_tag",
-                                        "formats", "quantizations", "members", "gated")}
+                                        "model_type", "formats", "quantizations", "members",
+                                        "gated")}
                 for m in _check(client.get("/api/sources/hf/models", params=params))]
 
     @server.tool()
     def get_source_model(repo: str, revision: str = "", card_chars: int = 8000) -> dict:
-        """One repository on the model source: its commit, licence, facts (parameters,
-        architecture, context length, capabilities), its variants (the `key` that
+        """One repository on the model source: its commit, licence, facts (model type,
+        parameters, architecture, context length, capabilities), its variants (the `key` that
         request_download takes, format, quantization, size and whether it fits the
         user's memory budget) and the start of its model card. A variant with `tables` is
         a split build: it is served with exactly one of those companion tables, and
@@ -255,6 +258,7 @@ def build(client: httpx.Client) -> MCPServer:
         limit = max(0, min(card_chars, 50_000))
         return {
             "repo": d["summary"]["repo"], "revision": d["revision"], "license": d["license"],
+            "model_type": d["summary"].get("model_type", "unknown"),
             "parameters": d.get("parameters"), "architecture": d.get("architecture"),
             "context_length": d.get("context_length"),
             "capabilities": d.get("capabilities", []), "best_fit": d.get("best_fit"),

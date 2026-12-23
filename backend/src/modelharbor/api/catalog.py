@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
-from modelharbor.catalog import limits, serving, updates
+from modelharbor.catalog import engine_support, limits, serving, updates
 from modelharbor.catalog import tags as tagging
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -77,6 +77,15 @@ class InUseOut(BaseModel):
     name: str  # the engine, "engine/profile", the workload, or the model that needs it
 
 
+class EngineSupportOut(BaseModel):
+    """Whether the artifact works with one engine type (docs/host-agent.md, "Engine
+    support"). The hint the front door reads lists the verified and compatible types."""
+
+    type: str
+    state: Literal["incompatible", "verified", "compatible", "unknown"]
+    last_seen: str | None  # when an engine of the type last reported it loaded
+
+
 class UpdateOut(BaseModel):
     """The last update check (docs/tiering.md, "Updates")."""
 
@@ -133,6 +142,7 @@ class ArtifactOut(BaseModel):
     # The vision projectors to choose one of, the default first; empty when its lock has none
     # or one (docs/tiering.md, "Choosing one projector").
     choose_projector: list[FileOut] = []
+    engine_support: list[EngineSupportOut] = []  # every engine type, with its state
 
 
 def update_out(a: Artifact) -> UpdateOut | None:
@@ -271,6 +281,10 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         choose_projector=[] if a.superseded or a.removed else [
             FileOut(path=f.path, size=f.size, sha256=f.sha256)
             for f in serving.projectors_to_choose(a)],
+        engine_support=[EngineSupportOut(
+            type=s.type, state=s.state.value,
+            last_seen=s.last_seen.isoformat() if s.last_seen else None)
+            for s in engine_support.support(a)],
     )
 
 
@@ -289,7 +303,8 @@ def artifacts(session: SessionDep,
               cfg: Annotated[Settings, Depends(deps.settings)]) -> list[ArtifactOut]:
     rows = session.scalars(
         select(Artifact)
-        .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
+        .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies),
+                 selectinload(Artifact.engine_evidence))
         .order_by(Artifact.alias, Artifact.superseded_by_id.is_not(None), Artifact.id)
     ).all()
     labels = {a.id: a.label for a in rows}
@@ -306,6 +321,9 @@ class ArtifactPatch(BaseModel):
     note: str | None = None  # the user's note; empty or null clears it
     # Every tag the model is to have, in place of those it has; empty or null clears them.
     tags: list[str] | None = None
+    # Every engine type the user marks as not working with the model, in place of those
+    # marked before; empty or null clears them.
+    incompatible_engines: list[str] | None = None
 
 
 class RevisionOut(BaseModel):
@@ -335,17 +353,19 @@ def change_artifact(
     cfg: Annotated[Settings, Depends(deps.settings)],
 ) -> ArtifactOut:
     """Assign an artifact to a tier (or to automatic placement), set protected, or write
-    the user's note or tags.
+    the user's note, tags or incompatible engine types.
 
     The assignment is the approval for moving this artifact: the transfers it needs are
     queued at once and run in the background when no guard (such as in use) blocks them.
     A note and a tag are only text: writing one changes no assignment and queues nothing.
-    Setting or clearing the hold (Hold revision) changes nothing else either.
+    Setting or clearing the hold (Hold revision) changes nothing else either. An engine type
+    marked incompatible is only left out of what the front door is told.
     """
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
-    if art.removed and (body.model_fields_set & {"assigned_tier_id", "protected", "held"}):
+    if art.removed and (body.model_fields_set & {"assigned_tier_id", "protected", "held",
+                                                  "incompatible_engines"}):
         raise HTTPException(409, f"{art.label} was removed from the library: download it "
                             "again to restore it first")
     if "assigned_tier_id" in body.model_fields_set:
@@ -385,9 +405,18 @@ def change_artifact(
             art.tags = tagging.normalise(session, body.tags or []) or None
         except tagging.TagError as e:
             raise HTTPException(422, str(e)) from e
+    if "incompatible_engines" in body.model_fields_set:
+        if art.superseded:
+            raise HTTPException(409, "the engine types of a superseded artifact are read-only")
+        marked = set(body.incompatible_engines or [])
+        known = [s.type for s in engine_support.support(art)]
+        if marked - set(known):
+            raise HTTPException(422, f"unknown engine type {sorted(marked - set(known))[0]!r}; "
+                                f"the types are {', '.join(known)}")
+        art.incompatible_engines = [t for t in known if t in marked] or None
     session.commit()
     session.expire_all()
-    if body.model_fields_set - {"note", "tags", "held"}:
+    if body.model_fields_set - {"note", "tags", "held", "incompatible_engines"}:
         reconcile(session, cfg.policy.idle_days)
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()

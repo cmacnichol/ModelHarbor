@@ -35,6 +35,10 @@ A variant whose weights need exactly one companion table to serve. The user choo
 **Model family**:
 Source repositories by one author that hold the same model in another quantization, format or packaging. A fine-tune, and another author's conversion, are other models. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
 
+**Model type**:
+What a model produces: Text, Embedding, Reranker, Image, Video, Audio, Other (any other task) or Unknown (no task found). A chat model that also reads images is Text. A hint read from the source's task, not a guarantee.
+_Avoid_: "type" for a capability (what a model can do, such as Vision), a registry entry's role, or a tag
+
 **Memory budget**:
 How much of the inference host's memory (VRAM or unified memory) weights and KV cache may use together. The user sets it; it decides whether a variant fits.
 
@@ -203,6 +207,10 @@ _Avoid_: "engine" for one running process (that is an engine instance)
 
 **Engine instance**:
 One running process of an engine.
+
+**Engine support**:
+Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user marked it so, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: its registry entry names the type or, when it names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
+_Avoid_: "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
 
 **Engine profile**:
 The load settings the front door uses for one model on one engine, such as context length, whether drafting is on and how many requests run at once. Kept in the front door, by a workload or as a model's default. ModelHarbor only says which drafts match.

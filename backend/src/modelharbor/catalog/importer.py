@@ -161,9 +161,10 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
 
     The new artifact starts with what the old one had beyond its revision and files: role,
     engines, purpose, personal use, protected, the assigned tier, its folder, its
-    dependencies and the user's note and tags (copies: ``old`` keeps its own, read-only from
-    here on). Not the hold: a held artifact is never superseded, and a hold the user cleared to
-    update stays cleared. The current
+    dependencies and the user's note, tags and incompatible engine types (copies: ``old``
+    keeps its own, read-only from here on). Not the hold: a held artifact is never superseded,
+    and a hold the user cleared to update stays cleared. Nor what engines loaded: that was
+    seen for ``old``. The current
     artifacts that depended on ``old`` depend on the new one from here on, because
     dependencies move with their artifact and a superseded artifact is never promoted. The
     caller then sets the fields it knows better (a registry import sets all of them)."""
@@ -193,6 +194,7 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier
     new.personal_use, new.user_note = old.personal_use, old.user_note
     new.tags = list(old.tags or []) or None
+    new.incompatible_engines = list(old.incompatible_engines or []) or None
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id
@@ -247,6 +249,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         had = [f.path for f in art.files if is_projector(f.path)] if art is not None else []
         new_rev = lk.get("revision") if lk else None
         is_new = art is None
+        other_model = art is not None and (art.repo, art.format) != (
+            entry["repo"], entry.get("format", "unknown"))
         if art is None:
             clash = folder_clash(session, copy_folder(entry["repo"]))
             if clash is not None:
@@ -310,6 +314,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             report.warnings.append(
                 f"{alias}: lock repo {lk.get('repo')} != registry {entry['repo']}"
             )
+        if other_model:   # the alias was given to another model: the marks were not about it
+            art.incompatible_engines = None
         art.repo = entry["repo"]
         art.format = entry.get("format", "unknown")
         art.role = entry.get("role", "target")
