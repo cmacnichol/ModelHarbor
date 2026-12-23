@@ -108,10 +108,11 @@ or `bytes` is a minimum and the real figure may be higher: say "at least". `note
 this in words for each figure it applies to.
 
 `bytes` is the size of the done jobs' models (for trim, of the projector files given
-up), not network traffic, and for a removal not the space freed. `median_seconds` and `median_bytes_per_s` come from the `timed`
-jobs only, those done in one run, and include checking the files, so the speed is lower
-than the network's or the disk's. A failed job that was retried and finished counts as
-done only. No groups means no stored job ended in the period.
+up), not network traffic, and for a removal not the space freed. `median_seconds` and
+`median_bytes_per_s` come from the `timed` jobs only, those done in one run, and include
+checking the files, so the speed is lower than the network's or the disk's. A failed job
+that was retried and finished counts as done only. No groups means no stored job ended
+in the period.
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|
