@@ -22,6 +22,7 @@ import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
 import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
+import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
@@ -485,6 +486,10 @@ export default function Library({ visible, feed, onAddress }: {
               {a.quantization && <span className="muted"> · {a.quantization}</span>}
             </dd>
           </div>
+          <div>
+            <dt title={MODEL_TYPE_HINT}>Model type</dt>
+            <dd>{knownTypeLabel(a.model_type) ?? "Unknown"}</dd>
+          </div>
           <div className="phone-fact">
             <dt>Size</dt>
             <dd>{gb(a.total_bytes)}</dd>
@@ -696,6 +701,9 @@ export default function Library({ visible, feed, onAddress }: {
                     <td>{a.format}<div className="muted small">{a.quantization}</div></td>
                     <td className="num">{gb(a.total_bytes)}</td>
                     <td>
+                      {knownTypeLabel(a.model_type) && (
+                        <span className="badge type" title={MODEL_TYPE_HINT}>{knownTypeLabel(a.model_type)}</span>
+                      )}
                       {a.superseded && (
                         <span className="badge" title={`superseded by ${a.superseded_by ?? "a newer revision"}`}>
                           superseded

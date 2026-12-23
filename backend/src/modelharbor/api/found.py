@@ -19,6 +19,7 @@ from modelharbor.api.sources import reading_source, source_http_error
 from modelharbor.catalog import found as store
 from modelharbor.catalog import limits
 from modelharbor.catalog import match as matching
+from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -463,8 +464,12 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
             older = False
         if older:
             _check_older_copy(same, row)
-    return resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
-                         note="Imported from files found on a tier.", new_alias=body.new_alias)
+    kind = SourceType(src, detail)
+    kind.ask(same)
+    art = resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
+                        note="Imported from files found on a tier.", new_alias=body.new_alias)
+    kind.record(art)
+    return art
 
 
 def _import(session: Session, row: FoundModel, body: ImportIn, src: Source) -> TransferJob:

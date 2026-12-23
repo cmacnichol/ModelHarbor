@@ -1015,6 +1015,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `revision` | string \| null | yes |  |
 | `format` | string | yes |  |
 | `quantization` | string \| null | yes |  |
+| `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `role` | string | yes |  |
 | `total_bytes` | integer \| null | yes |  |
 | `storage_policy` | string | yes |  |

@@ -36,6 +36,7 @@ from modelharbor.catalog.models import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
+from modelharbor.sources.model_type import ModelType
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import projectors, removal, roots
 from modelharbor.tiers.dispatch import copy_filename_problem
@@ -109,6 +110,7 @@ class ArtifactOut(BaseModel):
     revision: str | None
     format: str
     quantization: str | None
+    model_type: ModelType = "unknown"  # what it produces, as its source says; a hint
     role: str
     total_bytes: int | None
     storage_policy: str  # derived from the assigned tier
@@ -251,7 +253,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
         protected=a.protected, held=bool(a.held), folder=a.library_folder, repo=a.repo,
         revision=a.revision, format=a.format,
-        quantization=a.quantization, role=a.role, total_bytes=a.total_bytes,
+        quantization=a.quantization, model_type=a.model_type or "unknown",
+        role=a.role, total_bytes=a.total_bytes,
         storage_policy=a.storage_policy.value,
         assigned_tier=a.assigned_tier.name if a.assigned_tier else None,
         assigned_tier_id=a.assigned_tier_id, personal_use=a.personal_use,

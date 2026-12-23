@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog import limits, updates
+from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -130,6 +131,8 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     # the files the artifact had selected, not every file of the variant.
     v = updates.filtered_variant(art, v)
     checked_at = art.update_checked_at
+    kind = SourceType(source, detail)
+    kind.ask(art)
     # The source may label the artifact's variant differently now (another variant took its
     # label): the entry is still found under the label it has, and takes the new one.
     label = v.quantization
@@ -143,6 +146,7 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
                           f"{art.label} is already at {_short(revision)}" if new.id == art.id
                           else "the source lists no files for this variant")
     new.quantization = label
+    kind.record(new)
     session.flush()
     row = session.scalars(select(Copy).where(Copy.artifact_id == new.id,
                                              Copy.tier_id == tier.id)).first()

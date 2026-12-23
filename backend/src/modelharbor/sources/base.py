@@ -255,16 +255,25 @@ class Source(Protocol):
     def card(self, repo: str, revision: str | None) -> str: ...
 
 
-def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
-    """`detail`, its unknown model type read from the base model: at most one more request,
-    and none when the repository names a task itself. The type is only a hint, so a base
-    that cannot be read leaves it unknown, and a rate limit is not waited out."""
+def read_base_type(source: Source, detail: ModelDetail) -> ModelType | None:
+    """The type by the base model `detail` names: at most one request. "unknown" when no
+    base or no task is named; None when the base could not be read. The type is only a hint,
+    so that never raises, and a rate limit is not waited out."""
     read = getattr(source, "base_type", None)
-    if detail.summary.model_type == "unknown" and read is not None:
-        try:
-            with no_waiting():
-                detail.summary.model_type = read(detail)
-        except Exception as e:
-            log.info("the base model of %s was not read for its type: %s",
-                     detail.summary.repo, e)
+    if read is None:
+        return "unknown"
+    try:
+        with no_waiting():
+            return read(detail)
+    except Exception as e:
+        log.info("the base model of %s was not read for its type: %s",
+                 detail.summary.repo, e)
+        return None
+
+
+def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
+    """`detail`, its unknown model type read from the base model (`read_base_type`); no
+    request when the repository names a task itself."""
+    if detail.summary.model_type == "unknown":
+        detail.summary.model_type = read_base_type(source, detail) or "unknown"
     return detail
