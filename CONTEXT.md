@@ -171,7 +171,7 @@ A request, from the user, an API client, an agent, the front door or an MCP clie
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, remove a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, and confirming Remove model the removal of that model's copies. States: proposed (an automation rule, or a download in place of a copy no agent can make, proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, remove the projector files a copy has beyond its lock, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, confirming Remove model the removal of that model's copies, and confirming the choice of one projector the removal of that model's other projector files. States: proposed (an automation rule, or a download in place of a copy no agent can make, proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:
