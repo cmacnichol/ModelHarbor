@@ -48,7 +48,7 @@ Capabilities are read from repo metadata (pipeline tag, tags, a projector file, 
 
 ## Model type
 
-Search results and the model page show a **model type** badge: what the model produces. It is a hint from the source, not the registry's `role`, a capability or one of the user's tags. The mapping is pure (`sources/model_type.py`):
+Search results, the model page and the Library show a **model type**: what the model produces. It is a hint from the source, not the registry's `role`, a capability or one of the user's tags. The mapping is pure (`sources/model_type.py`):
 
 | Type | Source tasks |
 |---|---|
@@ -68,6 +68,14 @@ The task is read in this order:
 3. On the model page and for the MCP tool `get_source_model`: the same two for the base model the card names (the first, when it names several), whoever published it. This costs one request, made only when the repository names no task. It is followed one step. A base that cannot be read leaves the type Unknown and never fails the page. The read gives up after a 10-second timeout and does not wait out a rate limit.
 
 Search results use the first two, so the type costs a search no request. A family in the results shows the type of its best-ranked member that has one, and no badge when it is Unknown. The model page reads the type of the repository that was opened, as the rest of its header, and says **Unknown type** when there is none. The API returns it as `model_type` on the model summary.
+
+**In the Library** (issue 285) the type is recorded with the artifact (`Artifact.model_type`, written through `catalog/artifact_type.py`). Download, a download request, Update and an import matched to a source commit record it, and the regular update check ([tiering.md](tiering.md), "Update check") fills it in for models already there. In order:
+
+1. The task the repository names itself; a different one replaces the recorded type.
+2. The type already recorded. So a source that cannot be read, or names no task any more, never clears it. A new revision, and a commit added as a new alias, start with the type of the artifact they continue.
+3. The base model's task, as above: read only when neither of the first two gives a type, and at most once per repository in one check. A read that fails does not fail the check or the request.
+
+The column is empty while no source read has settled the type (never checked, the base could not be read, or a local artifact) and holds `unknown` when the source was read and names no type. The API and the MCP tools `list_models` and `get_model` return `unknown` for both. The Library shows a known type as a badge on the model's row, and the inspector says **Unknown** when there is none. Superseded and removed artifacts are not checked, so one that had no type keeps none. The type is for display: no storage policy, guard, proposal or front-door inventory entry reads it, and the user cannot set it.
 
 The reranker name rule covers the Embedding tasks because many GGUF rerankers have an empty task field and only the source tag `feature-extraction` (65 of 548 sampled repositories with "rerank" in the name, checked on Hugging Face 2026-12-23; decided by the project owner the same day). It does not cover any other task, or a repository without one.
 
