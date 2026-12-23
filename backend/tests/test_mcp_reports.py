@@ -17,7 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_automation import _add, _call
 from test_downloads import _make, _tiers
-from test_engines_page import LLAMA, _agent, _engine, _page, _report
+from test_engines_page import LLAMA, PROTOCOL, _agent, _auth, _engine, _page, _report
 from test_transfer_stats import MB, T0, _job
 
 from modelharbor.app import create_app
@@ -166,6 +166,20 @@ def test_a_front_door_named_like_an_earlier_engine_has_not_reported(client):
     _report(client, token, {**LLAMA, "name": "berth"})
     _report(client, token, {**BERTH, "reachable": False, "error": "refused"})
     assert _door(client)["workloads"] is None
+
+
+def test_an_engine_listed_as_a_front_door_since_its_last_report_has_not_reported(client):
+    """Its agent's hello comes before the first report by the new type."""
+    token = _agent(client, "ai-01")
+    _report(client, token, {**LLAMA, "name": "berth"})
+    r = client.post("/api/agent/hello", headers=_auth(token),
+                    json={"protocol": PROTOCOL, "engines": [BERTH]})
+    assert r.status_code == 200, r.text
+    door = _door(client)
+    assert (door["workloads"], door["reported"], door["age_s"]) == (None, None, None)
+    assert "not known" in door["note"]
+    _report(client, token, {**BERTH, "workloads": [CODING]})
+    assert _door(client)["workloads"] == [CODING]
 
 
 def test_the_local_agents_front_door_and_two_at_once(tmp_path):

@@ -177,7 +177,8 @@ def _workloads(types: set[str | None], row: EngineStatus | None, kept: list[Fron
                now: dt.datetime) -> WorkloadsOut | None:
     if engines.FRONT_DOOR not in types and not kept:
         return None
-    reported = row.answered if row else None
+    # The stored row may still be of another engine that had this name until now.
+    reported = row.answered if row and row.type == engines.FRONT_DOOR else None
     return WorkloadsOut(
         reported=_iso(reported),
         age_s=max(0, int((now - reported).total_seconds())) if reported else None,
