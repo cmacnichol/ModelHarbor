@@ -21,6 +21,9 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
 ready with `modelharbor-agent ready <alias> -- <command>`. The service ties a model to an
 artifact by `tier` and `dir` first, and by `alias` only when they name no copy.
 
+`loading` is optional: true for a model still being loaded. It counts as loaded (`loaded` is
+true too), but nothing says yet that the engine can load it.
+
 `requests` and the token counts are differences since the previous read. `requests` is
 None when the engine has no request counter; the token counts are then still sent (0 when
 the engine has no token counters either), and the service estimates use from them.

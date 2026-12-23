@@ -1,0 +1,99 @@
+"""Engine support: which engine types an artifact works with (issue 235; CONTEXT.md). Two
+facts are stored, the user's marks and the loads engines reported; the states follow from
+them and the registry entry. Choosing the engine is the front door's (ADR 0007)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+from collections.abc import Iterable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import PurePosixPath
+
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.orm import Session
+
+from modelharbor.catalog.models import Artifact, EngineEvidence
+from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
+
+# The types that run a model themselves, as Berth's hook contract names them. Not here:
+# llama-swap and Berth, which hand it to another engine.
+ENGINE_TYPES = ("llama-server", "omlx", "splash", "lm-studio")
+DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
+LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
+
+
+class State(StrEnum):
+    incompatible = "incompatible"   # the user marked it so; nothing else sets it
+    verified = "verified"           # an engine of the type reported this artifact loaded
+    compatible = "compatible"       # the registry entry names it, else the format's default
+    unknown = "unknown"
+
+
+@dataclass(frozen=True)
+class Support:
+    type: str
+    state: State
+    last_seen: dt.datetime | None   # last reported loaded, kept under the user's mark
+
+
+def expected(artifact: Artifact) -> list[str]:
+    """The types the registry entry names, else the format's default."""
+    default = DEFAULT_ENGINES.get(artifact.format)
+    names = artifact.engines or ([default] if default else [])
+    return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
+
+
+def support(artifact: Artifact) -> list[Support]:
+    """The state of every type that can be named for the artifact, the expected ones first."""
+    named = expected(artifact)
+    marked = artifact.incompatible_engines or []
+    lock = _lock_id(artifact) if artifact.engine_evidence else None
+    seen = {e.engine_type: e.seen for e in artifact.engine_evidence if e.lock == lock}
+    return [Support(t, State.incompatible if t in marked else State.verified if t in seen
+                    else State.compatible if t in named else State.unknown, seen.get(t))
+            for t in dict.fromkeys([*named, *ENGINE_TYPES, *marked])]
+
+
+def hint(artifact: Artifact) -> list[str]:
+    """The types the artifact works with as far as is known. Empty: unknown, not unusable."""
+    return [s.type for s in support(artifact)
+            if s.state in (State.verified, State.compatible)]
+
+
+def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
+    """Whether `path`, as an engine named it, is this artifact's own model in its copy's
+    `folder` (both relative to the tier root). More than the in-use guard asks for: another
+    quantization or build in the same folder guards the artifact, and proves nothing of it."""
+    asked, root = path.lower().strip("/"), PurePosixPath(folder.lower())
+    files = [f.path for f in artifact.files]
+    if artifact.format == "gguf":
+        models = [f for f in files if f.lower().endswith(".gguf")
+                  and not is_projector(f) and not is_companion_table(f)]
+    else:   # the model's folder, or a file directly in it
+        build = PurePosixPath(build_folder(files) or "")
+        inside = [f for f in files if PurePosixPath(f).parent == build]
+        models = [str(build), *inside] if inside else []
+    return asked in {str(root / m.lower()) for m in models}
+
+
+def record(session: Session, loads: Iterable[tuple[Artifact, str]], now: dt.datetime) -> None:
+    """Keep that an engine of each type reported the artifact loaded. An upsert, since two
+    agents may report the same load at once; the caller commits."""
+    rows = {(a.id, kind): _lock_id(a) for a, kind in loads if kind in ENGINE_TYPES}
+    insert = (postgresql if session.get_bind().dialect.name == "postgresql" else sqlite).insert
+    for (artifact_id, kind), lock in sorted(rows.items()):   # one order: no deadlock
+        new = insert(EngineEvidence).values(artifact_id=artifact_id, engine_type=kind,
+                                            lock=lock, seen=now)
+        session.execute(new.on_conflict_do_update(
+            index_elements=["artifact_id", "engine_type"],
+            set_={"lock": new.excluded.lock, "seen": new.excluded.seen}))
+
+
+def _lock_id(artifact: Artifact) -> str:
+    """The exact artifact a load was seen for. A registry import can lock the same row to
+    other files, and that is another artifact."""
+    paths = sorted(f.path for f in artifact.files)
+    return hashlib.sha256("\n".join(
+        [artifact.repo, artifact.exact_revision, *paths]).encode()).hexdigest()

@@ -10,13 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent.transfer import TransferError, checked_relative
+from modelharbor.catalog import engine_support
 from modelharbor.catalog.models import Artifact, Copy, CopyState, DependencyKind, Tier
 from modelharbor.sources.variants import MTP_SUFFIX, build_folder, is_companion_table
 from modelharbor.tiers import dispatch, roots
 from modelharbor.tiers.moves import MoveError
 
-DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
-LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
 OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX looks for models
 
 
@@ -63,7 +62,7 @@ class Model:
                 continue
             path = files(session, tier, {"draft": part}, changing)
             drafts.append(part.entry() | {
-                "engines": ["omlx"] if part.artifact is self.artifact
+                "engines": bundled_engines(self.artifact) if part.artifact is self.artifact
                 else engine_types(part.artifact),
                 "on_serving_tier": path is not None,
                 **({"file": path["draft"]} if path is not None else {})})
@@ -113,10 +112,15 @@ def has_copy(artifact: Artifact) -> bool:
 
 
 def engine_types(artifact: Artifact) -> list[str]:
-    """The engine types the artifact is known to work with: a hint, possibly empty."""
-    default = DEFAULT_ENGINES.get(artifact.format)
-    names = artifact.engines or ([default] if default else [])
-    return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
+    """The engine types the artifact works with, as far as is known (verified or
+    compatible, `engine_support`): a hint, possibly empty."""
+    return engine_support.hint(artifact)
+
+
+def bundled_engines(artifact: Artifact) -> list[str]:
+    """The same for the draft in an MLX build's own files: oMLX, unless the user marked it.
+    Seeing the model loaded says nothing of its draft."""
+    return [t for t in ("omlx",) if t not in (artifact.incompatible_engines or [])]
 
 
 def available(artifact: Artifact, tier: Tier) -> bool:
