@@ -116,7 +116,7 @@ export type SortKey = "alias" | "size" | "last_used" | "requests";
 export interface SortState { key: SortKey; desc: boolean }
 const SORT_KEYS: SortKey[] = ["alias", "size", "last_used", "requests"];
 
-export function toQuery(f: Filters, sort: SortState | null): string {
+export function toQuery(f: Filters, sort: SortState | null, showRemoved = false): string {
   const p = new URLSearchParams();
   if (f.text.trim()) p.set("q", f.text.trim());
   for (const v of f.formats) p.append("format", v);
@@ -125,6 +125,7 @@ export function toQuery(f: Filters, sort: SortState | null): string {
   for (const v of f.policies) p.append("policy", v);
   for (const v of f.tags) p.append("tag", v);
   if (f.showSuperseded) p.set("showSuperseded", "1");
+  if (showRemoved) p.set("showRemoved", "1");
   for (const v of f.flags) p.append("is", v);
   if (f.minGb !== null) p.set("min", String(f.minGb));
   if (f.maxGb !== null) p.set("max", String(f.maxGb));
@@ -143,7 +144,7 @@ const num = (v: string | null) => {
 };
 
 // Reads what toQuery wrote; anything unknown or malformed is ignored.
-export function fromQuery(query: string): { filters: Filters; sort: SortState | null } {
+export function fromQuery(query: string): { filters: Filters; sort: SortState | null; showRemoved: boolean } {
   const p = new URLSearchParams(query.startsWith("?") ? query.slice(1) : query);
   const known = new Set<string>(FLAGS.map((x) => x.id));
   const key = p.get("sort") as SortKey | null;
@@ -161,6 +162,7 @@ export function fromQuery(query: string): { filters: Filters; sort: SortState | 
       maxGb: num(p.get("max")),
     },
     sort: key && SORT_KEYS.includes(key) ? { key, desc: p.get("desc") === "1" } : null,
+    showRemoved: p.get("showRemoved") === "1",
   };
 }
 
