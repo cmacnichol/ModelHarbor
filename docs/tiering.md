@@ -254,6 +254,20 @@ Each action is a transfer job run by an agent that can reach every tier the job 
 4. A running job says what it is doing (which file it is downloading or copying, verifying, moving the files into place), and its byte count never runs ahead of the files delivered.
 5. A job waits, with the reason shown, while the destination lacks room, an older revision in the same folder is in use, or a loaded model shares a file it replaces.
 
+### Transfer statistics
+
+**Statistics** on the Transfers page and `GET /api/jobs/stats?days=30` sum up the stored transfer jobs (`tiers/transfer_stats.py`, read only): one row per operation (download, import, copy, remove) and pair of source and destination tier, for the jobs that ended in the last `days` days (default 30, `0` for every stored job). A figure that is not known is `null` in the API and "not available" on the page, never zero.
+
+- **Done and failed.** Each job counts once, by its state now and on the day it last ended. A failed job that a retry finished counts as done, and one the user retried is in neither figure until it ends again. A cancelled job is in neither, also when it had failed and was cancelled to give it up.
+- **Failed imports are a minimum.** A failed import that had written its registry entry leaves no job ("Importing models already on a tier"), so the figure is "at least" what is stored (`failed_at_least`), and not available when that is none.
+- **Size** is the size of the done jobs' models, each job once however often it started. It is not the network traffic, and for a removal not the space freed, since files another copy lists are kept. With the size of some jobs not known it is "at least" the rest (`bytes_at_least`).
+- **Duration** is the median time from an agent claiming the job to the service recording it as done. It includes checking and hashing the files, placing them, waiting for the front door to release a model and removing an older revision's files; it does not include the wait before the claim. The median of an even number of jobs is the mean of the middle two. One very slow job does not distort it.
+- **Speed** is the median of each job's size over its duration, so it is slower than the network or the disk alone. An import's is how fast its files were read and checked. A removal has none.
+- **Which jobs are timed.** Only jobs done in their first claim. A job keeps the time of its first claim through a release and a retry, so for a job claimed again the time to its end includes the waits, and a resumed download fetched only part of its bytes in its last run. A job whose lease ran out before its result arrived is not timed either: its end is when the agent was heard again. `timed` says how many of the done jobs were; speed also needs a known size.
+- **Gone tiers and models.** Tiers are matched by id and shown by their name now. Deleting a tier deletes the jobs that read from or wrote to it, so its rows go and the others stay as they were. A removed model's jobs stay in the figures.
+
+The answer holds operations, tier names and ids, and numbers, nothing else of a job or a model.
+
 ### Copy routing
 
 **Copy approval (issue 191).** Approval binds the artifact, exact revision and destination. Recheck the source before execution and on Retry. If the original source disappeared, select another reachable, verified copy of that revision under the same routing rules and guards. A change of source alone needs no new approval. Never substitute a newer revision. If no eligible verified source remains, keep the copy blocked with a reason. Recheck it on worker passes and resume automatically when a verified source becomes available, provided the approval still applies and the guards pass. Only propose a download in place of a copy where the rules below allow it. That download needs separate user approval. A copy waiting for a source stays queued with its wait reason and no source tier. A pending download proposal leaves that copy approval intact. If the route returns first, the agent can run the copy and the worker withdraws the download proposal.

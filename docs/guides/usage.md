@@ -30,6 +30,8 @@ Select a model to see its copies, usage, dependencies, note and tags in the insp
 
 The sidebar count combines proposed jobs and pending move requests. **Needs approval** keeps their controls separate. Bulk approval and dismissal apply only to selected proposed jobs. Open **Transfers** to review requests, track progress, cancel eligible jobs or retry failures. The page uses the latest 30 jobs and latest 30 move requests, showing only open requests, plus current waits. See [tiering.md](../tiering.md), “Automation” and “Move requests”.
 
+**Statistics**, at the end of the page, shows for a period you choose how many transfers were done and failed, their size, and their median duration and speed, per operation and pair of tiers. What each figure covers: [tiering.md](../tiering.md#transfer-statistics).
+
 ## Tiers
 
 The storage tiers, hottest first: add, rename, re-level or remove a tier, set its budget and water marks, choose its agent, and tick **Local agent** for a tier the service itself works on.

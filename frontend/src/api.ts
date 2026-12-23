@@ -246,6 +246,31 @@ export interface Job {
   waits_for: string | null; // why a queued job has no agent
 }
 
+// Transfer statistics for one operation and pair of tiers (GET /api/jobs/stats). A null
+// figure is not known. A null tier name with its id set is a tier that is gone.
+export interface TransferGroup {
+  op: string;
+  source_tier_id: number | null;
+  source_tier: string | null;
+  tier_id: number;
+  tier: string | null;
+  done: number;
+  failed: number | null;
+  failed_at_least: boolean; // there may have been more
+  bytes: number | null; // size of the models of the done jobs
+  bytes_at_least: boolean; // some of their sizes are not known
+  timed: number; // the done jobs the medians are from
+  median_seconds: number | null;
+  median_bytes_per_s: number | null;
+}
+
+export interface TransferStats {
+  days: number; // 0: every stored job
+  since: string | null;
+  until: string;
+  groups: TransferGroup[];
+}
+
 export interface DownloadOptions {
   default_tier_id: number | null;
   alias: string; // suggested for a new registry entry
@@ -782,6 +807,7 @@ export const api = {
   deleteTag: (tag: string) =>
     req<{ tag: null; models: number }>(`/api/catalog/tags?tag=${encodeURIComponent(tag)}`, { method: "DELETE" }),
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
+  transferStats: (days: number) => req<TransferStats>(`/api/jobs/stats?days=${days}`),
   downloadOptions: (repo: string, quantization: string | null) =>
     req<DownloadOptions>(
       `/api/downloads/options?repo=${encodeURIComponent(repo)}` +
