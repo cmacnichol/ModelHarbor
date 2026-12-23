@@ -10,7 +10,7 @@ How the MCP server reaches the service and who approves what its requests ask fo
 
 ## Tools
 
-[`list_tiers`](#list_tiers), [`list_models`](#list_models), [`get_model`](#get_model), [`list_in_use`](#list_in_use), [`list_engines`](#list_engines), [`list_jobs`](#list_jobs), [`search_models`](#search_models), [`get_source_model`](#get_source_model), [`request_move`](#request_move), [`request_download`](#request_download), [`list_moves`](#list_moves), [`report_usage`](#report_usage)
+[`list_tiers`](#list_tiers), [`list_models`](#list_models), [`get_model`](#get_model), [`list_in_use`](#list_in_use), [`list_engines`](#list_engines), [`list_workloads`](#list_workloads), [`list_jobs`](#list_jobs), [`get_transfer_stats`](#get_transfer_stats), [`search_models`](#search_models), [`get_source_model`](#get_source_model), [`request_move`](#request_move), [`request_download`](#request_download), [`list_moves`](#list_moves), [`report_usage`](#report_usage)
 
 ### list_tiers
 
@@ -66,6 +66,23 @@ stops or changes an engine.
 
 No parameters.
 
+### list_workloads
+
+The workloads each front door last reported. A workload is a name clients ask for
+(`name`), the model it points to (`alias`, as in list_models) and the draft model it is
+served with (`draft`, None when it names none).
+
+`front_doors` has one entry per front door: its name, the host its agent is on,
+`status` (the same as in list_engines), `reported` and `age_s` (when it gave this list
+and how many seconds ago), `workloads`, and `note`, which says how far to trust the
+list. Only with status "reachable" is the list current; with "not reachable", "stale"
+or "needs upgrade" it is an old one. `workloads` None means it never reported any, so
+they are not known; [] means it reported that it has none. No entry in `front_doors`
+means no front door is known, not that no workload exists. Read-only: workloads
+belong to the front door, and no tool changes one.
+
+No parameters.
+
 ### list_jobs
 
 Recent transfer jobs, newest first: op (copy, remove, download, import), model,
@@ -76,6 +93,29 @@ holds back, with the reason. A proposed job waits for the user's approval.
 | Parameter | Type | Required | Default |
 |---|---|---|---|
 | `limit` | integer | no | `50` |
+
+### get_transfer_stats
+
+Transfer statistics: how many transfer jobs were done and failed, how much they
+moved, and how long and how fast they typically were, for the jobs that ended in the
+last `days` days (0: every stored job; at most 3650).
+
+`groups` has one entry per operation (download, import, copy, remove, or trim: removing
+projector files the user gave up) and pair of tiers. `source_tier` is None when the
+operation has none; a tier with an id and no name no longer exists. None in any figure
+means not known, never zero. `failed_at_least` or `bytes_at_least` true means `failed`
+or `bytes` is a minimum and the real figure may be higher: say "at least". `notes` says
+this in words for each figure it applies to.
+
+`bytes` is the size of the done jobs' models (for trim, of the projector files given
+up), not network traffic, and for a removal not the space freed. `median_seconds` and `median_bytes_per_s` come from the `timed`
+jobs only, those done in one run, and include checking the files, so the speed is lower
+than the network's or the disk's. A failed job that was retried and finished counts as
+done only. No groups means no stored job ended in the period.
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| `days` | integer | no | `30` |
 
 ### search_models
 

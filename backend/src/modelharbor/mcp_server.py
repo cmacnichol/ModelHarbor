@@ -1,5 +1,5 @@
-"""MCP server: lets an MCP client (usually a model) read the library, tiers, engines, jobs
-and the model source, and ask for a move or a download.
+"""MCP server: lets an MCP client (usually a model) read the library, tiers, engines,
+workloads, jobs, transfer statistics and the model source, and ask for a move or a download.
 
 It is a thin client of the ModelHarbor HTTP API and holds no state. Every move it asks for
 goes through `POST /api/moves` with source "mcp", so the mode the user set for MCP requests
@@ -81,6 +81,52 @@ def _check_text(response: httpx.Response) -> str:
     if response.status_code >= 400:
         _check(response)
     return response.text
+
+
+# What each engine status (GET /api/engines) means for the workloads a front door reported.
+WORKLOADS_NOTE = {
+    "reachable": "It answered its agent's last read, so this list is current.",
+    "not reachable": "It did not answer its agent's last read. This is the list from its last "
+                     "answer; it may have changed since.",
+    "stale": "Its agent stopped reporting. This is the last list it reported; it may have "
+             "changed since.",
+    "needs upgrade": "Its agent is too old for this service and is refused. This is the last "
+                     "list it reported; it may have changed since and counts for nothing.",
+}
+NO_WORKLOADS = " It reported that it has no workloads."
+NEVER_REPORTED = ("It has never reported its workloads, so they are not known. That does not "
+                  "mean it has none.")
+NO_FRONT_DOOR = ("No agent lists or has reported a front door, so ModelHarbor knows of no "
+                 "workloads. That does not mean there are none.")
+
+
+def _workloads_note(status: str, entries: list[dict] | None) -> str:
+    if entries is None:
+        return NEVER_REPORTED
+    return WORKLOADS_NOTE.get(status, "") + ("" if entries else NO_WORKLOADS)
+
+
+def _figure_notes(g: dict) -> list[str]:
+    """What the figures of one group of transfer statistics that are not known, or are only a
+    minimum, mean in words, so that neither is read as zero or as the exact number."""
+    notes = []
+    if g["failed"] is None:
+        notes.append("failed is not known, which is not zero: a failed import may leave no job.")
+    elif g["failed_at_least"]:
+        notes.append(f"At least {g['failed']} failed, and maybe more: a failed import may leave "
+                     "no job.")
+    if g["bytes"] is None:
+        notes.append("bytes is not known, which is not zero: no done job's size is known.")
+    elif g["bytes_at_least"]:
+        notes.append(f"At least {g['bytes']} bytes: the size of some done jobs is not known and "
+                     "not counted.")
+    if g["median_seconds"] is None:
+        notes.append("median_seconds is not known: no done job could be timed.")
+    if g["median_bytes_per_s"] is None:
+        notes.append("median_bytes_per_s is not known: " + (
+            "removing files moves no data, so it has no speed." if g["op"] in ("remove", "trim")
+            else "no done job has both a time and a size."))
+    return notes
 
 
 def build(client: httpx.Client) -> MCPServer:
@@ -212,6 +258,28 @@ def build(client: httpx.Client) -> MCPServer:
         ]
 
     @server.tool()
+    def list_workloads() -> dict:
+        """The workloads each front door last reported. A workload is a name clients ask for
+        (`name`), the model it points to (`alias`, as in list_models) and the draft model it is
+        served with (`draft`, None when it names none).
+
+        `front_doors` has one entry per front door: its name, the host its agent is on,
+        `status` (the same as in list_engines), `reported` and `age_s` (when it gave this list
+        and how many seconds ago), `workloads`, and `note`, which says how far to trust the
+        list. Only with status "reachable" is the list current; with "not reachable", "stale"
+        or "needs upgrade" it is an old one. `workloads` None means it never reported any, so
+        they are not known; [] means it reported that it has none. No entry in `front_doors`
+        means no front door is known, not that no workload exists. Read-only: workloads
+        belong to the front door, and no tool changes one."""
+        doors = [
+            {"front_door": e["name"], "host": h["host"], "status": e["status"],
+             "reported": w["reported"], "age_s": w["age_s"], "workloads": w["entries"],
+             "note": _workloads_note(e["status"], w["entries"])}
+            for h in _check(client.get("/api/engines"))["hosts"]
+            for e in h["engines"] if (w := e["workloads"]) is not None]
+        return {"front_doors": doors, "note": None if doors else NO_FRONT_DOOR}
+
+    @server.tool()
     def list_jobs(limit: int = 50) -> dict:
         """Recent transfer jobs, newest first: op (copy, remove, download, import), model,
         tier, state (proposed, queued, running, done, failed, cancelled), the rule or
@@ -225,6 +293,27 @@ def build(client: httpx.Client) -> MCPServer:
             "waiting": jobs["waiting"],
             "warnings": jobs["warnings"],
         }
+
+    @server.tool()
+    def get_transfer_stats(days: int = 30) -> dict:
+        """Transfer statistics: how many transfer jobs were done and failed, how much they
+        moved, and how long and how fast they typically were, for the jobs that ended in the
+        last `days` days (0: every stored job; at most 3650).
+
+        `groups` has one entry per operation (download, import, copy, remove, or trim: removing
+        projector files the user gave up) and pair of tiers. `source_tier` is None when the
+        operation has none; a tier with an id and no name no longer exists. None in any figure
+        means not known, never zero. `failed_at_least` or `bytes_at_least` true means `failed`
+        or `bytes` is a minimum and the real figure may be higher: say "at least". `notes` says
+        this in words for each figure it applies to.
+
+        `bytes` is the size of the done jobs' models (for trim, of the projector files given
+        up), not network traffic, and for a removal not the space freed. `median_seconds` and `median_bytes_per_s` come from the `timed`
+        jobs only, those done in one run, and include checking the files, so the speed is lower
+        than the network's or the disk's. A failed job that was retried and finished counts as
+        done only. No groups means no stored job ended in the period."""
+        stats = _check(client.get("/api/jobs/stats", params={"days": days}))
+        return stats | {"groups": [g | {"notes": _figure_notes(g)} for g in stats["groups"]]}
 
     @server.tool()
     def search_models(query: str, format: str = "any", limit: int = 10) -> list[dict]:  # noqa: A002
