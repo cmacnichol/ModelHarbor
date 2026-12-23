@@ -108,6 +108,7 @@ button.chip.add { padding: 3px 10px; color: var(--muted); border-style: dashed; 
 .model-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 28px; align-items: start; }
 @media (max-width: 900px) { .model-body { grid-template-columns: 1fr; } .model-side { order: -1; } }
 .model-main { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.model-main > section { scroll-margin-top: 16px; }
 .section-head { justify-content: space-between; margin-bottom: 8px; }
 .section-head h3 { margin: 0; }
 .options { display: flex; flex-direction: column; gap: 6px; }
