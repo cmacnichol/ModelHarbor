@@ -9,6 +9,7 @@ import DownloadPanel from "./DownloadPanel";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
+import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -189,6 +190,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
           {s.formats.map((f) => (
             <span key={f} className={`badge fmt-${f}`}>{f}</span>
           ))}
+          <span className="badge type" title={MODEL_TYPE_HINT}>{modelTypeLabel(s.model_type)}</span>
           {detail.capabilities.map((c) => (
             <span key={c} className="badge cap" title={CAPABILITY[c]?.hint}>
               {CAPABILITY[c]?.label ?? c}

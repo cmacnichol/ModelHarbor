@@ -96,6 +96,7 @@ button.chip.add { padding: 3px 10px; color: var(--muted); border-style: dashed; 
 .badge.fmt-mlx { color: #c9a6ff; }
 .badge.quant { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--text); }
 .badge.fmt-gguf { color: #7fd0c4; }
+.badge.type { color: var(--text); }
 
 .detail-pane { overflow: auto; height: 100%; }
 

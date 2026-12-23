@@ -12,6 +12,7 @@ import {
   type Sort,
 } from "../api";
 import type { ModelAt } from "../modelLink";
+import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
 import ModelPage from "./ModelPage";
 
 const FORMATS: { value: Format; label: string }[] = [
@@ -189,6 +190,7 @@ export default function Discover({
             const [author, name] = (m.family || m.repo).split("/");
             const lib = m.members.flatMap((r) => inLibrary[r] ?? []);
             const grouped = m.members.length > 1;
+            const type = knownTypeLabel(m.model_type);
             return (
               <button
                 key={m.repo}
@@ -215,7 +217,7 @@ export default function Discover({
                         <span key={q} className="badge quant">{q}</span>
                       ))
                     : null}
-                  {m.pipeline_tag && <span className="badge">{m.pipeline_tag}</span>}
+                  {type && <span className="badge type" title={MODEL_TYPE_HINT}>{type}</span>}
                   {m.gated ? <span className="badge warn">gated</span> : null}
                 </div>
               </button>
