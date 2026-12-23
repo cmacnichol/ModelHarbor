@@ -290,6 +290,9 @@ class Artifact(Base):
     user_note: Mapped[str | None] = mapped_column(Text)
     # The user's tags, sorted (catalog/tags.py). Nothing but the user writes them.
     tags: Mapped[list[str] | None] = mapped_column(JSON)
+    # The engine types the user marked as not working with it (catalog/engine_support.py).
+    # Nothing but the user sets one; a newer revision of the variant starts with them.
+    incompatible_engines: Mapped[list[str] | None] = mapped_column(JSON)
 
     last_used: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -366,6 +369,22 @@ class Artifact(Base):
         foreign_keys="Dependency.artifact_id",
         order_by="Dependency.id",
     )
+    # Written by engine reports only (catalog/engine_support.record).
+    engine_evidence: Mapped[list[EngineEvidence]] = relationship(
+        viewonly=True, order_by="EngineEvidence.engine_type")
+
+
+class EngineEvidence(Base):
+    """An engine of this type reported this exact artifact loaded. Kept without expiry;
+    `lock` says which files it was seen for (catalog/engine_support.py)."""
+
+    __tablename__ = "engine_evidence"
+
+    artifact_id: Mapped[int] = mapped_column(
+        ForeignKey("artifact.id", ondelete="CASCADE"), primary_key=True)
+    engine_type: Mapped[str] = mapped_column(String(40), primary_key=True)
+    lock: Mapped[str] = mapped_column(String(64))
+    seen: Mapped[dt.datetime] = mapped_column(UTCDateTime)
 
 
 class ArtifactFile(Base):
