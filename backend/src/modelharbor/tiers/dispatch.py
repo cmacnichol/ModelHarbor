@@ -463,6 +463,51 @@ def shared_paths(session: Session, tier: Tier, folder: str, excluding: set[int])
     return paths
 
 
+def changed_copies(session: Session, job: TransferJob) -> list[Copy]:
+    """The copies on the job's tier whose files it deletes or gives other content: for a
+    removal the copy itself; else every copy of an older revision it replaces, and any other
+    copy that lists one of the files it writes with another content (a projector two
+    variants share, or a revision the alias moved back to)."""
+    own = job.artifact
+    copies = session.scalars(select(Copy).where(Copy.tier_id == job.tier.id)).all()
+    if job.op == "remove":   # a file another copy lists too is left where it is
+        return [c for c in copies if c.artifact_id == own.id]
+    replaced = {c.id for c in jobq.replaced_copies(session, own, job.tier)}
+    writes = {_join(own.library_folder, f.path).lower(): (f.size, (f.sha256 or "").lower())
+              for f in own.files}
+
+    def changes(copy: Copy) -> bool:
+        folder = folder_of(copy)
+        if folder is None:
+            return False   # recorded outside the tier: never offered, and no job runs on it
+        for f in copy.artifact.files:
+            new = writes.get(_join(folder, f.path).lower())
+            if new is not None and (not new[1] or new != (f.size, (f.sha256 or "").lower())):
+                return True
+        return False
+
+    return [c for c in copies if c.id in replaced or (
+        c.artifact_id != own.id and c.state != CopyState.missing and changes(c))]
+
+
+def changing(session: Session, tier: Tier) -> set[int]:
+    """The ids of the copies on `tier` that a claimed job is removing or replacing: the
+    front door is told neither `ready` nor a path for them (docs/tiering.md, "Guards"). It
+    follows from the job's state alone, so it ends with the claim, however that ends."""
+    return {c.id for job in session.scalars(select(TransferJob).where(
+        TransferJob.tier_id == tier.id, TransferJob.state.in_(CLAIMED_JOB_STATES)))
+        for c in changed_copies(session, job)}
+
+
+def _spoil(session: Session, job: TransferJob) -> None:
+    """The job changed files of the alias's other revisions in the folder they share: none
+    of those copies counts as verified any more."""
+    for row in changed_copies(session, job):
+        if row.artifact_id != job.artifact_id and row.artifact.alias == job.artifact.alias \
+                and row.state == CopyState.verified:
+            row.state = CopyState.partial
+
+
 def _same(path: str) -> str:
     """A lock path in the form two spellings of one file share."""
     return path.replace("\\", "/").lower()
@@ -611,11 +656,12 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
 
 
 def claim(session: Session, settings: Settings, agent: Agent | None = None,
-          ops: tuple[str, ...] | None = None,
-          now: dt.datetime | None = None) -> tuple[TransferJob, JobSpec | None] | None:
+          ops: tuple[str, ...] | None = None, now: dt.datetime | None = None,
+          asks: bool = True) -> tuple[TransferJob, JobSpec | None] | None:
     """Take the oldest job this agent is to run: guards checked again, marked running under
     a new claim id and lease in one compare-and-set, and described. Every op, imports
-    included, runs from its description, on the local agent as on a host agent."""
+    included, runs from its description, on the local agent as on a host agent. `asks`: the
+    agent waits for `go_ahead` before it changes a file of a job with `guard_serving`."""
     now = now or utcnow()
     for job in candidates(session, settings, agent, ops, now):
         if job.op not in jobq.USER_OPS:
@@ -642,7 +688,7 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
                     # Retry and release keep the first claim time, even if unknown on old jobs.
                     started=case((TransferJob.attempts == 0, now), else_=TransferJob.started),
                     finished=None, attempts=TransferJob.attempts + 1, bytes_done=0,
-                    detail=None, wait_reason=None, not_before=None,
+                    detail=None, wait_reason=None, not_before=None, untouched=None,
                     staging=staging if job.op in ("copy", jobq.DOWNLOAD) else None)
             .execution_options(synchronize_session=False))
         session.commit()
@@ -658,6 +704,7 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
             job.detail = limits.cut(str(e), TransferJob.detail)
             session.commit()
             continue
+        job.untouched = True if asks and spec.guard_serving else None
         session.commit()
         return job, spec
     return None
@@ -703,7 +750,7 @@ def describe(session: Session, job: TransferJob, settings: Settings,
                    staging=job.staging, markers=markers, folders=folders,
                    delete_after=[] if job.op == IMPORT and artifact.superseded
                    else stale_after(session, artifact, tier, folder))
-    if tier.role == TierRole.serving and jobq.replaced_copies(session, artifact, tier):
+    if tier.role == TierRole.serving and changed_copies(session, job):
         spec.guard_serving = True
         spec.alias = artifact.alias
     if job.op == IMPORT:
@@ -770,6 +817,37 @@ def progress(session: Session, job: TransferJob, claim_id: str, settings: Settin
     return job.state == JobState.cancelling
 
 
+def go_ahead(session: Session, job: TransferJob, claim_id: str,
+             reports: list[dict], released: list[str] | None = None,
+             ) -> tuple[str | None, list[str]]:
+    """The agent's last question before it changes files on the serving tier: why it must
+    not, by the engines it just read (engines.fresh_guard), or None. None is recorded with
+    one conditional UPDATE, so it is never given for a claim that has ended.
+
+    With a front door the first answer is a reason and the aliases it has to release. The
+    agent asks it, reads the engines again and asks here again, naming them in `released`.
+    An agent that does not know this step sees the reason and changes nothing."""
+    from modelharbor.tiers import engines
+
+    if reason := engines.fresh_guard(session, job, reports):
+        return reason, []
+    reason, aliases = engines.to_release(session, job, reports)
+    if reason:
+        return reason, []
+    if missing := sorted(set(aliases) - set(released or ())):
+        return f"the front door has not released {', '.join(missing)} yet", aliases
+    got = session.execute(
+        update(TransferJob)
+        .where(TransferJob.id == job.id, TransferJob.claim_id == claim_id,
+               TransferJob.state == JobState.running)
+        .values(untouched=False).execution_options(synchronize_session=False))
+    session.commit()
+    session.refresh(job)
+    if got.rowcount != 1:
+        return "the job was cancelled, or its claim has ended", []
+    return None, []
+
+
 # ------------------------------------------------------------------ results
 def _cleanup(session: Session, tier_id: int, folder: str | None) -> None:
     if not folder:
@@ -811,6 +889,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     status = result.status
     if status == "done" and tier.role == TierRole.serving:
         tier.serving_change = secrets.token_hex(16)
+    if job.op != "remove" and (status == "done" or result.touched):
+        _spoil(session, job)
 
     # An import ends through its own cleanup, also when an agent stopping during a cancel
     # reports `released`; only an ordinary release queues it again below.
@@ -848,6 +928,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         job.state, job.finished = JobState.cancelled, now
         job.detail = "cancelled by the user"
     elif status == "released":
+        if job.op == "remove" and result.touched and row is not None:
+            row.state = CopyState.partial
         if job.op == "copy" and row is not None and row.state == CopyState.transferring:
             if result.touched:
                 row.state = CopyState.partial
@@ -953,7 +1035,17 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
     expired = []
     for job in session.scalars(select(TransferJob).where(
             TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_not(None),
-            TransferJob.lease_until < now)):
+            TransferJob.lease_until < now)).all():
+        # Taken with a conditional UPDATE, so a go-ahead or a late report that comes first
+        # keeps the claim, and none is given afterwards.
+        got = session.execute(
+            update(TransferJob)
+            .where(TransferJob.id == job.id, TransferJob.state == job.state,
+                   TransferJob.lease_until < now)
+            .values(lease_until=None).execution_options(synchronize_session=False))
+        if got.rowcount != 1:
+            continue
+        session.refresh(job)
         unconfirm(session, job)
         if job.op == "copy":
             _cleanup(session, job.tier_id, job.staging)
@@ -985,12 +1077,13 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
 
 def unconfirm(session: Session, job: TransferJob) -> None:
     """Nothing is known about the files a vanished claim touched: none of its records
-    count as verified any more."""
+    count as verified any more. One that was never told to go ahead (`untouched`) deleted
+    and replaced nothing, so the copies it was about to change are as they were."""
     row = _copy_row(session, job.artifact_id, job.tier_id)
     if job.op == "remove":
         # Some or all of the files may still be there: `partial`, not `missing`, so the
         # removal stays wanted and a retry finishes it (issue 100).
-        if row is not None:
+        if row is not None and not job.untouched:
             row.state = CopyState.partial
         return
     if row is not None and row.state != CopyState.verified:
@@ -1001,14 +1094,14 @@ def unconfirm(session: Session, job: TransferJob) -> None:
             found.state = FoundState.new.value  # the user may scan and import it again
     # An older revision shares the folder and is replaced in place, file by file: its
     # files may now hold new bytes or a mix, whether or not any name became stale.
-    for old in jobq.replaced_copies(session, job.artifact, job.tier):
-        if old.state == CopyState.verified:
-            old.state = CopyState.partial
+    if not job.untouched:
+        _spoil(session, job)
 
 
 def release_unknown(session: Session, agent: Agent, running: set[int],
                     settings: Settings) -> list[int]:
-    """A restarted agent releases the claimed jobs it is not running."""
+    """A restarted agent releases the claimed jobs it is not running. One that was told to
+    go ahead may have deleted or replaced some files before the agent stopped."""
     out = []
     for job in session.scalars(select(TransferJob).where(
             TransferJob.agent_id == agent.id, TransferJob.state.in_(CLAIMED_JOB_STATES))):
@@ -1016,7 +1109,7 @@ def release_unknown(session: Session, agent: Agent, running: set[int],
             continue
         apply(session, job, job.claim_id or "", JobResult(
             "cancelled" if job.state == JobState.cancelling else "released",
-            "the agent restarted"), settings)
+            "the agent restarted", touched=job.untouched is False), settings)
         out.append(job.id)
     return out
 

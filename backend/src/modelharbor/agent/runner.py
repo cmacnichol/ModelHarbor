@@ -685,11 +685,19 @@ class Agent:
         """A fresh engine read before a removal or serving replacement (step 10)."""
         if self.job is None or (not self.cfg.engines and not self.job.guard_serving):
             return False
-        reports = engine_io.read_all(self.cfg.engines, self.model_folders(self.job.folders),
-                                     counters=False)
-        if self.job.guard_serving:
+        job = self.job
+
+        def read() -> list[dict]:
+            return engine_io.read_all(self.cfg.engines, self.model_folders(job.folders),
+                                      counters=False)
+
+        if not job.guard_serving:
+            reports = read()
+        else:
             try:
-                reason = self.client.serving_guard(self.job.job, self.job.claim, reports)
+                reason, reports = engine_io.clear_to_change(
+                    read, lambda *said: self.client.serving_guard(job.job, job.claim, *said),
+                    self.cfg.engines)
             except (Unreachable, Refused) as e:
                 raise executor.Released("cannot confirm the serving guard") from e
             if reason:

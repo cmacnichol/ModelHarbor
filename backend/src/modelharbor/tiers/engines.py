@@ -255,19 +255,25 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
     A front door must have answered this read: it alone knows its workloads, and one may
     have changed since its last report (ADR 0007). It names exact revisions, so it guards
     only the copies the job deletes or replaces; any other engine guards the whole alias."""
-    from modelharbor.tiers import jobs
+    from modelharbor.tiers import dispatch
     from modelharbor.tiers.state import InUse, front_door_use, unknown_load, with_dependencies
 
     if reason := unknown_load(session):
         return reason
     alias = job.artifact.alias
+    changed = [job.artifact] if job.op == "remove" else [
+        c.artifact for c in dispatch.changed_copies(session, job)]
+    # Other models that list a file this job replaces: held while loaded or loading only. A
+    # workload would hold back each one's update for as long as it points to the other.
+    shared = {a.id for a in changed if a.alias != alias}
     # A different agent can report a load after this job was claimed.
     twice = reported_twice(session)
     for row in session.scalars(select(EngineState).join(Artifact).where(
             EngineState.loaded.is_(True), counted(EngineState.agent_id),
-            EngineState.scoped.is_not(True), Artifact.alias == alias)):
+            EngineState.scoped.is_not(True),
+            or_(Artifact.alias == alias, Artifact.id.in_(shared)))):
         if (row.agent_id, row.engine, row.artifact_id) not in twice:
-            return f"{row.engine} has {alias} loaded"
+            return f"{row.engine} has {row.artifact.alias} loaded"
     parsed = [EngineReport.from_dict(data) for data in reports]
     answered = {r.name for r in parsed if r.type == FRONT_DOOR and r.reachable}
     for agent_id, name in front_doors(session):
@@ -291,23 +297,46 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
                 for a in (art, *(older_revisions(session, art) if alias_only else ())):
                     use.append((a, InUse("loaded", report.name, drafts=False)))
                     held.setdefault(report.name, set()).add(a.id)
-            elif art.alias == alias and art.id not in held.get(report.front_door or "", ()):
-                return f"{report.name} has {alias} loaded"
+            elif (art.alias == alias or art.id in shared) and (
+                    art.id not in held.get(report.front_door or "", ())):
+                return f"{report.name} has {art.alias} loaded"
         for w in report.workloads:
             use.extend(workload_use(session, w["name"], w["alias"], w["draft"]))
     direct: dict[int, list[InUse]] = {}
     for artifact, why in use:
         direct.setdefault(artifact.id, []).append(why)
     busy = with_dependencies(session, direct)
-    changed = ([job.artifact] if job.op == "remove" else
-               [c.artifact for c in jobs.replaced_copies(session, job.artifact, job.tier)])
     for artifact in changed:
         for why in busy.get(artifact.id, ()):
+            if artifact.id in shared and why.kind != "loaded":
+                continue
             return {"loaded": f"{why.name} has {artifact.label} loaded",
                     "workload": f"workload {why.name} points to {artifact.label}",
                     }.get(why.kind, f"{artifact.label} is a dependency of {why.name}, "
                                     "which is in use")
     return None
+
+
+def to_release(session: Session, job: TransferJob,
+               reports: list[dict]) -> tuple[str | None, list[str]]:
+    """The aliases a front door must release before `job` changes serving files, or why it
+    must not be asked: the alias of every copy the job changes. After that the front door
+    does not fall back to the paths it kept for them (issue 276). Nothing without a front
+    door. A release unloads every revision of an alias, and this one is not to unload
+    anything, so any loaded one stops the job. Call it after `fresh_guard` found nothing."""
+    from modelharbor.tiers import dispatch
+
+    doors = [r for r in map(EngineReport.from_dict, reports) if r.type == FRONT_DOOR]
+    if not doors and not front_doors(session):
+        return None, []
+    aliases = {c.artifact.alias for c in dispatch.changed_copies(session, job)}
+    if job.op == "remove":
+        aliases.add(job.artifact.alias)
+    for report in doors:
+        for m in report.models:
+            if m.loaded and m.alias in aliases:
+                return f"{report.name} has {m.alias} loaded", []
+    return None, sorted(aliases)
 
 
 def workload_use(session: Session, name: str, alias: object,

@@ -179,18 +179,23 @@ class ServiceClient:
         return self._call("GET", "/api/agent/jobs/next")[1]
 
     def claim(self, cleaned: list[int]) -> dict | None:
-        return self._call("POST", "/api/agent/jobs/claim", {"cleaned": cleaned})[1]
+        return self._call("POST", "/api/agent/jobs/claim",
+                          {"cleaned": cleaned, "asks": True})[1]
 
     def progress(self, job: int, claim: str, bytes_done: int, step: str | None) -> dict:
         return self._call("POST", f"/api/agent/jobs/{job}/progress",
                           {"claim": claim, "bytes_done": bytes_done, "step": step})[1]
 
-    def serving_guard(self, job: int, claim: str, reports: list[dict]) -> str | None:
+    def serving_guard(self, job: int, claim: str, reports: list[dict],
+                      released: list[str]) -> tuple[str | None, list[str]]:
+        """Why the job must not change serving files now, or None, and the aliases the front
+        door has to release first (dispatch.go_ahead)."""
         out = self._call("POST", f"/api/agent/jobs/{job}/progress",
-                         {"claim": claim, "guard_reports": reports})[1]
+                         {"claim": claim, "guard_reports": reports, "released": released})[1]
         if out.get("cancel"):
-            return "job cancelled"
-        return out.get("guard", "the service did not confirm the serving guard")
+            return "job cancelled", []
+        return (out.get("guard", "the service did not confirm the serving guard"),
+                out.get("release") or [])
 
     def finish(self, job: int, claim: str, result: dict) -> dict:
         return self._call("POST", f"/api/agent/jobs/{job}/finish",

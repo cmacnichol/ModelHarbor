@@ -55,13 +55,13 @@ class Model:
             raise MoveError(f"{draft!r} is not a draft that matches {self.artifact.label}")
         return self.required | {"draft": match}
 
-    def inventory(self, session: Session, tier: Tier) -> dict:
-        found = None if self.unavailable else files(session, tier, self.required)
+    def inventory(self, session: Session, tier: Tier, changing: set[int]) -> dict:
+        found = None if self.unavailable else files(session, tier, self.required, changing)
         drafts = []
         for part in self.drafts:
             if not has_copy(part.artifact):
                 continue
-            path = files(session, tier, {"draft": part})
+            path = files(session, tier, {"draft": part}, changing)
             drafts.append(part.entry() | {
                 "engines": ["omlx"] if part.artifact is self.artifact
                 else engine_types(part.artifact),
@@ -82,14 +82,17 @@ def members(artifact: Artifact, parts: dict[str, Part]) -> list[int]:
     return sorted({p.artifact.id for p in parts.values()} - {artifact.id})
 
 
-def files(session: Session, tier: Tier, parts: dict[str, Part]) -> dict[str, str] | None:
-    """Each part's path under the tier root, or None unless all have a verified copy there."""
+def files(session: Session, tier: Tier, parts: dict[str, Part],
+          changing: set[int]) -> dict[str, str] | None:
+    """Each part's path under the tier root, or None unless all have a verified copy there
+    that no claimed job is removing or replacing (`changing`: dispatch.changing, read before
+    this, so that a job that ends in between cannot hide from both)."""
     out = {}
     for role, part in parts.items():
         copy = session.scalar(select(Copy).where(
             Copy.artifact_id == part.artifact.id, Copy.tier_id == tier.id,
             Copy.state == CopyState.verified, Copy.path_mismatch.is_not(True)))
-        if copy is None:
+        if copy is None or copy.id in changing:
             return None
         folder = dispatch.folder_of(copy)
         if folder is None:

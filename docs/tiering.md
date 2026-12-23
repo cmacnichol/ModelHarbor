@@ -153,6 +153,9 @@ A guarded action is moved to `blocked` with a reason; it is never silently dropp
 |---|---|
 | Unknown loaded model (issue 181) | Block removals and replacements on the affected serving tier while any loaded model there is unidentified. Show the engine and the reason. Unrelated downloads, new copies and inventory may continue. |
 | In use | Removing the `mac-ssd` copy of an artifact that is in use (reported loaded, or pointed to by an active engine profile or workload, or a dependency of one). Workloads come from the front door's report ([host-agent.md](host-agent.md#front-door-hooks)); rows of the older `workload` table count too until it is removed. While a front door does not answer, no serving copy is removed or replaced. Colder copies of it may still be removed if the other guards allow. The Library shows the same reasons per artifact (`in_use` on `GET /api/catalog/artifacts`, read from the rows this guard reads) |
+| Being changed (issue 276) | Giving the front door a serving-tier path while a claimed job removes or replaces that copy, or a file it shares ([host-agent.md](host-agent.md#front-door-hooks)). Ends with the claim |
+| Not released (issue 276) | Removing or replacing files on the serving tier until the front door, where there is one, has released every alias whose files change ([host-agent.md](host-agent.md#front-door-hooks)) |
+| Shared file | Replacing a file on the serving tier that another model's copy also lists, with other content, while that model is loaded |
 | Transferring | Any action on an artifact with a copy in `transferring` |
 | Pinned | Removing the `mac-ssd` copy of a pinned artifact |
 | Archive copy | Removing a copy on the archive tier. No rule, assignment, move request or job kind removes one; only Remove model does (rule 10) |
@@ -246,9 +249,10 @@ Each action is a transfer job run by an agent that can reach every tier the job 
    - **The model folder does not exist yet**: the verified files are gathered in a folder inside staging and that folder is renamed to the model folder in one step. An engine sees no folder or the whole artifact.
    - **The model folder exists** (another variant of the repository lives there, or an older revision is being replaced): the folder cannot be swapped whole without touching the other variant's files, so the files are renamed into it one at a time. During those renames an engine reading the folder can see some of the new files beside the old ones. The copy is not `verified` until all are in, and the swap of an older revision waits while that revision is in use.
 2. Remove: re-check that the action is still wanted and unblocked, then remove the files and the copy record.
+   On the serving tier a removal or replacement also reads the engines again, has the front door release the alias, and needs the service's go-ahead just before the first changed file ([host-agent.md](host-agent.md), step 10). Stopped before it, the copy is as it was; stopped after it, the copy is `partial`.
 3. A failed or interrupted job leaves only its staging folder (a download's is kept so a retry resumes; a copy's is cleared), and the user retries a failed job. Nothing reaches a model folder before every file is verified. The one exception is a job stopped during the renames into a folder that already exists: the files already renamed stay there under no verified copy record, and a retry of the job renames them all again.
 4. A running job says what it is doing (which file it is downloading or copying, verifying, moving the files into place), and its byte count never runs ahead of the files delivered.
-5. A job waits, with the reason shown, while the destination lacks room or an older revision in the same folder is in use.
+5. A job waits, with the reason shown, while the destination lacks room, an older revision in the same folder is in use, or a loaded model shares a file it replaces.
 
 ### Copy routing
 
