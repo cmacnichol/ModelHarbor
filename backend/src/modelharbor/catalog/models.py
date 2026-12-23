@@ -649,9 +649,9 @@ class FrontDoorWorkload(Base):
 
 class EngineStatus(Base):
     """One engine endpoint an agent watches, as its last report described it: how it is
-    reached and whether it answered, plus oMLX refresh state (issues 139 and 203). The
-    in-use guard reads EngineState, never this. One row per agent and engine; the local
-    agent's rows have no agent_id."""
+    reached and whether it answered, plus oMLX refresh state (issues 139 and 203). What is
+    loaded is in EngineState; the guard before a serving change reads here only whether the
+    engine answered. One row per agent and engine; the local agent's have no agent_id."""
 
     __tablename__ = "engine_status"
 

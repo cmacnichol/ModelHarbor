@@ -323,9 +323,9 @@ def loaded_under(reports: list[dict], tier: str, folder: str,
     """True when a fresh report has a model loaded whose files are in `folder` on `tier`,
     or, given the copy's `alias`, one an engine started through `modelharbor-agent ready`
     for that alias (fail safe: either is enough, whichever revision of the alias the engine
-    loaded). An engine that could not be read adds nothing here: its last report, kept by
-    the service, already guarded the claim (fail safe). Berth is left to the service
-    (tiers/engines.fresh_guard): it names exact revisions, which only the service knows."""
+    loaded). An engine that could not be read adds nothing here: whether that holds the job is
+    the service's to say (tiers/engines.fresh_guard), which has its last report. So is Berth:
+    it names exact revisions, which only the service knows."""
     for r in reports:
         if not r.get("reachable", False) or r.get("type") == "berth":
             continue
