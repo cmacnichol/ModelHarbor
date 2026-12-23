@@ -86,7 +86,7 @@ The Hub matches one task per search (checked 2026-12-23), so a type runs one sea
 | Image, Video | 4 | 8 | 12 |
 | Audio | 6 | 12 | 18 |
 
-- So a search sends at most 33 list requests. Hugging Face allowed 500 API requests in five minutes without a token on 2026-12-23.
+- So a search sends at most 33 list requests. Hugging Face allowed 500 API requests in five minutes without a token on 2026-12-23. The page therefore waits a second after the last keystroke while a type is chosen, instead of 0.3 s.
 - Each search reads the first 100 repositories. The results are merged, each repository once, and sorted by the field the Hub sorts by; for best match that is the trending score, its default order.
 - **The badge's mapping decides what is listed**, not the task searched for. A repository whose task field says another type is dropped, so a reranker with an embedding task is under Reranker and not under Embedding. In a family, only the members of that type are listed.
 - The size limit applies after the merge and before the result count is cut, as without a type. At most the first 120 repositories of the type have their sizes read (one request each), so a low limit can show fewer results than exist.

@@ -15,6 +15,10 @@ import type { ModelAt } from "../modelLink";
 import { MODEL_TYPE_HINT, TYPE_FILTERS, knownTypeLabel, type TypeFilter } from "../modelType";
 import ModelPage from "./ModelPage";
 
+// A search for a type costs up to 33 requests to the source, which limits how many it takes:
+// wait until the user has stopped typing.
+const TYPED_WAIT_MS = 1000;
+
 const FORMATS: { value: Format; label: string }[] = [
   { value: "mlx", label: "MLX" },
   { value: "gguf", label: "GGUF" },
@@ -79,7 +83,7 @@ export default function Discover({
       } finally {
         if (id === seq.current) setLoading(false);
       }
-    }, 300);
+    }, type === "any" ? 300 : TYPED_WAIT_MS);
     return () => clearTimeout(t);
   }, [query, formatKey, sort, maxGb, type]); // formatKey stands for formats
 

@@ -37,6 +37,16 @@ def test_type_filter(tmp_path):
         expect(page.get_by_text(NOTE)).to_be_visible()
         assert asked[-1] == ("", 40, "reranker")
 
+        # Typing on within the wait sends one search, not one per pause.
+        before = len(asked)
+        box = page.get_by_placeholder("Search Hugging Face models")
+        for text in ("q", "qw", "qwen"):
+            box.fill(text)
+            page.wait_for_timeout(450)
+        page.wait_for_timeout(1500)
+        assert asked[before:] == [("qwen", 40, "reranker")]
+        box.fill("")
+
         # A plain-language search names no type: confirming it goes back to Any.
         page.get_by_placeholder("Or describe it", exact=False).fill("a coding model")
         page.get_by_role("button", name="Ask").click()
