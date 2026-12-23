@@ -1,7 +1,7 @@
 // Agents report engine state and perform oMLX refreshes on their own machines.
 import { useEffect, useState } from "react";
 import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
-import { refreshNotice } from "../engineRefresh";
+import { refreshNotice, viewsNotice } from "../engineRefresh";
 
 const STATUS_CLASS: Record<EngineStatus, string> = {
   reachable: "copy copy-verified",
@@ -123,6 +123,11 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
         )}
       </div>
       <RefreshControl key={`${e.pending_refresh?.change}/${e.seen}`} e={e} host={host} />
+      {viewsNotice(e) && (
+        <div role="status">
+          <span className="badge warn">Views not listed</span> <span className="small">{viewsNotice(e)}</span>
+        </div>
+      )}
       <dl className="facts">
         <div>
           <dt>Last report</dt>

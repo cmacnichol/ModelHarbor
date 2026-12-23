@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { refreshNotice } from "./engineRefresh.ts";
+import { refreshNotice, viewsNotice } from "./engineRefresh.ts";
 
 const omlx = { name: "omlx", type: "omlx", front_door: null };
 const pending = { engine_id: 3, change: "c", approved: false };
@@ -27,4 +27,15 @@ test("an oMLX on its own shows a pending refresh, then what the refresh did not 
 
 test("another engine behind Berth says nothing about oMLX", () => {
   assert.equal(refreshNotice({ ...omlx, type: "llama-server", front_door: "berth" }), null);
+});
+
+test("an oMLX that lists no view says which folder it needs", () => {
+  assert.equal(viewsNotice(omlx), null);
+  assert.equal(viewsNotice({ ...omlx, unlisted_views: null }), null);
+  const unlisted_views = { folder: "/opt/ai/models/mlx-views", aliases: ["deep-a", "deep-b"] };
+  const alone = viewsNotice({ ...omlx, unlisted_views });
+  assert.match(alone ?? "", /deep-a, deep-b/);
+  assert.match(alone ?? "", /Give it \/opt\/ai\/models\/mlx-views as a second model folder/);
+  assert.doesNotMatch(alone ?? "", /Berth/);
+  assert.match(viewsNotice({ ...omlx, front_door: "berth", unlisted_views }) ?? "", /Berth/);
 });

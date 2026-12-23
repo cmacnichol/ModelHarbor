@@ -573,6 +573,8 @@ export type Capability = "loaded" | "busy" | "requests" | "tokens" | "backend" |
 export interface MonitoredEngine {
   undiscovered?: string[]; // folders a refresh should have found
   unlisted?: string[]; // behind a front door: folders oMLX has not been seen to list; no fault
+  // oMLX lists none of the views of builds stored too deep for it: the folder it needs, and for which models
+  unlisted_views?: { folder: string; aliases: string[] } | null;
   pending_refresh?: { engine_id: number; change: string; approved: boolean } | null;
   name: string;
   type: string | null;
