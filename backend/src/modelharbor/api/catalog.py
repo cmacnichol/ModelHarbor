@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
+from modelharbor.catalog import serving, updates
 from modelharbor.catalog import tags as tagging
-from modelharbor.catalog import updates
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import (
@@ -122,6 +122,9 @@ class ArtifactOut(BaseModel):
     removed: Literal["removing", "removed"] | None = None
     removed_at: str | None = None
     update: UpdateOut | None = None  # None until the update check has looked at it
+    # Why the front door is not offered it: a build in a folder oMLX does not look in
+    # (docs/host-agent.md, "Front door hooks"). None too while no agent lists a front door.
+    not_offered: str | None = None
 
 
 def update_out(a: Artifact) -> UpdateOut | None:
@@ -137,11 +140,12 @@ class Usage:
     requests: dict[int, int]
     loaded: dict[int, list[str]]
     in_use: dict[int, list[InUse]]
+    offered_from: Tier | None = None   # the serving tier, when an agent lists a front door
 
     @classmethod
     def read(cls, session) -> Usage:
         from modelharbor.catalog.models import EngineState
-        from modelharbor.tiers.engines import counted, requests_since
+        from modelharbor.tiers.engines import counted, front_doors, requests_since
 
         loaded: dict[int, list[str]] = {}
         for row in session.scalars(select(EngineState).where(
@@ -150,7 +154,9 @@ class Usage:
                 loaded.setdefault(row.artifact_id, []).append(row.engine)
         since = utcnow() - dt.timedelta(days=30)
         return cls(requests=requests_since(session, since), loaded=loaded,
-                   in_use=with_dependencies(session, in_use_reasons(session)))
+                   in_use=with_dependencies(session, in_use_reasons(session)),
+                   offered_from=session.scalars(select(Tier).where(
+                       Tier.role == TierRole.serving)).first() if front_doors(session) else None)
 
 
 _JOB_WORDS = {"proposed": "copy proposed: waits for your approval", "queued": "copy queued",
@@ -250,6 +256,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         removed=("removing" if a.copies else "removed") if a.removed else None,
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
         update=update_out(a),
+        not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []))
+        if usage and usage.offered_from else None,
     )
 
 
