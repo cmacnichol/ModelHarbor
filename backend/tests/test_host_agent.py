@@ -746,6 +746,8 @@ REFUSED_BELOW_5 = {
     ("POST", "/api/agent/engines/refresh"): {"name": "mlx", "url": "http://testserver"},
     ("POST", "/api/agent/engines/refreshed"): {"claim": "c", "change": "v", "ok": True},
     ("POST", "/api/agent/engines"): {"engines": []},
+    ("POST", "/api/agent/views/claim"): {},
+    ("POST", "/api/agent/views/report"): {"claim": "c"},
     ("POST", "/api/agent/ready"): {"artifact": "m"},
     ("GET", "/api/agent/ready"): None,
     ("GET", "/api/agent/serving/inventory"): None,

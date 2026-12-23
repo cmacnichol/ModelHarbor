@@ -231,6 +231,14 @@ class ServiceClient:
         self._call("POST", "/api/agent/engines/refreshed",
                    {"claim": claim, "change": change, "ok": ok})
 
+    def claim_views(self, force: bool) -> dict | None:
+        """The views the serving tier needs, when this agent is to make them now."""
+        return self._call("POST", "/api/agent/views/claim", {"force": force})[1]
+
+    def report_views(self, claim: str, made: list[str], problems: dict[str, str]) -> None:
+        self._call("POST", "/api/agent/views/report",
+                   {"claim": claim, "made": made, "problems": problems})
+
     def engines(self, reports: list[dict], interval_s: float) -> None:
         self._call("POST", "/api/agent/engines",
                    {"engines": reports, "interval_s": interval_s})

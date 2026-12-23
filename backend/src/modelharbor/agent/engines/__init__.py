@@ -21,6 +21,9 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
 ready with `modelharbor-agent ready <alias> -- <command>`. The service ties a model to an
 artifact by `tier` and `dir` first, and by `alias` only when they name no copy.
 
+`view` is optional too (oMLX only, issue 268): the name of the view the model was listed
+under, when `dir` is the build folder that view shows.
+
 `loading` is optional: true for a model still being loaded. It counts as loaded (`loaded` is
 true too), but nothing says yet that the engine can load it.
 
@@ -52,6 +55,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from modelharbor.agent.views import is_view_path, source_of
 from modelharbor.listen import is_loopback
 
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
@@ -98,7 +102,8 @@ def locate(path: str | None, roots: Mapping[str, Path], *,
            directory: bool = False) -> tuple[str, str, str | None] | None:
     """A path as (tier, relative folder, file name or None for a directory) when it is
     under one of the agent's tier roots. The folder is the library folder hf/<owner>/<repo>
-    when the file is in that layout, else the file's own folder."""
+    when the file is in that layout, else the file's own folder. The path of a view gives the
+    build folder its links lead to."""
     if not path:
         return None
     candidate = PurePath(path)
@@ -113,7 +118,10 @@ def locate(path: str | None, roots: Mapping[str, Path], *,
         if not parts:
             return None
         if directory:
-            return tier, "/".join(parts), None
+            folder = "/".join(parts)
+            # A view stands for the build it shows. One that does not say which stays under
+            # its own path, where no copy is: an unknown model, so the guard stays in force.
+            return tier, (is_view_path(folder) and source_of(root, folder)) or folder, None
         if len(parts) >= 4 and parts[0].lower() == "hf":
             folder, file = "/".join(parts[:3]), "/".join(parts[3:])
         else:

@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
 
+from modelharbor.agent import views
 from modelharbor.agent.fetch import Fetch
 from modelharbor.agent.spec import IMPORT, IMPORT_HASHES_MAX, MARKER_FILE, JobResult, JobSpec
 from modelharbor.agent.transfer import (
@@ -208,6 +209,9 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             safe_relative(file.path)
         for path in spec.delete_after:
             safe_relative(path)
+        for place in (spec.dest, spec.source):
+            if place is not None and views.is_view_path(place.dir):
+                raise TransferError(f"{place.dir} is in the views folder, which no job works in")
         dest_root = _root(roots, spec.dest.tier)
         check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
         dst_dir = inside(dest_root, spec.dest.dir)
@@ -220,6 +224,10 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 raise Released(f"an engine has a model in {spec.dest.dir} loaded")
             if not report.confirm():
                 raise Lost
+            # Before any file changes, no view an engine can see leads to it (issue 268).
+            views.hide_for(dest_root, [
+                f"{spec.dest.dir}/{p}" for p in
+                (*(f.path for f in spec.files), *spec.delete_after)])
             touched = touched or mark
 
         def removed(_path: str) -> None:

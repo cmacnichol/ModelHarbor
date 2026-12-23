@@ -136,6 +136,9 @@ class Tier(Base):
     marker_id: Mapped[str | None] = mapped_column(String(36), default=lambda: str(uuid.uuid4()))
     # A successful serving transfer invalidates each oMLX engine’s last refresh.
     serving_change: Mapped[str | None] = mapped_column(String(32))
+    # An agent is making views on this (the serving) tier until then: no job starts there.
+    views_claim: Mapped[str | None] = mapped_column(String(32))
+    views_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     marker_written: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     # The local agent's last read and write checks of `root`: {read, read_why, write,
     # write_why, checked}. None until it first checks (docs/host-agent.md, "Read and write
@@ -461,6 +464,8 @@ class Copy(Base):
     # projectors the user gave up when choosing one (tiers/projectors.py). Their removal is
     # approved; the list is emptied once an agent has deleted them.
     extra_files: Mapped[list[dict] | None] = mapped_column(JSON)
+    # The views an agent made of this copy's builds (tiers/views.py): None before the first.
+    views: Mapped[dict | None] = mapped_column(JSON)
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
     tier: Mapped[Tier] = relationship(back_populates="copies")

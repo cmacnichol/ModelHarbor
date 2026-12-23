@@ -18,10 +18,16 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from modelharbor.agent import executor
+from modelharbor.agent import executor, views
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import scan_tier
-from modelharbor.agent.spec import ACCESS_INTERVAL_S, REACH_RECHECK_S, JobResult, JobSpec
+from modelharbor.agent.spec import (
+    ACCESS_INTERVAL_S,
+    REACH_RECHECK_S,
+    VIEWS,
+    JobResult,
+    JobSpec,
+)
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
 from modelharbor.catalog import found, limits
 from modelharbor.catalog.models import (
@@ -36,6 +42,7 @@ from modelharbor.catalog.models import (
     ScanState,
     StagingCleanup,
     Tier,
+    TierRole,
     TransferJob,
     utcnow,
 )
@@ -44,6 +51,7 @@ from modelharbor.db import new_session
 from modelharbor.sources.base import Source, SourceRateLimited
 from modelharbor.tiers import access, dispatch, moves, roots
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers import views as wanted_views
 
 log = logging.getLogger("modelharbor.agent")
 
@@ -107,6 +115,7 @@ class LocalAgent:
         self.access_s = access_s  # how often the read and write checks run
         self.reach_s = reach_s    # how often a tier not reached is checked again
         self.stop = threading.Event()
+        self._views_last: float | None = None   # the last pass over the views (issue 268)
 
     def request_move(self, session: Session, artifact: str | int, tier: str | int,
                      assign: bool = False, note: str | None = None) -> MoveRequest:
@@ -360,6 +369,36 @@ class LocalAgent:
                 session.delete(row)  # nothing is under way, so it is not a copy
         session.commit()
 
+    # ---------------------------------------------------------------- views
+    def tend_views(self, session: Session, force: bool = False) -> None:
+        """What a host agent does for the views of the tier it writes (runner.tend_views),
+        when the local agent is the one that writes the serving tier."""
+        tier = session.scalar(select(Tier).where(Tier.role == TierRole.serving))
+        root = roots.local_folder(tier, self.settings) if tier is not None else None
+        if tier is None or root is None:
+            return
+        who, _ = dispatch.tier_runner(tier, dispatch.WRITE, VIEWS, self.settings)
+        if who is None or not who.local:
+            return
+        try:
+            executor.check_marker(root, tier.name,
+                                  tier.marker_id if tier.marker_written else None)
+            force = views.hide_broken(root) or force
+        except (executor.Released, TransferError, OSError) as e:
+            log.debug("views on %s not checked: %s", tier.name, e)   # the Tiers page says why
+            return
+        started = time.monotonic()
+        due = (force or self._views_last is None
+               or started - self._views_last >= views.EVERY_S)
+        claimed = wanted_views.claim(session, self.settings, None, due)
+        if claimed is None:
+            if due:
+                self._views_last = None   # a job has the tier: due again at the next pass
+            return
+        done = views.run_pass(root, claimed, started, self.stop)
+        if wanted_views.report(session, claimed["claim"], done.made, done.problems):
+            self._views_last = started
+
     # ----------------------------------------------------------------- scan
     def run_scans(self, session: Session) -> None:
         """Run the open scans dispatch gives this agent (the tier has it ticked and no host
@@ -457,6 +496,7 @@ class Worker:
             jobq.reconcile(session, idle_days)
             self.agent.sweep(session)
             self.agent.check_access(session)
+            self.agent.tend_views(session)
             found.park_scans(session, self.settings)
             self.agent.run_scans(session)
             if self.source is not None:
@@ -472,6 +512,7 @@ class Worker:
                 if claimed is None:
                     break
                 self.agent.run_claimed(session, *claimed)
+                self.agent.tend_views(session, force=True)
                 jobq.reconcile(session, idle_days)  # a finished copy may unblock a removal
 
     def source_resting(self) -> bool:

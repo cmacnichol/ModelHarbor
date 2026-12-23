@@ -23,6 +23,7 @@ import yaml
 
 from modelharbor.agent.engines import Engine, adapter, by_id, locate
 from modelharbor.agent.engines.swap import config_commands, ready_alias
+from modelharbor.agent.views import is_view_path, name_in
 from modelharbor.listen import is_loopback
 
 # ---------------------------------------------------------------- counters
@@ -166,6 +167,8 @@ def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | No
     # An id mapping alone cannot prove that oMLX discovered the folder.
     if directory and found:
         entry["discovered"] = True
+        if (view := name_in(path or "")) and not is_view_path(folder or ""):
+            entry["view"] = view
     if loaded and loading:   # counted as loaded, but it may still fail
         entry["loading"] = True
     return entry

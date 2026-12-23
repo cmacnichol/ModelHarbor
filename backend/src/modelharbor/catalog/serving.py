@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
+from modelharbor.agent.spec import VIEWS_ROOT
 from modelharbor.agent.transfer import TransferError, checked_relative
 from modelharbor.catalog import engine_support
 from modelharbor.catalog.models import (
@@ -25,7 +26,8 @@ from modelharbor.sources.variants import (
     is_companion_table,
     projector_order,
 )
-from modelharbor.tiers import dispatch, roots
+from modelharbor.tiers import dispatch, roots, views
+from modelharbor.tiers.jobs import replaced_copies
 from modelharbor.tiers.moves import MoveError
 
 OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX looks for models
@@ -108,10 +110,16 @@ def files(session: Session, tier: Tier, parts: dict[str, Part],
         folder = dispatch.folder_of(copy)
         if folder is None:
             raise MoveError(f"the recorded copy path for {part.artifact.alias} is invalid")
+        inner = part.path
+        if out_of_reach(part.artifact, tier, part.path) is not None:
+            # The path is the view's: the front door compares it with those oMLX lists.
+            if (view := views.shown(copy, part.path)) is None:
+                return None
+            folder, inner = VIEWS_ROOT, view
         try:
             path = checked_relative(roots.shown(tier, folder))
-            if part.path:
-                path /= checked_relative(part.path)
+            if inner:
+                path /= checked_relative(inner)
         except TransferError as error:
             raise MoveError(
                 f"invalid serving path for {part.artifact.alias}: {error}") from error
@@ -179,6 +187,35 @@ def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
             f"{OMLX_LEVELS} folders below hf")
 
 
+def unseen(artifact: Artifact, tier: Tier, path: str) -> str | None:
+    """Why the front door is not offered the model at `path`: oMLX does not reach it and no
+    view shows it (tiers/views.py). None also while a view it had is being made again."""
+    why = out_of_reach(artifact, tier, path)
+    if why is None:
+        return None
+    row = _on(artifact, tier)
+    if views.shown(row, path) is not None:
+        return None
+    if (problem := views.problem(row, path)) is not None:
+        return f"{why}; no view of it could be made: {problem}"
+    session = object_session(artifact)
+    older = replaced_copies(session, artifact, tier) if session is not None else []
+    return None if any(views.coming(c) for c in (row, *older)) else why
+
+
+def _on(artifact: Artifact, tier: Tier) -> Copy | None:
+    return next((c for c in artifact.copies if c.tier_id == tier.id), None)
+
+
+def awaiting_view(tier: Tier, parts: dict[str, Part]) -> set[int]:
+    """The artifacts of these parts that have a verified copy on `tier` whose view is not
+    there now."""
+    return {p.artifact.id for p in parts.values()
+            if (row := _on(p.artifact, tier)) is not None and row.state == CopyState.verified
+            and out_of_reach(p.artifact, tier, p.path) is not None
+            and views.shown(row, p.path) is None}
+
+
 def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | None:
     """Why the front door is not offered this artifact because of its folder: as a model, or
     as a draft of the `users` that depend on it; or because its lock has several projectors
@@ -193,7 +230,7 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | Non
         offered = artifact.format == "mlx"
     if not offered or not available(artifact, tier):
         return None
-    return out_of_reach(artifact, tier, _primary(artifact))
+    return unseen(artifact, tier, _primary(artifact))
 
 
 def _is_projector(path: str) -> bool:
@@ -212,8 +249,8 @@ def projectors_to_choose(artifact: Artifact) -> list[ArtifactFile]:
 
 
 def _bundled(artifact: Artifact, root: str) -> Part | None:
-    """The draft in an MLX build's own `<build>-mtp` folder. It is as deep as the build, so
-    oMLX finds both or neither: `describe` has already refused a build out of reach."""
+    """The draft in an MLX build's own `<build>-mtp` folder. It is as deep as the build, and
+    has a view of its own where the build has one."""
     if not root or artifact.format != "mlx":
         return None
     main = root.lower() + MTP_SUFFIX + "/"
@@ -255,7 +292,7 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
     if artifact.format == "gguf" and not primary:
         raise MoveError(f"{artifact.label} has no GGUF target in its lock")
     # Of the formats the front door serves, only MLX goes to oMLX.
-    if artifact.format == "mlx" and (why := out_of_reach(artifact, tier, primary)) is not None:
+    if artifact.format == "mlx" and (why := unseen(artifact, tier, primary)) is not None:
         raise MoveError(f"{artifact.label} cannot be served: {why}")
 
     needs: dict[str, Part] = {}
@@ -291,12 +328,12 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
         needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
         own += needs["mmproj"].bytes
     drafts = _linked_drafts(artifact, tier)
-    hidden = {} if artifact.format != "mlx" else {
-        p.artifact.alias: why for p in drafts
-        if (why := out_of_reach(p.artifact, tier, p.path)) is not None}
-    drafts = [p for p in drafts if p.artifact.alias not in hidden]
     if (bundled := _bundled(artifact, primary)) is not None:
         drafts.insert(0, bundled)
         own += bundled.bytes
+    hidden = {} if artifact.format != "mlx" else {
+        p.artifact.alias: why for p in drafts
+        if (why := unseen(p.artifact, tier, p.path)) is not None}
+    drafts = [p for p in drafts if p.artifact.alias not in hidden]
     model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
     return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable, hidden)
