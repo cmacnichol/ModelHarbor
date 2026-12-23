@@ -6,6 +6,7 @@ import {
 } from "../api";
 
 import { removalPrompt } from "../tierRemoval";
+import { opText } from "../transfers";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
 
@@ -637,7 +638,7 @@ export default function Tiers() {
               <ul>
                 {proposal.blocked.map((b, i) => (
                   <li key={i}>
-                    <span className="op op-blocked">{b.op}</span> <span className="mono">{b.alias}</span> on{" "}
+                    <span className="op op-blocked">{opText(b.op)}</span> <span className="mono">{b.alias}</span> on{" "}
                     {b.tier} · <span className="muted">{b.rule}: {b.reason}</span>
                   </li>
                 ))}

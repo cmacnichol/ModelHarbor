@@ -56,10 +56,15 @@ export interface Variant {
   // every other variant, and absent from an older service.
   tables?: TableInfo[];
   suggested_table?: string | null;
+  // GGUF: the repository's vision projectors, the default first, and the one counted in
+  // `dependencies`, `include` and `total_bytes` (see projectorChoice.ts). Absent from an
+  // older service.
+  projectors?: TableInfo[];
+  projector?: string | null;
 }
 
 export interface TableInfo extends FileInfo {
-  total_bytes: number; // the variant with this table
+  total_bytes: number; // the variant with this table (or projector)
   fit: "fits" | "tight" | "too-large";
 }
 
@@ -154,7 +159,14 @@ export interface Artifact {
   personal_use: boolean;
   engines: string[];
   purpose: string[];
-  copies: { tier: string; state: string; path: string; path_mismatch: boolean; filename_problem?: string | null }[];
+  copies: {
+    tier: string;
+    state: string;
+    path: string;
+    path_mismatch: boolean;
+    filename_problem?: string | null;
+    extra_files?: string[]; // projector files given up and not removed yet
+  }[];
   dependencies: string[];
   files?: { path: string; size: number; sha256: string | null }[]; // the lock
   follows: string[]; // a dependency takes the tier of these models; empty otherwise
@@ -172,6 +184,17 @@ export interface Artifact {
   // The update check's last result (docs/tiering.md, "Updates"); null: never checked, or an older service
   update?: UpdateState | null;
   not_offered?: string | null; // why the front door is not offered it; null too with no front door
+  // The vision projectors to choose one of, the default first; empty when there is no choice.
+  choose_projector?: { path: string; size: number }[];
+}
+
+// What choosing one projector would remove, or why the service refuses it now.
+export interface ProjectorPreview {
+  artifact: string;
+  allowed: boolean;
+  refusals: string[];
+  projectors: { path: string; size: number }[];
+  copies: { tier: string; role: string; state: string; kept: string[] }[];
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
@@ -227,7 +250,7 @@ export const NOTE_MAX = 4000;
 
 export interface Job {
   id: number;
-  op: "copy" | "remove" | "download" | "import";
+  op: "copy" | "remove" | "download" | "import" | "trim";
   artifact: string;
   artifact_id: number;
   tier: string;
@@ -270,6 +293,7 @@ export interface DownloadRequest {
   personal_use: boolean | null;
   new_alias?: boolean; // Add as a new alias, beside a held entry of the variant
   table?: string | null; // a split build: the path of the companion table chosen for it
+  projector?: string | null; // the path of the vision projector chosen for it
 }
 
 // A download or import refused because the variant's entry is held at another commit.
@@ -771,6 +795,10 @@ export const api = {
   // The user's confirmed Remove model; `confirm` is the label the confirmation named.
   removeModel: (id: number, confirm: string) =>
     req<RemovalPreview>(`/api/catalog/artifacts/${id}/remove`, post({ confirm })),
+  projectorPreview: (id: number) => req<ProjectorPreview>(`/api/catalog/artifacts/${id}/projector`),
+  // The user's confirmed choice; `remove` is every file the confirmation named.
+  chooseProjector: (id: number, projector: string, remove: string[]) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}/projector`, post({ projector, remove })),
   setNote: (id: number, note: string | null) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ note }) }),
   // Every tag the model is to have, in place of those it has.

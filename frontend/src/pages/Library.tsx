@@ -16,6 +16,7 @@ import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactC
 import LibraryFilters from "../components/LibraryFilters";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
+import ProjectorChoice from "../components/ProjectorChoice";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
 import { downloadAgainHref } from "../modelLink";
@@ -23,6 +24,7 @@ import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsIn
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
+import { opText } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
@@ -352,6 +354,7 @@ export default function Library({ visible, feed, onAddress }: {
         {a.not_offered && (
           <p className="small warn-text">Not offered to the front door: {a.not_offered}.</p>
         )}
+        {(a.choose_projector?.length ?? 0) > 1 && <ProjectorChoice key={`projector-${a.id}`} artifact={a} onChosen={load} />}
         <RevisionHistory key={a.id} artifact={a} />
         <h4>Copies</h4>
         <div className="tier-cell">
@@ -428,11 +431,14 @@ export default function Library({ visible, feed, onAddress }: {
                     {c?.path}
                     {c?.filename_problem && <div className="warn-text">{c.filename_problem}</div>}
                     {c?.path_mismatch && <div className="warn-text">{PATH_MISMATCH}</div>}
+                    {(c?.extra_files?.length ?? 0) > 0 && (
+                      <div className="muted">Still to be removed: {c?.extra_files?.join(", ")}</div>
+                    )}
                   </td>
                   <td className="small">
                     {open.map((j) => (
                       <div key={j.id}>
-                        <span className={`op job-${j.state}`}>{j.state}</span> {j.op}
+                        <span className={`op job-${j.state}`}>{j.state}</span> {opText(j.op)}
                         {j.op === "copy" && j.source_tier && <span className="muted"> from {j.source_tier}</span>}
                         {j.rule === REDOWNLOAD && <span className="muted"> from the source, in place of a copy</span>}
                         {j.state === "running" && j.bytes_total > 0 && (
@@ -443,7 +449,7 @@ export default function Library({ visible, feed, onAddress }: {
                     ))}
                     {waits.map((w, i) => (
                       <div key={`w${i}`}>
-                        <span className="op op-blocked">waiting</span> {w.op} · <span className="muted">{w.reason}</span>
+                        <span className="op op-blocked">waiting</span> {opText(w.op)} · <span className="muted">{w.reason}</span>
                       </div>
                     ))}
                   </td>
