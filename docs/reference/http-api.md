@@ -873,6 +873,7 @@ Access: open (a read).
 | `sort` | query | "best" \| "downloads" \| "likes" \| "updated" \| "trending" | no | `"best"` |
 | `limit` | query | integer | no | `30` |
 | `max_gb` | query | number \| null | no |  |
+| `type` | query | "any" \| "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" | no | `"any"` |
 
 Answers: `200` list[[ModelSummary](#modelsummary)] (application/json).
 

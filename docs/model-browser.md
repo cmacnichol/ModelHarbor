@@ -11,6 +11,7 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 | Result row: name, author, download and like counts, last updated, format badge | Same, plus format badges from repo tags and the [model type](#model-type) badge |
 | Format toggle (GGUF / MLX) | Format filter: MLX, GGUF and Safetensors can be on together (a model with any of them shows); MLX and GGUF default on; **Any** turns the filter off. The Hub's tag filter means "all of", so the source runs one search per format and merges them: re-sorted for downloads, likes and updated, interleaved for best match and trending |
 | — | **Size limit** ("Under … GB"): only repositories with a variant of at most that size; each result shows its smallest variant. Sizes are read per repository (`model_info`), in result order and only until enough results qualify, so a limit makes the search slower. The limit is applied before the result count is cut, across every format's results. A variant counts only when every one of its files has a known size; a repository with no such variant, or whose sizes cannot be read, is left out. In a family, only the members under the limit are listed |
+| — | **Model type** filter: one type at a time, **Any type** by default ([Filtering by model type](#filtering-by-model-type)) |
 | Sort by best match, most downloads, most likes, recently updated | Same sort options |
 | Model card (README) rendered on the model page | Rendered Markdown with tables, with a **Summarize** button (assistant) |
 | "Download options" list: one row per quantization with size and a full-GPU-offload hint | **Variants** list: GGUF quantizations (shards grouped) or the whole MLX repo; size; fit badge for the inference host; "Recommend" (assistant) picks one |
@@ -78,6 +79,27 @@ Search results use the first two, so the type costs a search no request. A famil
 The column is empty while no source read has settled the type (never checked, the base could not be read, or a local artifact) and holds `unknown` when the source was read and names no type. The API and the MCP tools `list_models` and `get_model` return `unknown` for both. The Library shows a known type as a badge on the model's row, and the inspector says **Unknown** when there is none. Superseded and removed artifacts are not checked, so one that had no type keeps none. The type is for display: no storage policy, guard, proposal or front-door inventory entry reads it, and the user cannot set it.
 
 The reranker name rule covers the Embedding tasks because many GGUF rerankers have an empty task field and only the source tag `feature-extraction` (65 of 548 sampled repositories with "rerank" in the name, checked on Hugging Face 2026-12-23; decided by the project owner the same day). It does not cover any other task, or a repository without one.
+
+### Filtering by model type
+
+Discover searches for one type at a time (`type` on `GET /api/sources/hf/models`): Text, Embedding, Reranker, Image, Video or Audio. It combines with the search text, formats, sort and size limit. **Any type**, the default, sends the same requests as a search without the filter. Other and Unknown are not offered, since no search finds them.
+
+The Hub matches one task per search (checked 2026-12-23), so a type runs one search per task and format, up to eight at once. The task is asked for as a source tag, which also finds repositories that name it only there. The tasks are those of the table above:
+
+| Type | Searches per format | With the default MLX and GGUF | With all three formats |
+|---|---|---|---|
+| Text | 11 | 22 | 33 |
+| Embedding | 3 | 6 | 9 |
+| Reranker | 5: `text-ranking`, then `text-classification` and the three Embedding tasks with the word `rerank` added to the search text | 10 | 15 |
+| Image, Video | 4 | 8 | 12 |
+| Audio | 6 | 12 | 18 |
+
+- So a search sends at most 33 list requests. Hugging Face allowed 500 API requests in five minutes without a token on 2026-12-23. The page therefore waits a second after the last keystroke while a type is chosen, instead of 0.3 s.
+- Each search reads the first 100 repositories. The results are merged, each repository once, and sorted by the field the Hub sorts by; for best match that is the trending score, its default order.
+- **The badge's mapping decides what is listed**, not the task searched for. A repository whose task field says another type is dropped, so a reranker with an embedding task is under Reranker and not under Embedding. In a family, only the members of that type are listed.
+- The size limit applies after the merge and before the result count is cut, as without a type. At most the first 120 repositories of the type have their sizes read (one request each), so a low limit can show fewer results than exist.
+- A repository that names no task, in its task field or its source tags, cannot be found this way, and the page says so while a type is chosen. The base model is not asked.
+- The assistant's plain-language search suggests no type: confirming its filters sets the type back to Any.
 
 ## Download
 

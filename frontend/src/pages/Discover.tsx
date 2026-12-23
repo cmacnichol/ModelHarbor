@@ -12,8 +12,12 @@ import {
   type Sort,
 } from "../api";
 import type { ModelAt } from "../modelLink";
-import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
+import { MODEL_TYPE_HINT, TYPE_FILTERS, knownTypeLabel, type TypeFilter } from "../modelType";
 import ModelPage from "./ModelPage";
+
+// A search for a type costs up to 33 requests to the source, which limits how many it takes:
+// wait until the user has stopped typing.
+const TYPED_WAIT_MS = 1000;
 
 const FORMATS: { value: Format; label: string }[] = [
   { value: "mlx", label: "MLX" },
@@ -51,6 +55,7 @@ export default function Discover({
   const [formats, setFormats] = useState<Format[]>(DEFAULT_FORMATS);
   const [sort, setSort] = useState<Sort>("downloads");
   const [maxGb, setMaxGb] = useState<number | null>(null);
+  const [type, setType] = useState<TypeFilter>("any");
   const [results, setResults] = useState<ModelSummary[]>([]);
   const [inLibrary, setInLibrary] = useState<Record<string, LibraryEntry[]>>({});
   const [loading, setLoading] = useState(false);
@@ -69,7 +74,7 @@ export default function Discover({
       setLoading(true);
       setError(null);
       try {
-        const r = await api.search({ query, formats, sort, max_gb: maxGb });
+        const r = await api.search({ query, formats, sort, max_gb: maxGb, type });
         if (id !== seq.current) return;
         setResults(r);
         api.lookup(r.flatMap((m) => m.members)).then(setInLibrary).catch(() => setInLibrary({}));
@@ -78,9 +83,9 @@ export default function Discover({
       } finally {
         if (id === seq.current) setLoading(false);
       }
-    }, 300);
+    }, type === "any" ? 300 : TYPED_WAIT_MS);
     return () => clearTimeout(t);
-  }, [query, formatKey, sort, maxGb]); // formatKey stands for formats
+  }, [query, formatKey, sort, maxGb, type]); // formatKey stands for formats
 
   // The assistant only fills the chips; nothing runs until the user confirms them.
   async function ask() {
@@ -102,6 +107,7 @@ export default function Discover({
     setFormats(draft.formats);
     setSort(draft.sort);
     setMaxGb(draft.max_gb);
+    setType("any"); // the suggestion names no type, so it must not run with one it does not show
     setDraft(null);
   }
 
@@ -142,6 +148,18 @@ export default function Discover({
                 </button>
               ))}
             </div>
+            <select
+              aria-label="Model type"
+              title={MODEL_TYPE_HINT}
+              value={type}
+              onChange={(e) => setType(e.target.value as TypeFilter)}
+            >
+              {TYPE_FILTERS.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
             <select value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
               {SORTS.map((s) => (
                 <option key={s.value} value={s.value}>
@@ -162,6 +180,11 @@ export default function Discover({
               GB
             </label>
           </div>
+          {type !== "any" && (
+            <div className="muted small" role="status">
+              Models that name no task on Hugging Face are not shown while a type is chosen.
+            </div>
+          )}
           <form
             className="row ask"
             onSubmit={(e) => {

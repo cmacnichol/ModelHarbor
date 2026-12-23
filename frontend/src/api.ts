@@ -1,5 +1,5 @@
 // Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
-import type { ModelType } from "./modelType";
+import type { ModelType, TypeFilter } from "./modelType";
 
 export type Format = "gguf" | "mlx" | "safetensors"; // none selected: any format
 // Search filters, as the assistant suggests them and the Discover screen runs them.
@@ -771,10 +771,12 @@ const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.strin
 const enc = (repo: string) => repo.split("/").map(encodeURIComponent).join("/");
 
 export const api = {
-  search: (f: SearchFilters, limit = 40) => {
+  // `type`: only models of that type; the assistant suggests none, so it is not a SearchFilter.
+  search: (f: SearchFilters & { type?: TypeFilter }, limit = 40) => {
     const p = new URLSearchParams({ q: f.query, sort: f.sort, limit: String(limit) });
     f.formats.forEach((x) => p.append("format", x));
     if (f.max_gb) p.set("max_gb", String(f.max_gb));
+    if (f.type && f.type !== "any") p.set("type", f.type);
     return req<ModelSummary[]>(`/api/sources/hf/models?${p}`);
   },
   detail: (repo: string, revision?: string | null) =>
