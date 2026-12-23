@@ -147,7 +147,8 @@ def _items(data: Any, *keys: str) -> list[dict]:
 def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | None,
            loaded: bool, busy: bool, requests: int | None = None,
            tokens_in: int | None = None, tokens_out: int | None = None,
-           *, directory: bool = False, backend: str | None = None) -> dict:
+           *, directory: bool = False, backend: str | None = None,
+           loading: bool = False) -> dict:
     """One model of a report: located by its path where the engine gives one under a tier
     root, else by the id map in agent.yml."""
     tier = folder = file = None
@@ -165,6 +166,8 @@ def _entry(engine: Engine, roots: Mapping[str, Path], model: str, path: str | No
     # An id mapping alone cannot prove that oMLX discovered the folder.
     if directory and found:
         entry["discovered"] = True
+    if loaded and loading:   # counted as loaded, but it may still fail
+        entry["loading"] = True
     return entry
 
 
@@ -187,6 +190,12 @@ def _state_loaded(v: Any) -> bool:
     if isinstance(v, dict):
         return _state_loaded(_first(v, "value", "state", "status"))
     return str(v or "").strip().lower() in _LOADED_WORDS
+
+
+def _state_loading(v: Any) -> bool:
+    if isinstance(v, dict):
+        return _state_loading(_first(v, "value", "state", "status"))
+    return str(v or "").strip().lower() in ("loading", "starting")
 
 
 # ---------------------------------------------------------------- Prometheus text
@@ -330,9 +339,10 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
                 tout = _metric(metrics, "llamacpp:tokens_predicted_total", model=mid)
             busy = bool(metrics and (_metric(metrics, "llamacpp:requests_processing",
                                              model=mid) or 0) > 0)
-            models.append(_entry(engine, roots, mid, path,
-                                 _state_loaded(_first(m, "status", "state")), busy,
-                                 req, tin, tout, backend=engine.type))
+            state = _first(m, "status", "state")
+            models.append(_entry(engine, roots, mid, path, _state_loaded(state), busy,
+                                 req, tin, tout, backend=engine.type,
+                                 loading=_state_loading(state)))
         return {"models": models, "capabilities": _can(
             busy=has("llamacpp:requests_processing"), **counters)}
 
@@ -435,6 +445,7 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
     headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
     rows = _items(_get(http, f"{engine.url}/admin/api/models", headers), "models", "data")
     loaded_ids: set[str] = set()
+    loading_ids = {str(_first(m, "id", "model_id", "name")) for m in rows if m.get("is_loading")}
     busy_ids: set[str] = set()
     sees_busy = False
     try:
@@ -449,6 +460,8 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
                 if not mid:
                     continue
                 loaded_ids.add(mid)
+                if item.get("is_loading"):
+                    loading_ids.add(mid)
                 if (item.get("is_loading") or (_int(item.get("active_requests")) or 0) > 0
                         or (_int(item.get("waiting_requests")) or 0) > 0):
                     busy_ids.add(mid)
@@ -466,6 +479,10 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
             continue
         state = _first(m, "loaded", "is_loaded", "state", "status")
         loaded = _state_loaded(state) or mid in loaded_ids
+        # Loaded for sure only when nothing says it is still being loaded, and its own state,
+        # where it has one, says so too.
+        loading = (mid in loading_ids or _state_loading(state) or not loaded
+                   or (state is not None and not _state_loaded(state)))
         req = tin = tout = None
         try:
             st = _get(http, f"{engine.url}/admin/api/stats", headers,
@@ -487,7 +504,7 @@ def omlx(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
             path, directory = weight, False
         models.append(_entry(engine, roots, mid, path,
                              loaded or mid in busy_ids, mid in busy_ids, req, tin, tout,
-                             directory=directory))
+                             directory=directory, loading=loading))
     return {"models": models, "capabilities": _can(
         busy=sees_busy, refresh=True,
         requests=any(r for r, _ in counted) if counted else None,

@@ -208,6 +208,10 @@ _Avoid_: "engine" for one running process (that is an engine instance)
 **Engine instance**:
 One running process of an engine.
 
+**Engine support**:
+Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user marked it so, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: its registry entry names the type or, when it names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
+_Avoid_: "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
+
 **Engine profile**:
 The load settings the front door uses for one model on one engine, such as context length, whether drafting is on and how many requests run at once. Kept in the front door, by a workload or as a model's default. ModelHarbor only says which drafts match.
 _Avoid_: "engine profile" for what an engine is set up to serve on its own (say the engine is configured to serve the artifact)

@@ -391,7 +391,7 @@ Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
 
 Access: admin token, when one is set.
 
-Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note or tags. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either.
+Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note, tags or incompatible engine types. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either. An engine type marked incompatible is only left out of what the front door is told.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -1012,6 +1012,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `removed_at` | string \| null | no |  |
 | `update` | [UpdateOut](#updateout) \| null | no |  |
 | `not_offered` | string \| null | no |  |
+| `engine_support` | list[[EngineSupportOut](#enginesupportout)] | no | `[]` |
 
 ### ArtifactPatch
 
@@ -1022,6 +1023,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `held` | boolean \| null | no |  |
 | `note` | string \| null | no |  |
 | `tags` | list[string] \| null | no |  |
+| `incompatible_engines` | list[string] \| null | no |  |
 
 ### Automation
 
@@ -1152,6 +1154,16 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `tier` | string \| null | no |  |
 | `source` | "api" \| "mcp" | no | `"api"` |
 | `note` | string \| null | no |  |
+
+### EngineSupportOut
+
+Whether the artifact works with one engine type (docs/host-agent.md, "Engine support"). The hint the front door reads lists the verified and compatible types.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `type` | string | yes |  |
+| `state` | "incompatible" \| "verified" \| "compatible" \| "unknown" | yes |  |
+| `last_seen` | string \| null | yes |  |
 
 ### EnginesIn
 

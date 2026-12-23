@@ -741,3 +741,27 @@ def test_the_backend_is_only_what_the_engine_shows(roots):
     assert only(engines.read(engine("splash"), roots, client(
         {"/v1/models": {"data": [{"id": "a"}]}})))["backend"] == "splash"
     assert only(engines.read(engine("omlx"), roots, client(OMLX_ROUTES)))["backend"] is None
+
+
+# ---------------------------------------------------------------- still loading
+
+def test_a_model_still_being_loaded_is_reported_so(roots):
+    """It counts as loaded for the in-use guard, but it may still fail (issue 235)."""
+    r = engines.read(engine("llama-server"), roots, client({"/models": {"data": [
+        {"id": "up", "status": {"value": "loaded"}},
+        {"id": "coming", "status": {"value": "loading"}},
+        {"id": "down", "status": {"value": "unloaded"}}]}}))
+    assert {m["model"]: (m["loaded"], m.get("loading", False)) for m in r["models"]} == {
+        "up": (True, False), "coming": (True, True), "down": (False, False)}
+
+    r = engines.read(engine("omlx"), roots, client({
+        "/admin/api/models": {"models": [
+            {"id": "up", "loaded": True}, {"id": "silent"}, {"id": "coming", "loaded": False},
+            {"id": "asked", "loaded": False}, {"id": "flag", "is_loading": True, "loaded": True},
+            {"id": "down", "loaded": False}]},
+        "/admin/api/activity": {
+            "requests": ["asked"], "active_models": {"models": [
+                {"id": "up"}, {"id": "silent"}, {"id": "coming", "is_loading": True}]}}}))
+    assert {m["model"]: (m["loaded"], m.get("loading", False)) for m in r["models"]} == {
+        "up": (True, False), "silent": (True, False), "coming": (True, True),
+        "asked": (True, True), "flag": (True, True), "down": (False, False)}

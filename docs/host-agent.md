@@ -936,6 +936,35 @@ How Berth learns which models exist, has them made ready, and reports what it us
 
 Storing, moving, updating and guarding these builds is unchanged. This holds until the host agent makes a path that oMLX finds.
 
+The `engines` of a model and of each draft is the hint from "Engine support", next.
+
+### Engine support
+
+Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an artifact is known to work with. The types are `llama-server`, `omlx`, `splash` and `lm-studio`; the registry spellings `llama-cpp` and `llama.cpp` mean `llama-server`. The first row that applies wins:
+
+| State | When |
+|---|---|
+| Incompatible | The user marked it so. Nothing else does, and a failed load does not |
+| Verified | An engine of that type reported this exact artifact loaded. The time it was last seen is kept; it does not expire |
+| Compatible | The registry entry names the type; when it names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`) |
+| Unknown | Otherwise |
+
+Inventory's `engines` lists the verified and compatible types. An empty list means unknown, not unusable. Berth picks the engine.
+
+**What verifies a type** is stricter than what guards a file (step 10), because a guard may keep too much and evidence may not:
+
+- The engine reported the model by path, and that path is the artifact's own model in its verified copy: a weight file of a GGUF artifact, or the model folder of any other. Another quantization or build in the same folder, a folder two artifacts share, a folder without a file name for GGUF, and a match by alias verify nothing.
+- The load is finished. An agent reports a model an engine is still loading with `loading: true` (optional, no protocol change). It guards as a loaded one, and verifies nothing. An older agent does not send it.
+- It counts for the engine that reported it. Berth's report never counts, also when only Berth reports the load, since it names engines as its host config does and not by type. Neither does llama-swap's, which starts another engine. For Splash the evidence is what its report rests on: the process answers, and its profile or `models:` names the artifact.
+- It is kept for the exact artifact, in the `engine_evidence` table. A new revision, another quantization and another conversion start without any, and so does a registry entry that is locked to other files.
+- A model's load says nothing of its draft. A draft in the model's own files is always listed for `omlx`, unless that type is marked.
+
+**The user's mark** is set in the Library's inspector, **Engines**, **Does not work** (`incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every marked type). It takes the type out of the hint, for a model and for a draft. Clearing it brings the earlier state back, evidence included.
+
+- **A newer revision inherits the marks**, like the note and the tags. Updates apply on their own by default, and without the mark Berth could pick an engine the user has ruled out. The marks are shown and can be cleared if the newer revision works.
+- A new alias beside a held revision, and an alias that the registry gives to another repository or format, start without them.
+- A superseded revision's marks are read-only, and a removed model's cannot be changed until it is restored (`409`).
+
 **Prepare** takes an alias and one listed draft's alias, or `null`. It makes a one-time move to the serving tier of exactly those artifacts, under the **Front door** requester mode in Settings; calls that need the same copies share the move. The agent turns the paths into absolute ones under its serving-tier root.
 
 **While a job removes or replaces a copy** (issue 276), from its claim until the claim ends, neither hook gives out that copy's path. Inventory leaves the model out, or the draft. Prepare answers `202 preparing` and makes no move request. The same holds for every copy that lists a file the job replaces, such as a shared projector. A file that two variants share is not deleted with one of them, so removing one leaves the other available.
