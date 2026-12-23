@@ -11,6 +11,7 @@ import json
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
+from front_door import FrontDoor
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 
@@ -24,7 +25,6 @@ from modelharbor.catalog.models import (
     JobState,
     Tier,
     TransferJob,
-    Workload,
     utcnow,
 )
 from modelharbor.config import Settings, TierConfig
@@ -611,13 +611,11 @@ def _status(client, move_id: int) -> dict:
     return r.json()
 
 
-def test_a_move_the_in_use_guard_stops_is_blocked_with_the_reason(env):
+def test_a_move_the_in_use_guard_stops_is_blocked_with_the_reason(env, monkeypatch):
     client, worker, _ = env
     _set(client, idle="off")
-    busy = _add("busy", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
-    with new_session() as session:
-        session.add(Workload(name="chat", artifact_id=busy, engine="omlx"))
-        session.commit()
+    _add("busy", on=("ssd", "flash"), size=6000, hot_since=LONG_AGO)
+    FrontDoor(monkeypatch, worker).report(("chat", "busy", None))
     _add("new", size=6000)
     move = _move(client, "new", "ssd").json()["id"]
     worker.tick()
@@ -840,7 +838,7 @@ def test_removing_a_variant_keeps_files_another_variant_shares(env):
 
 
 # ------------------------------------------------------------------ in-use older revision
-def test_a_copy_waits_while_the_older_revision_it_replaces_is_in_use(env):
+def test_a_copy_waits_while_the_older_revision_it_replaces_is_in_use(env, monkeypatch):
     client, worker, root = env
     old = _variant("m", "org/m", {"model.safetensors": b"old" * 300}, on=("ssd",))
     with new_session() as session:   # take it out of "current" before the new revision
@@ -850,8 +848,9 @@ def test_a_copy_waits_while_the_older_revision_it_replaces_is_in_use(env):
                    revision="b" * 40)
     with new_session() as session:
         session.get(Artifact, old).superseded_by_id = new
-        session.add(Workload(name="chat", artifact_id=old, engine="omlx"))
         session.commit()
+    door = FrontDoor(monkeypatch, worker)
+    door.report(("chat", "m", None), loaded=(("m", "a" * 40),))
     _assign(client, new, "ssd")
     worker.tick()
     job = client.get("/api/jobs").json()["jobs"][0]
@@ -859,9 +858,7 @@ def test_a_copy_waits_while_the_older_revision_it_replaces_is_in_use(env):
     served = root / "ssd" / "hf" / "org" / "m" / "model.safetensors"
     assert served.read_bytes() == b"old" * 300
 
-    with new_session() as session:
-        session.delete(session.scalars(select(Workload)).one())
-        session.commit()
+    door.report(("chat", "m", None))   # unloaded; the workload follows the new revision
     worker.tick()
     assert client.get("/api/jobs").json()["jobs"][0]["state"] == "done"
     assert served.read_bytes() == b"new" * 300

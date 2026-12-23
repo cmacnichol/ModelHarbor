@@ -10,6 +10,7 @@ import asyncio
 
 import httpx
 import pytest
+from front_door import FrontDoor
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_automation import _add, _call, env  # noqa: F401
@@ -17,7 +18,7 @@ from test_downloads import REV2, Hub
 
 from modelharbor.agent.local import Worker
 from modelharbor.agent.spec import PROTOCOL
-from modelharbor.catalog.models import Artifact, JobState, TransferJob, Workload
+from modelharbor.catalog.models import Artifact, JobState, TransferJob
 from modelharbor.db import new_session
 from modelharbor.mcp_server import build
 from modelharbor.sources.base import ModelSummary
@@ -99,12 +100,10 @@ def test_list_tiers_has_free_and_total_bytes(env):  # noqa: F811
         assert t["total_bytes"] == api[t["name"]]["reported_total"]
 
 
-def test_get_model_shows_copies_in_use_note_and_update(env):  # noqa: F811
-    client, _, _ = env
+def test_get_model_shows_copies_in_use_note_and_update(env, monkeypatch):  # noqa: F811
+    client, worker, _ = env
     art_id = _add("m", on=("ssd", "flash"))
-    with new_session() as session:
-        session.add(Workload(name="coding-default", artifact_id=art_id, engine="llama"))
-        session.commit()
+    FrontDoor(monkeypatch, worker).report(("coding-default", "m", None))
     r = client.patch(f"/api/catalog/artifacts/{art_id}", json={"note": "Long context."})
     assert r.status_code == 200, r.text
     model = _call(build(client), "get_model", model="m")
@@ -123,13 +122,11 @@ def test_get_model_shows_copies_in_use_note_and_update(env):  # noqa: F811
         asyncio.run(build(client).call_tool("get_model", {"model": "nope"}))
 
 
-def test_list_in_use_names_the_reasons(env):  # noqa: F811
-    client, _, _ = env
-    used = _add("used", on=("ssd",))
+def test_list_in_use_names_the_reasons(env, monkeypatch):  # noqa: F811
+    client, worker, _ = env
+    _add("used", on=("ssd",))
     _add("idle")
-    with new_session() as session:
-        session.add(Workload(name="writing-quality", artifact_id=used, engine="llama"))
-        session.commit()
+    FrontDoor(monkeypatch, worker).report(("writing-quality", "used", None))
     assert _call(build(client), "list_in_use") == [
         {"alias": "used", "in_use": [{"kind": "workload", "name": "writing-quality"}],
          "loaded_on": []}]

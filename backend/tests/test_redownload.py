@@ -13,6 +13,7 @@ import hashlib
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
+from front_door import FrontDoor
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
@@ -319,16 +320,12 @@ def test_retiring_does_not_approve_it(env):
     assert fetched == []
 
 
-def test_the_archive_rule_set_to_automatic_does_not_approve_it(env):
+def test_the_archive_rule_set_to_automatic_does_not_approve_it(env, monkeypatch):
     client, worker, fetched = env
     _set(client, archive="auto")
     _add("m")
-    with new_session() as session:  # in use, so idle and pressure leave it on ssd
-        from modelharbor.catalog.models import Workload
-
-        model = session.scalars(select(Artifact)).one()
-        session.add(Workload(name="w", engine="llama", artifact_id=model.id))
-        session.commit()
+    # In use, so idle and pressure leave it on ssd.
+    FrontDoor(monkeypatch, worker).report(("w", "m", None))
     worker.tick()
     assert _jobs(client) == [("download", "m", "archive", REDOWNLOAD, "proposed")]
     archive = next(a for a in client.get("/api/catalog/artifacts").json())["archive"]
