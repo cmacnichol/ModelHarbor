@@ -205,6 +205,26 @@ Read-only: each named tier's folder (under the agent's root for it; protocol 5),
 
 Answers: `200` dict[str, any] (application/json).
 
+### `POST /api/agent/views/claim`
+
+Access: agent token.
+
+The views the serving tier needs (issue 268), for the agent that writes it: no job starts on the tier until its report, or for `lease_s` seconds. `204`: not this agent's work, a job is running there, or nothing to do.
+
+Body (application/json): [ViewsClaimIn](#viewsclaimin)
+
+Answers: `200` any (application/json).
+
+### `POST /api/agent/views/report`
+
+Access: agent token.
+
+Which of those views exist now. `409` when the tier is no longer held for the claim.
+
+Body (application/json): [ViewsReportIn](#viewsreportin)
+
+Answers: `204` no body.
+
 ## agents
 
 ### `GET /api/agents`
@@ -2039,6 +2059,15 @@ The figures for one operation between one pair of tiers. None is "not available"
 | `until` | string | yes |  |
 | `groups` | list[[TransferGroup](#transfergroup)] | no |  |
 
+### UnlistedViews
+
+oMLX lists none of the views on the serving tier (issue 268).
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `folder` | string | yes |  |
+| `aliases` | list[string] | yes |  |
+
 ### UpdateAppliedOut
 
 | Field | Type | Required | Default |
@@ -2109,6 +2138,20 @@ The last update check (docs/tiering.md, "Updates").
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
 
+### ViewsClaimIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `force` | boolean | no | `false` |
+
+### ViewsReportIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `claim` | string | yes |  |
+| `made` | list[string] | no |  |
+| `problems` | dict[str, string] | no |  |
+
 ### WaitingOut
 
 | Field | Type | Required | Default |
@@ -2155,6 +2198,7 @@ The last update check (docs/tiering.md, "Updates").
 |---|---|---|---|
 | `undiscovered` | list[string] | no | `[]` |
 | `unlisted` | list[string] | no | `[]` |
+| `unlisted_views` | [UnlistedViews](#unlistedviews) \| null | no |  |
 | `pending_refresh` | [PendingRefresh](#pendingrefresh) \| null | no |  |
 | `name` | string | yes |  |
 | `type` | string \| null | yes |  |
