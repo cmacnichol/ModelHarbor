@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type TransferStats as Stats } from "../api";
+import { opText } from "../transfers";
 import { figures, PERIODS, route } from "../transferStats";
 
 // How many transfers were done and failed, how much they moved, how long they took and how
@@ -66,7 +67,7 @@ export default function TransferStats({ ended }: { ended: string }) {
               const f = figures(g);
               return (
                 <tr key={`${g.op}/${g.source_tier_id}/${g.tier_id}`}>
-                  <td>{g.op}</td>
+                  <td>{opText(g.op)}</td>
                   <td>{route(g)}</td>
                   <td className="num">{f.done}</td>
                   <td className="num">{f.failed}</td>

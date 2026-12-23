@@ -18,11 +18,13 @@ const OPEN = ["queued", "running", "cancelling"];
 export default function DownloadPanel({
   variant,
   table,
+  projector,
   existing,
   onChanged,
 }: {
   variant: Variant; // a split build: with its chosen table (variantTable.ts)
   table?: string | null; // a split build: the path of the table chosen for it
+  projector?: string | null; // the vision projector to ask for (projectorChoice.ts)
   existing: Artifact | undefined; // this variant's registry entry, when it has one
   onChanged: () => void; // the catalog changed: reload the library box
 }) {
@@ -111,6 +113,7 @@ export default function DownloadPanel({
         personal_use: personal,
         new_alias: newAlias !== undefined,
         table: table ?? null,
+        projector: projector ?? null,
       });
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;

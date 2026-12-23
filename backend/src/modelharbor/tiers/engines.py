@@ -290,7 +290,7 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
     if reason := unknown_load(session):
         return reason
     alias = job.artifact.alias
-    changed = [job.artifact] if job.op == "remove" else [
+    changed = [job.artifact] if job.op in ("remove", "trim") else [
         c.artifact for c in dispatch.changed_copies(session, job)]
     # Other models that list a file this job replaces: held while loaded or loading only. A
     # workload would hold back each one's update for as long as it points to the other.

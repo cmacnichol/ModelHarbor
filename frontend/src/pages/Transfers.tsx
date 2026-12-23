@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, gb, type Job, type MovePhase } from "../api";
 import TransferStats from "../components/TransferStats";
-import { transferTimes } from "../transfers";
+import { opText, transferTimes } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 // What an open move request is doing now (GET /api/moves, `phase`).
@@ -40,10 +40,10 @@ export function jobAgent(j: Job) {
 // docs/tiering.md "Copy routing"): only ever proposed; the user's approval is the only one.
 export const REDOWNLOAD = "redownload";
 
-// A removal that Remove model started is not cancelled: the model stays removed. A failed
+// A removal that Remove model or the choice of a projector started is not cancelled. A failed
 // download or import is cancelled to dismiss it (an import is not retried).
 const cancellable = (j: Job) =>
-  j.rule !== "remove-model" &&
+  j.rule !== "remove-model" && j.rule !== "projector" &&
   (j.state === "queued" ||
   (j.state === "running" && j.op !== "remove") ||
   ((j.op === "download" || j.op === "import") && j.state === "failed"));
@@ -64,7 +64,7 @@ export function TransferPreview({ feed }: { feed: TransferFeed }) {
             {group.jobs.map((j) => (
               <li key={j.id}>
                 <strong>{j.artifact}</strong>
-                <div className="small muted">{j.op} · {j.tier} · {j.state}</div>
+                <div className="small muted">{opText(j.op)} · {j.tier} · {j.state}</div>
                 <Progress job={j} />
               </li>
             ))}
@@ -177,7 +177,7 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
             <ul className="jobs">
               {group.waiting.map((w, i) => (
                 <li key={i}>
-                  <span className="op op-blocked">waiting</span> {w.op} <span className="mono">{w.artifact}</span>{" "}
+                  <span className="op op-blocked">waiting</span> {opText(w.op)} <span className="mono">{w.artifact}</span>{" "}
                   {w.op === "copy" ? "to" : "from"} {w.tier} · <span className="muted">{w.reason}</span>
                 </li>
               ))}
@@ -214,7 +214,7 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
                     />
                   )}{" "}
                   <strong>{j.artifact}</strong>
-                  <div className="small muted">{j.op}{jobAgent(j)}</div>
+                  <div className="small muted">{opText(j.op)}{jobAgent(j)}</div>
                 </div>
                 <div>
                   {j.op === "copy"

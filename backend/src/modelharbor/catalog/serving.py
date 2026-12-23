@@ -11,8 +11,20 @@ from sqlalchemy.orm import Session
 
 from modelharbor.agent.transfer import TransferError, checked_relative
 from modelharbor.catalog import engine_support
-from modelharbor.catalog.models import Artifact, Copy, CopyState, DependencyKind, Tier
-from modelharbor.sources.variants import MTP_SUFFIX, build_folder, is_companion_table
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    DependencyKind,
+    Tier,
+)
+from modelharbor.sources.variants import (
+    MTP_SUFFIX,
+    build_folder,
+    is_companion_table,
+    projector_order,
+)
 from modelharbor.tiers import dispatch, roots
 from modelharbor.tiers.moves import MoveError
 
@@ -169,7 +181,11 @@ def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
 
 def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | None:
     """Why the front door is not offered this artifact because of its folder: as a model, or
-    as a draft of the `users` that depend on it. None for one left out for another reason."""
+    as a draft of the `users` that depend on it; or because its lock has several projectors
+    and the user has not chosen one. None for one left out for another reason."""
+    if not users and available(artifact, tier) and (several := projectors_to_choose(artifact)):
+        return (f"its lock has {len(several)} vision projectors, and it is served with one: "
+                "choose the one to keep")
     if users:
         offered = any(d.requires_id == artifact.id and d.kind == DependencyKind.draft
                       for u in users if u.format == "mlx" for d in u.dependencies)
@@ -182,6 +198,17 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | Non
 
 def _is_projector(path: str) -> bool:
     return "mmproj" in PurePosixPath(path).name.lower() and path.lower().endswith(".gguf")
+
+
+def projectors_to_choose(artifact: Artifact) -> list[ArtifactFile]:
+    """The projectors in the lock of an artifact that has several, the default first: the
+    user chooses the one it keeps (tiers/projectors.py). Empty for one with none or one, and
+    for one whose projector is an artifact of its own, linked as a dependency."""
+    several = [f for f in artifact.files if _is_projector(f.path)]
+    if artifact.format != "gguf" or len(several) < 2 or any(
+            d.kind == DependencyKind.projector for d in artifact.dependencies):
+        return []
+    return projector_order(several)
 
 
 def _bundled(artifact: Artifact, root: str) -> Part | None:
@@ -259,7 +286,8 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
     projectors = [f for f in artifact.files if _is_projector(f.path)]
     if "mmproj" not in needs and projectors:
         if len(projectors) > 1:
-            raise MoveError(f"more than one projector in the lock for {artifact.label}")
+            raise MoveError(f"more than one projector in the lock for {artifact.label}: "
+                            "choose one in the Library")
         needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
         own += needs["mmproj"].bytes
     drafts = _linked_drafts(artifact, tier)

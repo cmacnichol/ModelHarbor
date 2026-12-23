@@ -41,6 +41,7 @@ from modelharbor.tiers import automation as auto
 from modelharbor.tiers import moves, release
 from modelharbor.tiers.policy import (
     OCCUPYING,
+    PROJECTOR,
     REDOWNLOAD,
     REMOVE_MODEL,
     TRANSFERRING,
@@ -81,6 +82,8 @@ DOWNLOAD = "download"
 # where they are, then moves them into the library layout on the same tier.
 IMPORT = "import"
 USER_OPS = (DOWNLOAD, IMPORT)
+# Remove the projector files a copy has beyond its lock; the copy stays (rule `projector`).
+TRIM = "trim"
 # A download an MCP or API client asked for (POST /api/downloads/requests): only ever
 # proposed, and the user's approval of it is the Download click.
 DOWNLOAD_REQUEST = "download-request"
@@ -93,7 +96,7 @@ def _room(session: Session, tier: Tier,
     its budget and the free space an agent reports (`policy.archive_room`). None when nothing
     limits it. `excluding` leaves one artifact's own copy out of the count."""
     used = sum(
-        c.artifact.total_bytes or 0
+        (c.artifact.total_bytes or 0) + sum(f["size"] for f in c.extra_files or ())
         for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
         if c.state.value in OCCUPYING and c.artifact_id != excluding
     )
@@ -141,15 +144,16 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     from modelharbor.tiers.state import in_use_ids, in_use_reasons, unknown_load
 
     serving = job.tier.role == TierRole.serving
-    changed = dispatch.changed_copies(session, job) if job.op != "remove" else []
+    removes = job.op in ("remove", TRIM)
+    changed = [] if removes else dispatch.changed_copies(session, job)
     replaced = [c for c in changed if c.artifact.alias == job.artifact.alias]
     shared = [c for c in changed if c not in replaced]   # another model lists the same file
-    if (serving and (job.op == "remove" or changed) and (why := unknown_load(session))):
+    if (serving and (removes or changed) and (why := unknown_load(session))):
         return "guard", f"waiting: {why}"
-    if (serving and (job.op == "remove" or changed)
+    if (serving and (removes or changed)
             and (why := engines.front_door_silent(session))):
         return "guard", f"waiting: {why}"   # the fresh read would release the job
-    if job.op == "remove":
+    if removes:
         return None  # the planner checks the remaining removal guards at claim time
     busy = in_use_ids(session) if replaced else set()
     held = {c.artifact_id for c in replaced} & busy
@@ -629,6 +633,9 @@ def cancel(session: Session, job: TransferJob) -> None:
         # The user's confirmed Remove model approved it, and the artifact stays removed:
         # cancelled, it would be queued again. Download again restores the model instead.
         raise ValueError("a removal that Remove model started cannot be cancelled")
+    if job.rule == PROJECTOR:
+        # The lock lists one projector already; the choice approved removing these files.
+        raise ValueError("the removal of projector files a choice gave up cannot be cancelled")
     if job.state not in allowed:
         raise ValueError(f"a {job.state.value} job cannot be cancelled")
     proposed_update = job.rule == UPDATE and job.state == JobState.proposed
@@ -728,7 +735,7 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
                     StagingCleanup.tier_id == job.tier_id,
                     StagingCleanup.folder == folder)) is None:
                 session.add(StagingCleanup(tier_id=job.tier_id, folder=folder))
-        if row is not None and row.state == CopyState.transferring:
+        if row is not None and row.state == CopyState.transferring and job.op != TRIM:
             if job.op == DOWNLOAD and not cancelling:
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
             else:

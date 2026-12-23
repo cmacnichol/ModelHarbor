@@ -122,6 +122,10 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
         raise UpdateError(409, f"{art.repo} has no {art.format} {art.quantization or 'default'}"
                                f" variant at {_short(commit)}")
     revision = v.revision or detail.revision or commit
+    try:   # the projector the artifact has, never the repository's default in its place
+        v = updates.own_projectors(art, v)
+    except updates.ProjectorGone as e:
+        raise UpdateError(409, str(e)) from e
     # An imported entry's include filter carries over: the update locks and downloads only
     # the files the artifact had selected, not every file of the variant.
     v = updates.filtered_variant(art, v)

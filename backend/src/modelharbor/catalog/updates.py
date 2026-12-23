@@ -31,7 +31,13 @@ from modelharbor.sources.base import (
     VariantInfo,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder, is_split_main, is_table, is_trunk
+from modelharbor.sources.variants import (
+    build_folder,
+    is_projector,
+    is_split_main,
+    is_table,
+    is_trunk,
+)
 
 log = logging.getLogger("modelharbor.updates")
 
@@ -190,6 +196,36 @@ def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
     return v.with_table(mine[0]) if len(mine) == 1 else None
 
 
+class ProjectorGone(LookupError):
+    """The source no longer has the projector an artifact is locked with. The message says
+    so: an update never puts another one in its place."""
+
+
+def locked_projectors(art: Artifact) -> list[str]:
+    """The paths of the vision projectors in the artifact's own lock."""
+    return [f.path for f in art.files
+            if is_projector(f.path) and f.path.lower().endswith(".gguf")]
+
+
+def own_projectors(art: Artifact, v: VariantInfo) -> VariantInfo:
+    """`v` with the projectors in the artifact's lock in place of the default one, so the
+    others a repository offers, or adds later, are no change (issue 280). An artifact locked
+    with none keeps none, and one locked with several before one could be chosen keeps them
+    until the user chooses. Raises ProjectorGone when `v` lacks one of them."""
+    mine = locked_projectors(art)
+    if v.format != "gguf" or not art.files:
+        return v
+    offered = {p.path for p in v.projectors} or {
+        f.path for f in v.dependencies if is_projector(f.path)}
+    gone = sorted(set(mine) - offered)
+    if gone:
+        left = f"it has {', '.join(sorted(offered))}" if offered else "it has none now"
+        raise ProjectorGone(f"{art.repo} no longer has the projector {', '.join(gone)} at "
+                            f"commit {(v.revision or '?')[:8]} ({left}). It is not replaced by "
+                            "another one: download that commit with the projector you want")
+    return v.with_projectors(mine) if v.projectors else v
+
+
 def _selects(art: Artifact) -> list[str] | None:
     """The artifact's include as a filter, or None. It filters when any entry is a pattern
     (a registry import's `include`), and then every entry counts, literal paths included
@@ -238,7 +274,7 @@ def _backfill(art: Artifact, detail: ModelDetail) -> int:
     v = variant_for(art, detail.variants)
     if v is None:
         return 0
-    ids = {f.path: f.blob_id for f in [*v.files, *v.dependencies]}
+    ids = {f.path: f.blob_id for f in [*v.files, *v.dependencies, *v.projectors]}
     n = 0
     for f in _needs_blob_ids(art):
         blob = ids.get(f.path)
@@ -287,6 +323,11 @@ def _check_one(art: Artifact, latest: ModelDetail, source: Source,
                 _backfill(art, at_commit[art.revision])
     if commit == art.revision:
         _record(art, "current", commit, [], now)
+        return
+    try:
+        v = own_projectors(art, v)
+    except ProjectorGone as e:
+        _record_error(art, str(e), now)
         return
     changed = compare(art.files, variant_files(art, v))
     if not changed:

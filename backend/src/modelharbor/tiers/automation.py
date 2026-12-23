@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Setting
-from modelharbor.tiers.policy import REDOWNLOAD, UPDATE, UPDATE_COPY
+from modelharbor.tiers.policy import PROJECTOR, REDOWNLOAD, UPDATE, UPDATE_COPY
 
 KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
@@ -25,9 +25,10 @@ Source = Literal[PublicSource, "front_door"]
 # an assignment (pinned, policy, assigned, retire), an approved move request, the archive
 # copy a Download click approved (download), the removals the user's confirmed Remove
 # model approved (remove-model), and the copies of an approved update (update-copy, rule 12:
-# its approval is the update's).
+# its approval is the update's), and the removal of the projector files the user's choice of
+# one gave up (projector).
 APPROVED_RULES = frozenset({"pinned", "policy", "assigned", "retire", "request", "download",
-                            "remove-model", UPDATE_COPY})
+                            "remove-model", UPDATE_COPY, PROJECTOR})
 # Rules the user switches: off, propose or automatic.
 RULES = ("demand", "idle", "pressure", "archive", UPDATE)
 # Rules that tidy up; an "auto" one starts jobs only inside the time window, if one is set.

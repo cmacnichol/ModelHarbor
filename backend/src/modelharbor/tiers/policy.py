@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 # "download" only as rule `redownload`'s proposal, in place of a copy no agent can make.
-Op = Literal["copy", "remove", "download"]
+# "trim" removes the files a copy has beyond its lock (`ArtifactView.extras`); the copy stays.
+Op = Literal["copy", "remove", "download", "trim"]
 TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment",
                       "automation"]
 # Rules the user switches on for the automation pass; the assignment rules always run in it.
@@ -38,6 +39,9 @@ TRANSFERRING = "a copy is transferring"
 # copy of an older revision of its alias, replacing it in place (docs/tiering.md, "Updates").
 UPDATE = "update"
 UPDATE_COPY = "update-copy"
+# Rule 13: remove the projector files the user gave up when choosing one for an artifact
+# locked with several (docs/tiering.md, "Choosing one projector").
+PROJECTOR = "projector"
 
 
 @dataclass(frozen=True)
@@ -139,6 +143,9 @@ class ArtifactView:
     pending_copies: set[str] = field(default_factory=set)
     required_deps: list[str] | None = None  # unconditional dependencies, when known
     dependency_in_use: bool = False
+    # Tier -> bytes of the files its copy has that the lock no longer lists: the projectors
+    # the user gave up, whose removal the choice approved (rule `projector`).
+    extras: dict[str, int] = field(default_factory=dict)
     # In use only because a front door has it loaded, and the user retired it or removed the
     # model: its serving copy may go, once the front door released it (tiers/release.py).
     releasable: bool = False
@@ -261,7 +268,8 @@ class _Planner:
 
     # ------------------------------------------------------------ helpers
     def _usage(self, tier: str) -> int:
-        return sum(self.arts[a].bytes for a in self.present[tier] if a in self.arts)
+        return sum(self.arts[a].bytes + self.arts[a].extras.get(tier, 0)
+                   for a in self.present[tier] if a in self.arts)
 
     def _usage_all(self) -> dict[str, int]:
         return {t.name: self._usage(t.name) for t in self.tiers}
@@ -963,6 +971,35 @@ class _Planner:
             return "the archive copy goes last, once the other copies are removed"
         return None
 
+    def rule_projector(self) -> None:
+        """Choosing one projector (issue 280): the projector files the user gave up are
+        removed from every copy that still has them, the archive copy's included. No copy
+        goes: each keeps every file its lock lists, so neither the archive guard nor the
+        last-copy guard is about this. A removed artifact's files go with its copies."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            for tier in sorted((t for t in a.extras if t in self.tier),
+                               key=lambda t: self.tier[t].level):
+                if a.removed or a.copies.get(tier) not in OCCUPYING:
+                    continue
+                why = self._extras_guard(a, tier)
+                if why:
+                    self._block("trim", a.alias, tier, PROJECTOR, why)
+                    continue
+                self.p.actions.append(Action("trim", a.alias, tier, a.extras[tier], PROJECTOR,
+                                             "another projector was chosen for this model"))
+
+    def _extras_guard(self, a: ArtifactView, tier: str) -> str | None:
+        """What keeps the projector files the user gave up on `tier` for now."""
+        if a.protected:
+            return "protected: clear Protected first"
+        if a.copies.get(tier) == "transferring":
+            return TRANSFERRING
+        if self.tier[tier].unknown_load:
+            return self.tier[tier].unknown_load
+        if tier == self.hot and a.alias in self.in_use:
+            return "in use" if a.in_use else "in use as a dependency"
+        return None
+
     # ------------------------------------------------------------ manual
     def manual(self, trig: Trigger) -> None:
         tier = trig.tier or self.hot
@@ -1015,6 +1052,7 @@ def evaluate(
         pl.rule_home()
         pl.rule_retire()
         pl.rule_download_archive()
+        pl.rule_projector()
     elif k == "automation":
         # What runs in the background: the assignments, approved move requests, and the
         # rules the user switched on. Who may run unattended is decided by the caller.
@@ -1026,6 +1064,7 @@ def evaluate(
         pl.rule_download_archive()
         pl.rule_requests(trigger.moves)
         pl.rule_update_copies()
+        pl.rule_projector()
         if "demand" in trigger.rules:
             pl.rule_demand(trigger.aliases)
         if "idle" in trigger.rules:
@@ -1041,6 +1080,7 @@ def evaluate(
         pl.rule_retire()
         pl.rule_download_archive()
         pl.rule_update_copies()
+        pl.rule_projector()
         pl.rule_archive()
     if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):
         pl.rule_pressure()

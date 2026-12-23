@@ -16,7 +16,7 @@ from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source
-from modelharbor.catalog import limits
+from modelharbor.catalog import limits, updates
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -38,7 +38,7 @@ from modelharbor.catalog.registry import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source, VariantInfo
-from modelharbor.sources.variants import is_table
+from modelharbor.sources.variants import is_projector, is_table
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import default_tier, list_tiers
@@ -58,6 +58,10 @@ class DownloadIn(BaseModel):
     # A split build only: the path of the companion table to download it with, one of the
     # variant's `tables`. Required for a split build; refused for any other variant.
     table: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
+    # A GGUF variant with a vision projector only: the path of the one to download it with,
+    # one of the variant's `projectors`. When omitted: the one an entry of this variant is
+    # locked with, else the default (docs/model-browser.md, "Variant parsing").
+    projector: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
     tier_id: int | None = None    # destination; the default tier when omitted
     # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
     # None leaves an existing artifact's assignment alone (a new one starts automatic).
@@ -145,6 +149,56 @@ def _with_table(repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
                                  f"{table_needed(repo, v)}") from None
 
 
+def _with_projector(v: VariantInfo, before: Artifact | None, revision: str,
+                    projector: str | None) -> VariantInfo:
+    """The variant with the one projector it is locked with: the one the request names, else
+    the one the entry it moves to another commit has, else the default. Refused when that
+    commit offers none at all: the update would take image support from every copy."""
+    label = f"{v.quantization or v.key} of {v.repo}"
+    offered = [p.path for p in v.projectors]
+    if projector:
+        if projector not in offered:
+            why = (f"{projector} is not a projector of {v.repo}. Choose one of: "
+                   f"{', '.join(offered)}" if offered else
+                   f"{label} has no vision projector: it takes none")
+            raise HTTPException(422, why)
+        return v.with_projector(projector)
+    has = updates.locked_projectors(before) if before is not None else []
+    if before is None or not has or before.revision == revision or before.held:
+        return v   # a held entry is refused as such (_entry), which offers a new alias
+    if not offered:
+        if before.removed or any(is_projector(d.path) for d in v.dependencies):
+            return v   # no copy is left to lose one, or the variant brings its own
+        raise HTTPException(409, f"{before.alias} has the projector {', '.join(has)}, and "
+                                 f"{v.repo} has no projector at {revision[:8]}: the model could "
+                                 "no longer read images. Keep the revision you have, or hold it "
+                                 "in the Library and add this commit as a new alias")
+    if len(has) != 1:
+        return v
+    if has[0] not in offered:
+        raise HTTPException(409, f"{before.alias} has the projector {has[0]}, which {v.repo} "
+                                 f"no longer has at {revision[:8]}. Name the one to download "
+                                 f"instead: {', '.join(offered)}")
+    return v.with_projector(has[0])
+
+
+def _check_same_projector(entry: Artifact | None, revision: str,
+                          projector: str | None) -> None:
+    """Refuse a projector other than the one the entry is locked with at this same commit,
+    as `_check_same_table` does for a table."""
+    if entry is None or not projector or entry.revision != revision or not entry.files:
+        return
+    has = updates.locked_projectors(entry)
+    if has == [projector]:
+        return
+    if len(has) > 1:
+        raise HTTPException(409, f"{entry.alias} is locked at this commit with several "
+                                 f"projectors ({', '.join(has)}): choose one in the Library")
+    raise HTTPException(409, f"{entry.alias} is locked at this commit with "
+                             f"{f'the projector {has[0]}' if has else 'no projector'}: it is "
+                             "not downloaded with another one at the same commit")
+
+
 def _check_same_table(before: Artifact | None, v: VariantInfo, revision: str,
                       table: str | None) -> None:
     """Refuse a table other than the one the entry is locked with at this same commit: the
@@ -201,11 +255,13 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
                                                         body.alias)
     except EntryError:
         before = None   # _entry answers with the same error
+    v = _with_projector(v, before, revision, body.projector)
     updating = (before is not None and before.revision not in (None, revision)
                 and not before.removed)
     art = _entry(session, body, v, revision, license_)
     try:   # the entry as resolved: the alias may have gone back to an earlier revision
         _check_same_table(art, v, revision, body.table)
+        _check_same_projector(art, revision, body.projector)
     except HTTPException:
         session.rollback()
         raise
@@ -264,6 +320,8 @@ class DownloadRequestIn(BaseModel):
     alias: str | None = Field(default=None, max_length=limits.size(Artifact.alias))
     # A split build only: the companion table asked for (as DownloadIn.table).
     table: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
+    # The vision projector asked for (as DownloadIn.projector).
+    projector: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
     tier: str | None = Field(default=None, max_length=limits.size(Tier.name))  # name
     source: Literal["api", "mcp"] = "api"
     note: str | None = Field(default=None, max_length=300)  # why, for the user to read
@@ -283,13 +341,15 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     (only the user downloads it again)."""
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
-                      alias=body.alias, table=body.table)
+                      alias=body.alias, table=body.table, projector=body.projector)
     v, revision, license_ = _variant(src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:
         raise HTTPException(e.status, e.payload()) from e
+    v = _with_projector(v, before, revision, body.projector)
     _check_same_table(before, v, revision, body.table)
+    _check_same_projector(before, revision, body.projector)
     if before is not None and before.removed:
         raise HTTPException(409, f"{before.alias} was removed from the library: only the user "
                                  "downloads it again")

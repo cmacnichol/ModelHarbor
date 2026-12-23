@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
-from modelharbor.catalog import engine_support, serving, updates
+from modelharbor.catalog import engine_support, limits, serving, updates
 from modelharbor.catalog import tags as tagging
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
@@ -23,6 +23,7 @@ from modelharbor.catalog.models import (
     NOTE_MAX,
     OPEN_JOB_STATES,
     Artifact,
+    ArtifactFile,
     Copy,
     CopyState,
     JobState,
@@ -36,7 +37,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import removal, roots
+from modelharbor.tiers import projectors, removal, roots
 from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
@@ -51,6 +52,9 @@ class CopyOut(BaseModel):
     path: str  # the copy's folder in the tier's own style
     filename_problem: str | None = None
     path_mismatch: bool = False  # recorded outside the tier root: no job runs on it
+    # Projector files it still has beyond the lock, until a transfer job has removed them
+    # (docs/tiering.md, "Choosing one projector").
+    extra_files: list[str] = []
 
 
 class FileOut(BaseModel):
@@ -131,9 +135,13 @@ class ArtifactOut(BaseModel):
     removed: Literal["removing", "removed"] | None = None
     removed_at: str | None = None
     update: UpdateOut | None = None  # None until the update check has looked at it
-    # Why the front door is not offered it: a build in a folder oMLX does not look in
-    # (docs/host-agent.md, "Front door hooks"). None too while no agent lists a front door.
+    # Why the front door is not offered it: a build in a folder oMLX does not look in, or
+    # several projectors in the lock (docs/host-agent.md, "Front door hooks"). None too while
+    # no agent lists a front door.
     not_offered: str | None = None
+    # The vision projectors to choose one of, the default first; empty when its lock has none
+    # or one (docs/tiering.md, "Choosing one projector").
+    choose_projector: list[FileOut] = []
     engine_support: list[EngineSupportOut] = []  # every engine type, with its state
 
 
@@ -251,7 +259,9 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         copies=[CopyOut(tier=c.tier.name, state=c.state.value,
                         path=roots.shown(c.tier, c.path),
                         filename_problem=copy_filename_problem(c),
-                        path_mismatch=bool(c.path_mismatch)) for c in a.copies],
+                        path_mismatch=bool(c.path_mismatch),
+                        extra_files=[f["path"] for f in c.extra_files or ()])
+                for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         follows=[] if a.superseded or a.removed
         else sorted(u.label for u in users.get(a.id, [])),
@@ -268,6 +278,9 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         update=update_out(a),
         not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []))
         if usage and usage.offered_from else None,
+        choose_projector=[] if a.superseded or a.removed else [
+            FileOut(path=f.path, size=f.size, sha256=f.sha256)
+            for f in serving.projectors_to_choose(a)],
         engine_support=[EngineSupportOut(
             type=s.type, state=s.state.value,
             last_seen=s.last_seen.isoformat() if s.last_seen else None)
@@ -534,6 +547,72 @@ def remove_model(artifact_id: int, body: RemoveIn, request: Request, session: Se
     reconcile(session, cfg.policy.idle_days)
     wake(request)
     return out
+
+
+class ProjectorCopyOut(BaseModel):
+    tier: str
+    role: str
+    state: str
+    # Of the projectors in the lock, those another model's copy on this tier lists too: they
+    # stay on it, whatever is chosen.
+    kept: list[str]
+
+
+class ProjectorChoiceOut(BaseModel):
+    """What choosing one projector would remove, and why it is refused now (docs/tiering.md,
+    "Choosing one projector"). The Library's confirmation shows exactly this."""
+
+    artifact: str
+    allowed: bool
+    refusals: list[str]
+    projectors: list[FileOut]       # in the lock, the default first
+    copies: list[ProjectorCopyOut]  # every copy, hottest first, the archive copy included
+
+
+class ProjectorIn(BaseModel):
+    projector: str = Field(max_length=limits.size(ArtifactFile.path))  # the one to keep
+    # The files the confirmation named: every other projector in the lock. A request that
+    # names others is refused, so nothing is removed that the user was not shown.
+    remove: list[str] = Field(max_length=100)
+
+
+@router.get("/artifacts/{artifact_id}/projector", response_model=ProjectorChoiceOut)
+def projector_preview(artifact_id: int, session: SessionDep) -> ProjectorChoiceOut:
+    """The projectors an artifact is locked with and the copies that hold them, for one that
+    has several; or why no choice can be made now."""
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    p = projectors.plan(session, art)
+    paths = {f.path for f in p.projectors}
+    return ProjectorChoiceOut(
+        artifact=art.label, allowed=not p.refusals, refusals=p.refusals,
+        projectors=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in p.projectors],
+        copies=[ProjectorCopyOut(tier=c.tier.name, role=c.tier.role, state=c.state.value,
+                                 kept=sorted(paths & p.shared.get(c.id, set())))
+                for c in sorted(art.copies, key=lambda c: c.tier.level)])
+
+
+@router.post("/artifacts/{artifact_id}/projector", response_model=ArtifactOut)
+def choose_projector(artifact_id: int, body: ProjectorIn, request: Request,
+                     session: SessionDep,
+                     cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """The user confirmed which vision projector an artifact locked with several keeps. The
+    lock lists that one from now on, and the click approves removing the others' files from
+    every copy, the archive copy included; agents delete them. Nothing is deleted here, and
+    nothing is downloaded."""
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    try:
+        projectors.choose(session, art, body.projector, body.remove)
+    except projectors.ChoiceError as e:
+        session.rollback()
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return out_one(art)
 
 
 @router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])

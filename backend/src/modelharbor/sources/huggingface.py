@@ -24,6 +24,7 @@ from modelharbor.sources.base import (
     FormatFilter,
     ModelDetail,
     ModelSummary,
+    ProjectorInfo,
     SortKey,
     SourceError,
     SourceGated,
@@ -243,6 +244,11 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
                           fit=fit(v.total_bytes + (t.size or 0), memory_budget_gb))
                 for t in v.tables],
         suggested_table=suggested.path if suggested else None,
+        projectors=[ProjectorInfo(**p.__dict__, total_bytes=with_p,
+                                  fit=fit(with_p, memory_budget_gb))
+                    for p in v.projectors
+                    for with_p in [total - (v.projectors[0].size or 0) + (p.size or 0)]],
+        projector=v.projectors[0].path if v.projectors else None,
     )
 
 

@@ -9,6 +9,7 @@ import DownloadPanel from "./DownloadPanel";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
+import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
@@ -45,6 +46,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   // The companion table the user chose for a split build, by variant id; a variant not in
   // it shows its initial selection (variantTable.ts).
   const [tables, setTables] = useState<Record<string, string>>({});
+  // The vision projector the user chose, by variant id, in the same way (projectorChoice.ts).
+  const [projectors, setProjectors] = useState<Record<string, string>>({});
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -65,6 +68,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     setError(null);
     setChosen(null);
     setTables({});
+    setProjectors({});
     setAdvice(null);
     setSummary(null);
     api
@@ -115,16 +119,26 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
       .catch(() => setLibrary([]));
   }
 
-  // Every variant as it would download: a split build with its chosen table, so its row,
-  // size, fit and files count that table. The entry already in the library decides the
-  // first selection (the table it is locked with).
+  // Every variant as it would download: with its chosen projector and, for a split build, its
+  // chosen table, so its row, size, fit and files count them. The entry already in the
+  // library decides the first selection (what it is locked with).
   const variants = useMemo(() => {
-    const locked = (v: Variant) =>
-      (library ?? [])
-        .filter((a) => !a.superseded && a.repo === v.repo && (a.quantization ?? "default") === (v.quantization ?? "default"))
-        .flatMap((a) => (a.files ?? []).map((f) => f.path));
-    return (detail?.variants ?? []).map((v) => withTable(v, tables[v.id] ?? initialTable(v, locked(v))));
-  }, [detail, library, tables]);
+    const entries = (v: Variant) =>
+      (library ?? []).filter(
+        (a) => !a.superseded && a.repo === v.repo && (a.quantization ?? "default") === (v.quantization ?? "default"),
+      );
+    const locked = (v: Variant) => entries(v).flatMap((a) => (a.files ?? []).map((f) => f.path));
+    // As `inLibrary` below: the entry at this commit, else the one a new commit goes to.
+    const entry = (v: Variant) => {
+      const same = entries(v);
+      return (
+        same.find((a) => v.revision && a.revision === v.revision) ?? same.find((a) => !a.folder.includes("@")) ?? same[0]
+      );
+    };
+    return (detail?.variants ?? [])
+      .map((v) => withProjector(v, projectors[v.id] ?? initialProjector(v, entry(v))))
+      .map((v) => withTable(v, tables[v.id] ?? initialTable(v, locked(v))));
+  }, [detail, library, tables, projectors]);
   const chosenVariant = useMemo(() => variants.find((v) => v.id === chosen) ?? null, [variants, chosen]);
   // The table that makes the chosen variant what it is shown as (null: it takes none).
   const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
@@ -332,9 +346,33 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     </span>
                   </label>
                 )}
+                {(chosenVariant.projectors?.length ?? 0) > 1 && (
+                  <label className="table-choice small">
+                    Vision projector
+                    <select
+                      value={chosenVariant.projector ?? ""}
+                      disabled={projectorFixed(chosenVariant, inLibrary(chosenVariant))}
+                      onChange={(e) => setProjectors({ ...projectors, [chosenVariant.id]: e.target.value })}
+                    >
+                      {chosenVariant.projectors?.map((p, i) => (
+                        <option key={p.path} value={p.path} title={p.path}>
+                          {tableName(p.path)} · {gb(p.size)}{i === 0 ? " (default)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="muted">
+                      {!projectorFixed(chosenVariant, inLibrary(chosenVariant))
+                        ? "The model reads images through one projector. Only this one downloads; the size and fit above include it."
+                        : lockedProjectors(inLibrary(chosenVariant)).length > 1
+                          ? "The model in your library is locked at this commit with several projectors: choose one in the Library."
+                          : "The model in your library is locked at this commit, with the projector it has."}
+                    </span>
+                  </label>
+                )}
                 <DownloadPanel
                   variant={chosenVariant}
                   table={chosenTable}
+                  projector={requestedProjector(chosenVariant, inLibrary(chosenVariant))}
                   existing={inLibrary(chosenVariant)}
                   onChanged={() => loadLibrary(detail.repos)}
                 />

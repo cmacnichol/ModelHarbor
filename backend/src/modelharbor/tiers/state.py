@@ -239,6 +239,8 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             update_approved=bool(a.update_approved) and not a.superseded,
             pending_copies=pending.get(a.id, set()),
             older_on=sorted(older.get((a.alias, a.repo), ())) if not a.superseded else [],
+            extras={c.tier.name: sum(f["size"] for f in c.extra_files)
+                    for c in a.copies if c.extra_files},
         )
         for a in rows
     ]

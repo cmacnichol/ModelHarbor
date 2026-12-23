@@ -11,6 +11,10 @@ export function transferTimes({ started, finished }: Pick<Job, "started" | "fini
   }));
 }
 
+// What a job or a waiting action does, in words. `trim` removes the projector files a choice
+// gave up; the copy stays (docs/tiering.md, "Choosing one projector").
+export const opText = (op: string): string => (op === "trim" ? "remove projector files" : op);
+
 export function groupTransfers(jobs: Job[], moves: Move[], waiting: Jobs["waiting"]) {
   function group(label: string, states: Job["state"][], requests: Move[] = [], waits: Jobs["waiting"] = []) {
     const entries = jobs.filter((j) => states.includes(j.state));
