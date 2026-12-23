@@ -21,6 +21,7 @@ from modelharbor.sources.base import (
     SourceError,
     SourceGated,
     SourceNotFound,
+    fill_model_type,
 )
 
 router = APIRouter(prefix="/api/sources/hf", tags=["sources"])
@@ -66,7 +67,7 @@ def search(
 @router.get("/models/{repo:path}", response_model=ModelDetail)
 def detail(repo: str, src: SourceDep, hw: HardwareDep, revision: str | None = None) -> ModelDetail:
     with reading_source():
-        return src.detail(repo, revision, hw.memory_budget_gb)
+        return fill_model_type(src, src.detail(repo, revision, hw.memory_budget_gb))
 
 
 @router.get("/card/{repo:path}", response_class=PlainTextResponse)

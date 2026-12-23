@@ -80,8 +80,10 @@ holds back, with the reason. A proposed job waits for the user's approval.
 ### search_models
 
 Search the model source (Hugging Face) for repositories. `format`: any, gguf,
-mlx or safetensors. Returns each repository with its formats, quantizations,
-downloads and likes. Use get_source_model for a repository's variants and card.
+mlx or safetensors. Returns each repository with its model type (`model_type`:
+text, embedding, reranker, image, video, audio, other or unknown; what it produces,
+a hint from the source), formats, quantizations, downloads and likes. Use
+get_source_model for a repository's variants and card.
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|
@@ -91,8 +93,8 @@ downloads and likes. Use get_source_model for a repository's variants and card.
 
 ### get_source_model
 
-One repository on the model source: its commit, licence, facts (parameters,
-architecture, context length, capabilities), its variants (the `key` that
+One repository on the model source: its commit, licence, facts (model type,
+parameters, architecture, context length, capabilities), its variants (the `key` that
 request_download takes, format, quantization, size and whether it fits the
 user's memory budget) and the start of its model card. A variant with `tables` is
 a split build: it is served with exactly one of those companion tables, and

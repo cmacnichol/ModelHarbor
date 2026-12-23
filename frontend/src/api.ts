@@ -1,4 +1,5 @@
 // Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
+import type { ModelType } from "./modelType";
 
 export type Format = "gguf" | "mlx" | "safetensors"; // none selected: any format
 // Search filters, as the assistant suggests them and the Discover screen runs them.
@@ -22,6 +23,7 @@ export interface ModelSummary {
   likes: number | null;
   last_modified: string | null;
   pipeline_tag: string | null;
+  model_type?: ModelType; // what the model produces; absent from an older service
   library: string | null;
   formats: string[];
   gated: boolean | string | null;

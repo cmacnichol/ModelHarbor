@@ -8,7 +8,7 @@ The Discover screen, modelled on LM Studio's model search (Discover tab, `Ctrl/C
 |---|---|
 | One search box over Hugging Face; results update as you type | Debounced search (300 ms) against `GET /api/sources/hf/models` |
 | Clicking a result opens the model's page | **Model detail page** at `#model/<owner>/<repo>` (see below); **← Results** returns to the search, which keeps its text, filters and scroll position |
-| Result row: name, author, download and like counts, last updated, format badge | Same, plus format and pipeline badges from repo tags |
+| Result row: name, author, download and like counts, last updated, format badge | Same, plus format badges from repo tags and the [model type](#model-type) badge |
 | Format toggle (GGUF / MLX) | Format filter: MLX, GGUF and Safetensors can be on together (a model with any of them shows); MLX and GGUF default on; **Any** turns the filter off. The Hub's tag filter means "all of", so the source runs one search per format and merges them: re-sorted for downloads, likes and updated, interleaved for best match and trending |
 | — | **Size limit** ("Under … GB"): only repositories with a variant of at most that size; each result shows its smallest variant. Sizes are read per repository (`model_info`), in result order and only until enough results qualify, so a limit makes the search slower. The limit is applied before the result count is cut, across every format's results. A variant counts only when every one of its files has a known size; a repository with no such variant, or whose sizes cannot be read, is left out. In a family, only the members under the limit are listed |
 | Sort by best match, most downloads, most likes, recently updated | Same sort options |
@@ -38,13 +38,38 @@ One page per model family (usually one source repository), with a link that can 
 
 | Part | Shows |
 |---|---|
-| Header | Name, author, format badges, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
+| Header | Name, author, format badges, the [model type](#model-type) badge, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
 | Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector, drafter or companion table dependency. Selecting a split build shows a **Companion table** choice ("Variant parsing"); its row, size, fit and file list count the table chosen. On mixed-format pages each format has an independently collapsible section with its count, smallest first. The selected and best-fit sections open initially (otherwise the first), and collapsed headers flag the selection and best fit. Opening a section never selects a variant. Within each section lists of more than eight fold to the usual quantizations, selection, best fit and Library entries until "Show all", showing the smallest if none qualify. Selecting a row shows the download form and its files; **Ask the assistant** picks one. A variant in the Library is marked **note** when its artifact has one, and selecting it shows that note as plain text under the download form, where it is edited, saved and cleared as in the Library (same editor, same 4,000-character limit and errors). A variant not in the Library has no note control. The model page deals with the current artifact of the variant only; a superseded artifact's note is read in the Library |
 | Model card | The README, with **Summarize**. The Library's **Model card** link opens the page here ("Opening a model's card from the Library") |
-| Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
+| Details | Parameters, architecture, context length, format, the source's raw task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
 | In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the update check found an update ([tiering.md](tiering.md), "Updates"). A model removed from the library is listed with a **removed** (or **removing**) badge, and its variant in Download options carries the same badge instead of **in library**; the header's in-library badge and the Discover results leave it out |
 
 Capabilities are read from repo metadata (pipeline tag, tags, a projector file, and the chat template for tool calls and thinking), so they are hints, not guarantees.
+
+## Model type
+
+Search results and the model page show a **model type** badge: what the model produces. It is a hint from the source, not the registry's `role`, a capability or one of the user's tags. The mapping is pure (`sources/model_type.py`):
+
+| Type | Source tasks |
+|---|---|
+| Text | `text-generation`, `image-text-to-text`, `any-to-any`, `audio-text-to-text`, `video-text-to-text`, `visual-question-answering`, `document-question-answering`, `image-to-text`, `translation`, `summarization`, `question-answering` |
+| Embedding | `feature-extraction`, `sentence-similarity`, `image-feature-extraction` |
+| Reranker | `text-ranking`; also `text-classification` and the Embedding tasks when the repository's name (or its base model's, when the task is the base's) says it is a reranker |
+| Image | `text-to-image`, `image-to-image`, `image-text-to-image`, `unconditional-image-generation` |
+| Video | `text-to-video`, `image-to-video`, `image-text-to-video`, `video-to-video` |
+| Audio | `text-to-speech`, `text-to-audio`, `automatic-speech-recognition`, `audio-to-audio`, `audio-classification`, `voice-activity-detection` |
+| Other | any other task |
+| Unknown | no task found |
+
+The task is read in this order:
+
+1. The repository's task field (`pipeline_tag`).
+2. A task name among its source tags: the first with a type of its own, else the first other task. `reinforcement-learning` and `robotics` do not count there, since models of every kind carry them as a topic.
+3. On the model page and for the MCP tool `get_source_model`: the same two for the base model the card names (the first, when it names several), whoever published it. This costs one request, made only when the repository names no task. It is followed one step. A base that cannot be read leaves the type Unknown and never fails the page. The read gives up after a 10-second timeout and does not wait out a rate limit.
+
+Search results use the first two, so the type costs a search no request. A family in the results shows the type of its best-ranked member that has one, and no badge when it is Unknown. The model page reads the type of the repository that was opened, as the rest of its header, and says **Unknown type** when there is none. The API returns it as `model_type` on the model summary.
+
+The reranker name rule covers the Embedding tasks because many GGUF rerankers have an empty task field and only the source tag `feature-extraction` (65 of 548 sampled repositories with "rerank" in the name, checked on Hugging Face 2026-12-23; decided by the project owner the same day). It does not cover any other task, or a repository without one.
 
 ## Download
 
