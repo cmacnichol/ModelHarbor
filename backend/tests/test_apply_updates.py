@@ -13,18 +13,16 @@ from pathlib import Path
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
-from front_door import FrontDoor
+from front_door import FrontDoor, load_elsewhere, unload_elsewhere
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
-    Agent,
     Artifact,
     ArtifactFile,
     Copy,
     CopyState,
-    EngineState,
     JobState,
     Setting,
     Tier,
@@ -348,27 +346,6 @@ def door(env, monkeypatch) -> FrontDoor:
     return FrontDoor(monkeypatch, env[1])
 
 
-def _load(artifact_id: int) -> None:
-    """Another host agent reports it loaded in an engine of its own."""
-    _unload()
-    with new_session() as session:
-        agent = session.scalars(select(Agent).where(Agent.name == "ai-01")).first()
-        if agent is None:
-            agent = Agent(name="ai-01", token_sha256="0" * 64)
-            session.add(agent)
-            session.flush()
-        session.add(EngineState(agent_id=agent.id, engine="lms", model="m", loaded=True,
-                                artifact_id=artifact_id))
-        session.commit()
-
-
-def _unload() -> None:
-    with new_session() as session:
-        for row in session.scalars(select(EngineState).where(EngineState.engine == "lms")):
-            session.delete(row)
-        session.commit()
-
-
 def _job(client, op: str, tier: str) -> dict:
     return next(j for j in client.get("/api/jobs").json()["jobs"]
                 if (j["op"], j["tier"]) == (op, tier))
@@ -377,7 +354,7 @@ def _job(client, op: str, tier: str) -> dict:
 def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
     client, worker, hub, root = env
     old = _install(hub, ("ssd", "flash"))
-    _load(old)
+    load_elsewhere(old)
     hub.commit(REV2)
     _check(client)
     assert client.post(f"/api/catalog/artifacts/{old}/update").status_code == 201
@@ -386,9 +363,9 @@ def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
     assert job["state"] == "queued" and "in use" in job["detail"]
     assert _served(root, "flash") == OLD
 
-    _unload()
+    unload_elsewhere()
     # In use again while the download runs.
-    hub.on_fetch = lambda: _load(old)
+    hub.on_fetch = lambda: load_elsewhere(old)
     _run(worker)
     assert _job(client, "download", "flash")["state"] == "done"
     job = _job(client, "copy", "ssd")
@@ -397,7 +374,7 @@ def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
     assert _served(root, "ssd") == OLD   # the engine keeps reading the older files
 
     hub.on_fetch = None
-    _unload()
+    unload_elsewhere()
     _run(worker)
     assert _copies(client)["m"]["ssd"] == "verified"
     assert _served(root, "ssd") == NEW
@@ -423,14 +400,14 @@ def test_cancelling_an_update_copy_withdraws_the_approval(env):
     _check(client)
     new = client.post(f"/api/catalog/artifacts/{old}/update").json()["artifact"]["id"]
     # In use: its copy waits, so it can be cancelled.
-    hub.on_fetch = lambda: _load(old)
+    hub.on_fetch = lambda: load_elsewhere(old)
     _run(worker)
     job = _job(client, "copy", "ssd")
     assert (job["rule"], job["state"]) == ("update-copy", "queued")
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
     with new_session() as session:
         assert not session.get(Artifact, new).update_approved
-    _unload()
+    unload_elsewhere()
     _run(worker)
     assert [j for j in _jobs(client) if j[3] == "update-copy" and j[4] == "queued"] == []
     assert _copies(client)[f"m@{REV[:8]}"] == {"ssd": "verified"}   # the older one stays

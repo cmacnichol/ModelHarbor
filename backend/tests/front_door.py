@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from modelharbor.agent import engines
 from modelharbor.agent.engines import adapters
 from modelharbor.agent.local import Worker
+from modelharbor.catalog.models import Agent, EngineState
 from modelharbor.config import EngineConfig
 from modelharbor.db import new_session
 
@@ -36,3 +39,25 @@ class FrontDoor:
         self.worker._engines_read = None   # not waiting for the next engine interval
         with new_session() as session:
             self.worker.watch_engines(session)
+
+
+def load_elsewhere(artifact_id: int) -> None:
+    """Another host agent reports it loaded in an engine beside the front door, which nobody
+    asks to unload it: also an update the user started waits (issue 267)."""
+    unload_elsewhere()
+    with new_session() as session:
+        agent = session.scalars(select(Agent).where(Agent.name == "ai-01")).first()
+        if agent is None:
+            agent = Agent(name="ai-01", token_sha256="0" * 64)
+            session.add(agent)
+            session.flush()
+        session.add(EngineState(agent_id=agent.id, engine="lms", model="m", loaded=True,
+                                artifact_id=artifact_id))
+        session.commit()
+
+
+def unload_elsewhere() -> None:
+    with new_session() as session:
+        for row in session.scalars(select(EngineState).where(EngineState.engine == "lms")):
+            session.delete(row)
+        session.commit()
