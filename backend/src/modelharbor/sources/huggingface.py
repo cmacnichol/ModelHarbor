@@ -33,6 +33,7 @@ from modelharbor.sources.base import (
     TableInfo,
     VariantInfo,
 )
+from modelharbor.sources.model_type import ModelType, find_task, model_type
 from modelharbor.sources.variants import (
     RepoFile,
     Variant,
@@ -124,13 +125,15 @@ def _summary(m: Any) -> ModelSummary:
     tags = list(getattr(m, "tags", None) or [])
     library = getattr(m, "library_name", None)
     repo = m.id
+    task = getattr(m, "pipeline_tag", None)
     return ModelSummary(
         repo=repo,
         author=getattr(m, "author", None) or repo.split("/")[0],
         downloads=getattr(m, "downloads", None),
         likes=getattr(m, "likes", None),
         last_modified=getattr(m, "last_modified", None),
-        pipeline_tag=getattr(m, "pipeline_tag", None),
+        pipeline_tag=task,
+        model_type=model_type(find_task(task, tags), repo),
         library=library,
         formats=_formats(tags, library),
         gated=getattr(m, "gated", None),
@@ -149,6 +152,7 @@ def _chat_template(gguf: dict, config: dict) -> str:
 
 
 MAX_SIBLINGS = 11
+BASE_TIMEOUT_S = 10.0   # a base model is read only for its type: a slow one is given up
 
 
 _QUANTIZED = "base_model:quantized:"
@@ -196,6 +200,8 @@ def group_families(results: list[ModelSummary]) -> list[ModelSummary]:
         if m.last_modified and (not head.last_modified or m.last_modified > head.last_modified):
             head.last_modified = m.last_modified
         head.formats = sorted(set(head.formats) | set(m.formats))
+        if head.model_type == "unknown":  # the best-ranked member that has a type
+            head.model_type = m.model_type
         if m.smallest_bytes is not None:
             head.smallest_bytes = min(head.smallest_bytes or m.smallest_bytes, m.smallest_bytes)
     return list(groups.values())
@@ -381,6 +387,18 @@ class HuggingFaceSource:
         (the update check, docs/tiering.md, "Updates")."""
         with _reading(repo, revision):
             return self._single(repo, revision, memory_budget_gb)
+
+    def base_type(self, detail: ModelDetail) -> ModelType:
+        """The type by the task of the base model the card names (the first, when several),
+        whoever published it: one request, or none without a base. Followed one step."""
+        repo = detail.summary.repo
+        base = next((b for b in detail.base_model if b and b != repo), None)
+        if base is None:
+            return "unknown"
+        with _reading(base):
+            info = self.api.model_info(base, expand=["pipeline_tag", "tags"],
+                                       timeout=BASE_TIMEOUT_S)
+        return model_type(find_task(info.pipeline_tag, info.tags or []), repo, base)
 
     def _single(
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
