@@ -54,7 +54,7 @@ Search results and the model page show a **model type** badge: what the model pr
 |---|---|
 | Text | `text-generation`, `image-text-to-text`, `any-to-any`, `audio-text-to-text`, `video-text-to-text`, `visual-question-answering`, `document-question-answering`, `image-to-text`, `translation`, `summarization`, `question-answering` |
 | Embedding | `feature-extraction`, `sentence-similarity`, `image-feature-extraction` |
-| Reranker | `text-ranking`; also `text-classification` when the repository's name (or its base model's, when the task is the base's) says it is a reranker |
+| Reranker | `text-ranking`; also `text-classification` and the Embedding tasks when the repository's name (or its base model's, when the task is the base's) says it is a reranker |
 | Image | `text-to-image`, `image-to-image`, `image-text-to-image`, `unconditional-image-generation` |
 | Video | `text-to-video`, `image-to-video`, `image-text-to-video`, `video-to-video` |
 | Audio | `text-to-speech`, `text-to-audio`, `automatic-speech-recognition`, `audio-to-audio`, `audio-classification`, `voice-activity-detection` |
@@ -69,7 +69,7 @@ The task is read in this order:
 
 Search results use the first two, so the type costs a search no request. A family in the results shows the type of its best-ranked member that has one, and no badge when it is Unknown. The model page reads the type of the repository that was opened, as the rest of its header, and says **Unknown type** when there is none. The API returns it as `model_type` on the model summary.
 
-Known limit (checked on Hugging Face 2026-12-23): many GGUF rerankers have an empty task field and the source tag `feature-extraction`, so by the table they read as Embedding (65 of 548 sampled repositories with "rerank" in the name). The reranker name rule covers `text-classification` only.
+The reranker name rule covers the Embedding tasks because many GGUF rerankers have an empty task field and only the source tag `feature-extraction` (65 of 548 sampled repositories with "rerank" in the name, checked on Hugging Face 2026-12-23; decided by the project owner the same day). It does not cover any other task, or a repository without one.
 
 ## Download
 

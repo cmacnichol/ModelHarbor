@@ -57,7 +57,15 @@ def test_a_text_classifier_is_a_reranker_only_when_a_name_says_so():
     assert model_type(task, "org/quantized", "up/m-reranker") == "reranker"  # its base's name
     for other in ("org/sentiment", "reranker-lab/sentiment", "org/core-rank-7b"):
         assert model_type(task, other) == "other"
-    assert model_type("text-generation", "org/m-reranker") == "text"  # only for that task
+    assert model_type("text-generation", "org/m-reranker") == "text"  # not for every task
+
+
+@pytest.mark.parametrize("task", TYPES["embedding"])
+def test_an_embedding_task_is_a_reranker_when_a_name_says_so(task):
+    assert model_type(task, "org/bge-reranker-v2-m3-GGUF") == "reranker"
+    assert model_type(task, "org/quantized", "up/m-reranker") == "reranker"  # its base's name
+    for other in ("org/bge-m3", "reranker-lab/embed", "org/core-rank-7b"):
+        assert model_type(task, other) == "embedding"
 
 
 def test_a_task_among_the_source_tags_counts_when_the_field_is_empty():
@@ -117,11 +125,13 @@ def test_a_search_reads_the_type_without_another_request():
     src = _source(**{"chat": ("image-text-to-text", ["gguf"], None),
                      "embed-GGUF": (None, ["gguf", "feature-extraction"], None),
                      "bge-reranker": ("text-classification", ["gguf"], None),
+                     "m-reranker-GGUF": (None, ["gguf", "feature-extraction"], None),
                      "plain-GGUF": (None, ["gguf"], "up/m"),
                      "up/m": ("text-generation", [], None)})
     found = {m.repo: m.model_type for m in src.search("m", ["gguf", "mlx"], "best", 30)}
     assert found == {"org/chat": "text", "org/embed-GGUF": "embedding",
-                     "org/bge-reranker": "reranker", "org/plain-GGUF": "unknown"}
+                     "org/bge-reranker": "reranker", "org/m-reranker-GGUF": "reranker",
+                     "org/plain-GGUF": "unknown"}
     assert src.api.lists == 2 and src.api.read == []  # one search per format, as before
 
 

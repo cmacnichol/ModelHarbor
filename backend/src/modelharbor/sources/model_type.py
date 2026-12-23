@@ -25,9 +25,10 @@ TASKS: dict[ModelType, tuple[str, ...]] = {
     "audio": ("text-to-speech", "text-to-audio", "automatic-speech-recognition",
               "audio-to-audio", "audio-classification", "voice-activity-detection"),
 }
-# Rerankers are often published under this task: one is a reranker when a repository name
-# says so, any other text classifier is Other.
+# Rerankers are often published under this task, or under an embedding one: a model is a
+# reranker when a repository name says so. Any other text classifier is Other.
 CLASSIFIER_TASK = "text-classification"
+_RERANKER_TASKS = frozenset((CLASSIFIER_TASK, *TASKS["embedding"]))
 _RERANKER_NAME = re.compile(r"rerank|(?<![a-z])re-rank", re.IGNORECASE)
 
 # The Hub's other tasks, to know one among a repository's source tags. Two are left out
@@ -56,11 +57,12 @@ def find_task(pipeline_tag: str | None, tags: Sequence[str] = ()) -> str | None:
 
 def model_type(task: str | None, *repos: str) -> ModelType:
     """The type for a source task. `repos`: the repository, and its base model's when the
-    task is the base's; a name that says reranker decides for a text classifier."""
+    task is the base's; a name that says reranker decides for a text classifier
+    and for the embedding tasks."""
     if not task:
         return "unknown"
     task = task.lower()
-    if task == CLASSIFIER_TASK and any(
+    if task in _RERANKER_TASKS and any(
             _RERANKER_NAME.search(r.rsplit("/", 1)[-1]) for r in repos):
         return "reranker"
     return _TYPE_OF.get(task, "other")
