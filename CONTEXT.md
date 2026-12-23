@@ -35,6 +35,10 @@ A variant whose weights need exactly one companion table to serve. The user choo
 **Model family**:
 Source repositories by one author that hold the same model in another quantization, format or packaging. A fine-tune, and another author's conversion, are other models. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
 
+**Model type**:
+What a model produces: Text, Embedding, Reranker, Image, Video, Audio, Other (any other task) or Unknown (no task found). A chat model that also reads images is Text. A hint read from the source's task, not a guarantee.
+_Avoid_: "type" for a capability (what a model can do, such as Vision), a registry entry's role, or a tag
+
 **Memory budget**:
 How much of the inference host's memory (VRAM or unified memory) weights and KV cache may use together. The user sets it; it decides whether a variant fits.
 
