@@ -1,6 +1,6 @@
 // Model detail page: one source repository, modelled on LM Studio's model page
 // (docs/model-browser.md, "Model detail page").
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -33,7 +33,8 @@ function tokens(n: number | null): string | null {
 
 // `at`: the commit and variant the address asks for (the Library's Download again of a removed
 // model). The page then shows that commit of this repository alone, with that variant selected;
-// nothing downloads until the user clicks Download.
+// nothing downloads until the user clicks Download. The Library's Model card link also asks for
+// the card, which the page then scrolls to.
 export default function ModelPage({ repo, at, onBack }: { repo: string; at: ModelAt; onBack: () => void }) {
   const [detail, setDetail] = useState<ModelDetail | null>(null);
   const [card, setCard] = useState<string | null>(null);
@@ -86,6 +87,26 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     // `at` is a new object on every address change: its fields are what count.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, at.revision, at.format, at.quantization]);
+
+  // The address asks for the card: bring it into view once it has loaded, and keep it there while
+  // the parts above it (the download form, the library box) load, until the user does something.
+  const cardSection = useRef<HTMLElement>(null);
+  const showCard = at.show === "card" && detail !== null && card !== null;
+  useEffect(() => {
+    const section = cardSection.current;
+    const page = section?.closest(".model-page");
+    if (!showCard || !section || !page) return;
+    section.scrollIntoView();
+    const resized = new ResizeObserver(() => section.scrollIntoView());
+    resized.observe(page);
+    const stop = () => resized.disconnect();
+    const input = ["wheel", "touchstart", "pointerdown", "keydown"];
+    input.forEach((e) => window.addEventListener(e, stop, { passive: true }));
+    return () => {
+      stop();
+      input.forEach((e) => window.removeEventListener(e, stop));
+    };
+  }, [showCard]);
 
   // The library box covers every repository on the page.
   function loadLibrary(repos: string[]) {
@@ -339,7 +360,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
             )}
           </section>
 
-          <section>
+          <section ref={cardSection}>
             <div className="row section-head">
               <h3>Model card</h3>
               <button

@@ -2,13 +2,16 @@
 // variant to open it at (`?revision=<commit>&format=<format>&quantization=<label>`). The Library's
 // Download again link uses it so the page opens at the removed model's own commit and variant,
 // and one click on Download restores that same artifact entry (issue 104). Opening the page
-// never starts a download: the click on Download is the approval.
+// never starts a download: the click on Download is the approval. The Library's Model card link
+// uses the same form with `show=card`, which scrolls the page to the model card (issue 283).
 
-// The commit and variant an address asks for; null fields are not asked for.
+// The commit and variant an address asks for, and the part of the page to show; null fields are
+// not asked for.
 export interface ModelAt {
   revision: string | null;
   format: string | null;
   quantization: string | null;
+  show: "card" | null;
 }
 
 // Only the fields the link reads.
@@ -29,7 +32,7 @@ interface VariantLike {
 
 const COMMIT = /^[0-9a-f]{40}$/i;
 
-export const noModelAt = (): ModelAt => ({ revision: null, format: null, quantization: null });
+export const noModelAt = (): ModelAt => ({ revision: null, format: null, quantization: null, show: null });
 
 // Download again: the model page of an artifact at its own commit and variant, when it has a commit.
 export function downloadAgainHref(a: Entry): string {
@@ -40,8 +43,21 @@ export function downloadAgainHref(a: Entry): string {
   return `${base}?${q}`;
 }
 
+// Model card: the model page of an artifact at its own commit and variant, scrolled to the card.
+// Without a commit it is the newest one. Null for a local artifact, which has no source.
+export function modelCardHref(a: Entry): string | null {
+  if (a.repo.startsWith("local/")) return null;
+  const q = new URLSearchParams();
+  if (a.revision) q.set("revision", a.revision);
+  q.set("format", a.format);
+  if (a.quantization) q.set("quantization", a.quantization);
+  q.set("show", "card");
+  return `#model/${a.repo}?${q}`;
+}
+
 // What the part of the address after "?" asks for. A revision that is not a full commit is
 // ignored, so a hand-typed address cannot ask the source for an arbitrary branch or tag.
+// An unknown `show` is ignored too.
 export function parseModelAt(query: string): ModelAt {
   const q = new URLSearchParams(query);
   const revision = q.get("revision");
@@ -49,6 +65,7 @@ export function parseModelAt(query: string): ModelAt {
     revision: revision && COMMIT.test(revision) ? revision.toLowerCase() : null,
     format: q.get("format") || null,
     quantization: q.get("quantization") || null,
+    show: q.get("show") === "card" ? "card" : null,
   };
 }
 
