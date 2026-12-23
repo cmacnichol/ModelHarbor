@@ -14,7 +14,7 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 
 ## Library
 
-Select a model to see its copies, usage, dependencies, note and tags in the inspector. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
+Select a model to see its copies, usage, dependencies, note and tags in the inspector. **Model card** opens its page in Discover at the card. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
 
 - **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
@@ -29,6 +29,8 @@ Select a model to see its copies, usage, dependencies, note and tags in the insp
 **Started** shows when an agent first claimed the transfer job. **Finished** shows when it completed, failed or was cancelled. Times are in UTC. A retry keeps the original start and clears the finish until the job ends again. Unknown times are omitted.
 
 The sidebar count combines proposed jobs and pending move requests. **Needs approval** keeps their controls separate. Bulk approval and dismissal apply only to selected proposed jobs. Open **Transfers** to review requests, track progress, cancel eligible jobs or retry failures. The page uses the latest 30 jobs and latest 30 move requests, showing only open requests, plus current waits. See [tiering.md](../tiering.md), “Automation” and “Move requests”.
+
+**Statistics**, at the end of the page, shows for a period you choose how many transfers were done and failed, their size, and their median duration and speed, per operation and pair of tiers. What each figure covers: [tiering.md](../tiering.md#transfer-statistics).
 
 ## Tiers
 

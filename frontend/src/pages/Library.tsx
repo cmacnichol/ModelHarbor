@@ -19,7 +19,7 @@ import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
-import { downloadAgainHref } from "../modelLink";
+import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import FoundPanel from "./FoundPanel";
 
@@ -119,12 +119,15 @@ export default function Library({ visible, feed, onAddress }: {
     : rows;
 
   const [filters, setFilters] = useState<Filters>(initial.filters);
+  // Removed models are hidden until "Show removed" is ticked; one still being removed is always
+  // shown, so a model never looks gone while a copy of it is left.
+  const [showRemoved, setShowRemoved] = useState(initial.showRemoved);
   useEffect(() => {
     if (!visible) return;
-    const href = `#library${toQuery(filters, sort)}`;
+    const href = `#library${toQuery(filters, sort, showRemoved)}`;
     history.replaceState(null, "", href);
     onAddress(href);
-  }, [filters, sort, visible, onAddress]);
+  }, [filters, sort, showRemoved, visible, onAddress]);
   // The page's own address changes do not fire `hashchange` (replaceState), so one that does
   // is the user opening another Library address (a saved link, Back, a typed hash) while this
   // page is shown: take its filters and sort.
@@ -134,14 +137,12 @@ export default function Library({ visible, feed, onAddress }: {
       const next = fromQuery(location.hash.split("?")[1] ?? "");
       setFilters(next.filters);
       setSort(next.sort);
+      setShowRemoved(next.showRemoved);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const filtering = JSON.stringify(filters) !== JSON.stringify(emptyFilters());
-  // Removed models are hidden until "Show removed" is ticked; one still being removed is always
-  // shown, so a model never looks gone while a copy of it is left.
-  const [showRemoved, setShowRemoved] = useState(false);
   const removedCount = (rows ?? []).filter((a) => a.removed === "removed").length;
   const listed = (sorted ?? []).filter((a) => isListed(a, showRemoved, filters));
   const shown = apply(sorted ?? [], filters, showRemoved);
@@ -336,10 +337,16 @@ export default function Library({ visible, feed, onAddress }: {
   }
 
   function details(a: Artifact) {
+    const card = modelCardHref(a);
     return (
       <div className="model-detail">
         <h3>{a.label}</h3>
         <div className="small muted">{a.repo} {a.revision && <code>@{a.revision.slice(0, 8)}</code>}</div>
+        {card && (
+          <a className="small" href={card} title="Read the model card in Discover, at this model's commit and variant">
+            Model card
+          </a>
+        )}
         <div className="row">
           {a.archive && (
             <span

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from modelharbor.tiers import dispatch
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import UPDATE
 from modelharbor.tiers.store import list_tiers
+from modelharbor.tiers.transfer_stats import DEFAULT_DAYS, TransferStats, transfer_stats
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -107,6 +108,15 @@ def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
                   else ["no serving tier: nothing is moved"]),
         local_agent=", ".join(t.name for t in list_tiers(session) if t.local_agent) or None,
     )
+
+
+@router.get("/stats", response_model=TransferStats)
+def stats(session: SessionDep,
+          days: Annotated[int, Query(ge=0, le=3650)] = DEFAULT_DAYS) -> TransferStats:
+    """Transfer statistics per operation and pair of tiers, for the jobs that ended in the
+    last `days` days (0: every stored job). Null is "not available"; docs/tiering.md,
+    "Transfer statistics", says what each figure covers. Reads only."""
+    return transfer_stats(session, days)
 
 
 def _get(session: Session, job_id: int) -> TransferJob:

@@ -2,6 +2,8 @@
 
 [ADR 0006](0006-serving-moves-to-a-front-door.md) moved serving to a separate project, [Berth](https://github.com/cmacnichol/Berth), but kept workloads, engine choice and engine profiles in ModelHarbor. We decided that these belong to Berth too. ModelHarbor says which models exist and where their files are; the front door says how they are served. Decided on 2026-12-21. It replaces the workload, hook and gateway-sync parts of ADR 0006; the rest of that decision stands. Status is in [the plan](../plan.md#decisions).
 
+**Status 2026-12-23:** ModelHarbor's own workload model is removed (issue 269). The in-use guard knows only the workloads the front door reports.
+
 - **Berth owns** workloads, the choice of engine, each model's default engine and engine profile, and the UI that edits them. It also runs without ModelHarbor.
 - **ModelHarbor owns** artifacts, locks, revisions, dependencies, copies, tiers, transfers and the guards. It is one of Berth's two sources of models, and the user turns it on in Berth.
 - **ModelHarbor builds no workload editor**, stores no engine profiles for the front door and does not sync names to the LLM gateway. It may show Berth's workloads read-only, with a link to Berth.
@@ -27,7 +29,7 @@ A workload still puts its artifact, the draft it uses and their dependencies in 
 ## Consequences
 
 - The guard depends on another service's report. When Berth is down, removals and replacements on the serving tier wait.
-- The `workload` table is read by the guard until Berth's workloads are; then it and its uses are removed. Dropping a table is a schema change that startup does not make on its own.
+- The `workload` table was read by the guard until Berth's workloads were (#264). Its model and uses are now removed (issue 269). Startup drops no table, so an existing database keeps it, unread; dropping it is an optional manual step ([architecture.md](../architecture.md#the-old-workload-table)).
 - The table's local-only flag goes with it. Keeping personal-use models off cloud routes is the LLM gateway's job; whether inventory should pass the mark on is open.
 - Open issues that build workload editing, versioned assignments, reconciling them through the agent, or llama-swap mappings no longer apply. Those about engine observation, compatibility and exact revisions need a narrower scope.
 - The provisioning repo's decision that ModelHarbor owns workload assignments has to be replaced there.

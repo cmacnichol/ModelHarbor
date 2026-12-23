@@ -59,6 +59,7 @@ from modelharbor.tiers.policy import JobWait
 log = logging.getLogger("modelharbor.dispatch")
 
 LEASE_EXPIRED = "the agent stopped reporting"
+FINISHED_LATE = "finished after the lease ran out"
 LOCAL = "local"
 # When this process started: agents that were active before it count as connected for a
 # grace period, so the fallback does not take their jobs before their first ping.
@@ -948,7 +949,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         job.state, job.finished = JobState.done, now
         job.bytes_done = job.bytes_total
         job.detail = ("the cancel came too late: the files were already in place"
-                      if cancelling else ("finished after the lease ran out" if late else None))
+                      if cancelling else (FINISHED_LATE if late else None))
     elif status == "cancelled" or (cancelling and status in ("failed", "released", "lost")):
         if row is not None and row.state != CopyState.verified and job.op != jobq.TRIM:
             if result.touched:
@@ -1029,7 +1030,7 @@ def _apply_import(session: Session, job: TransferJob, row: Copy | None, result: 
                 session.delete(old)
         job.state, job.finished, job.bytes_done = JobState.done, now, job.bytes_total
         job.detail = ("the cancel came too late: the files were already in place"
-                      if cancelling else ("finished after the lease ran out" if late else None))
+                      if cancelling else (FINISHED_LATE if late else None))
         return
     if row is not None and row.state != CopyState.verified:
         if result.touched:

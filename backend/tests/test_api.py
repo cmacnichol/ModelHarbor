@@ -5,7 +5,9 @@ import json
 import httpx
 import pytest
 from conftest import DOWN_REPO, GATED_REPO, MISSING_REPO, UNKNOWN_REVISION
+from front_door import FrontDoor
 
+from modelharbor.agent.local import Worker
 from modelharbor.catalog.models import RevisionEvent
 from modelharbor.config import LLMConfig
 from modelharbor.db import init_db, new_session
@@ -294,7 +296,12 @@ def test_only_one_current_artifact_per_alias(client):
         session.commit()
 
 
-def test_workload_and_active_profile_make_artifacts_in_use(client):
+@pytest.fixture
+def door(client, settings, monkeypatch) -> FrontDoor:
+    return FrontDoor(monkeypatch, Worker(settings))
+
+
+def test_workload_and_active_profile_make_artifacts_in_use(client, door):
     from sqlalchemy import select
 
     from modelharbor.catalog.models import (
@@ -303,7 +310,6 @@ def test_workload_and_active_profile_make_artifacts_in_use(client):
         CopyState,
         EngineProfile,
         Tier,
-        Workload,
     )
     from modelharbor.db import get_session
 
@@ -329,8 +335,8 @@ def test_workload_and_active_profile_make_artifacts_in_use(client):
     # A workload pointing at the draft alone also counts.
     profile = session.scalars(select(EngineProfile)).one()
     profile.active = False
-    session.add(Workload(name="tiny", artifact=draft, engine="omlx"))
     session.commit()
+    door.report(("tiny", "big-draft", None))
     prop = client.post("/api/tiers/evaluate",
                        json={"kind": "manual", "op": "demote", "aliases": ["big", "big-draft"]})
     assert [a["alias"] for a in prop.json()["actions"]] == ["big"]
@@ -369,9 +375,9 @@ def _in_use_world(client):
 
 
 @pytest.mark.parametrize("kind", ["loaded", "profile", "workload"])
-def test_the_library_says_why_an_artifact_is_in_use(client, kind):
+def test_the_library_says_why_an_artifact_is_in_use(client, door, kind):
     """Each direct reason, and the dependency it makes of big-draft, as the guard sees it."""
-    from modelharbor.catalog.models import EngineProfile, EngineState, Workload
+    from modelharbor.catalog.models import EngineProfile, EngineState
 
     session, big, _ = _in_use_world(client)
     assert _in_use(client) == {"big": [], "big-draft": []}
@@ -384,7 +390,7 @@ def test_the_library_says_why_an_artifact_is_in_use(client, kind):
                                   artifact=big, active=True))
         name = "splash/default"
     else:
-        session.add(Workload(name="coding-default", artifact=big, engine="omlx"))
+        door.report(("coding-default", "big", "big-draft"))
         name = "coding-default"
     session.commit()
     assert _in_use(client) == {"big": [(kind, name)], "big-draft": [("dependency", "big")]}
@@ -394,18 +400,17 @@ def test_the_library_says_why_an_artifact_is_in_use(client, kind):
     assert one["in_use"] == [{"kind": kind, "name": name}]
 
 
-def test_an_in_use_dependency_lists_its_own_reason_and_its_users(client):
-    from modelharbor.catalog.models import EngineProfile, Workload
+def test_an_in_use_dependency_lists_its_own_reason_and_its_users(client, door):
+    from modelharbor.catalog.models import EngineProfile
 
-    session, big, draft = _in_use_world(client)
-    session.add(Workload(name="tiny", artifact=draft, engine="omlx"))
+    session, big, _ = _in_use_world(client)
+    door.report(("tiny", "big-draft", None))
     session.add(EngineProfile(host="ai-01", engine="splash", name="default",
                               artifact=big, active=False))  # inactive: not a reason
     session.commit()
     assert _in_use(client) == {"big": [], "big-draft": [("workload", "tiny")]}
-    session.add(Workload(name="chat", artifact=big, engine="omlx"))
-    session.commit()
-    assert _in_use(client) == {"big": [("workload", "chat")],
+    door.report(("tiny", "big-draft", None), ("writing", "big", "big-draft"))
+    assert _in_use(client) == {"big": [("workload", "writing")],
                                "big-draft": [("workload", "tiny"), ("dependency", "big")]}
 
 

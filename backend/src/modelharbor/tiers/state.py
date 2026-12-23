@@ -20,7 +20,6 @@ from modelharbor.catalog.models import (
     FrontDoorWorkload,
     Tier,
     TierRole,
-    Workload,
 )
 from modelharbor.config import GB
 from modelharbor.tiers import access
@@ -94,8 +93,8 @@ class InUse:
 
 def in_use_reasons(session: Session,
                    loaded_ids: set[int] | None = None) -> dict[int, list[InUse]]:
-    """Why each artifact is in use, directly: reported loaded, or pointed to by a workload
-    or an active engine profile. A front door's workload also keeps the draft it would be
+    """Why each artifact is in use, directly: reported loaded, or pointed to by a front
+    door's workload or an active engine profile. A workload also keeps the draft it would be
     served with, loaded or not, so the front door can load it while this service is down.
     The in-use guard reads the same rows (in_use_ids);
     dependencies are added by dependency_reasons and, for the guard, the policy engine."""
@@ -118,8 +117,6 @@ def in_use_reasons(session: Session,
             add(row.artifact_id, InUse("loaded", row.engine))
     for artifact, reason in front_door_use(session):
         add(artifact.id, reason)
-    for w in session.scalars(select(Workload)):
-        add(w.artifact_id, InUse("workload", w.name))
     for p in session.scalars(select(EngineProfile).where(
             EngineProfile.active.is_(True), counted(EngineProfile.agent_id))):
         # A profile an agent's report made; one written by hand (no agent) always counts.

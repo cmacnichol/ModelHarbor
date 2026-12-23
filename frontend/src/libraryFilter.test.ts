@@ -106,7 +106,8 @@ test("the URL round-trips every filter and the sort", () => {
   });
   const sort = { key: "size" as const, desc: true };
   const query = toQuery(filters, sort);
-  assert.deepEqual(fromQuery(query), { filters, sort });
+  assert.deepEqual(fromQuery(query), { filters, sort, showRemoved: false });
+  assert.deepEqual(fromQuery(toQuery(filters, sort, true)), { filters, sort, showRemoved: true });
   assert.equal(toQuery(emptyFilters(), null), "");
 });
 

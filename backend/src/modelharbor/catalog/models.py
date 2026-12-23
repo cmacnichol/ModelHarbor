@@ -432,21 +432,6 @@ class Copy(Base):
     tier: Mapped[Tier] = relationship(back_populates="copies")
 
 
-class Workload(Base):
-    """A stable name clients ask for, mapped to one artifact and a serving config."""
-
-    __tablename__ = "workload"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(100), unique=True)
-    artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"))
-    engine: Mapped[str] = mapped_column(String(40))
-    profile: Mapped[dict | None] = mapped_column(JSON)
-    local_only: Mapped[bool] = mapped_column(default=False)
-
-    artifact: Mapped[Artifact] = relationship()
-
-
 class EngineProfile(Base):
     """What one engine on a host serves. Agents report which profile is active."""
 

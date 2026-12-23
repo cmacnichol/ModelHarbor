@@ -14,6 +14,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from front_door import FrontDoor
 from sqlalchemy import inspect, select, text
 from test_downloads import (
     PROJECTOR,
@@ -40,7 +41,6 @@ from modelharbor.catalog.models import (
     EngineState,
     JobState,
     TransferJob,
-    Workload,
 )
 from modelharbor.db import new_session
 from modelharbor.mcp_server import build
@@ -417,30 +417,36 @@ def test_a_protected_model_is_refused(env):
 
 
 @pytest.mark.parametrize("row, reason", [
-    (lambda i: Workload(name="coding-default", artifact_id=i, engine="llama-cpp"),
-     "workload coding-default points to m-gguf-q4: point it at another model first"),
     (lambda i: EngineState(engine="llama-server", model="m", artifact_id=i, loaded=True),
      "m-gguf-q4 is in use: loaded on llama-server"),
     (lambda i: EngineProfile(host="h", engine="llama-cpp", name="p", artifact_id=i,
                              active=True),
      "m-gguf-q4 is in use: the active engine profile llama-cpp/p points to it"),
 ])
-def test_a_model_in_use_or_pointed_to_by_a_workload_is_refused(env, row, reason):
+def test_a_model_in_use_is_refused(env, row, reason):
     client, worker, _, root = env
     _downloaded(env, "Q4")
     _db(lambda s: s.add(row(_art_id(s, "m-gguf-q4"))))
     _refused(client, worker, root, "m-gguf-q4", reason)
 
 
-def test_a_model_that_is_a_dependency_of_one_in_use_is_refused(env):
+def test_a_model_pointed_to_by_a_workload_is_refused(env, monkeypatch):
+    client, worker, _, root = env
+    _downloaded(env, "Q4")
+    FrontDoor(monkeypatch, worker).report(("coding-default", "m-gguf-q4", None))
+    _refused(client, worker, root, "m-gguf-q4",
+             "workload coding-default points to m-gguf-q4: point it at another model first")
+
+
+def test_a_model_that_is_a_dependency_of_one_in_use_is_refused(env, monkeypatch):
     client, worker, _, root = env
     _downloaded(env, "Q4", "Q8")
 
     def link(s):
         q4, q8 = _art_id(s, "m-gguf-q4"), _art_id(s, "m-gguf-q8")
         s.add(Dependency(artifact_id=q8, requires_id=q4, kind=DependencyKind.draft))
-        s.add(Workload(name="w", artifact_id=q8, engine="llama-cpp"))
     _db(link)
+    FrontDoor(monkeypatch, worker).report(("w", "m-gguf-q8", "m-gguf-q4"))
     _refused(client, worker, root, "m-gguf-q4",
              "m-gguf-q4 is a dependency of m-gguf-q8: remove that first, and m-gguf-q4 goes "
              "with the last model that uses it",

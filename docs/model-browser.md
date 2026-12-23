@@ -40,7 +40,7 @@ One page per model family (usually one source repository), with a link that can 
 |---|---|
 | Header | Name, author, format badges, capability badges (**Vision**, **Tool use**, **Reasoning**, **Embedding**), gated and in-library badges, downloads, likes, last update, the commit a lock would pin |
 | Download options | One row per variant: quantization, size, fit badge, **best fit** (the largest variant that fits the memory budget, selected when the page opens), **in library**, projector, drafter or companion table dependency. Selecting a split build shows a **Companion table** choice ("Variant parsing"); its row, size, fit and file list count the table chosen. A variant of a repository with several vision projectors shows a **Vision projector** choice in the same way. On mixed-format pages each format has an independently collapsible section with its count, smallest first. The selected and best-fit sections open initially (otherwise the first), and collapsed headers flag the selection and best fit. Opening a section never selects a variant. Within each section lists of more than eight fold to the usual quantizations, selection, best fit and Library entries until "Show all", showing the smallest if none qualify. Selecting a row shows the download form and its files; **Ask the assistant** picks one. A variant in the Library is marked **note** when its artifact has one, and selecting it shows that note as plain text under the download form, where it is edited, saved and cleared as in the Library (same editor, same 4,000-character limit and errors). A variant not in the Library has no note control. The model page deals with the current artifact of the variant only; a superseded artifact's note is read in the Library |
-| Model card | The README, with **Summarize** |
+| Model card | The README, with **Summarize**. The Library's **Model card** link opens the page here ("Opening a model's card from the Library") |
 | Details | Parameters, architecture, context length, format, task, license, languages, base model, published and updated dates. A fact the source does not state is left out |
 | In your library | Each catalog artifact from this repository: alias, quantization, size, assigned tier, copies per tier, and a note when the update check found an update ([tiering.md](tiering.md), "Updates"). A model removed from the library is listed with a **removed** (or **removing**) badge, and its variant in Download options carries the same badge instead of **in library**; the header's in-library badge and the Discover results leave it out |
 
@@ -96,6 +96,16 @@ The update check and how an update is applied: [tiering.md](tiering.md), "Update
 
 On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
+## Opening a model's card from the Library
+
+The inspector's **Model card** link opens the selected model's page at the commit and variant the Library holds, for superseded and removed models too. It uses the address of Download again with `&show=card` added (`#model/<owner>/<repo>?revision=<commit>&format=<format>&quantization=<label>&show=card`).
+
+- The page scrolls to the Model card section once the card has loaded, and holds it there while the parts above finish loading, until the user scrolls, clicks or presses a key.
+- With no commit recorded, the address has no `revision` and the page opens the newest commit.
+- Without `show`, or with a value other than `card`, the page opens at the top as before.
+- Opening the page downloads nothing. The browser's Back button returns to the Library with its filters, sort and Show removed as they were.
+- A local artifact has no source, so it has no link.
+
 ## Tags
 
 The user groups models with **tags**, their own short labels (issues 252 to 255). They follow the rules of the note: only the user's own actions write them, and no trigger, agent, registry import, assistant or MCP client does. What a newer revision and a restored model start with is in "Download" above. Tags belong to Library artifacts only: search results and found models have none.
@@ -124,7 +134,7 @@ The Library narrows its table with the text box (alias, repository, note or a ta
 | Size (GB) | total size in decimal GB, from and to; a model of unknown size is left out while a bound is set |
 | State | protected, in use, held, update available, superseded, removed: every chosen state must hold. *Removed* also lists removed models, as Show removed does |
 
-Each active choice shows as a chip that removes only itself, with Clear all. The columns sort as before. The filters and the sort are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
+Each active choice shows as a chip that removes only itself, with Clear all. The columns sort as before. The filters, the sort and Show removed (`showRemoved=1`) are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
 
 ## Reaching the source
 

@@ -739,6 +739,18 @@ Access: open (a read).
 
 Answers: `200` [JobsOut](#jobsout) (application/json).
 
+### `GET /api/jobs/stats`
+
+Access: open (a read).
+
+Transfer statistics per operation and pair of tiers, for the jobs that ended in the last `days` days (0: every stored job). Null is "not available"; docs/tiering.md, "Transfer statistics", says what each figure covers. Reads only.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `days` | query | integer | no | `30` |
+
+Answers: `200` [TransferStats](#transferstats) (application/json).
+
 ### `POST /api/jobs/{job_id}/approve`
 
 Access: admin token, when one is set.
@@ -1983,6 +1995,35 @@ One row of a tier's agent list: an agent that has the tier in its agent.yml, the
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `token` | string \| null | no |  |
+
+### TransferGroup
+
+The figures for one operation between one pair of tiers. None is "not available".
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `op` | string | yes |  |
+| `source_tier_id` | integer \| null | yes |  |
+| `source_tier` | string \| null | yes |  |
+| `tier_id` | integer | yes |  |
+| `tier` | string \| null | yes |  |
+| `done` | integer | yes |  |
+| `failed` | integer \| null | yes |  |
+| `failed_at_least` | boolean | yes |  |
+| `bytes` | integer \| null | yes |  |
+| `bytes_at_least` | boolean | yes |  |
+| `timed` | integer | yes |  |
+| `median_seconds` | number \| null | yes |  |
+| `median_bytes_per_s` | number \| null | yes |  |
+
+### TransferStats
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `days` | integer | yes |  |
+| `since` | string \| null | yes |  |
+| `until` | string | yes |  |
+| `groups` | list[[TransferGroup](#transfergroup)] | no |  |
 
 ### UpdateAppliedOut
 
