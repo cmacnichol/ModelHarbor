@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
+from front_door import FrontDoor
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
@@ -26,7 +27,6 @@ from modelharbor.catalog.models import (
     Setting,
     Tier,
     TransferJob,
-    Workload,
     utcnow,
 )
 from modelharbor.config import Settings, TierConfig
@@ -334,18 +334,15 @@ def test_a_new_entry_does_not_approve_update_copies(env):
 
 
 # ------------------------------------------------------------------ rule 12 and the in-use guard
-def _workload(artifact_id: int) -> None:
-    with new_session() as session:
-        if session.scalars(select(Workload)).first() is None:
-            session.add(Workload(name="chat", artifact_id=artifact_id, engine="omlx"))
-            session.commit()
+# A workload names the alias, so it follows an update; the older revision is in use only while
+# it is loaded.
+CHAT = ("chat", "m", None)
+OLD_LOADED = (("m", REV),)
 
 
-def _no_workload() -> None:
-    with new_session() as session:
-        for w in session.scalars(select(Workload)):
-            session.delete(w)
-        session.commit()
+@pytest.fixture
+def door(env, monkeypatch) -> FrontDoor:
+    return FrontDoor(monkeypatch, env[1])
 
 
 def _job(client, op: str, tier: str) -> dict:
@@ -353,10 +350,10 @@ def _job(client, op: str, tier: str) -> dict:
                 if (j["op"], j["tier"]) == (op, tier))
 
 
-def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
+def test_every_replacement_waits_while_the_older_revision_is_in_use(env, door):
     client, worker, hub, root = env
     old = _install(hub, ("ssd", "flash"))
-    _workload(old)
+    door.report(CHAT, loaded=OLD_LOADED)
     hub.commit(REV2)
     _check(client)
     assert client.post(f"/api/catalog/artifacts/{old}/update").status_code == 201
@@ -365,8 +362,9 @@ def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
     assert job["state"] == "queued" and "in use" in job["detail"]
     assert _served(root, "flash") == OLD
 
-    _no_workload()
-    hub.on_fetch = lambda: _workload(old)   # in use again while the download runs
+    door.report(CHAT)
+    # In use again while the download runs.
+    hub.on_fetch = lambda: door.report(CHAT, loaded=OLD_LOADED)
     _run(worker)
     assert _job(client, "download", "flash")["state"] == "done"
     job = _job(client, "copy", "ssd")
@@ -375,27 +373,28 @@ def test_every_replacement_waits_while_the_older_revision_is_in_use(env):
     assert _served(root, "ssd") == OLD   # the engine keeps reading the older files
 
     hub.on_fetch = None
-    _no_workload()
+    door.report(CHAT)
     _run(worker)
     assert _copies(client)["m"]["ssd"] == "verified"
     assert _served(root, "ssd") == NEW
     assert f"m@{REV[:8]}" not in _copies(client)
 
 
-def test_cancelling_an_update_copy_withdraws_the_approval(env):
+def test_cancelling_an_update_copy_withdraws_the_approval(env, door):
     client, worker, hub, _ = env
     old = _install(hub, ("ssd", "flash"))
     hub.commit(REV2)
     _check(client)
     new = client.post(f"/api/catalog/artifacts/{old}/update").json()["artifact"]["id"]
-    hub.on_fetch = lambda: _workload(old)   # in use: its copy waits, so it can be cancelled
+    # In use: its copy waits, so it can be cancelled.
+    hub.on_fetch = lambda: door.report(CHAT, loaded=OLD_LOADED)
     _run(worker)
     job = _job(client, "copy", "ssd")
     assert (job["rule"], job["state"]) == ("update-copy", "queued")
     assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 200
     with new_session() as session:
         assert not session.get(Artifact, new).update_approved
-    _no_workload()
+    door.report(CHAT)
     _run(worker)
     assert [j for j in _jobs(client) if j[3] == "update-copy" and j[4] == "queued"] == []
     assert _copies(client)[f"m@{REV[:8]}"] == {"ssd": "verified"}   # the older one stays

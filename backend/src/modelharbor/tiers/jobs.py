@@ -16,9 +16,10 @@ Nothing here touches a file. Agents run the jobs (see modelharbor.agent).
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, inspect, select, text, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
@@ -58,6 +59,8 @@ from modelharbor.tiers.policy import (
     size_text,
 )
 from modelharbor.tiers.state import artifact_views, copy_routing, tier_specs
+
+log = logging.getLogger("modelharbor.jobs")
 
 
 @dataclass
@@ -399,8 +402,8 @@ def release_import(session: Session, job: TransferJob, error: str | None = None)
 
 def _in_use_elsewhere(session: Session, artifact_id: int, job_id: int) -> bool:
     """Anything but this one job refers to the artifact: a copy record, another job, a
-    newer or older revision, a dependency link to it, a workload, an engine profile or
-    report, a move request, or usage."""
+    newer or older revision, a dependency link to it, an engine profile or report, a move
+    request, or usage. A front door's workload names an alias, not a row."""
     from modelharbor.catalog.models import (
         Dependency,
         EngineProfile,
@@ -408,7 +411,6 @@ def _in_use_elsewhere(session: Session, artifact_id: int, job_id: int) -> bool:
         MoveRequest,
         UsageEvent,
         UsageHour,
-        Workload,
     )
 
     checks = [
@@ -418,7 +420,6 @@ def _in_use_elsewhere(session: Session, artifact_id: int, job_id: int) -> bool:
         select(Artifact.id).where(Artifact.superseded_by_id == artifact_id,
                                   Artifact.id != artifact_id),
         select(Dependency.id).where(Dependency.requires_id == artifact_id),
-        select(Workload.id).where(Workload.artifact_id == artifact_id),
         select(EngineProfile.id).where(EngineProfile.artifact_id == artifact_id),
         select(EngineState.id).where(EngineState.artifact_id == artifact_id),
         select(MoveRequest.id).where(MoveRequest.artifact_id == artifact_id),
@@ -426,6 +427,22 @@ def _in_use_elsewhere(session: Session, artifact_id: int, job_id: int) -> bool:
         select(UsageHour.id).where(UsageHour.artifact_id == artifact_id),
     ]
     return any(session.scalars(q.limit(1)).first() is not None for q in checks)
+
+
+def _old_workload_row(session: Session, artifact_id: int) -> str | None:
+    """Why the artifact's row cannot be deleted: a row of the `workload` table points to it.
+    Older versions made that table and nothing reads it any more (ADR 0007), but one still in
+    the database keeps its foreign key. It is never changed here, so the reason names the
+    manual step (docs/architecture.md, "The old workload table")."""
+    if not inspect(session.connection()).has_table("workload"):
+        return None
+    row = session.execute(text("SELECT id FROM workload WHERE artifact_id = :id LIMIT 1"),
+                          {"id": artifact_id}).first()
+    if row is None:
+        return None
+    return ("its registry entry stays: a row of the unused workload table, left by an older "
+            "version, points to it. Drop that table by hand "
+            '(docs/architecture.md, "The old workload table")')
 
 
 def drop_import_entry(session: Session, job: TransferJob) -> bool:
@@ -447,6 +464,11 @@ def _drop_entry(session: Session, job: TransferJob) -> bool:
     art = job.artifact
     session.flush()
     if art.removed or _in_use_elsewhere(session, art.id, job.id):
+        return False
+    if why := _old_workload_row(session, art.id):
+        log.warning("job %s, %s: %s", job.id, art.label, why)
+        room = limits.size(TransferJob.detail) - len(why) - 2   # a long error is what is cut
+        job.detail = f"{(job.detail or '')[:room]}; {why}"
         return False
     for found in session.scalars(select(FoundModel).where(FoundModel.artifact_id == art.id)):
         found.artifact = None

@@ -13,7 +13,7 @@ from test_hold import _hold, _provisioning
 from test_import import REPO, Source, _headed, _make, _one, _put
 
 from modelharbor.agent.local import Worker
-from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.catalog.models import Artifact, ArtifactFile, JobState, TransferJob, utcnow
 from modelharbor.db import new_session
 
 Library = tuple[Page, TestClient, Worker, Source, Path]
@@ -249,3 +249,23 @@ def test_an_engine_type_is_marked_and_cleared_in_the_inspector(library: Library)
     expect(row.get_by_text("compatible", exact=True)).to_be_visible()
     expect(row.get_by_role("checkbox")).not_to_be_checked()
     assert _artifact(client, "eight")["engine_support"][0]["state"] == "compatible"
+
+
+def test_statistics_show_an_old_transfer_that_ends_behind_newer_jobs(library: Library) -> None:
+    page, client, _, _, _ = library
+    old = _start(client, alias="eight").json()["job"]["id"]
+    with new_session() as s:
+        job = s.get_one(TransferJob, old)
+        s.add_all(TransferJob(op="copy", artifact_id=job.artifact_id, tier_id=job.tier_id,
+                              state=JobState.cancelled, rule="request", reason="newer",
+                              finished=utcnow()) for _ in range(30))
+        s.commit()
+    assert old not in [j["id"] for j in client.get("/api/jobs?limit=30").json()["jobs"]]
+    page.goto("http://testserver/#transfers")
+    page.get_by_text("Statistics", exact=True).click()
+    expect(page.get_by_text("No transfer was done or failed in this period.")).to_be_visible()
+    with new_session() as s:
+        job = s.get_one(TransferJob, old)
+        job.state, job.finished = JobState.done, utcnow()
+        s.commit()
+    expect(page.get_by_role("row").filter(has_text="download")).to_be_visible(timeout=15000)
