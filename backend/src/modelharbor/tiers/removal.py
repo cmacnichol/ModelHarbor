@@ -29,7 +29,7 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
-from modelharbor.tiers import engines
+from modelharbor.tiers import engines, release
 from modelharbor.tiers.state import InUse, in_use_reasons, unknown_load, with_dependencies
 
 USER_OPS = ("download", "import")
@@ -53,6 +53,7 @@ class Plan:
     going: list[Artifact] = field(default_factory=list)
     kept: list[tuple[Artifact, list[str]]] = field(default_factory=list)
     refusals: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)   # what confirming also does
 
 
 def _a(op: str) -> str:
@@ -119,7 +120,12 @@ def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
     # Every copy goes, so this holds without one on the serving tier too (ADR 0007).
     if why := engines.front_door_silent(session, interval_s):
         p.refusals.append(why)
-    reasons = with_dependencies(session, in_use_reasons(session))
+    direct = in_use_reasons(session)
+    reasons = with_dependencies(session, direct)
+    # In use only because a front door has it loaded: the removal of the serving copy has it
+    # released first (issue 267), so that is no refusal.
+    releasable = (release.front_door_only(session, direct)
+                  if any(c.tier.role == TierRole.serving for c in art.copies) else set())
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
         for copy in g.copies:
@@ -127,7 +133,13 @@ def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
                 p.refusals.append(f"cannot safely remove {who} on {copy.tier.name}: {problem}")
         if g.protected:
             p.refusals.append(f"{who} is protected: clear Protected first")
-        for r in reasons.get(g.id, []):
+        if g.id in releasable:
+            if why := release.refusal(session, g.alias, busy=False):
+                p.refusals.append(f"{who} is in use: {why}")
+            p.notes += [f"{who} is loaded on {r.name}, which is asked to unload it first. "
+                        "While it does not, for example because it is answering requests, "
+                        "nothing is deleted" for r in reasons[g.id] if r.kind == "loaded"]
+        for r in reasons.get(g.id, []) if g.id not in releasable else ():
             if r.kind == "workload":
                 p.refusals.append(f"workload {r.name} points to {who}: point it at another "
                                   "model first")
@@ -162,7 +174,7 @@ def remove(session: Session, art: Artifact, interval_s: float) -> Plan:
     now = utcnow()
     for g in p.going:
         g.removed_at = now
-        g.assigned_tier_id = None
+        g.assigned_tier_id = g.retired_by_user = g.updated_by_user = None
         if "assigned_tier" in g.__dict__:
             g.assigned_tier = None
         g.archive_approved = None

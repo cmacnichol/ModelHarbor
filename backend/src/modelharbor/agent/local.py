@@ -305,7 +305,8 @@ class LocalAgent:
             if not spec.guard_serving:
                 reports = read()
             else:
-                reason, reports = engine_io.clear_to_change(read, ask, engines)
+                reason, reports = engine_io.clear_to_change(read, ask, engines,
+                                                              spec.by_user)
                 if reason:
                     raise executor.Released(reason)
             return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir,

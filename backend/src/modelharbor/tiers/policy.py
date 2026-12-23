@@ -139,6 +139,9 @@ class ArtifactView:
     pending_copies: set[str] = field(default_factory=set)
     required_deps: list[str] | None = None  # unconditional dependencies, when known
     dependency_in_use: bool = False
+    # In use only because a front door has it loaded, and the user retired it or removed the
+    # model: its serving copy may go, once the front door released it (tiers/release.py).
+    releasable: bool = False
 
 
 @dataclass(frozen=True)
@@ -317,7 +320,7 @@ class _Planner:
             return TRANSFERRING
         if self.tier[tier].unknown_load:
             return self.tier[tier].unknown_load
-        if tier == self.hot and alias in self.in_use:
+        if tier == self.hot and alias in self.in_use and not a.releasable:
             return "in use" if a.in_use else "in use as a dependency"
         if tier == self.hot and a.policy == "pinned" and not a.superseded:
             return "pinned"
@@ -950,7 +953,7 @@ class _Planner:
             return TRANSFERRING
         if self.tier[tier].unknown_load:
             return self.tier[tier].unknown_load
-        if a.alias in self.in_use:
+        if a.alias in self.in_use and not (tier == self.hot and a.releasable):
             return "in use" if a.in_use else "in use as a dependency"
         staying = [x for x in self._dependents_staying(a.alias, tier)
                    if not self.arts[x].removed]

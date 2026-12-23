@@ -26,6 +26,7 @@ from modelharbor.catalog.models import (
     Agent,
     Artifact,
     Copy,
+    CopyState,
     EngineProfile,
     EngineState,
     EngineStatus,
@@ -68,6 +69,7 @@ class ModelReport:
     discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
     busy: bool = False
+    resident: bool = False          # a front door keeps it until the user clears the mark
     requests: int | None = None     # since the last report; None: the engine has no counter
     tokens_in: int = 0              # since the last report; 0 also when it has no counter
     tokens_out: int = 0
@@ -201,7 +203,11 @@ def matching_copies(session: Session, tier_name: str | None, folder: str | None,
     if file and len(hits) > 1:
         named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
         hits = named or hits
-    return hits
+    # While an update is copied its files are in staging: the folder still holds the older
+    # revision, so that one is what an engine has loaded from it (issue 267).
+    coming = {c.artifact_id for c, _ in copies if c.state == CopyState.transferring}
+    here = {a.alias for a in hits if a.id not in coming}
+    return [a for a in hits if a.id not in coming or a.alias not in here]
 
 
 def _alias(value: object) -> bool:
@@ -248,13 +254,18 @@ def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None
     return artifact, artifact is not None
 
 
-def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str | None:
+def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
+                unload: bool = False, released: bool = False) -> str | None:
     """Read-only check before `job` changes serving files. An engine may have loaded a model
     since the claim. Only the service knows which folders and aliases match its catalog.
 
     A front door must have answered this read: it alone knows its workloads, and one may
     have changed since its last report (ADR 0007). It names exact revisions, so it guards
-    only the copies the job deletes or replaces; any other engine guards the whole alias."""
+    only the copies the job deletes or replaces; any other engine guards the whole alias.
+
+    `unload`: the job's alias is about to be released for an action the user started, so
+    what a front door has loaded does not hold it back yet; everything else does. `released`:
+    it was, so this read replaces the front doors' last reports of what they have loaded."""
     from modelharbor.tiers import dispatch
     from modelharbor.tiers.state import InUse, front_door_use, unknown_load, with_dependencies
 
@@ -279,7 +290,8 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
     for agent_id, name in front_doors(session):
         if agent_id != job.agent_id or name not in answered:
             return f"{name} did not answer, so what it uses is not known"
-    use = front_door_use(session)
+    # Every front door has answered this read, so none of these is missed when `released`.
+    use = [u for u in front_door_use(session) if not (released and u[1].kind == "loaded")]
     held: dict[str, set[int]] = {}   # what each front door has loaded, by this read
     # Front doors first: what one has loaded decides what an engine behind it adds.
     for report in sorted(parsed, key=lambda r: r.type != FRONT_DOOR):
@@ -306,8 +318,12 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
     for artifact, why in use:
         direct.setdefault(artifact.id, []).append(why)
     busy = with_dependencies(session, direct)
+    # Without what a front door has loaded: only its workloads (and what those need).
+    pointed = with_dependencies(session, {
+        i: kept for i, whys in direct.items()
+        if (kept := [w for w in whys if w.kind != "loaded"])}) if unload else busy
     for artifact in changed:
-        for why in busy.get(artifact.id, ()):
+        for why in (busy if artifact.id in shared else pointed).get(artifact.id, ()):
             if artifact.id in shared and why.kind != "loaded":
                 continue
             return {"loaded": f"{why.name} has {artifact.label} loaded",
@@ -317,13 +333,14 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict]) -> str 
     return None
 
 
-def to_release(session: Session, job: TransferJob,
-               reports: list[dict]) -> tuple[str | None, list[str]]:
+def to_release(session: Session, job: TransferJob, reports: list[dict], *,
+               unload: bool = False) -> tuple[str | None, list[str]]:
     """The aliases a front door must release before `job` changes serving files, or why it
     must not be asked: the alias of every copy the job changes. After that the front door
     does not fall back to the paths it kept for them (issue 276). Nothing without a front
-    door. A release unloads every revision of an alias, and this one is not to unload
-    anything, so any loaded one stops the job. Call it after `fresh_guard` found nothing."""
+    door. A release unloads every revision of an alias. Unless `unload` (an action the user
+    started) allows it for the job's own alias, this one is not to unload anything, so any
+    loaded one stops the job. Call it after `fresh_guard` found nothing."""
     from modelharbor.tiers import dispatch
 
     doors = [r for r in map(EngineReport.from_dict, reports) if r.type == FRONT_DOOR]
@@ -334,7 +351,8 @@ def to_release(session: Session, job: TransferJob,
         aliases.add(job.artifact.alias)
     for report in doors:
         for m in report.models:
-            if m.loaded and m.alias in aliases:
+            if m.loaded and m.alias in aliases and not (
+                    unload and m.alias == job.artifact.alias):
                 return f"{report.name} has {m.alias} loaded", []
     return None, sorted(aliases)
 
@@ -511,13 +529,13 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                         agent_id=agent_id, engine=report.name,
                         model=limits.cut(m.model, EngineState.model), artifact=older,
                         loaded=m.loaded, busy=m.busy, scoped=report.type == FRONT_DOOR,
-                        front_door=behind, backend=runs_on, seen=now))
+                        resident=m.resident is True, front_door=behind, backend=runs_on, seen=now))
             # The model's name as the engine gave it is display text: cut to its column.
             session.add(EngineState(agent_id=agent_id, engine=report.name,
                                     model=limits.cut(m.model, EngineState.model),
                                     artifact=artifact, loaded=m.loaded, busy=m.busy,
                                     scoped=report.type == FRONT_DOOR, front_door=behind,
-                                    backend=runs_on, seen=now))
+                                    resident=m.resident is True, backend=runs_on, seen=now))
             if artifact is None:
                 continue
             if m.loaded:

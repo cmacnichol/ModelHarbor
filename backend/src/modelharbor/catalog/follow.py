@@ -59,6 +59,11 @@ def follow_dependents(session: Session) -> list[str]:
             # By id: a caller may have set the id without the relationship.
             want = min((session.get(Tier, a.assigned_tier_id) if a.assigned_tier_id else None
                         for a in using), key=_rank)
+            # Retired by the user only when every model that uses it was (issue 267).
+            by_user = all(a.retired_by_user for a in using) or None
+            if dep.retired_by_user != by_user:
+                dep.retired_by_user = by_user
+                moved = True   # for its own dependencies
             if dep.assigned_tier_id != (want.id if want else None):
                 dep.assigned_tier_id = want.id if want else None
                 if "assigned_tier" in dep.__dict__:

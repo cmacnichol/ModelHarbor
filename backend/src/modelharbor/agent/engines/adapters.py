@@ -665,7 +665,8 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     `busy`: a request in flight or queued now, or a `last_request_at` that moved since the
     previous read (a short request between two reads). The first read only sets the
     baseline. Loads are told apart by `id` alone: one alias can have several at once, and
-    an id is never reused, so the times of loads no longer listed are forgotten. A load's
+    an id is never reused, so the times of loads no longer listed are forgotten. `resident`
+    is a load Berth keeps until the user unloads it or clears the mark there. A load's
     `engine` is the backend, by the name Berth's host config gives it.
     """
     endpoint = urlsplit(engine.url)
@@ -690,13 +691,16 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
         asked[load_id] = known if at is None else at
         for entry in (load, *_berth_list(load, "dependencies")):
             alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
-            busy = used or models.get((alias, revision), {}).get("busy", False)
+            seen = models.get((alias, revision), {})
+            busy = used or seen.get("busy", False)
+            resident = load.get("resident") is True or seen.get("resident", False)
             runs = backends.setdefault((alias, revision), [])
             if isinstance(load.get("engine"), str) and load["engine"] not in ("", *runs):
                 runs.append(load["engine"])
             models[alias, revision] = {
                 "model": alias, "alias": alias, "revision": revision, "loaded": True,
-                "requests": None, "busy": busy, "backend": ", ".join(runs) or None}
+                "requests": None, "busy": busy, "resident": resident,
+                "backend": ", ".join(runs) or None}
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
     return {"models": list(models.values()), "workloads": workloads,

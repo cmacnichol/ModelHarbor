@@ -93,10 +93,7 @@ class FrontDoor:
             def do_GET(self):  # noqa: N802
                 if not self._allowed() or self.path != "/v1/state":
                     return self._send(401, {})
-                self._send(200, {"workloads": [], "loading": [], "loaded": [
-                    {"id": f"l{n}", "names": [a], "alias": a, "revision": r, "engine": "omlx",
-                     "in_flight": 0, "queued": 0, "last_request_at": None, "dependencies": []}
-                    for n, (a, r) in enumerate(door.loaded)]})
+                self._send(*door.state())
 
             def do_POST(self):  # noqa: N802
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -104,7 +101,7 @@ class FrontDoor:
                     return self._send(401, {})
                 alias = body["alias"]
                 door.released.append(alias)
-                answer = door.answers.get(alias, (200, {"state": "released"}))
+                answer = door.release(alias)
                 if answer is None:
                     return self.connection.close()
                 if answer == (200, {"state": "released"}):
@@ -118,6 +115,17 @@ class FrontDoor:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Hooks)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+
+    def state(self) -> tuple[int, dict]:
+        """The answer to `GET /v1/state`."""
+        return 200, {"workloads": [], "loading": [], "loaded": [
+            {"id": f"l{n}", "names": [a], "alias": a, "revision": r, "engine": "omlx",
+             "in_flight": 0, "queued": 0, "last_request_at": None, "dependencies": []}
+            for n, (a, r) in enumerate(self.loaded)]}
+
+    def release(self, alias: str) -> tuple[int, object] | None:
+        """The answer to `POST /v1/release`; None drops the connection."""
+        return self.answers.get(alias, (200, {"state": "released"}))
 
     @property
     def engine(self) -> dict:
