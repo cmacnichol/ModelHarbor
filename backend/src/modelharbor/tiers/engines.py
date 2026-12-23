@@ -573,7 +573,8 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     if report.reachable:
         row.answered = now
         row.capabilities = report.capabilities
-    if row.type == "omlx" and row.refreshed_change:
+    refresh.note_front_door(session, row, report.front_door)
+    if row.type == "omlx" and (row.refreshed_change or row.front_door):
         seen = {(m.tier, m.dir) for m in report.models
                 if report.reachable and m.discovered is True and m.tier and m.dir}
         refresh.check_inventory(session, row, seen)

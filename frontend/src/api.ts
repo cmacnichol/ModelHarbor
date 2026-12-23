@@ -511,7 +511,8 @@ export type EngineStatus = "reachable" | "not reachable" | "stale" | "not report
 export type Capability = "loaded" | "busy" | "requests" | "tokens" | "backend" | "refresh";
 
 export interface MonitoredEngine {
-  undiscovered?: string[];
+  undiscovered?: string[]; // folders a refresh should have found
+  unlisted?: string[]; // behind a front door: folders oMLX has not been seen to list; no fault
   pending_refresh?: { engine_id: number; change: string; approved: boolean } | null;
   name: string;
   type: string | null;

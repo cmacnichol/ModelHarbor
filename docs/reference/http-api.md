@@ -580,7 +580,7 @@ Answers: `200` [EnginesOut](#enginesout) (application/json).
 
 Access: admin token, when one is set.
 
-Approve a single immediate oMLX reload, which unloads every loaded model.
+Approve a single immediate oMLX reload, which unloads every loaded model. Refused (`409`) for an engine behind a front door, which refreshes it itself.
 
 Body (application/json): [RefreshApproval](#refreshapproval)
 
@@ -2024,6 +2024,7 @@ The last update check (docs/tiering.md, "Updates").
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `undiscovered` | list[string] | no | `[]` |
+| `unlisted` | list[string] | no | `[]` |
 | `pending_refresh` | [PendingRefresh](#pendingrefresh) \| null | no |  |
 | `name` | string | yes |  |
 | `type` | string \| null | yes |  |

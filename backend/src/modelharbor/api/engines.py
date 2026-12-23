@@ -74,16 +74,21 @@ class RefreshApproval(RefreshTarget):
 
 
 @router.post("/refresh", status_code=204)
-def approve_refresh(body: RefreshApproval, session: SessionDep) -> None:
-    """Approve a single immediate oMLX reload, which unloads every loaded model."""
+def approve_refresh(body: RefreshApproval, session: SessionDep, cfg: SettingsDep) -> None:
+    """Approve a single immediate oMLX reload, which unloads every loaded model. Refused
+    (`409`) for an engine behind a front door, which refreshes it itself."""
     if not body.confirm_unload:
         raise HTTPException(422, "Confirm unloading all models before refreshing.")
-    if not refresh.approve(session, body.engine_id, body.change):
-        raise HTTPException(409, "Refresh already running or changed. Check the Engines page.")
+    local = [e.model_dump() for e in cfg.engines]
+    if why := refresh.approve(session, body.engine_id, body.change, local):
+        raise HTTPException(409, why)
 
 
 class EngineOut(BaseModel):
-    undiscovered: list[str] = []
+    undiscovered: list[str] = []    # folders a refresh should have found: a warning
+    # Behind a front door: folders oMLX has not been seen to list. Not a fault, since the
+    # front door has it look for new models only when a request needs one.
+    unlisted: list[str] = []
     pending_refresh: PendingRefresh | None = None
     name: str
     type: str | None
@@ -187,20 +192,20 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
         else:
             seen, reachable = None, True
         profile = profiles.get(name)
+        door = refresh.named_door(name, configured) or (row.front_door if row else None)
         pending = None
-        if row and (token := refresh.pending(row, change)):
+        if row and not door and (token := refresh.pending(row, change)):
             pending = PendingRefresh(engine_id=row.id, change=token,
                                      approved=refresh.approved(row, token, now))
-        missing = []
-        if row and row.type == "omlx" and row.refreshed_change and not pending:
-            known = set(row.discovered or ())
-            missing = sorted(path for key, (_, path) in refresh.placements(session).items()
-                             if key not in known)
+        missing, unlisted = [], []
+        if row and row.type == "omlx" and door:
+            unlisted = refresh.unlisted(session, row)
+        elif row and row.type == "omlx" and row.refreshed_change and not pending:
+            missing = refresh.unlisted(session, row)
         loads = row.loads if row and row.loads else _text(conf.get("loads"))
-        front_door = _text(conf.get("front_door"))
         restrictions = _text(conf.get("restrictions"))
         out.append(EngineOut(
-            undiscovered=missing,
+            undiscovered=missing, unlisted=unlisted,
             name=name, pending_refresh=pending,
             type=row.type if row else _text(conf.get("type")),
             status=NEEDS_UPGRADE if agent is not None and agent.refused
@@ -212,8 +217,8 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             # first report, as its agent lists it.
             ui_url=row.ui_url if row else engines.web_url(conf.get("ui_url")),
             activity=row.activity if row else None,
-            loads=loads, front_door=front_door, configured=name in config,
-            lifecycle_owner=_owner(front_door, loads),
+            loads=loads, front_door=door, configured=name in config,
+            lifecycle_owner=_owner(door, loads),
             # Only the agent's list says who may reach it. That its agent reads it over
             # loopback proves nothing about clients, and a report cannot claim it.
             client_url=client_address(conf.get("client_url")),

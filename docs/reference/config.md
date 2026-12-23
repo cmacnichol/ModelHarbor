@@ -127,7 +127,7 @@ One engine on the service's own machine, watched by the local agent (step 10).
 | `engines[].key_env` | `str \| null` | `null` | the environment variable holding its admin key |
 | `engines[].config` | `str \| null` | `null` | llama-swap: its config file, read for each model's `cmd` |
 | `engines[].ui_url` | `str \| null` | `null` | its web UI, linked on the Engines page (issue 139) |
-| `engines[].front_door` | `str \| null` | `null` | the `berth` engine in this list that it is behind |
+| `engines[].front_door` | `str \| null` | `null` | the `berth` engine in this list that it is behind; an oMLX is then never refreshed here |
 | `engines[].client_url` | `str \| null` | `null` | the address clients may use, if any; only shown |
 | `engines[].restrictions` | `str \| null` | `null` | who may use it and how, in your own words; only shown |
 

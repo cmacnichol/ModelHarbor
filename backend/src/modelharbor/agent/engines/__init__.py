@@ -28,7 +28,8 @@ the engine has no token counters either), and the service estimates use from the
 `capabilities` says what this agent can read from the engine, or do to it, as its last
 answer showed: true, false (not supported), or left out (not known). `loaded`: which models
 are loaded; `busy`: whether one is serving now; `requests` and `tokens`: counters;
-`backend`: which engine really runs each model; `refresh`: have it reread its model folder.
+`backend`: which engine really runs each model; `refresh`: have it reread its model folder
+(false behind a front door, which does that itself).
 A name may be added without a new version; the version goes up when a name's meaning
 changes, and the service reads no version it does not know. Loading and unloading are not
 listed: no agent does either.
@@ -68,7 +69,7 @@ class Engine:
     # Its web UI, for the Engines page's link (issue 139). Only reported, never called.
     ui_url: str | None = None
     # The `berth` engine on this agent that sends this engine its requests: a model both
-    # report is one load. Only reported; the service acts on it.
+    # report is one load, and this agent never has the engine reread its folder.
     front_door: str | None = None
 
     @classmethod
@@ -167,8 +168,11 @@ def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = 
     finally:
         if http is None:
             client.close()
+    can = dict(out["capabilities"])
+    if engine.front_door and can.get("refresh"):
+        can["refresh"] = False   # the front door's to do (refresh_omlx)
     return {**base, "reachable": True, **out,
-            "capabilities": {"version": CAPABILITIES_VERSION, "can": out["capabilities"]}}
+            "capabilities": {"version": CAPABILITIES_VERSION, "can": can}}
 
 
 def read_all(engines: list[dict], roots: Mapping[str, Path],
@@ -211,8 +215,9 @@ def _idle(models: object, activity: object) -> bool:
 
 
 def refresh_omlx(engine: Engine, *, immediate: bool, http: httpx.Client | None = None) -> bool:
-    """Only the operator's one-shot approval allows a reload without a fresh idle check."""
-    if engine.type != "omlx":
+    """Only the operator's one-shot approval allows a reload without a fresh idle check.
+    Nothing allows one behind a front door: a reload unloads what it is serving there."""
+    if engine.type != "omlx" or engine.front_door:
         return False
     client = http or httpx.Client(timeout=5)
     headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}

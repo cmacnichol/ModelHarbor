@@ -664,6 +664,8 @@ class Agent:
                 if config["type"] != "omlx":
                     continue
                 engine = engine_io.Engine.from_dict(config)
+                if engine.front_door:   # the front door has it rescan (issue 242)
+                    continue
                 task = self.client.claim_refresh(engine.name, engine.url)
                 if task:
                     ok = engine_io.refresh_omlx(engine, immediate=task["immediate"] is True,

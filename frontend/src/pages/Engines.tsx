@@ -1,6 +1,7 @@
 // Agents report engine state and perform oMLX refreshes on their own machines.
 import { useEffect, useState } from "react";
 import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
+import { refreshNotice } from "../engineRefresh";
 
 const STATUS_CLASS: Record<EngineStatus, string> = {
   reachable: "copy copy-verified",
@@ -55,11 +56,20 @@ function RefreshControl({ e, host }: { e: MonitoredEngine; host: string }) {
   const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const pending = e.pending_refresh;
-  if (!pending) return null;
+  const notice = refreshNotice(e);
+  if (!notice) return null;
+  if (notice.kind === "front door") return <p className="small muted">{notice.text}</p>;
+  if (notice.kind === "unconfirmed") {
+    return (
+      <div role="status">
+        <span className="badge warn">Discovery unconfirmed</span> <span className="small">{notice.text}</span>
+      </div>
+    );
+  }
+  const pending = notice;
 
   async function refresh() {
-    if (!pending || !confirm(
+    if (!confirm(
       `Refresh ${e.name} on ${host} now? This unloads every model loaded in this engine and can interrupt requests.`
     )) return;
     setSending(true);
@@ -113,15 +123,6 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
         )}
       </div>
       <RefreshControl key={`${e.pending_refresh?.change}/${e.seen}`} e={e} host={host} />
-      {!!e.undiscovered?.length && (
-        <div role="status">
-          <span className="badge warn">Discovery unconfirmed</span>{" "}
-          <span className="small">
-            oMLX reloaded. Waiting for its inventory to list {e.undiscovered.join(", ")}.
-            {" "}The agent will check again. If this persists, check the model directory and read access.
-          </span>
-        </div>
-      )}
       <dl className="facts">
         <div>
           <dt>Last report</dt>

@@ -716,6 +716,12 @@ def test_an_engine_report_says_what_can_and_cannot_be_read(roots, kind, routes, 
     assert {k for k, v in said.items() if not v} == cannot
 
 
+def test_an_omlx_behind_berth_cannot_be_refreshed_from_here(roots):
+    r = engines.read(engine("omlx", front_door="berth"), roots, client(OMLX_ROUTES))
+    assert r["capabilities"]["can"]["refresh"] is False
+    assert r["capabilities"]["can"]["loaded"] is True
+
+
 def test_berth_says_what_can_and_cannot_be_read(berth):
     assert berth(_state())["capabilities"] == {"version": 1, "can": {
         "loaded": True, "busy": True, "requests": False, "tokens": False, "backend": True,

@@ -1,16 +1,22 @@
-"""One pending oMLX rescan per engine, coalescing changes to the single serving tier."""
+"""One pending oMLX rescan per engine, coalescing changes to the single serving tier.
+
+An oMLX behind a front door (`front_door:` in its entry) is never refreshed from here: the
+front door has it rescan when a request needs a model it does not list (issue 242)."""
 
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
 import secrets
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
+    Agent,
     Artifact,
     Copy,
     CopyState,
@@ -38,8 +44,50 @@ def placements(session: Session) -> dict[str, tuple[str, str]]:
     return {key: (tier, path) for key, tier, path in rows}
 
 
+def named_door(engine: str, listed: Iterable[object] | None) -> str | None:
+    """The front door this engine's entry names in its agent's configuration."""
+    for entry in listed or ():
+        if isinstance(entry, Mapping) and str(entry.get("name")) == engine:
+            return str(entry.get("front_door") or "").strip() or None
+    return None
+
+
+def _listed_door(session: Session, row: EngineStatus, local: Iterable[object]) -> str | None:
+    if row.agent_id is None:
+        return named_door(row.engine, local)
+    agent = session.get(Agent, row.agent_id)
+    return named_door(row.engine, agent.engines if agent else None)
+
+
+def front_door(session: Session, row: EngineStatus,
+               local: Iterable[object] = ()) -> str | None:
+    """The front door this engine is behind, by its agent's configuration or its last
+    report. Either is enough: an agent older than `front_door:` lists it and never reports
+    it, and a report can be older than the configuration. `local` is `engines` in
+    harbor.yml, which the database does not hold."""
+    return _listed_door(session, row, local) or row.front_door
+
+
+def note_front_door(session: Session, row: EngineStatus, reported: str | None) -> None:
+    """Keep which front door the engine is behind, from each report. No approval outlives
+    a time behind one. Changes made meanwhile were never acknowledged, so once it is gone
+    they are pending again as one refresh, which then has to confirm every placement anew:
+    what was seen behind the front door may be an older listing of a replaced folder."""
+    door = limits.cut(reported or _listed_door(session, row, ()), EngineStatus.front_door)
+    left = row.front_door and not door
+    if row.front_door or door:
+        row.refresh_approval = row.approval_until = None
+    row.front_door = door
+    if left and pending(row, serving_change(session)):
+        row.discovered = None
+
+
 def check_inventory(session: Session, row: EngineStatus, seen: set[tuple[str, str]]) -> None:
-    """Check only reports after a successful reload. Keep normal guard polling intact."""
+    """Check only reports after a successful reload. Keep normal guard polling intact.
+    A front door has its engine rescan without telling us, so there every report counts."""
+    if row.front_door:
+        row.discovered = sorted(_confirmed(placements(session), row, seen))
+        return
     if row.discovery_polls is None or pending(row, serving_change(session)):
         return
     # Compare on polls 1, 2, 4, 8, then every eight. Restart on progress.
@@ -49,13 +97,25 @@ def check_inventory(session: Session, row: EngineStatus, seen: set[tuple[str, st
         return
     expected = placements(session)
     known = set(row.discovered or ())
-    confirmed = {key for key, folder in expected.items()
-                 if key in known or folder in seen or _inside(folder, seen)}
+    confirmed = _confirmed(expected, row, seen)
     row.discovered = sorted(confirmed)
     if len(confirmed) == len(expected):
         row.discovery_polls = None
     elif confirmed - known:
         row.discovery_polls = 0
+
+
+def _confirmed(expected: dict[str, tuple[str, str]], row: EngineStatus,
+               seen: set[tuple[str, str]]) -> set[str]:
+    known = set(row.discovered or ())
+    return {key for key, folder in expected.items()
+            if key in known or folder in seen or _inside(folder, seen)}
+
+
+def unlisted(session: Session, row: EngineStatus) -> list[str]:
+    """The serving-tier folders this engine has not been seen to list."""
+    known = set(row.discovered or ())
+    return sorted(path for key, (_, path) in placements(session).items() if key not in known)
 
 
 def _inside(placement: tuple[str, str], seen: set[tuple[str, str]]) -> bool:
@@ -81,18 +141,26 @@ def approved(row: EngineStatus, token: str, now: dt.datetime) -> bool:
     return bool(row.refresh_approval == token and row.approval_until and row.approval_until > now)
 
 
-def approve(session: Session, engine_id: int, token: str) -> bool:
-    """A short-lived, single-use exception to waiting for an idle engine."""
+CHANGED = "Refresh already running or changed. Check the Engines page."
+
+
+def approve(session: Session, engine_id: int, token: str,
+            local: Iterable[object] = ()) -> str | None:
+    """A short-lived, single-use exception to waiting for an idle engine. Returns why it
+    was refused, or None. `local` is as for `front_door`."""
     row = session.get(EngineStatus, engine_id)
+    if row and (door := front_door(session, row, local)):
+        return (f"{row.engine} is behind the front door {door}, which has it look for new "
+                "models when a request needs one. ModelHarbor does not refresh it.")
     if not row or pending(row, serving_change(session)) != token:
-        return False
+        return CHANGED
     now = utcnow()
     got = session.execute(update(EngineStatus).where(
         EngineStatus.id == row.id, EngineStatus.refreshed_change.is_distinct_from(token),
         or_(EngineStatus.refresh_until.is_(None), EngineStatus.refresh_until <= now)
     ).values(refresh_approval=token, approval_until=now + dt.timedelta(minutes=1)))
     session.commit()
-    return bool(got.rowcount)
+    return None if got.rowcount else CHANGED
 
 
 def serving_change(session: Session) -> str | None:
@@ -105,7 +173,8 @@ def claim(session: Session, agent_id: int | None, name: str, url: str) -> Refres
         EngineStatus.agent_id == agent_id, EngineStatus.engine == name,
         EngineStatus.type == "omlx", EngineStatus.url == url
     ).execution_options(populate_existing=True))
-    if not row or not (change := pending(row, serving_change(session))):
+    if not row or front_door(session, row) \
+            or not (change := pending(row, serving_change(session))):
         return None
     now = utcnow()
     task = Refresh(secrets.token_hex(16), change, approved(row, change, now))

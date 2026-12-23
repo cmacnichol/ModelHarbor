@@ -639,6 +639,9 @@ class EngineStatus(Base):
     reachable: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report
+    # The front door it is behind, by its last report or its agent's list then: set, it is
+    # never refreshed from here (tiers/refresh.py).
+    front_door: Mapped[str | None] = mapped_column(String(60))
     refresh_approval: Mapped[str | None] = mapped_column(String(32))
     approval_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     refresh_claim: Mapped[str | None] = mapped_column(String(32))
