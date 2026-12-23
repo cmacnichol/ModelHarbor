@@ -23,6 +23,7 @@ from modelharbor.catalog.models import (
     EngineProfile,
     EngineState,
     EngineStatus,
+    FrontDoorWorkload,
     utcnow,
 )
 from modelharbor.config import Settings
@@ -58,6 +59,24 @@ class CapabilitiesOut(BaseModel):
     version: int
     supported: list[str]
     unsupported: list[str]
+
+
+class WorkloadOut(BaseModel):
+    """A workload as the front door named it: `alias` and `draft` may name no artifact here."""
+
+    name: str
+    alias: str
+    draft: str | None
+
+
+class WorkloadsOut(BaseModel):
+    """A front door's workloads as it last reported them. They are from its last answer, which
+    is older than its last report when it did not answer that one; the engine's `status` says
+    whether they are current."""
+
+    reported: str | None        # when it gave them, ISO 8601
+    age_s: int | None           # how long ago that is, by this service's clock
+    entries: list[WorkloadOut] | None   # None: never reported, so not known; []: it has none
 
 
 class RefreshTarget(BaseModel):
@@ -110,6 +129,7 @@ class EngineOut(BaseModel):
     restrictions: str | None    # who may use it and how, as configured
     capabilities: CapabilitiesOut | None    # None: its agent reported none
     configured: bool            # its agent lists it now (hello, or harbor.yml for local)
+    workloads: WorkloadsOut | None      # None: it is not a front door
     models: list[LoadedModelOut]
     profile: ProfileOut | None  # the active engine profile
 
@@ -153,6 +173,18 @@ def _capabilities(row: EngineStatus | None) -> CapabilitiesOut | None:
                            unsupported=[k for k, v in kept["can"].items() if not v])
 
 
+def _workloads(types: set[str | None], row: EngineStatus | None, kept: list[FrontDoorWorkload],
+               now: dt.datetime) -> WorkloadsOut | None:
+    if engines.FRONT_DOOR not in types and not kept:
+        return None
+    reported = row.answered if row else None
+    return WorkloadsOut(
+        reported=_iso(reported),
+        age_s=max(0, int((now - reported).total_seconds())) if reported else None,
+        entries=[WorkloadOut(name=w.name, alias=w.alias, draft=w.draft) for w in kept]
+        if reported or kept else None)
+
+
 NEEDS_UPGRADE = "needs upgrade"
 
 
@@ -172,6 +204,10 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
     for s in session.scalars(select(EngineState).where(mine(EngineState.agent_id))
                              .order_by(EngineState.model, EngineState.id)):
         states.setdefault(s.engine, []).append(s)
+    workloads: dict[str, list[FrontDoorWorkload]] = {}
+    for w in session.scalars(select(FrontDoorWorkload).where(mine(FrontDoorWorkload.agent_id))
+                             .order_by(FrontDoorWorkload.name, FrontDoorWorkload.id)):
+        workloads.setdefault(w.engine, []).append(w)
     profiles: dict[str, EngineProfile] = {}
     for p in session.scalars(select(EngineProfile).where(EngineProfile.active.is_(True))
                              .order_by(EngineProfile.id)):
@@ -224,6 +260,8 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             client_url=client_address(conf.get("client_url")),
             restrictions=restrictions and restrictions[:RESTRICTIONS_SIZE],
             capabilities=_capabilities(row),
+            workloads=_workloads({row.type if row else None, _text(conf.get("type"))}, row,
+                                 workloads.get(name, []), now),
             models=[LoadedModelOut(model=s.model, artifact_id=s.artifact_id,
                                    artifact=s.artifact.label if s.artifact else None,
                                    loaded=s.loaded, busy=s.busy, backend=s.backend)

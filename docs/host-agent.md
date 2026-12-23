@@ -329,6 +329,8 @@ Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /
 | Models | The in-use guard's own rows (`engine_state`), each with the artifact it was matched to or "unknown model" (see the [guard](tiering.md#guards)), loaded and busy, and for a loaded one the engine that really runs it where the report says so |
 | Active profile | The active engine profile its reports made, or one written by hand for that host, with its artifact |
 
+For a front door the answer also has `workloads`: what it last reported (`entries`, `null` when it never did), when, and its age. The page does not show them; MCP clients read them ([tiering.md](tiering.md), "Move requests").
+
 The service keeps how each engine is reached and whether it answered in an `engine_status` table (one row per agent and engine, written on every report, reachable or not). The guard reads `engine_state`, so an unreachable engine still keeps its last loaded models; it reads this table only to know whether a [front door](#front-door-hooks) answers. Removing an agent deletes its rows, and an engine its agent no longer lists loses its row ("Fail safe", step 10).
 
 ## Steps

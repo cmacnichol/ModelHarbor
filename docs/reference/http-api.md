@@ -2118,6 +2118,26 @@ The last update check (docs/tiering.md, "Updates").
 | `tier` | string | yes |  |
 | `reason` | string | yes |  |
 
+### WorkloadOut
+
+A workload as the front door named it: `alias` and `draft` may name no artifact here.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `alias` | string | yes |  |
+| `draft` | string \| null | yes |  |
+
+### WorkloadsOut
+
+A front door's workloads as it last reported them. They are from its last answer, which is older than its last report when it did not answer that one; the engine's `status` says whether they are current.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `reported` | string \| null | yes |  |
+| `age_s` | integer \| null | yes |  |
+| `entries` | list[[WorkloadOut](#workloadout)] \| null | yes |  |
+
 ### modelharbor__api__agent__TierIn
 
 | Field | Type | Required | Default |
@@ -2172,6 +2192,7 @@ The last update check (docs/tiering.md, "Updates").
 | `restrictions` | string \| null | yes |  |
 | `capabilities` | [CapabilitiesOut](#capabilitiesout) \| null | yes |  |
 | `configured` | boolean | yes |  |
+| `workloads` | [WorkloadsOut](#workloadsout) \| null | yes |  |
 | `models` | list[[LoadedModelOut](#loadedmodelout)] | yes |  |
 | `profile` | [ProfileOut](#profileout) \| null | yes |  |
 
