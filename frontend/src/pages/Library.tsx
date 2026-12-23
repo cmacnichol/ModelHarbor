@@ -13,6 +13,7 @@ import {
   type UpdateStatus,
 } from "../api";
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
+import EngineSupport from "../components/EngineSupport";
 import LibraryFilters from "../components/LibraryFilters";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
@@ -489,6 +490,8 @@ export default function Library({ visible, feed, onAddress }: {
           </div>
           <div><dt>Storage policy</dt><dd>{a.storage_policy}</dd></div>
         </dl>
+        <EngineSupport key={`engines-${a.id}`} artifact={a}
+          onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
         <h4>Note</h4>
         {openNote === a.id ? (
           <NoteEditor
