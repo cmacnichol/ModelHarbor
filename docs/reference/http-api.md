@@ -1084,6 +1084,7 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `cleaned` | list[integer] | no |  |
+| `asks` | boolean | no | `false` |
 
 ### CopyOut
 
@@ -1570,6 +1571,7 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 |---|---|---|---|
 | `claim` | string | yes |  |
 | `guard_reports` | list[dict[str, any]] \| null | no |  |
+| `released` | list[string] | no |  |
 | `bytes_done` | integer \| null | no |  |
 | `step` | string \| null | no |  |
 

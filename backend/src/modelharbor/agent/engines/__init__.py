@@ -45,8 +45,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+
+from modelharbor.listen import is_loopback
 
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
                  "berth": "itself",
@@ -235,6 +238,67 @@ def refresh_omlx(engine: Engine, *, immediate: bool, http: httpx.Client | None =
     finally:
         if http is None:
             client.close()
+
+
+def clear_to_change(read: Callable[[], list[dict]],
+                    ask: Callable[[list[dict], list[str]], tuple[str | None, list[str]]],
+                    engines: list[dict]) -> tuple[str | None, list[dict]]:
+    """The last check before serving files change, for either agent: read the engines and
+    ask the service. When it names aliases, have the front door release them, then read and
+    ask again, since a model may have been loaded meanwhile. Returns why the files must
+    stay as they are, or None, and the last read."""
+    reports = read()
+    reason, aliases = ask(reports, [])
+    if aliases:
+        reason = release(engines, aliases)
+        if reason is None:
+            reports = read()
+            reason, _ = ask(reports, aliases)
+    return reason, reports
+
+
+def release(engines: list[dict], aliases: list[str],
+            http: httpx.Client | None = None) -> str | None:
+    """Ask every front door in `engines` to release `aliases` (`POST /v1/release`, its
+    docs/hook-contract.md). None only when each one answered `released` for each alias;
+    else the reason, for the user to read. Afterwards it no longer uses the paths it kept
+    for them while the service gives no answer, until prepare says `ready` (issue 276)."""
+    doors = [e for e in map(Engine.from_dict, engines) if e.type == "berth"]
+    if not doors:
+        return "this agent lists no front door to ask for a release"
+    # It answers within about 3 seconds. The token goes to loopback only, never a proxy.
+    client = http or httpx.Client(timeout=10, trust_env=False)
+    try:
+        for door in doors:
+            endpoint = urlsplit(door.url)
+            if (endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "")
+                    or not door.key):
+                return f"{door.name} needs a loopback HTTP address and a hook token"
+            for alias in aliases:
+                if reason := _release(client, door, alias):
+                    return reason
+    finally:
+        if http is None:
+            client.close()
+    return None
+
+
+def _release(client: httpx.Client, door: Engine, alias: str) -> str | None:
+    try:
+        r = client.post(f"{door.url}/v1/release", json={"alias": alias},
+                        headers={"Authorization": f"Bearer {door.key}"})
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        return f"{door.name} did not answer the release of {alias} ({type(e).__name__})"
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    body = body if isinstance(body, dict) else {}
+    if r.status_code == 200 and body.get("state") == "released":
+        return None
+    if r.status_code == 409 and isinstance(body.get("reason"), str) and body["reason"]:
+        return f"{door.name} does not release {alias}: {body['reason'][:300]}"
+    return f"{door.name} did not release {alias} (HTTP {r.status_code})"
 
 
 def loaded_under(reports: list[dict], tier: str, folder: str,

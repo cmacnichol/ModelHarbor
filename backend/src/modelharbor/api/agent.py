@@ -116,11 +116,13 @@ class ScanReportIn(BaseModel):
 
 class ClaimIn(BaseModel):
     cleaned: list[int] = Field(default_factory=list)
+    asks: bool = False   # it sends `guard_reports` before it changes a guarded file
 
 
 class ProgressIn(BaseModel):
     claim: str
     guard_reports: list[dict[str, Any]] | None = None
+    released: list[str] = Field(default_factory=list)   # aliases the front door released
     bytes_done: int | None = None
     step: str | None = None
 
@@ -381,7 +383,8 @@ def claim(body: ClaimIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep)
     dispatch.cleaned(session, body.cleaned)
     if agent.last_hello is None:
         raise HTTPException(409, "send hello first")
-    claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS_V2))
+    claimed = dispatch.claim(session, cfg, agent, tuple(agent.ops or OPS_V2),
+                             asks=body.asks)
     if claimed is None:
         return Response(status_code=204)
     _, spec = claimed
@@ -465,10 +468,11 @@ def progress(job_id: int, body: ProgressIn, agent: AgentDep, session: SessionDep
         raise HTTPException(409, str(e)) from e
     if body.guard_reports is not None:
         try:
-            reason = engines.fresh_guard(session, job, body.guard_reports)
+            reason, release = dispatch.go_ahead(session, job, body.claim,
+                                                body.guard_reports, body.released)
         except (KeyError, TypeError, ValueError, AttributeError) as e:
             raise HTTPException(422, f"invalid guard report: {e}") from e
-        return {"cancel": cancel, "guard": reason}
+        return {"cancel": cancel, "guard": reason, "release": release}
     return {"cancel": cancel}
 
 
@@ -703,6 +707,7 @@ def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
     relative to the serving tier's root."""
     tier = _serving_for(session, agent)
     excluded = set(dependents(session))
+    changing = dispatch.changing(session, tier)
     models = []
     for art in session.scalars(select(Artifact).where(
             Artifact.superseded_by_id.is_(None)).order_by(Artifact.alias)):
@@ -710,7 +715,7 @@ def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
                 or not serving.has_copy(art)):
             continue
         try:
-            models.append(serving.describe(art, tier).inventory(session, tier))
+            models.append(serving.describe(art, tier).inventory(session, tier, changing))
         except moves.MoveError:
             # Prepare gives the reason to a caller who asks for this alias explicitly.
             continue
@@ -756,13 +761,31 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         members = serving.members(art, parts)
 
         def ready() -> Response | None:
-            files = serving.files(session, tier, parts)
+            files = serving.files(session, tier, parts, dispatch.changing(session, tier))
             return None if files is None else JSONResponse({
                 "state": "ready", "tier": tier.name, "files": files,
                 "revisions": {k: p.artifact.exact_revision for k, p in parts.items()}})
 
+        def preparing(missing: set[int]) -> Response:
+            needed = moves.request_members(session, art, members)
+            total = sum(a.total_bytes or 0 for a in needed)
+            copied = sum(a.total_bytes or 0 for a in needed if a.id not in missing)
+            copied += sum(j.bytes_done or 0 for j in session.scalars(select(TransferJob).where(
+                TransferJob.artifact_id.in_(missing), TransferJob.tier_id == tier.id,
+                TransferJob.op.in_(("copy", "download")),
+                TransferJob.state == JobState.running)))
+            return JSONResponse({"state": "preparing", "done_bytes": min(copied, total),
+                                 "total_bytes": total, "retry_after_s": 5}, status_code=202)
+
         if (done := ready()) is not None:
             return done
+        # A claimed job is about to change a copy that is still verified: wait until it has
+        # ended. Its files are then as they were, or gone and asked for again.
+        if held := set(session.scalars(select(Copy.artifact_id).where(
+                Copy.id.in_(dispatch.changing(session, tier)),
+                Copy.state == CopyState.verified,
+                Copy.artifact_id.in_([art.id, *members])))):
+            return preparing(held)
         req = _prepare_move(session, tier, art, members, agent)
         wake(request)
         st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))
@@ -771,15 +794,7 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if st.phase in {"pending", "blocked", "failed", "cancelled", "done"}:
             return JSONResponse({"state": "refused", "reason": st.reason
                                  or "the required copies are not verified"}, status_code=409)
-        needed = moves.request_members(session, art, members)
-        missing = {a.id for a in moves.missing_on(session, art, tier, members)}
-        total = sum(a.total_bytes or 0 for a in needed)
-        copied = sum(a.total_bytes or 0 for a in needed if a.id not in missing)
-        copied += sum(j.bytes_done or 0 for j in session.scalars(select(TransferJob).where(
-            TransferJob.artifact_id.in_(missing), TransferJob.tier_id == tier.id,
-            TransferJob.op.in_(("copy", "download")), TransferJob.state == JobState.running)))
-        return JSONResponse({"state": "preparing", "done_bytes": min(copied, total),
-                             "total_bytes": total, "retry_after_s": 5}, status_code=202)
+        return preparing({a.id for a in moves.missing_on(session, art, tier, members)})
     except moves.MoveError as error:
         return JSONResponse({"state": "refused", "reason": str(error)}, status_code=409)
     except HTTPException as error:

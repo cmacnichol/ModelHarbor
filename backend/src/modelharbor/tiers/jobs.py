@@ -134,14 +134,16 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     """`blocked` with what kind of wait it is (policy.JobWait): "room" only while removals
     on the tier are queued or running, which is what the job then waits for; "guard" when
     nothing queued clears it."""
-    from modelharbor.tiers import engines
-    from modelharbor.tiers.state import in_use_ids, unknown_load
+    from modelharbor.tiers import dispatch, engines
+    from modelharbor.tiers.state import in_use_ids, in_use_reasons, unknown_load
 
-    replaced = replaced_copies(session, job.artifact, job.tier) if job.op != "remove" else []
-    if (job.tier.role == TierRole.serving and (job.op == "remove" or replaced)
-            and (why := unknown_load(session))):
+    serving = job.tier.role == TierRole.serving
+    changed = dispatch.changed_copies(session, job) if job.op != "remove" else []
+    replaced = [c for c in changed if c.artifact.alias == job.artifact.alias]
+    shared = [c for c in changed if c not in replaced]   # another model lists the same file
+    if (serving and (job.op == "remove" or changed) and (why := unknown_load(session))):
         return "guard", f"waiting: {why}"
-    if (job.tier.role == TierRole.serving and (job.op == "remove" or replaced)
+    if (serving and (job.op == "remove" or changed)
             and (why := engines.front_door_silent(session))):
         return "guard", f"waiting: {why}"   # the fresh read would release the job
     if job.op == "remove":
@@ -150,6 +152,11 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     if any(c.artifact_id in busy for c in replaced):
         return "guard", (f"waiting: the older revision on {job.tier.name} is in use, and "
                          f"this {job.op} replaces it in place")
+    uses = in_use_reasons(session) if serving and shared else {}
+    for c in shared:
+        if any(r.kind == "loaded" for r in uses.get(c.artifact_id, ())):
+            return "guard", (f"waiting: {c.artifact.label} is loaded, and this {job.op} "
+                             "replaces a file it shares")
     if job.op == IMPORT:
         return None
     making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
@@ -665,6 +672,7 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
     """Jobs the local agent was running when the service stopped did not finish; mark
     them failed. Host agents' jobs keep their lease (docs/host-agent.md)."""
     from modelharbor.catalog.models import CLAIMED_JOB_STATES, StagingCleanup
+    from modelharbor.tiers import dispatch
 
     stuck = session.scalars(select(TransferJob).where(
         TransferJob.state.in_((JobState.cancelling,) if only_cancelling else CLAIMED_JOB_STATES),
@@ -679,6 +687,8 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
             release_import(session, job, None if cancelling else job.detail)
             drop_import_entry(session, job)
             continue
+        if job.untouched is False:   # it had begun to delete or replace files
+            dispatch.unconfirm(session, job)
         row = _copy_row(session, job)
         if job.op == "copy" or (job.op == DOWNLOAD and cancelling):
             # A copy does not resume, nor does a cancelled download: its staging goes.

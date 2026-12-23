@@ -520,6 +520,10 @@ class TransferJob(Base):
     releases: Mapped[int | None] = mapped_column()
     wait_reason: Mapped[str | None] = mapped_column(String(300))
     staging: Mapped[str | None] = mapped_column(String(200))  # this claim's staging folder
+    # Whether this claim can have changed files it guards on the serving tier (issue 276).
+    # True: not yet, since the agent asks first and was not told to go ahead; False: it was.
+    # Empty: not known (no guard, or an agent that does not say it asks).
+    untouched: Mapped[bool | None] = mapped_column(Boolean)
     # An update proposed by the update rule (rule `update`, docs/tiering.md "Updates"): the
     # commit it downloads. It stays on the current artifact, moving no alias, until the user
     # approves it; a dismissed one keeps the commit so that commit is not proposed again.

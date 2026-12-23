@@ -292,13 +292,21 @@ class LocalAgent:
         def check(_folder: Path) -> bool:
             from modelharbor.agent import engines as engine_io
 
-            reports = engine_io.read_all([e.model_dump() for e in self.settings.engines],
-                                         folders, counters=False)
-            if spec.guard_serving:
-                from modelharbor.tiers.engines import fresh_guard
+            engines = [e.model_dump() for e in self.settings.engines]
 
+            def read() -> list[dict]:
+                return engine_io.read_all(engines, folders, counters=False)
+
+            def ask(reports: list[dict], released: list[str]) -> tuple[str | None, list[str]]:
                 session.commit()  # read the latest reports after a long transfer
-                if reason := fresh_guard(session, session.get_one(TransferJob, spec.job), reports):
+                return dispatch.go_ahead(session, session.get_one(TransferJob, spec.job),
+                                         spec.claim, reports, released)
+
+            if not spec.guard_serving:
+                reports = read()
+            else:
+                reason, reports = engine_io.clear_to_change(read, ask, engines)
+                if reason:
                     raise executor.Released(reason)
             return engine_io.loaded_under(reports, spec.dest.tier, spec.dest.dir,
                                           spec.alias)
