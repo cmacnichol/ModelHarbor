@@ -644,6 +644,8 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
         row.discovered = None
         row.discovery_polls = 0  # a previously refreshed URL may return
         row.capabilities = None
+    if row.type != report.type and report.type == FRONT_DOOR:
+        row.answered = None   # what answered was another engine, which has no workloads
     row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
     row.url = limits.cut(report.url, EngineStatus.url)
     row.ui_url = web_url(report.ui_url)

@@ -62,7 +62,7 @@ def test_no_mcp_tool_takes_a_note(env):  # noqa: F811
     for tool in asyncio.run(build(client).list_tools()):
         params = set((tool.input_schema or {}).get("properties", {}))
         assert params or tool.name in ("list_tiers", "list_moves", "list_in_use",
-                                       "list_engines")
+                                       "list_engines", "list_workloads")
         assert not any("note" in p for p in params), (tool.name, params)
 
 
