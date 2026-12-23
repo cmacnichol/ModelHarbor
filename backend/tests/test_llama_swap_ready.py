@@ -156,6 +156,7 @@ class FakeSwap:
     def __init__(self, running: list[dict], key: str | None = KEY,
                  readable: tuple[str, ...] = ("/running", "/api/metrics/activity")):
         self.running, self.key, self.readable, self.calls = running, key, readable, []
+        self.silent = False   # drops each connection without an answer
         swap_ = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -165,6 +166,9 @@ class FakeSwap:
             def _answer(self) -> None:
                 path = self.path.split("?", 1)[0]
                 swap_.calls.append((self.command, path))
+                if swap_.silent:
+                    self.close_connection = True
+                    return
                 allowed = {"/running": {"running": swap_.running},
                            "/api/metrics/activity": []}
                 sent = self.headers.get("Authorization")
@@ -361,6 +365,28 @@ def test_a_wrapper_engine_started_through_ready_is_in_use(world, tmp_path, fake_
     fake_swap.running = []
     agent.client.engines(agent.engine_reports(), 15)
     assert _artifact_view(client, art)["loaded_on"] == []
+
+
+def test_a_wrapper_engine_that_drops_the_fresh_read_keeps_its_model(
+        world, tmp_path, fake_swap, monkeypatch):  # noqa: F811
+    """The model was loaded after the last report, and the engine does not answer the fresh
+    read (issue 295)."""
+    client, _, roots = world
+    agent, _ = _wrapper_world(client, roots, tmp_path, fake_swap, monkeypatch,
+                              {"coder": "m"})
+    art = _artifact(roots, on="ssd")
+    _assign(client, art, "flash")
+    assert agent.once() is True
+    agent.poll_engines()   # nothing loaded yet
+    from modelharbor.tiers import jobs as jobq
+    with new_session() as session:
+        jobq.reconcile(session)
+    fake_swap.running = [{"model": "coder", "state": "ready"}]
+    fake_swap.silent = True
+    assert agent.once() is True
+    remove = next(j for j in client.get("/api/jobs").json()["jobs"] if j["op"] == "remove")
+    assert remove["state"] == "queued" and "swap did not answer" in remove["detail"]
+    assert (roots["ssd"] / "hf/org/m/model.safetensors").is_file()
 
 
 def test_unidentified_fresh_load_releases_removal(world, tmp_path, fake_swap,  # noqa: F811

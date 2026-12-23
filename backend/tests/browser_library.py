@@ -269,3 +269,21 @@ def test_statistics_show_an_old_transfer_that_ends_behind_newer_jobs(library: Li
         job.state, job.finished = JobState.done, utcnow()
         s.commit()
     expect(page.get_by_role("row").filter(has_text="download")).to_be_visible(timeout=15000)
+
+
+def test_library_model_type(library: Library) -> None:
+    """A known type is a badge on the row; an unknown one is said in the inspector only."""
+    page, client, _, _, _ = library
+    for variant, alias in (("Q4", "four"), ("Q8", "eight")):
+        assert _start(client, variant=variant, alias=alias).status_code == 201
+    with new_session() as session:
+        session.get_one(Artifact, _artifact(client, "four")["id"]).model_type = "embedding"
+        session.commit()
+    page.goto("http://testserver/#library")
+    panel = page.get_by_role("complementary", name="Inspector")
+    fact = panel.locator("dl.row-facts > div").filter(has_text="Model type").locator("dd")
+    for alias, badges, said in (("four", ["Embedding"], "Embedding"), ("eight", [], "Unknown")):
+        name = page.get_by_role("button", name=alias, exact=True)
+        expect(page.get_by_role("row").filter(has=name).locator(".badge.type")).to_have_text(badges)
+        name.click()
+        expect(fact).to_have_text(said)

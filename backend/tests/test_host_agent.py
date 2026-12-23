@@ -364,7 +364,19 @@ def test_omlx_refresh_requires_explicit_single_use_approval_for_a_loaded_engine(
     assert engine["pending_refresh"] and not engine["pending_refresh"]["approved"]
 
 
-def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_copy):
+def _once_with_engines_idle(agent, monkeypatch) -> bool:
+    """One pass whose fresh read finds every engine answering with nothing loaded: a silent
+    one would hold the removal (issue 295)."""
+    from modelharbor.agent import engines
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engines, "read_all", lambda listed, *_, **__: [
+            {**e, "reachable": True, "models": []} for e in listed])
+        return agent.once()
+
+
+def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_copy,
+                                                                          monkeypatch):
     from modelharbor.agent.local import Worker
     from modelharbor.config import EngineConfig
 
@@ -404,14 +416,15 @@ def test_local_omlx_defers_on_uncertain_status_then_reloads_after_removal(mlx_co
         assert calls == ["POST"]
         artifact = client.get("/api/catalog/artifacts").json()[0]
         _assign(client, artifact["id"], "flash")
-        assert agent.once()
+        assert _once_with_engines_idle(agent, monkeypatch)
         assert _copies(client) == {"flash": "verified"}
         worker.watch_engines(session, http)
         assert calls == ["POST", "POST"]
         assert client.get("/api/engines").json()["hosts"][0]["engines"][0]["undiscovered"] == []
 
 
-def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy):
+def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy,
+                                                                        monkeypatch):
     client, agent, pending = mlx_copy
     approve = {**pending, "confirm_unload": True}
     assert client.post("/api/engines/refresh", json=approve).status_code == 204
@@ -422,7 +435,7 @@ def test_refresh_approval_is_scoped_to_the_endpoint_and_observed_change(mlx_copy
     assert agent.client.claim_refresh("mlx", url) is None
     art = client.get("/api/catalog/artifacts").json()[0]
     _assign(client, art["id"], "flash")
-    assert agent.once()
+    assert _once_with_engines_idle(agent, monkeypatch)
     agent.client.finish_refresh(task["claim"], task["change"], True)
     assert client.post("/api/engines/refresh", json=approve).status_code == 409
     next_task = agent.client.claim_refresh("mlx", url)

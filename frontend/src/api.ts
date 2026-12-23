@@ -152,6 +152,7 @@ export interface Artifact {
   revision: string | null;
   format: string;
   quantization: string | null;
+  model_type?: ModelType; // as its source says; "unknown" when never found, absent from an older service
   role: string;
   total_bytes: number | null;
   id: number;

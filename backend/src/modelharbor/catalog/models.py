@@ -258,6 +258,10 @@ class Artifact(Base):
     license: Mapped[str | None] = mapped_column(String(100))
     personal_use: Mapped[bool] = mapped_column(default=False)
     total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # The model type its source gives (catalog/artifact_type.py says when it is recorded).
+    # Empty: no source read has settled it (a local artifact, not checked yet, or the base
+    # model could not be read); "unknown": one did, and found no type.
+    model_type: Mapped[str | None] = mapped_column(String(20))
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -649,9 +653,9 @@ class FrontDoorWorkload(Base):
 
 class EngineStatus(Base):
     """One engine endpoint an agent watches, as its last report described it: how it is
-    reached and whether it answered, plus oMLX refresh state (issues 139 and 203). The
-    in-use guard reads EngineState, never this. One row per agent and engine; the local
-    agent's rows have no agent_id."""
+    reached and whether it answered, plus oMLX refresh state (issues 139 and 203). What is
+    loaded is in EngineState; the guard before a serving change reads here only whether the
+    engine answered. One row per agent and engine; the local agent's have no agent_id."""
 
     __tablename__ = "engine_status"
 

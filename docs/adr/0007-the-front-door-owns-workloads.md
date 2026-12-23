@@ -16,6 +16,7 @@ A workload still puts its artifact, the draft it uses and their dependencies in 
 
 - A state without its list of workloads is unreadable, not empty. While Berth cannot be read, the last report keeps guarding.
 - Before a serving copy is removed or replaced, the agent's fresh read ([host-agent.md](../host-agent.md), step 10) covers Berth's workloads as well as its loads. **If Berth does not answer, the job is released and nothing is removed.** For any other engine the fresh read passes over one that is not reachable and relies on its last report. That is not enough here, because a workload may have changed since.
+  **Changed 2026-12-23 (issue 295):** another engine that does not answer now holds the job too, but only until a regular report says that it is down ([host-agent.md](../host-agent.md), step 10). A front door still holds it for as long as it does not answer.
 - Remove model needs a report from Berth that is not stale. Without one it is refused with that reason, also when no serving copy exists.
 - A workload names an alias, so it follows the alias to a newer revision. It guards the alias's current artifact. An older revision is guarded only while Berth has it loaded or loading; otherwise a workload would hold back every update of its model. **Hold revision** is how the user keeps a model at one commit.
 - Taking Berth out of the agent's configuration is how the user says it is gone, as for any engine.

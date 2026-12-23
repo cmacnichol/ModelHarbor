@@ -190,7 +190,7 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
                 return had
             art = Artifact(alias=same.alias, role=same.role, engines=list(same.engines or []),
                            superseded_by_id=same.id, personal_use=same.personal_use,
-                           folder=same.folder)
+                           folder=same.folder, model_type=same.model_type)
             session.add(art)
         elif had is not None and same.revision:
             # The alias moves to a commit it had before: that revision is current again,
@@ -249,6 +249,7 @@ def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
     art.folder = folder
     if entries:   # the same model: its licence terms and engines, not the user's choices
         art.personal_use = entries[0].personal_use
+        art.model_type = entries[0].model_type
         art.engines = list(entries[0].engines or art.engines)
     return art
 
