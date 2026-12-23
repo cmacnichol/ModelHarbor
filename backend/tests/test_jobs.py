@@ -9,6 +9,7 @@ import os
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
+from front_door import FrontDoor
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
@@ -20,7 +21,6 @@ from modelharbor.catalog.models import (
     Copy,
     CopyState,
     Tier,
-    Workload,
 )
 from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
@@ -301,7 +301,7 @@ def test_assign_to_a_ready_tier_from_serving_and_archive_copies(local):
     assert not (root / "ssd/hf").exists()
 
 
-def test_in_use_copy_waits_and_moves_once_free(local):
+def test_in_use_copy_waits_and_moves_once_free(local, monkeypatch):
     client, worker, _ = local
     art = _add("m")
     with new_session() as session:
@@ -311,8 +311,9 @@ def test_in_use_copy_waits_and_moves_once_free(local):
         (copy_dir(ssd, a) / "model.safetensors").write_bytes(b"w" * 2048)
         session.add(Copy(artifact=a, tier=ssd, path=str(copy_dir(ssd, a)),
                          state=CopyState.verified))
-        session.add(Workload(name="w", artifact=a, engine="omlx"))
         session.commit()
+    door = FrontDoor(monkeypatch, worker)
+    door.report(("w", "m", None))
 
     client.patch(f"/api/catalog/artifacts/{art}",
                  json={"assigned_tier_id": _tier_id(client, "flash")})
@@ -323,9 +324,7 @@ def test_in_use_copy_waits_and_moves_once_free(local):
                                "reason": "in use"}]
     assert _copies(client, "m")["ssd"] == "verified"
 
-    with new_session() as session:
-        session.delete(session.scalars(select(Workload)).one())
-        session.commit()
+    door.report()
     worker.tick()
     assert _jobs(client) == [("remove", "m", "ssd", "done")]
     assert _copies(client, "m") == {"flash": "verified"}
