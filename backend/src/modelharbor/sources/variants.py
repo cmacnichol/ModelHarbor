@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 # Longest tokens first so IQ3_XXS wins over IQ3, Q4_K_M over Q4_K and the ARM repacks
 # Q4_0_4_4, Q4_0_4_8 and Q4_0_8_8 (whole quantizations of their own, never shards) over Q4_0.
@@ -47,12 +48,15 @@ class Variant:
     format: str                   # gguf | mlx | safetensors | pytorch
     quantization: str | None
     files: list[RepoFile] = field(default_factory=list)
-    # Files the variant brings with it: mmproj projectors, a build folder's `-mtp` drafter,
+    # Files the variant brings with it: one mmproj projector, a build folder's `-mtp` drafter,
     # a Strata build's table and expert profile.
     dependencies: list[RepoFile] = field(default_factory=list)
     # A split build only: the repository's companion tables, of which it needs exactly one.
     # The user chooses; the choice becomes a dependency (`VariantInfo.with_table`).
     tables: list[RepoFile] = field(default_factory=list)
+    # GGUF only: every vision projector the repository offers, the default first
+    # (`projector_order`). The default is among `dependencies`; the others are not.
+    projectors: list[RepoFile] = field(default_factory=list)
 
     @property
     def total_bytes(self) -> int:
@@ -140,6 +144,29 @@ def is_projector(path: str) -> bool:
     return "mmproj" in path.rsplit("/", 1)[-1].lower()
 
 
+_FULL = {"F16": 0, "FP16": 0, "BF16": 1, "F32": 2, "FP32": 2}
+_FP32 = re.compile(r"(?<![A-Za-z0-9])FP32(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def projector_precision(path: str) -> str | None:
+    """A projector's precision, from its file name wherever the name carries it
+    (``mmproj-F16.gguf``, ``mmproj-Model-f16.gguf``, ``Model.mmproj-Q8_0.gguf``), else from
+    its folder. None when neither says."""
+    name = path.rsplit("/", 1)[-1]
+    if _FP32.search(name):   # no model file carries it, so `gguf_quant` does not know it
+        return "FP32"
+    return gguf_quant(name) or gguf_quant(path)
+
+
+def projector_order(files: Iterable[Any]) -> list[Any]:
+    """Projectors in the order one is chosen by default: F16, BF16, F32, then the others,
+    the largest first (issue 280). Each file is anything with `path` and `size`."""
+    def rank(f: Any) -> tuple[int, int, str]:
+        full = _FULL.get(projector_precision(f.path) or "")
+        return (3, -(f.size or 0), f.path) if full is None else (full, 0, f.path)
+    return sorted(files, key=rank)
+
+
 _TABLE = re.compile(r"(?<![A-Za-z0-9])e?ngram(?![A-Za-z0-9])", re.IGNORECASE)
 _MAIN = re.compile(r"[-_.]main\.gguf$", re.IGNORECASE)
 MAIN_SUFFIX = "-main"
@@ -220,7 +247,8 @@ def group_variants(
         return _by_place(repo, fmt, payload) or [
             Variant(key="default", format=fmt, quantization=mlx_quant(repo), files=payload)]
 
-    projectors = [f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path)]
+    projectors = projector_order(
+        f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path))
     tables = [f for f in visible if is_table(f.path) and not is_projector(f.path)]
     by_quant: dict[str, Variant] = {}
     for f in visible:
@@ -234,7 +262,8 @@ def group_variants(
     offered = _offer_tables(by_quant, tables)
     builds = strata_builds(visible, {v.key for v in [*offered, *mlx]})
     for v in [*offered, *builds]:   # a projector goes with the GGUF variants only
-        v.dependencies = [*v.dependencies, *projectors]
+        v.dependencies = [*v.dependencies, *projectors[:1]]   # one: a model is served with one
+        v.projectors = projectors
     return sorted([*offered, *builds, *mlx], key=lambda v: v.total_bytes)
 
 

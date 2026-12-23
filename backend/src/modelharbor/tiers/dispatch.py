@@ -449,6 +449,11 @@ def _specs(artifact: Artifact) -> list[FileSpec]:
     return [FileSpec(f.path, f.size, f.sha256) for f in artifact.files]
 
 
+def _extras(row: Copy) -> list[FileSpec]:
+    """The projector files the copy has beyond its lock, which the user gave up."""
+    return [FileSpec(f["path"], f["size"]) for f in row.extra_files or ()]
+
+
 def shared_paths(session: Session, tier: Tier, folder: str, excluding: set[int]) -> set[str]:
     """File paths in `folder` that copies of other artifacts on this tier list. Variants of
     one repository share a folder and may share files (a projector)."""
@@ -463,12 +468,24 @@ def shared_paths(session: Session, tier: Tier, folder: str, excluding: set[int])
     return paths
 
 
+def listed_elsewhere(session: Session, row: Copy) -> set[str]:
+    """The copy's files that another artifact's copy on the tier lists too, as this copy's
+    lock spells them. None for a copy recorded outside the tier root: no job runs on it."""
+    folder = folder_of(row)
+    if folder is None:
+        return set()
+    shared = {_same(p) for p in shared_paths(session, row.tier, folder, {row.artifact_id})}
+    return {f.path for f in row.artifact.files if _same(f.path) in shared}
+
+
 def changed_copies(session: Session, job: TransferJob) -> list[Copy]:
     """The copies on the job's tier whose files it deletes or gives other content: for a
     removal the copy itself; else every copy of an older revision it replaces, and any other
     copy that lists one of the files it writes with another content (a projector two
     variants share, or a revision the alias moved back to)."""
     own = job.artifact
+    if job.op == jobq.TRIM:   # what it deletes is in no copy's lock: every copy stays whole
+        return []
     copies = session.scalars(select(Copy).where(Copy.tier_id == job.tier.id)).all()
     if job.op == "remove":   # a file another copy lists too is left where it is
         return [c for c in copies if c.artifact_id == own.id]
@@ -520,7 +537,8 @@ def stale_after(session: Session, artifact: Artifact, tier: Tier, folder: str) -
         return []
     keep = {f.path for f in artifact.files} | shared_paths(
         session, tier, folder, {artifact.id, *(c.artifact_id for c in replaced)})
-    return sorted({f.path for old in replaced for f in old.artifact.files} - keep)
+    return sorted({f.path for old in replaced for f in (*old.artifact.files, *_extras(old))}
+                  - keep)
 
 
 def job_folders(job: TransferJob) -> list[tuple[int, str]]:
@@ -612,11 +630,17 @@ def hand_out_wait(session: Session, job: TransferJob,
     art = job.artifact
     if problem := model_path_problem(art.library_folder, (f.path for f in art.files)):
         return "guard", f"waiting: {problem}"
-    if job.op != "remove":
+    if job.op not in ("remove", jobq.TRIM):
         for old in jobq.replaced_copies(session, art, job.tier):
             if problem := copy_filename_problem(old):
                 return "guard", f"waiting: older revision contains an {problem}"
     return None
+
+
+def wire_op(job: TransferJob) -> str:
+    """The op an agent sees. It deletes the files it is told to, so removing a copy's extra
+    projector files is a removal that lists only those: any agent runs it."""
+    return "remove" if job.op == jobq.TRIM else job.op
 
 
 def candidates(session: Session, settings: Settings, agent: Agent | None,
@@ -628,7 +652,7 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
     plan = None
     for job in session.scalars(select(TransferJob).where(
             TransferJob.state == JobState.queued).order_by(TransferJob.id)):
-        if ops is not None and job.op not in ops:
+        if ops is not None and wire_op(job) not in ops:
             continue
         if job.op == "copy":
             # A host may poll between worker passes. Pick the route before testing
@@ -729,7 +753,7 @@ def describe(session: Session, job: TransferJob, settings: Settings,
     markers = {t.name: t.marker_id if (t.marker_written or job.agent_id) else None
                for t in touched}
     folders = {t.name: roots.folder(t) for t in touched}
-    if job.op == "remove":
+    if job.op in ("remove", jobq.TRIM):
         row = _copy_row(session, artifact.id, tier.id)
         where = folder_of(row) if row is not None else folder
         if where is None:
@@ -738,7 +762,12 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         # when its record is outside the tier root). Compared without case, since a tier's
         # filesystem may ignore it: two spellings of one name are kept, never deleted.
         shared = {_same(p) for p in shared_paths(session, tier, where, {artifact.id})}
-        own = [s for s in _specs(artifact) if _same(s.path) not in shared]
+        lock = _specs(artifact)
+        if job.op == jobq.TRIM:   # and never a file of the copy itself
+            shared |= {_same(s.path) for s in lock}
+            lock = []
+        own = [s for s in [*lock, *(_extras(row) if row is not None else ())]
+               if _same(s.path) not in shared]
         return JobSpec(job=job.id, claim=job.claim_id or "", op="remove",
                        dest=Place(tier.name, where), files=own if row is not None else [],
                        markers=markers, folders=folders, alias=artifact.alias,
@@ -889,7 +918,9 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     status = result.status
     if status == "done" and tier.role == TierRole.serving:
         tier.serving_change = secrets.token_hex(16)
-    if job.op != "remove" and (status == "done" or result.touched):
+    if job.op == jobq.TRIM and row is not None and status == "done":
+        row.extra_files, row.bytes = None, artifact.total_bytes
+    if job.op not in ("remove", jobq.TRIM) and (status == "done" or result.touched):
         _spoil(session, job)
 
     # An import ends through its own cleanup, also when an agent stopping during a cancel
@@ -902,7 +933,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         if job.op == "remove":
             if row is not None:
                 session.delete(row)
-        else:
+        elif job.op != jobq.TRIM:   # its copy is what it was, less the extra files
             if job.op == jobq.DOWNLOAD:
                 for f in artifact.files:
                     f.sha256 = f.sha256 or result.hashes.get(f.path)
@@ -919,7 +950,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         job.detail = ("the cancel came too late: the files were already in place"
                       if cancelling else ("finished after the lease ran out" if late else None))
     elif status == "cancelled" or (cancelling and status in ("failed", "released", "lost")):
-        if row is not None and row.state != CopyState.verified:
+        if row is not None and row.state != CopyState.verified and job.op != jobq.TRIM:
             if result.touched:
                 row.state = CopyState.partial
             else:
@@ -1054,7 +1085,9 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
                 f"cancelled; {LEASE_EXPIRED}, so its copy records are unconfirmed")
         else:
             job.state, job.detail = JobState.failed, (
-                f"{LEASE_EXPIRED}; the copy records it could have changed are unconfirmed")
+                f"{LEASE_EXPIRED}; the copy records it could have changed are unconfirmed"
+                if job.op != jobq.TRIM else
+                f"{LEASE_EXPIRED}; some of the projector files may still be there")
         job.finished = now
         expired.append(job.id)
         log.warning("job %s: %s", job.id, LEASE_EXPIRED)
@@ -1079,6 +1112,8 @@ def unconfirm(session: Session, job: TransferJob) -> None:
     """Nothing is known about the files a vanished claim touched: none of its records
     count as verified any more. One that was never told to go ahead (`untouched`) deleted
     and replaced nothing, so the copies it was about to change are as they were."""
+    if job.op == jobq.TRIM:
+        return   # it deletes no file of the lock, and its list stays until it is done
     row = _copy_row(session, job.artifact_id, job.tier_id)
     if job.op == "remove":
         # Some or all of the files may still be there: `partial`, not `missing`, so the

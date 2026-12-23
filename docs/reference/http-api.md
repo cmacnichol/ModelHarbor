@@ -413,6 +413,32 @@ Alias history, including undated revisions known only from the catalog.
 
 Answers: `200` list[[RevisionOut](#revisionout)] (application/json).
 
+### `GET /api/catalog/artifacts/{artifact_id}/projector`
+
+Access: open (a read).
+
+The projectors an artifact is locked with and the copies that hold them, for one that has several; or why no choice can be made now.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Answers: `200` [ProjectorChoiceOut](#projectorchoiceout) (application/json).
+
+### `POST /api/catalog/artifacts/{artifact_id}/projector`
+
+Access: admin token, when one is set.
+
+The user confirmed which vision projector an artifact locked with several keeps. The lock lists that one from now on, and the click approves removing the others' files from every copy, the archive copy included; agents delete them. Nothing is deleted here, and nothing is downloaded.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Body (application/json): [ProjectorIn](#projectorin)
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
 ### `GET /api/catalog/artifacts/{artifact_id}/removal`
 
 Access: open (a read).
@@ -1000,6 +1026,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `removed_at` | string \| null | no |  |
 | `update` | [UpdateOut](#updateout) \| null | no |  |
 | `not_offered` | string \| null | no |  |
+| `choose_projector` | list[[FileOut](#fileout)] | no | `[]` |
 
 ### ArtifactPatch
 
@@ -1095,6 +1122,7 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 | `path` | string | yes |  |
 | `filename_problem` | string \| null | no |  |
 | `path_mismatch` | boolean | no | `false` |
+| `extra_files` | list[string] | no | `[]` |
 
 ### Created
 
@@ -1114,6 +1142,7 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 | `revision` | string \| null | no |  |
 | `alias` | string \| null | no |  |
 | `table` | string \| null | no |  |
+| `projector` | string \| null | no |  |
 | `tier_id` | integer \| null | no |  |
 | `assignment` | integer \| "automatic" \| null | no |  |
 | `personal_use` | boolean \| null | no |  |
@@ -1137,6 +1166,7 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `revision` | string \| null | no |  |
 | `alias` | string \| null | no |  |
 | `table` | string \| null | no |  |
+| `projector` | string \| null | no |  |
 | `tier` | string \| null | no |  |
 | `source` | "api" \| "mcp" | no | `"api"` |
 | `note` | string \| null | no |  |
@@ -1575,6 +1605,47 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `bytes_done` | integer \| null | no |  |
 | `step` | string \| null | no |  |
 
+### ProjectorChoiceOut
+
+What choosing one projector would remove, and why it is refused now (docs/tiering.md, "Choosing one projector"). The Library's confirmation shows exactly this.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `artifact` | string | yes |  |
+| `allowed` | boolean | yes |  |
+| `refusals` | list[string] | yes |  |
+| `projectors` | list[[FileOut](#fileout)] | yes |  |
+| `copies` | list[[ProjectorCopyOut](#projectorcopyout)] | yes |  |
+
+### ProjectorCopyOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `tier` | string | yes |  |
+| `role` | string | yes |  |
+| `state` | string | yes |  |
+| `kept` | list[string] | yes |  |
+
+### ProjectorIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `projector` | string | yes |  |
+| `remove` | list[string] | yes |  |
+
+### ProjectorInfo
+
+A vision projector a GGUF variant may be downloaded with.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `size` | integer \| null | no |  |
+| `sha256` | string \| null | no |  |
+| `blob_id` | string \| null | no |  |
+| `total_bytes` | integer | no | `0` |
+| `fit` | string | no | `""` |
+
 ### ProviderTest
 
 | Field | Type | Required | Default |
@@ -1980,6 +2051,8 @@ The last update check (docs/tiering.md, "Updates").
 | `include` | list[string] | yes |  |
 | `tables` | list[[TableInfo](#tableinfo)] | no | `[]` |
 | `suggested_table` | string \| null | no |  |
+| `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
+| `projector` | string \| null | no |  |
 
 ### WaitingOut
 

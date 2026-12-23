@@ -373,7 +373,8 @@ def next_job(agent: AgentDep, session: SessionDep, cfg: SettingsDep):
     job = dispatch.peek(session, cfg, agent, tuple(agent.ops or OPS_V2))
     if job is None:
         return Response(status_code=204)
-    return {"job": job.id, "op": job.op, "artifact": job.artifact.label, "tier": job.tier.name,
+    return {"job": job.id, "op": dispatch.wire_op(job), "artifact": job.artifact.label,
+            "tier": job.tier.name,
             "source": job.source_tier.name if job.source_tier else None,
             "bytes": job.bytes_total}
 

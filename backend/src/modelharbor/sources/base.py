@@ -51,6 +51,21 @@ class TableInfo(FileInfo):
     fit: str = ""          # the fit badge of the variant with this table
 
 
+class ProjectorInfo(FileInfo):
+    """A vision projector a GGUF variant may be downloaded with."""
+
+    total_bytes: int = 0   # the variant with this projector (and a split build's suggested table)
+    fit: str = ""          # the fit badge of the variant with this projector
+
+
+_FITS = ("fits", "tight", "too-large")
+
+
+def _worse(*fits: str) -> str:
+    """The least favourable of these fit badges; an empty one says nothing."""
+    return max(fits, key=lambda f: _FITS.index(f) if f in _FITS else -1)
+
+
 class VariantInfo(BaseModel):
     id: str = ""        # unique on a model page: "<repo>#<key>"
     repo: str = ""      # the repository this variant downloads from
@@ -69,6 +84,38 @@ class VariantInfo(BaseModel):
     # `total_bytes` and `fit` count the suggested one. Empty for every other variant.
     tables: list[TableInfo] = []
     suggested_table: str | None = None
+    # A GGUF variant (issue 280): the repository's vision projectors, the default first, and
+    # the chosen one, which is among `dependencies` and `include` and counted in
+    # `total_bytes`. Empty and None for a repository without a projector.
+    projectors: list[ProjectorInfo] = []
+    projector: str | None = None
+
+    def with_projector(self, path: str) -> VariantInfo:
+        """This variant with the projector at `path` in place of the chosen one. KeyError
+        when the repository offers no such projector."""
+        return self.with_projectors([path])
+
+    def with_projectors(self, paths: Sequence[str]) -> VariantInfo:
+        """This variant with exactly these of its projectors: one, or for an artifact locked
+        before one was chosen (the update check, updates.own_projectors) none or several.
+        KeyError for the first the repository does not offer."""
+        offered = {p.path: p for p in self.projectors}
+        new = [offered[p] for p in paths]
+        old = {d.path for d in self.dependencies} & set(offered)
+        if old == set(paths):
+            return self
+        rest = [d for d in self.dependencies if d.path not in old]
+        more = sum(p.size or 0 for p in new) - sum(offered[p].size or 0 for p in old)
+        fit = new[0].fit if len(new) == 1 else self.fit
+        return self.model_copy(update={
+            "dependencies": [*rest, *(FileInfo(path=p.path, size=p.size, sha256=p.sha256,
+                                               blob_id=p.blob_id) for p in new)],
+            "projector": paths[0] if paths else None,
+            "include": sorted({*self.include, *paths} - (old - set(paths))),
+            "total_bytes": self.total_bytes + more, "fit": fit,
+            # The fit of a table together with a projector is not known here: the worse one.
+            "tables": [t.model_copy(update={"total_bytes": t.total_bytes + more,
+                                            "fit": _worse(t.fit, fit)}) for t in self.tables]})
 
     def with_table(self, path: str) -> VariantInfo:
         """This split build with the table at `path` chosen: one of its dependencies, as a

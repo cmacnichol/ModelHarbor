@@ -27,7 +27,7 @@ from modelharbor.catalog.models import (
     TierRole,
     utcnow,
 )
-from modelharbor.sources.variants import gguf_quant, mlx_quant
+from modelharbor.sources.variants import gguf_quant, is_projector, mlx_quant
 from modelharbor.tiers.paths import copy_folder
 
 
@@ -58,6 +58,26 @@ def _quant(entry: dict) -> str | None:
     return mlx_quant(entry["repo"])
 
 
+def _included(art: Artifact, include: list[str] | None) -> list[str]:
+    """An include list without the projector files the artifact's lock does not have: one it
+    was locked with once may have been given up (tiers/projectors.py)."""
+    has = {f.path for f in art.files}
+    return [p for p in include or [] if p in has or not (
+        p.lower().endswith(".gguf") and is_projector(p) and not set("*?[") & set(p))]
+
+
+def _kept_projector(before: list[str], files: list[dict]) -> list[dict]:
+    """A lock's files without the projectors the user gave up: when the alias was locked with
+    exactly one (`before`) that this lock still has among several, that one alone. A lock
+    never undoes the user's choice; one without the chosen projector is taken as it is, and
+    the Library offers the choice again."""
+    several = [f["path"] for f in files if is_projector(f["path"])
+               and f["path"].lower().endswith(".gguf")]
+    if len(before) != 1 or len(several) < 2 or before[0] not in several:
+        return files
+    return [f for f in files if f["path"] not in several or f["path"] == before[0]]
+
+
 def _identity_conflict(art: Artifact, entry: dict, lock: dict | None) -> str | None:
     """A reused lock must still describe the same repository and variant."""
     for name, stored, incoming in (
@@ -65,7 +85,7 @@ def _identity_conflict(art: Artifact, entry: dict, lock: dict | None) -> str | N
         ("lock repository", art.repo, lock.get("repo", art.repo) if lock else art.repo),
         ("format", art.format, entry.get("format", "unknown")),
         ("quantization", art.quantization, _quant(entry)),
-        ("include filters", art.include or [], entry.get("include") or []),
+        ("include filters", _included(art, art.include), _included(art, entry.get("include"))),
     ):
         if stored != incoming:
             return f"{art.alias}: {name} differs from revision {(art.revision or '?')[:8]}"
@@ -224,6 +244,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             skipped.add(alias)
             continue
         art = existing.get(alias)
+        had = [f.path for f in art.files if is_projector(f.path)] if art is not None else []
         new_rev = lk.get("revision") if lk else None
         is_new = art is None
         if art is None:
@@ -323,12 +344,18 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         if lk:
             changed = new_rev != art.revision
             art.revision = new_rev
+            files = _kept_projector(had, lk.get("files", []))
+            dropped = {f["path"] for f in lk.get("files", [])} - {f["path"] for f in files}
             art.total_bytes = lk.get("total_bytes")
+            if dropped:
+                art.total_bytes = sum(f.get("size") or 0 for f in files)
+                report.warnings.append(f"{alias}: kept the projector {had[0]} chosen for it; "
+                                       f"not taken from the lock: {', '.join(sorted(dropped))}")
             art.files.clear()
             session.flush()
             if changed:
                 session.add(RevisionEvent(artifact_id=art.id, became_current=utcnow()))
-            for f in lk.get("files", []):
+            for f in files:
                 art.files.append(ArtifactFile(path=f["path"], size=f.get("size") or 0,
                                               sha256=f.get("sha256"),
                                               blob_id=_blob_id(f.get("blob_id"))))

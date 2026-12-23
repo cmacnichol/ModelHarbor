@@ -104,6 +104,17 @@ def _weights(v: VariantInfo) -> list[tuple[str, int]]:
             if is_weight(f.path)]
 
 
+def with_found_projector(found: Findable, v: VariantInfo) -> VariantInfo:
+    """The variant with the projector that is among the found files: the default one when it
+    is there, else the first of the others that is (issue 280). By name and size, else by size
+    alone, for a file the user renamed. The variant as it is when none is there."""
+    files = [(_name(f["path"]), f["size"]) for f in (*found.files, *found.extras)]
+    sizes = {s for _, s in files}
+    there = [p.path for p in v.projectors if (_name(p.path), p.size or 0) in files] or [
+        p.path for p in v.projectors if (p.size or 0) in sizes]
+    return v.with_projector(there[0]) if there else v
+
+
 def tables_found(found: Findable, v: VariantInfo) -> list[str]:
     """The paths of the split build's tables that are among the found files, by name and
     size. The main file's agreement is `agrees`; a table is never needed for a match."""
@@ -140,7 +151,7 @@ def _agrees(found: Findable, want: list[tuple[str, int]], by_size: bool = False)
 def _variant(found: Findable, variants: list[VariantInfo], repo: str, key: str | None,
              by_size: bool = False) -> tuple[VariantInfo | None, bool]:
     """The variant of `repo` this found model would be, and whether its files agree."""
-    own = [v for v in variants if v.repo in ("", repo)]
+    own = [with_found_projector(found, v) for v in variants if v.repo in ("", repo)]
     named = [v for v in own if v.key == (key or found.key)]
     for v in named or own:
         if agrees(found, v, by_size):
@@ -354,7 +365,8 @@ def by_hash(found: Findable, src: Source, repo: str, hashes: dict[str, str],
             continue
         detail = src.detail(repo, commit, 0)
         checked += 1
-        own = [v for v in detail.variants if v.repo in ("", repo)]
+        own = [with_found_projector(found, v) for v in detail.variants
+               if v.repo in ("", repo)]
         named = [v for v in own if v.key == (variant or found.key)]
         outcomes = set()
         for v in [*named, *(v for v in own if v not in named)]:

@@ -444,7 +444,7 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
               if x.key == best["variant"] and x.repo in ("", repo)), None)
     if v is None:
         raise EntryError(404, f"variant {best['variant']} is not in {repo}")
-    v = _found_table(row, repo, v, body.table)
+    v = _found_table(row, repo, matching.with_found_projector(row, v), body.table)
     same = None if body.new_alias else pick_entry(session, repo, v, revision, body.alias)
     check_held(session, same, revision)   # before the folder check: say it is held
     older = False

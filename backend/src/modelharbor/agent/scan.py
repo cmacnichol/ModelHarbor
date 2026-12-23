@@ -152,9 +152,11 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
         small = [f for f in small if f.path not in owned]
         for v in variants:
             # A split build's found files include the companion tables beside it: the
-            # import locks the one the user keeps (docs/tiering.md, "Importing models").
+            # import locks the one the user keeps (docs/tiering.md, "Importing models"). So
+            # they do every projector: the registry entry these files match may list several.
+            others = [p for p in v.projectors if p not in v.dependencies]
             mine = [FoundFile(f.path, f.size or 0)
-                    for f in (*v.files, *v.dependencies, *v.tables)]
+                    for f in (*v.files, *v.dependencies, *others, *v.tables)]
             weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
             prefix = f"{folder}/" if folder else ""
             if not weights or all(prefix + f.path in covered for f in weights):

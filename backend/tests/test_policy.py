@@ -712,3 +712,38 @@ def test_an_update_assigned_to_a_ready_tier_is_not_copied_hotter():
     p = evaluate(TIERS, [_updated(policy="nas-only", home="nas-flash")],
                  Trigger("automation"), NOW)
     assert ops(p) == [("copy", "m", "nas-archive")]
+
+
+# ------------------------------------------------------------------ rule `projector`
+ON_ARCHIVE = {"mac-ssd": "verified", "nas-archive": "verified"}
+
+
+def test_projector_files_the_user_gave_up_go_from_every_copy_and_the_copies_stay():
+    a = art("eye", 10, copies=ON_ARCHIVE, extras={"mac-ssd": GB, "nas-archive": GB})
+    for trigger in (Trigger("assignment"), Trigger("automation"), Trigger("manual")):
+        p = evaluate(TIERS, [a], trigger, NOW)
+        assert [(x.op, x.tier, x.bytes) for x in p.actions if x.rule == "projector"] == [
+            ("trim", "mac-ssd", GB), ("trim", "nas-archive", GB)]
+    assert evaluate(TIERS, [art("eye", 10, copies=ON_ARCHIVE)], Trigger("assignment"),
+                    NOW).actions == []
+
+
+def test_projector_files_wait_for_a_model_in_use_on_the_serving_tier_only():
+    a = art("eye", 10, copies=ON_ARCHIVE, extras={"mac-ssd": GB, "nas-archive": GB}, in_use=True)
+    p = evaluate(TIERS, [a], Trigger("assignment"), NOW)
+    assert ops(p) == [("trim", "eye", "nas-archive")]
+    assert blocked(p)[("trim", "eye", "mac-ssd")] == "in use"
+
+
+def test_projector_files_stay_while_protected_or_transferring():
+    a = art("eye", 10, copies=ON_ARCHIVE, extras={"mac-ssd": GB}, protected=True)
+    p = evaluate(TIERS, [a], Trigger("assignment"), NOW)
+    assert ops(p) == [] and "Protected" in blocked(p)[("trim", "eye", "mac-ssd")]
+    a = art("eye", 10, copies=ON_ARCHIVE | {"mac-ssd": "transferring"}, extras={"mac-ssd": GB})
+    p = evaluate(TIERS, [a], Trigger("assignment"), NOW)
+    assert blocked(p)[("trim", "eye", "mac-ssd")] == TRANSFERRING
+
+
+def test_projector_files_count_towards_the_tier_until_they_are_gone():
+    a = art("eye", 10, copies=ON_ARCHIVE, extras={"mac-ssd": GB})
+    assert evaluate(TIERS, [a], Trigger("assignment"), NOW).usage_before["mac-ssd"] == 11 * GB

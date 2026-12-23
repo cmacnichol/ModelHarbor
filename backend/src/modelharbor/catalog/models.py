@@ -423,6 +423,10 @@ class Copy(Base):
     # Set when the stored path is an absolute path that does not match the tier root and
     # the artifact's folder: no job runs on the copy until the user fixes it.
     path_mismatch: Mapped[bool | None] = mapped_column(Boolean)
+    # Files this copy still has that its artifact's lock no longer lists, as {path, size}: the
+    # projectors the user gave up when choosing one (tiers/projectors.py). Their removal is
+    # approved; the list is emptied once an agent has deleted them.
+    extra_files: Mapped[list[dict] | None] = mapped_column(JSON)
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
     tier: Mapped[Tier] = relationship(back_populates="copies")
@@ -495,7 +499,7 @@ class TransferJob(Base):
     __tablename__ = "transfer_job"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    op: Mapped[str] = mapped_column(String(10))  # copy | remove | download
+    op: Mapped[str] = mapped_column(String(10))  # copy | remove | download | import | trim
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
     source_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
