@@ -335,6 +335,7 @@ class Agent:
         self._answered = time.monotonic()
         self.poll_s, self.ping_s, self.lease_s, self.engine_s = 10.0, 30.0, 600.0, 15.0
         self.job: JobSpec | None = None
+        self.guard_reason: str | None = None   # why the serving guard last held a job
         self.scan: dict | None = None   # the scan being run: {"scan", "claim", "tier"}
         self.cleaned: list[int] = []
         self._threads: list[threading.Thread] = []
@@ -697,10 +698,11 @@ class Agent:
             try:
                 reason, reports = engine_io.clear_to_change(
                     read, lambda *said: self.client.serving_guard(job.job, job.claim, *said),
-                    self.cfg.engines)
+                    self.cfg.engines, job.by_user)
             except (Unreachable, Refused) as e:
                 raise executor.Released("cannot confirm the serving guard") from e
             if reason:
+                self.guard_reason = reason
                 raise executor.Released(reason)
         return engine_io.loaded_under(reports, self.job.dest.tier,
                                       self.job.dest.dir, self.job.alias)
@@ -747,8 +749,11 @@ class Agent:
             try:
                 out = self.client.finish(spec.job, spec.claim, result.to_dict())
                 self.answered()
-                log.info("job %s: %s%s", spec.job, out.get("state"),
-                         f" ({result.reason})" if result.reason else "")
+                # The guard's reason can quote the front door's answer, which is not logged.
+                why = ("the serving guard held it; the job shows why"
+                       if result.reason and result.reason == self.guard_reason
+                       else result.reason)
+                log.info("job %s: %s%s", spec.job, out.get("state"), f" ({why})" if why else "")
                 return
             except Refused as e:
                 log.warning("job %s: the service refused the result (%s)", spec.job, e)

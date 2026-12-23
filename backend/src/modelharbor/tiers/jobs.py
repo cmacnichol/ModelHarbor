@@ -38,7 +38,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import moves
+from modelharbor.tiers import moves, release
 from modelharbor.tiers.policy import (
     OCCUPYING,
     REDOWNLOAD,
@@ -152,7 +152,13 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     if job.op == "remove":
         return None  # the planner checks the remaining removal guards at claim time
     busy = in_use_ids(session) if replaced else set()
-    if any(c.artifact_id in busy for c in replaced):
+    held = {c.artifact_id for c in replaced} & busy
+    if held and release.by_user(job) and held <= release.front_door_only(session):
+        # On the serving tier the front door is asked for it just before the files change
+        # (issue 267). No engine reads any other tier, so nothing is unloaded for those.
+        if serving and (why := release.refusal(session, job.artifact.alias)):
+            return "guard", f"waiting: {why}"
+    elif held:
         return "guard", (f"waiting: the older revision on {job.tier.name} is in use, and "
                          f"this {job.op} replaces it in place")
     uses = in_use_reasons(session) if serving and shared else {}
@@ -639,6 +645,9 @@ def cancel(session: Session, job: TransferJob) -> None:
         # The user gave up replacing the older revision: rule 12 copies no further, and the
         # older copies stay until a rule or the user removes them.
         job.artifact.update_approved = None
+    if job.op != "remove" and release.by_user(job):
+        # Nor is a loaded model unloaded for a later job of that update.
+        job.artifact.updated_by_user = None
     if job.state == JobState.running:
         job.state = JobState.cancelling
         job.detail = "cancelling: waiting for the agent to stop"

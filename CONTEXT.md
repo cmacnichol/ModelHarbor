@@ -145,7 +145,7 @@ To assign an artifact to the archive tier: its working copies are removed once i
 _Avoid_: "archive" as a verb
 
 **Remove model**:
-To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock, note and tags, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use, pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
+To delete every copy of an artifact, its archive copy included (last), with transfer jobs that confirming Remove model in the Library approves. The artifact is kept, marked removed, with its lock, note and tags, and its alias stays reserved, so a later download or import of the same variant restores it. Only the user removes a model; it is refused while the artifact is protected, in use (unless only the front door has it loaded, which then unloads it first), pointed to by a workload or being transferred, and a dependency goes with the last artifact in the library that uses it. While copies remain the model is **removing**; once none does, **removed**.
 _Avoid_: "delete" for removing one copy (say which copy)
 
 **Download staging**:

@@ -310,12 +310,27 @@ class Artifact(Base):
     # do once no tier holds a verified copy of an older revision. Cleared when the user
     # cancels one of those copies.
     update_approved: Mapped[bool | None] = mapped_column(Boolean)
+    # Actions the user started, for which the front door may be asked to unload the model
+    # (issue 267, tiers/release.py). True only when the user did it: applied the update this
+    # revision came from (never the update rule set to automatic), or assigned the model to
+    # the archive tier. Empty: not the user, or not known.
+    updated_by_user: Mapped[bool | None] = mapped_column(Boolean)
+    retired_by_user: Mapped[bool | None] = mapped_column(Boolean)
 
     superseded_by: Mapped[Artifact | None] = relationship(
         remote_side="Artifact.id", foreign_keys=[superseded_by_id]
     )
 
     assigned_tier: Mapped[Tier | None] = relationship(foreign_keys=[assigned_tier_id])
+
+    def assign(self, tier: Tier | None, by_user: bool) -> None:
+        """Assign to a tier, or None for automatic. `by_user`: the user did it, not a move
+        request someone else made, whose copies are then not the user's update either."""
+        self.assigned_tier = tier
+        if not by_user:
+            self.updated_by_user = None
+        self.retired_by_user = (by_user and tier is not None
+                                and tier.role == TierRole.archive) or None
 
     @property
     def storage_policy(self) -> StoragePolicy:
@@ -607,6 +622,8 @@ class EngineState(Base):
     front_door: Mapped[str | None] = mapped_column(String(60))
     # The engine that really runs the model, where the report shows it; unset: not reported.
     backend: Mapped[str | None] = mapped_column(String(120))
+    # A front door keeps this load until the user clears its resident mark there (issue 267).
+    resident: Mapped[bool | None] = mapped_column(Boolean)
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     artifact: Mapped[Artifact | None] = relationship()

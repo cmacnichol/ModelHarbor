@@ -107,6 +107,10 @@ class JobSpec:
     v: int = PROTOCOL
     # Confirm a serving removal or in-place replacement against fresh engine reports.
     guard_serving: bool = False
+    # The user started this action (an applied update, Remove model, retiring), so a front
+    # door may be asked to unload the model for it (issue 267). An older service sends none:
+    # then a loaded model is never released.
+    by_user: bool = False
 
     @property
     def tiers(self) -> list[str]:
@@ -140,6 +144,7 @@ class JobSpec:
             alias=None if data.get("alias") is None else str(data["alias"]),
             v=int(data.get("v", PROTOCOL)),
             guard_serving=bool(data.get("guard_serving")),
+            by_user=data.get("by_user") is True,
         )
 
 

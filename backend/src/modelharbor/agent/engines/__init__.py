@@ -44,7 +44,7 @@ may hand a model to another engine without saying so reports None.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
@@ -245,27 +245,36 @@ def refresh_omlx(engine: Engine, *, immediate: bool, http: httpx.Client | None =
 
 def clear_to_change(read: Callable[[], list[dict]],
                     ask: Callable[[list[dict], list[str]], tuple[str | None, list[str]]],
-                    engines: list[dict]) -> tuple[str | None, list[dict]]:
+                    engines: list[dict],
+                    by_user: bool = False) -> tuple[str | None, list[dict]]:
     """The last check before serving files change, for either agent: read the engines and
     ask the service. When it names aliases, have the front door release them, then read and
-    ask again, since a model may have been loaded meanwhile. Returns why the files must
+    ask again, since a model may have been loaded meanwhile. An alias the front door has
+    loaded is released only for an action the user started (`by_user`). Returns why the files must
     stay as they are, or None, and the last read."""
     reports = read()
     reason, aliases = ask(reports, [])
     if aliases:
-        reason = release(engines, aliases)
+        loads = [(r["name"], m) for r in reports if r.get("type") == "berth"
+                 for m in r.get("models") or [] if m.get("loaded") and m.get("alias") in aliases]
+        if loads and not by_user:
+            return f"{loads[0][0]} has {loads[0][1]['alias']} loaded", reports
+        reason = release(engines, aliases,
+                         {m["alias"] for _, m in loads if m.get("resident") is True})
         if reason is None:
             reports = read()
             reason, _ = ask(reports, aliases)
     return reason, reports
 
 
-def release(engines: list[dict], aliases: list[str],
+def release(engines: list[dict], aliases: list[str], resident: Collection[str] = (),
             http: httpx.Client | None = None) -> str | None:
     """Ask every front door in `engines` to release `aliases` (`POST /v1/release`, its
     docs/hook-contract.md). None only when each one answered `released` for each alias;
     else the reason, for the user to read. Afterwards it no longer uses the paths it kept
-    for them while the service gives no answer, until prepare says `ready` (issue 276)."""
+    for them while the service gives no answer, until prepare says `ready` (issue 276).
+    `resident`: aliases the state just read shows as resident, so that a refusal says what
+    the user can do. The front door's own reason is only shown, never read for that."""
     doors = [e for e in map(Engine.from_dict, engines) if e.type == "berth"]
     if not doors:
         return "this agent lists no front door to ask for a release"
@@ -278,7 +287,7 @@ def release(engines: list[dict], aliases: list[str],
                     or not door.key):
                 return f"{door.name} needs a loopback HTTP address and a hook token"
             for alias in aliases:
-                if reason := _release(client, door, alias):
+                if reason := _release(client, door, alias, alias in resident):
                     return reason
     finally:
         if http is None:
@@ -286,7 +295,7 @@ def release(engines: list[dict], aliases: list[str],
     return None
 
 
-def _release(client: httpx.Client, door: Engine, alias: str) -> str | None:
+def _release(client: httpx.Client, door: Engine, alias: str, resident: bool) -> str | None:
     try:
         r = client.post(f"{door.url}/v1/release", json={"alias": alias},
                         headers={"Authorization": f"Bearer {door.key}"})
@@ -299,8 +308,13 @@ def _release(client: httpx.Client, door: Engine, alias: str) -> str | None:
     body = body if isinstance(body, dict) else {}
     if r.status_code == 200 and body.get("state") == "released":
         return None
-    if r.status_code == 409 and isinstance(body.get("reason"), str) and body["reason"]:
-        return f"{door.name} does not release {alias}: {body['reason'][:300]}"
+    if (r.status_code == 409 and body.get("state") == "refused"
+            and isinstance(body.get("reason"), str) and body["reason"].strip()):
+        # What to do comes first: the service cuts a long reason at its end.
+        hint = (f"{alias} is resident in {door.name}: unload it there, or clear its resident "
+                "mark. " if resident else "")
+        said = " ".join(body["reason"].split())
+        return f"{hint}{door.name} does not release {alias}: {said}"[:300]
     return f"{door.name} did not release {alias} (HTTP {r.status_code})"
 
 
