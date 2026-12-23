@@ -32,9 +32,10 @@ from modelharbor.sources.base import (
     SourceRateLimited,
     SourceUnavailable,
     TableInfo,
+    TypeFilter,
     VariantInfo,
 )
-from modelharbor.sources.model_type import ModelType, find_task, model_type
+from modelharbor.sources.model_type import ModelType, find_task, model_type, search_tasks
 from modelharbor.sources.variants import (
     RepoFile,
     Variant,
@@ -113,6 +114,9 @@ _SORT = {
 _FORMAT_TAGS = ("gguf", "mlx", "safetensors", "onnx")
 _EXPAND = ["author", "downloads", "likes", "lastModified", "pipeline_tag", "library_name",
            "tags", "gated"]
+# A search for a model type (docs/model-browser.md, "Filtering by model type").
+TYPE_ROWS = 100         # read per task and format: some are of another type and are dropped
+MAX_SIZE_READS = 120    # with a size limit: what three formats' searches of 40 come to
 
 
 def _formats(tags: list[str], library: str | None) -> list[str]:
@@ -264,9 +268,10 @@ class HuggingFaceSource:
 
     def search(
         self, query: str, fmts: Sequence[FormatFilter] = ("any",), sort: SortKey = "best",
-        limit: int = 30, max_gb: float | None = None,
+        limit: int = 30, max_gb: float | None = None, kind: TypeFilter = "any",
     ) -> list[ModelSummary]:
-        """One Hub search per format (the Hub's tag filter means "all of"), merged."""
+        """One Hub search per format (the Hub's tag filter means "all of"), merged; for a
+        model type, one per format and task of that type."""
         limit = max(1, min(limit, 100))
         if isinstance(fmts, str):  # one format given on its own
             fmts = [fmts]
@@ -274,8 +279,10 @@ class HuggingFaceSource:
             [None] if not fmts or "any" in fmts else list(dict.fromkeys(fmts))
         )
         with _reading():
-            lists = self._search_lists(query, wanted, sort, limit)
-        rows = merge_results(lists, sort)
+            if kind != "any":
+                rows = self._typed(query, wanted, sort, kind)
+            else:
+                rows = merge_results(self._search_lists(query, wanted, sort, limit), sort)
         # The size filter goes before the cut, so a result from another format's search
         # that meets the limit is not lost to one ranked above it that does not.
         rows = self._under(rows, max_gb, limit) if max_gb is not None else rows[:limit]
@@ -293,6 +300,27 @@ class HuggingFaceSource:
                 kwargs["sort"] = _SORT[sort]
             lists.append([_summary(m) for m in self.api.list_models(**kwargs)])
         return lists
+
+    def _typed(
+        self, query: str, wanted: list[str | None], sort: SortKey, kind: ModelType,
+    ) -> list[ModelSummary]:
+        """The models of one type, each once, in the order the Hub ranks them: the lists are
+        merged by the field it sorts by, which for best match is the trending score too (its
+        default order). What a list holds of another type is dropped by the same mapping as
+        the badge. At most `MAX_SIZE_READS` rows."""
+        field = _SORT[sort] or "trending_score"
+        asks: list[dict[str, Any]] = [
+            {"search": f"{query} {word}".strip() or None, "filter": [t for t in (fmt, task) if t],
+             "limit": TYPE_ROWS, "expand": [*_EXPAND, "trendingScore"], "sort": field}
+            for task, word in search_tasks(kind) for fmt in wanted]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            lists = list(pool.map(
+                _carried(lambda kw: list(self.api.list_models(**kw))), asks))
+        found = {m.id: m for rank in zip_longest(*lists) for m in rank if m is not None}
+        ranked = sorted(found.values(), reverse=True, key=lambda m: (
+            getattr(m, field, None) is not None, getattr(m, field, None) or 0))
+        rows = (s for s in map(_summary, ranked) if s.model_type == kind)
+        return list(islice(rows, MAX_SIZE_READS))
 
     def smallest_variant(self, repo: str) -> int | None:
         """Bytes of the repository's smallest variant whose every file has a known size, or

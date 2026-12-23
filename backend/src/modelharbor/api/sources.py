@@ -21,6 +21,7 @@ from modelharbor.sources.base import (
     SourceError,
     SourceGated,
     SourceNotFound,
+    TypeFilter,
     fill_model_type,
 )
 
@@ -59,9 +60,12 @@ def search(
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     # Keep only repositories with a variant of at most this many GB.
     max_gb: Annotated[float | None, Query(gt=0)] = None,
+    # Keep only repositories of this model type; one without a task on the source has none.
+    type: TypeFilter = "any",  # noqa: A002
 ) -> list[ModelSummary]:
+    typed = {} if type == "any" else {"kind": type}
     with reading_source():
-        return src.search(q, format or ["any"], sort, limit, max_gb)
+        return src.search(q, format or ["any"], sort, limit, max_gb, **typed)
 
 
 @router.get("/models/{repo:path}", response_model=ModelDetail)

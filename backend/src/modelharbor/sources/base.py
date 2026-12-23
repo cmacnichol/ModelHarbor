@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 SortKey = Literal["best", "downloads", "likes", "updated", "trending"]
 FormatFilter = Literal["any", "gguf", "mlx", "safetensors"]
+# "any", or a model type a search can ask for: every one but Other and Unknown.
+TypeFilter = Literal["any", "text", "embedding", "reranker", "image", "video", "audio"]
 
 
 class ModelSummary(BaseModel):
@@ -226,10 +228,11 @@ class Source(Protocol):
 
     def search(
         self, query: str, fmts: Sequence[FormatFilter], sort: SortKey, limit: int,
-        max_gb: float | None = None,
+        max_gb: float | None = None, kind: TypeFilter = "any",
     ) -> list[ModelSummary]:
         """Models with any of `fmts` (none, or "any": every format). With `max_gb`, only
-        repositories with a variant of at most that many GB."""
+        repositories with a variant of at most that many GB. With `kind`, only those whose
+        `model_type` is that one."""
         ...
 
     def detail(self, repo: str, revision: str | None, memory_budget_gb: float) -> ModelDetail: ...
