@@ -389,6 +389,8 @@ button.tag:hover { border-color: var(--accent); }
 .catalog-scroll, .inspector-scroll { min-width: 0; flex: 1; overflow: auto; scrollbar-width: thin; }
 .library-models { table-layout: fixed; }
 .library-models th { position: sticky; top: 0; background: var(--panel-2); z-index: 1; }
+.library-models th button.sort { color: inherit; font: inherit; padding: 0; white-space: nowrap; }
+.library-models th button.sort:hover, .library-models th:not([aria-sort="none"]) button.sort { color: var(--text); }
 .library-models th:first-child { width: 42%; }
 .library-models th:nth-child(3) { width: 15%; }
 .library-models td { vertical-align: middle; padding-block: 11px; overflow-wrap: anywhere; }

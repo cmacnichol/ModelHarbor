@@ -80,6 +80,20 @@ function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: st
   };
 }
 
+// A column header that sorts the list; the Sort models menu shows and sets the same sort.
+function SortTh({ label, k, sort, onSort, className }: {
+  label: string; k: SortKey; sort: SortState | null; onSort: (k: SortKey) => void; className?: string;
+}) {
+  const on = sort?.key === k;
+  return (
+    <th className={className} aria-sort={on ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button className="link sort" onClick={() => onSort(k)}>
+        {label}<span aria-hidden="true">{on ? (sort.desc ? " ↓" : " ↑") : ""}</span>
+      </button>
+    </th>
+  );
+}
+
 export default function Library({ visible, feed, onAddress }: {
   visible: boolean; feed: TransferFeed; onAddress: (href: string) => void;
 }) {
@@ -651,9 +665,9 @@ export default function Library({ visible, feed, onAddress }: {
             <table className="library library-models">
               <thead>
                 <tr>
-                  <th>Alias / Repository</th>
+                  <SortTh label="Alias / Repository" k="alias" sort={sort} onSort={onSort} />
                   <th>Format</th>
-                  <th className="num">Size</th>
+                  <SortTh label="Size" k="size" sort={sort} onSort={onSort} className="num" />
                   <th>State</th>
                 </tr>
               </thead>

@@ -50,6 +50,38 @@ def test_library_inspector_and_transfers(library: Library) -> None:
     expect(panel.get_by_text("Requests (30 d)")).to_be_visible()
 
 
+def test_library_column_headers_sort(library: Library) -> None:
+    """Size and Alias sort from their headers, the menu follows, and the address keeps it."""
+    page, client, _, _, _ = library
+    for variant, alias in (("Q4", "b-four"), ("Q8", "a-eight")):
+        assert _start(client, variant=variant, alias=alias).status_code == 201
+    size = {a: _artifact(client, a)["total_bytes"] for a in ("a-eight", "b-four")}
+    largest = sorted(size, key=lambda a: size[a], reverse=True)
+    assert size[largest[0]] > size[largest[1]]
+    page.goto("http://testserver/#library")
+    names = page.locator("table.library-models .alias-toggle")
+    menu = page.get_by_role("combobox", name="Sort models")
+    by_size = page.get_by_role("columnheader", name="Size")
+    by_alias = page.get_by_role("columnheader", name="Alias / Repository")
+    expect(by_size).to_have_attribute("aria-sort", "none")
+
+    by_size.get_by_role("button").click()
+    expect(names).to_have_text(largest)
+    expect(by_size).to_have_attribute("aria-sort", "descending")
+    expect(menu).to_have_value("size")
+    by_size.get_by_role("button").click()
+    expect(names).to_have_text(largest[::-1])
+    expect(by_size).to_have_attribute("aria-sort", "ascending")
+    page.reload()
+    expect(names).to_have_text(largest[::-1])
+
+    by_alias.get_by_role("button").click()
+    expect(names).to_have_text(["a-eight", "b-four"])
+    expect(by_alias).to_have_attribute("aria-sort", "ascending")
+    expect(by_size).to_have_attribute("aria-sort", "none")
+    expect(menu).to_have_value("alias")
+
+
 def test_library_note_and_admin_confirmation(
     library: Library, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
