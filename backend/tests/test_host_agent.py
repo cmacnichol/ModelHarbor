@@ -1981,7 +1981,9 @@ def test_a_read_only_tier_is_never_written_but_is_read_for_a_copy(world):
     assert workstation.once() is False
 
 
-def test_checks_are_suspended_on_the_tiers_of_a_running_job(world, monkeypatch):
+def test_the_full_check_waits_on_the_tiers_of_a_running_job(world, monkeypatch):
+    """The read and write check that is due waits for the job (issue 31); the look that
+    writes no file does not (issue 303, test_tier_reach.py)."""
     from modelharbor.agent import runner
     from modelharbor.agent.spec import JobSpec, Place
 

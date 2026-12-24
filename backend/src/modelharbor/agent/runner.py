@@ -348,7 +348,7 @@ class Agent:
         self.probe_timeout_s = 10.0
         self._probing: dict[str, Future[dict]] = {}
         self._access_lock = threading.Lock()
-        self.access_wake = threading.Event()   # a job ended: suspended checks may be due
+        self.access_wake = threading.Event()   # a job ended: full checks held back may be due
         # Tiers the user set read-only for this agent on the Tiers page (issue 32), as the
         # service last said: treated like `read_only: true` in agent.yml, except that the
         # tier report's `read_only` stays agent.yml's own.
@@ -438,9 +438,10 @@ class Agent:
         return time.monotonic() - self._answered
 
     # ------------------------------------------------------------ access checks
-    def _probe(self, name: str, folder: str | None, due: bool,
+    def _probe(self, name: str, folder: str | None, due: bool, held: bool,
                deadline: float, result: Future[dict]) -> None:
-        """Produce one self-contained observation. Only the caller updates shared state."""
+        """Produce one self-contained observation. Only the caller updates shared state.
+        `held`: a job or scan runs on the tier, so nothing is written to it."""
         try:
             tier = self.cfg.tiers[name]
             loc = locate(name, tier, folder)
@@ -458,7 +459,7 @@ class Agent:
                         info.update(read=True, read_why=None)
                     except OSError as e:
                         info.update(read=False, read_why=_reason(e))
-                if time.monotonic() < deadline and (
+                if not held and time.monotonic() < deadline and (
                         due or reach_key(info) != self._sent.get(name)):
                     info.update(check_access(loc.path, probe_name(self.cfg.name),
                                              self.read_only(name), write=self.execute,
@@ -473,7 +474,11 @@ class Agent:
                    *, look: bool = False) -> list[str]:
         """Run due checks, also checking for reach changes on a short pass. A blocked
         kernel call cannot be cancelled. Keep at most one daemon probe per tier,
-        discard late results and let the other tiers report under one deadline."""
+        discard late results and let the other tiers report under one deadline.
+
+        A tier that a running job or scan uses is only looked at: a share that stops
+        answering hangs the job as well, so nothing else would say so (issue 303). Its full
+        check, whether scheduled or called for by a change, waits until the work ends."""
         job, scan = self.job, self.scan
         busy = set(job.tiers) if job else set()
         if scan:
@@ -485,10 +490,11 @@ class Agent:
             pending: dict[str, bool] = {}
             started: list[Future[dict]] = []
             for name in self.cfg.tiers:
-                if name in busy or (names is not None and name not in names):
+                if names is not None and name not in names:
                     continue
                 last = self._checked.get(name)
-                due = force or last is None or now - last >= self.access_s
+                due = name not in busy and (
+                    force or last is None or now - last >= self.access_s)
                 if not due and not look:
                     continue
                 pending[name] = due
@@ -497,7 +503,8 @@ class Agent:
                 future = self._probing[name] = Future()
                 started.append(future)
                 threading.Thread(target=self._probe, daemon=True, name=f"probe-{name}",
-                                 args=(name, self.folders.get(name), due, deadline, future)).start()
+                                 args=(name, self.folders.get(name), due, name in busy,
+                                       deadline, future)).start()
 
             # Never accept an old probe that happens to finish during this pass.
             done, _ = wait(started, timeout=max(0, deadline - time.monotonic()))
@@ -515,9 +522,17 @@ class Agent:
                                                           _reason(e)))
                 if due or reach_key(info) != self._sent.get(name):
                     ran.append(name)
-                    self._checked[name] = now
-                self.access[name] = {k: info.get(k) for k in
-                                     ("read", "read_why", "write", "write_why")}
+                    if name in busy:
+                        self._checked.pop(name, None)   # its full check is owed
+                    else:
+                        self._checked[name] = now
+                found = {k: info.get(k) for k in ("read", "read_why", "write", "write_why")}
+                if name in busy and not info.get("present"):
+                    # No write check follows while the work runs: keep the last result, for
+                    # when the tier is back before that.
+                    before = self.access.get(name, {})
+                    found.update({k: before.get(k) for k in ("write", "write_why")})
+                self.access[name] = found
                 self._reports[name] = info
         return ran
 
@@ -563,7 +578,8 @@ class Agent:
     def access_pass(self) -> bool:
         """One pass of the access loop: the scheduled checks when due, otherwise a look at
         each tier's root, mount, folder and marker (no file written), with a report only
-        when one changed. True when a report was sent."""
+        when one changed. A tier in use by a job or scan gets the look alone. True when a
+        report was sent."""
         return self.report_reach()
 
     def _access_loop(self) -> None:
@@ -737,7 +753,7 @@ class Agent:
                                       self.fetch, in_use=self._in_use, stop=self.stop)
         finally:
             self.job = None
-            self.access_wake.set()  # the job's tiers' checks may run again
+            self.access_wake.set()  # the job's tiers may have a full check due
         self.finish(spec, result)
         if result.status in ("released", "failed"):
             # A root, mount, folder or marker that went away is reported now, not at the

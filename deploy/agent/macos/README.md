@@ -94,7 +94,7 @@ A volume mounted in a desktop login (Finder, under `/Volumes/...`) belongs to th
 
 - **Access is decided on the NAS.** NFS with system authentication sends the account's user ID, and the NAS decides by that ID and the export's squash setting. Export the shares to the host's address only, and give the service account the user ID the NAS gives write access. Then only that account on the host can write the shares; the `check` below is the test.
 - `resvport` is needed when the NAS accepts only reserved ports, which is why the mount is made by root. Another NAS may need another NFS version than `vers=3`.
-- `soft` makes calls fail instead of hanging when the NAS is gone; the agent then sees the tier as not present or not reached and holds its job.
+- `soft` makes calls fail in the end when the NAS is gone, which can take minutes; how long has not been measured on macOS. The agent shows the tier as not reached after about a minute, while a job there can still show as running. Once the call fails, a copy whose files are still being staged goes back to the queue and runs again when the tier is reached.
 
 ## Check and write markers
 
