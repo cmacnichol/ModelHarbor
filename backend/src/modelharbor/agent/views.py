@@ -96,7 +96,8 @@ def read_link(path: Path) -> str:
 
 
 def make_link(target: str, path: Path) -> None:
-    os.symlink(target, path)
+    # Windows does not follow a relative link whose text has forward slashes.
+    os.symlink(target.replace("/", os.sep), path)
 
 
 def is_whole(path: Path) -> bool:
