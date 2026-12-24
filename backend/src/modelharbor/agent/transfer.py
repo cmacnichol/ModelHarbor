@@ -128,21 +128,29 @@ def _write_hashed(src: Path, dst: Path,
     """Copy `src` to `dst` as a new regular file, whatever stood there (see clear_leftover,
     open_new), hashing the bytes as they are written: one read of the source, none of the
     copy. Returns the sha256 and size of what was written. A file it created is removed
-    when the copy fails; nothing else is."""
+    when the copy fails; nothing else is. An error of the system names the file it was on,
+    which a failed read or write does not by itself."""
     digest, size = hashlib.sha256(), 0
+    at: Path | None = src
     clear_leftover(dst)
     with src.open("rb") as fin:
         fd = open_new(dst)
         try:
             with os.fdopen(fd, "wb") as fout:
                 while chunk := fin.read(CHUNK):
+                    at = dst
                     fout.write(chunk)
+                    at = None   # not the copy's own files
                     digest.update(chunk)
                     size += len(chunk)
                     progress(len(chunk))
+                    at = src
+                at = dst
                 fout.flush()
                 os.fsync(fout.fileno())
-        except BaseException:
+        except BaseException as e:
+            if isinstance(e, OSError) and e.filename is None and at is not None:
+                e.filename = str(plain_path(at))
             with contextlib.suppress(OSError):
                 os.unlink(dst)
             raise
@@ -175,7 +183,12 @@ def drop_links(folder: Path) -> None:
 
 
 def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], None]) -> None:
-    if not src.is_file():
+    # Asked with stat: from Python 3.14, is_file() also says no when a share does not answer.
+    try:
+        there = stat.S_ISREG(os.stat(src).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    if not there:
         raise TransferError(f"source file is missing: {spec.path}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     digest, size = _write_hashed(src, dst, progress)
