@@ -705,9 +705,9 @@ def _to_flash(client, settings) -> None:
 def _deletions(monkeypatch, look) -> None:
     remove = executor.remove_files
 
-    def deleting(directory, files, stop_at, removed=lambda path: None):
+    def deleting(directory, files, stop_at, removed=lambda path: None, **kw):
         look()
-        return remove(directory, files, stop_at, lambda p: (removed(p), look()))
+        return remove(directory, files, stop_at, lambda p: (removed(p), look()), **kw)
 
     monkeypatch.setattr(executor, "remove_files", deleting)
 

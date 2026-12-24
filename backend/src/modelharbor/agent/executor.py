@@ -244,6 +244,17 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 (*(f.path for f in spec.files), *spec.delete_after)])
             touched = touched or mark
 
+        def remove_older() -> None:
+            """Delete the files only the older revision had, once the new ones are placed."""
+            if not spec.delete_after:
+                return
+            irreversible()
+            try:
+                remove_files(dst_dir, [FileSpec(p, 0) for p in spec.delete_after], dest_root,
+                             placed=[dst_dir / safe_relative(f.path) for f in spec.files])
+            except OSError as e:
+                raise _in_use_error(e, "removing the older revision's files") from e
+
         def removed(_path: str) -> None:
             nonlocal touched
             touched = True
@@ -272,13 +283,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 kept = dict(list(e.found.items())[:IMPORT_HASHES_MAX])
                 return JobResult("failed", str(e)[:500], touched=touched, bytes_done=done,
                                  found_hashes=kept)
-            if spec.delete_after:
-                irreversible()
-                try:
-                    remove_files(dst_dir, [FileSpec(p, 0) for p in spec.delete_after],
-                                 dest_root)
-                except OSError as e:
-                    raise _in_use_error(e, "removing the older revision's files") from e
+            remove_older()
             return JobResult("done", hashes=hashes, touched=touched, bytes_done=spec.bytes)
 
         if spec.op not in ("copy", "download"):
@@ -320,12 +325,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 lambda path, directory, rep: fetch(src.repo, src.revision, path, directory, rep),
                 staging, dst_dir, spec.files, progress, checkpoint, report.status,
                 before_place=irreversible)
-        if spec.delete_after:
-            irreversible()
-            try:
-                remove_files(dst_dir, [FileSpec(p, 0) for p in spec.delete_after], dest_root)
-            except OSError as e:
-                raise _in_use_error(e, "removing the older revision's files") from e
+        remove_older()
         return JobResult("done", hashes=hashes, touched=True, bytes_done=spec.bytes)
     except Cancelled:
         if staging is not None:
