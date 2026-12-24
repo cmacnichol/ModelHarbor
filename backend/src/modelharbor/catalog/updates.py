@@ -15,10 +15,11 @@ import datetime as dt
 import fnmatch
 import logging
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.catalog import limits
 from modelharbor.catalog.artifact_type import SourceType
@@ -299,8 +300,27 @@ def _record_error(art: Artifact, reason: str, now: dt.datetime) -> None:
     art.update_checked_at = now
 
 
-def _check_one(art: Artifact, latest: ModelDetail, source: Source,
-               at_commit: dict[str, ModelDetail | None], now: dt.datetime) -> None:
+@dataclass
+class _Answer:
+    """What the source said about one repository, read before anything is recorded."""
+
+    latest: ModelDetail | SourceError   # at its latest commit, or why it could not be read
+    kind: SourceType | None = None
+    # At the locks' own commits, for their blob ids: None when the commit is gone from the
+    # source (the small files are compared by size alone, rather than never checked).
+    at_commit: dict[str | None, ModelDetail | SourceError | None] = field(default_factory=dict)
+    ids: list[int] = field(default_factory=list)   # the artifacts it answers for
+    limited: SourceRateLimited | None = None       # the rate limit that ended the reads
+
+
+def _reads_lock_commit(art: Artifact, latest: ModelDetail) -> bool:
+    """Whether checking `art` against `latest` needs the source at the lock's own commit:
+    blob ids are missing, and the latest commit, which would give them, is another one."""
+    v = variant_for(art, latest.variants)
+    return v is not None and _commit(latest, v) != art.revision and bool(_needs_blob_ids(art))
+
+
+def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.datetime) -> None:
     v = variant_for(art, latest.variants)
     commit = _commit(latest, v)
     if v is None:
@@ -309,20 +329,12 @@ def _check_one(art: Artifact, latest: ModelDetail, source: Source,
                       f"{(commit or '?')[:8]}", now)
         return
     if _needs_blob_ids(art):
-        if commit == art.revision:
-            _backfill(art, latest)
-        else:
-            if art.revision not in at_commit:
-                try:
-                    at_commit[art.revision] = repo_detail(source, art.repo, art.revision)
-                except SourceNotFound as e:
-                    if e.revision is None:
-                        raise   # the repository itself is gone
-                    # The lock's commit is gone from the source (history rewritten): the
-                    # small files are compared by size alone, rather than never checked.
-                    at_commit[art.revision] = None
-            if at_commit[art.revision] is not None:
-                _backfill(art, at_commit[art.revision])
+        at_lock = latest if commit == art.revision else answer.at_commit.get(art.revision)
+        if isinstance(at_lock, SourceError):
+            _record_error(art, str(at_lock), now)
+            return
+        if at_lock is not None:
+            _backfill(art, at_lock)
     if commit == art.revision:
         _record(art, "current", commit, [], now)
         return
@@ -343,55 +355,111 @@ def _check_one(art: Artifact, latest: ModelDetail, source: Source,
     _record(art, state, commit, changed, now)
 
 
+def _ask(source: Source, repo: str, arts: Iterable[Artifact]) -> _Answer:
+    """Make every request that checking these artifacts of `repo` takes: its latest commit,
+    a lock's own commit where blob ids must be filled in, and the base model for a type
+    nothing else gives. Writes nothing. A rate limit ends the reads: the answer is then
+    only for the artifacts before the one it stopped at."""
+    arts = list(arts)
+    try:
+        latest = repo_detail(source, repo, None)
+    except SourceRateLimited as e:
+        return _Answer(e, limited=e)
+    except SourceError as e:
+        return _Answer(e, ids=[a.id for a in arts])
+    kind = SourceType(source, latest)
+    answer = _Answer(latest, kind)
+    for art in arts:
+        if _reads_lock_commit(art, latest) and art.revision not in answer.at_commit:
+            try:
+                answer.at_commit[art.revision] = repo_detail(source, repo, art.revision)
+            except SourceRateLimited as e:
+                answer.limited = e
+                break
+            except SourceError as e:
+                # A commit gone from the source (history rewritten) is an answer; the
+                # repository itself being gone is an error.
+                gone = isinstance(e, SourceNotFound) and e.revision is not None
+                answer.at_commit[art.revision] = None if gone else e
+        kind.ask(art)
+        answer.ids.append(art.id)
+    return answer
+
+
+def _read(session: Session, ids: Iterable[int]) -> list[Artifact]:
+    """These artifacts as the database has them now, whatever the session already loaded, in
+    the order of `ids`. Without those that are gone or no longer `checkable`."""
+    ids = list(ids)
+    rows = {a.id: a for a in session.scalars(
+        select(Artifact).where(Artifact.id.in_(ids))
+        .options(selectinload(Artifact.files), selectinload(Artifact.copies))
+        .execution_options(populate_existing=True))}
+    return [rows[i] for i in ids if i in rows and checkable(rows[i])]
+
+
+def _lock_of(art: Artifact) -> tuple:
+    """What a check compares with the source: when it changed during the requests, their
+    answer is not about this artifact any more. Blob ids are left out, since another check
+    may have filled them in."""
+    return (art.source, art.repo, art.revision, art.format, art.quantization,
+            tuple(art.include or ()),
+            tuple(sorted((f.path, f.size, f.sha256 or "") for f in art.files)))
+
+
 def check(session: Session, source: Source, artifacts: Iterable[Artifact],
           now: dt.datetime) -> list[Artifact]:
     """Check these artifacts (those `checkable`) now and record the result on each. One
     source request per repository at its latest commit; a source error is recorded on
-    every artifact of that repository. Flushes; the caller commits. Returns the artifacts
-    checked. A rate limit (`SourceRateLimited`, only inside `no_waiting`) is not an answer:
-    nothing is recorded for the artifact it stopped at, and it is raised after flushing the
-    results of those checked before it."""
-    by_repo: dict[str, list[Artifact]] = {}
+    every artifact of that repository. Returns the artifacts checked.
+
+    Commits, first what the caller left open and then after each repository, so that no
+    write is open during a source request (issue 296) and an error keeps the results before
+    it. Each repository's artifacts are read again before its requests and before its
+    results are recorded. One that was superseded, removed or deleted meanwhile, or whose
+    lock changed, gets no result and stays due.
+
+    A rate limit (`SourceRateLimited`, only inside `no_waiting`) is not an answer: nothing is
+    recorded for the artifact it stopped at, and it is raised once the results of those
+    checked before it are committed."""
+    by_repo: dict[str, list[int]] = {}
     for art in artifacts:
         if checkable(art):
-            by_repo.setdefault(art.repo, []).append(art)
+            by_repo.setdefault(art.repo, []).append(art.id)
+    session.commit()
     done: list[Artifact] = []
-    for repo, arts in by_repo.items():
-        try:
-            latest = repo_detail(source, repo, None)
-        except SourceRateLimited:
-            session.flush()
-            raise
-        except SourceError as e:
-            for art in arts:
-                _record_error(art, str(e), now)
-            done += arts
+    for repo, ids in by_repo.items():
+        arts = [a for a in _read(session, ids) if a.repo == repo]
+        locks = {a.id: _lock_of(a) for a in arts}
+        session.commit()   # ends the read; the objects stay loaded (expire_on_commit=False)
+        if not arts:
             continue
-        try:
-            check_detail(source, arts, latest, now)
-        except SourceRateLimited:
-            session.flush()
-            raise
-        done += arts
-    session.flush()
+        answer = _ask(source, repo, arts)
+        done += _save(session, answer, locks, now)
+        if answer.limited is not None:
+            raise answer.limited
     return done
 
 
-def check_detail(source: Source, arts: Iterable[Artifact], latest: ModelDetail,
-                 now: dt.datetime) -> None:
-    """Check artifacts of one repository against its detail at the latest commit, already
-    read, and record their model type. A source request is made only to fill in blob ids at a
-    lock's own commit, and one to read the base model for a type nothing else gives."""
-    at_commit: dict[str, ModelDetail | None] = {}
-    kind = SourceType(source, latest)
+def _save(session: Session, answer: _Answer, locks: dict[int, tuple],
+          now: dt.datetime) -> list[Artifact]:
+    """Record an answer on its artifacts whose lock is still the one in `locks`, and commit.
+    Makes no source request."""
+    if not answer.ids:
+        return []
+    # Take the write first (SQLite: the database, PostgreSQL: these rows), so that nothing
+    # changes these artifacts between reading them again and recording.
+    session.execute(update(Artifact).where(Artifact.id.in_(answer.ids))
+                    .values(update_checked_at=Artifact.update_checked_at)
+                    .execution_options(synchronize_session=False))
+    arts = [a for a in _read(session, answer.ids) if _lock_of(a) == locks[a.id]]
     for art in arts:
-        try:
-            _check_one(art, latest, source, at_commit, now)
-        except SourceRateLimited:
-            raise
-        except SourceError as e:
-            _record_error(art, str(e), now)
-        kind.record(art)
+        if isinstance(answer.latest, SourceError):
+            _record_error(art, str(answer.latest), now)
+        else:
+            _check_one(art, answer.latest, answer, now)
+            answer.kind.record(art)
+    session.commit()
+    return arts
 
 
 def interval_hours(settings: Settings, automation: Any) -> float:
@@ -417,19 +485,13 @@ def due(session: Session, settings: Settings, automation: Any,
 
 def check_due(session: Session, source: Source, settings: Settings, automation: Any,
               now: dt.datetime) -> list[Artifact]:
-    """Check the artifacts that are due (a worker pass) and commit. Reads never wait out a
-    rate limit: at the first 429 the results so far are committed and `SourceRateLimited`
-    is raised; the artifact it stopped at, and those after it, stay due (issue 155). The
+    """Check the artifacts that are due (a worker pass); `check` commits. Reads never wait out
+    a rate limit: at the first 429 the results so far are saved and `SourceRateLimited` is
+    raised; the artifact it stopped at, and those after it, stay due (issue 155). The
     Check now route (`POST /api/catalog/updates/check`, the model page's per-repository
     check) is a user's request outside the worker pass and reads as before."""
     rows = due(session, settings, automation, now)
     if not rows:
         return []
-    try:
-        with no_waiting():
-            done = check(session, source, rows, now)
-    except SourceRateLimited:
-        session.commit()
-        raise
-    session.commit()
-    return done
+    with no_waiting():
+        return check(session, source, rows, now)

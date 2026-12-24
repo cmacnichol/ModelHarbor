@@ -669,8 +669,7 @@ def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.set
             q = q.where(Artifact.repo.in_(body.repos[:50]))
         rows = [a for a in session.scalars(q.order_by(Artifact.id))
                 if body is None or body.repos is None or updates.checkable(a)]
-    done = updates.check(session, src, rows, utcnow())
-    session.commit()
+    done = updates.check(session, src, rows, utcnow())   # commits per repository
     if not done:
         return []
     ids = {a.id for a in done}
