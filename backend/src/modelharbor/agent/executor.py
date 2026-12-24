@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
 
-from modelharbor.agent import views
+from modelharbor.agent import mounts, views
 from modelharbor.agent.fetch import Fetch
 from modelharbor.agent.spec import IMPORT, IMPORT_HASHES_MAX, MARKER_FILE, JobResult, JobSpec
 from modelharbor.agent.transfer import (
@@ -39,6 +39,10 @@ from modelharbor.agent.transfer import (
 
 FREE_MARGIN = 0.05
 WINDOWS = os.name == "nt"
+# How Linux and macOS report a network share that stopped answering, besides a timeout. A
+# `soft` NFS mount on Linux gives EIO, and so does a failing disk of the machine itself.
+_SHARE_LOST = frozenset({errno.EIO, errno.ESTALE, errno.EHOSTDOWN, errno.EHOSTUNREACH,
+                         errno.ENETUNREACH})
 
 
 class Released(Exception):
@@ -182,6 +186,15 @@ def _in_use_error(e: OSError, what: str) -> TransferError:
     return TransferError(f"{what}: {e}")
 
 
+def _share_gone(e: OSError, shares: list[Path]) -> bool:
+    """The error is that of a share that stopped answering: a timeout, or one of the codes
+    above on a file of one of `shares`, the job's tier roots that are on a network share."""
+    if isinstance(e, TimeoutError) or getattr(e, "winerror", None) in (53, 64, 121):
+        return True
+    return e.errno in _SHARE_LOST and isinstance(e.filename, str) and any(
+        under(plain_path(Path(e.filename)), plain_path(root)) for root in shares)
+
+
 def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         fetch: Fetch | None = None, in_use: Callable[[Path], bool] | None = None,
         stop: threading.Event | None = None, margin: float = FREE_MARGIN) -> JobResult:
@@ -189,6 +202,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
     touched = False
     done = 0
     staging: Path | None = None
+    shares: list[Path] = []
 
     def progress(n: int) -> None:
         nonlocal done
@@ -285,6 +299,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             src_root = _root(roots, spec.source.tier)
             check_marker(src_root, spec.source.tier, spec.markers.get(spec.source.tier))
             src_dir = inside(src_root, spec.source.dir)
+            shares += [root for root in (src_root, dest_root) if mounts.on_share(root)]
             copy_verified(src_dir, staging, dst_dir, spec.files, progress, report.status,
                           before_place=irreversible)
         else:
@@ -328,11 +343,11 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         return JobResult("lost", "the service no longer confirms this claim",
                          touched=touched, bytes_done=done)
     except (TransferError, OSError) as e:
-        # A network timeout during copy staging leaves the target unchanged. Use
+        # A share that goes away during copy staging leaves the target unchanged. Use
         # the normal release/back-off path. Once placement began we cannot assume
         # the previous copy is intact. Downloads may time out at the source instead.
-        if spec.op == "copy" and not touched and isinstance(e, OSError) and (
-                isinstance(e, TimeoutError) or getattr(e, "winerror", None) in (53, 64, 121)):
+        if (spec.op == "copy" and not touched and isinstance(e, OSError)
+                and _share_gone(e, shares)):
             return JobResult("released", str(e)[:500], bytes_done=done)
         reason = (_too_long(e) if isinstance(e, OSError) else None) or e
         return JobResult("failed", str(reason)[:500], touched=touched, bytes_done=done)

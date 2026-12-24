@@ -11,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 from test_host_agent import (  # noqa: F401  (world is a fixture)
     _add_agent,
@@ -30,7 +31,7 @@ from test_host_agent import (  # noqa: F401  (world is a fixture)
     world,
 )
 
-from modelharbor.agent import executor
+from modelharbor.agent import executor, mounts, transfer
 from modelharbor.agent.spec import MARKER_FILE
 from modelharbor.catalog.models import TransferJob, utcnow
 from modelharbor.db import new_session
@@ -119,6 +120,129 @@ def test_timed_out_staging_write_releases_copy_for_automatic_retry(world, monkey
     _no_back_off()
     assert agent.once()
     assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+
+
+class _Broken:
+    """An open file whose reads and writes fail as the system reports it: with no name."""
+
+    def __init__(self, file, code: int):
+        self.file, self.code = file, code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+    def _fail(self, *_):
+        raise OSError(self.code, os.strerror(self.code))
+
+    read = write = _fail
+
+
+def _break(patch, side: str, code: int) -> None:
+    """Fail the copy's reads of its source ("flash") or its writes to staging ("ssd")."""
+    if side == "flash":
+        opened = Path.open
+
+        def broken(self, mode="r", *args, **kwargs):
+            file = opened(self, mode, *args, **kwargs)
+            return _Broken(file, code) if mode == "rb" and "hf" in self.parts else file
+
+        patch.setattr(Path, "open", broken)
+    else:
+        fdopen = os.fdopen
+        patch.setattr(os, "fdopen", lambda fd, *a, **kw: _Broken(fdopen(fd, *a, **kw), code))
+
+
+def _copy_that_breaks(world, monkeypatch, side: str, code: int, shares: set[str]):  # noqa: F811
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _assign(client, _artifact(roots), "ssd")
+    with monkeypatch.context() as patch:
+        patch.setattr(executor.mounts, "on_share", lambda root: any(
+            Path(root).samefile(roots[name]) for name in shares))
+        _break(patch, side, code)
+        assert agent.once()
+    return client, agent
+
+
+@pytest.mark.parametrize("side", ["flash", "ssd"])
+@pytest.mark.parametrize("code", ["EIO", "ESTALE", "EHOSTDOWN", "EHOSTUNREACH", "ENETUNREACH"])
+def test_a_share_lost_during_a_copy_releases_it_to_run_again(
+        world, monkeypatch, side, code):  # noqa: F811
+    """A soft NFS mount on Linux ends a call with EIO, not with a timeout (issue 304)."""
+    client, agent = _copy_that_breaks(world, monkeypatch, side, getattr(errno, code), {side})
+    assert _jobs(client) == [("copy", "ssd", "queued", None)]
+    detail = client.get("/api/jobs").json()["jobs"][0]["detail"]
+    assert detail.startswith("waiting: ") and side in detail   # says which file, so where
+    assert _copies(client) == {"flash": "verified"}
+    _no_back_off()
+    assert agent.once()
+    assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+
+
+@pytest.mark.parametrize(("side", "shares"), [
+    ("ssd", set()), ("flash", set()), ("ssd", {"flash"}), ("flash", {"ssd"})])
+def test_a_disk_error_of_the_machine_itself_fails_the_copy(
+        world, monkeypatch, side, shares):  # noqa: F811
+    """The same code from a disk that is failing: running it again and again helps nobody."""
+    client, _ = _copy_that_breaks(world, monkeypatch, side, errno.EIO, shares)
+    assert [j[:3] for j in _jobs(client)] == [("copy", "ssd", "failed")]
+    assert _copies(client) == {"flash": "verified"}
+
+
+def test_a_share_lost_while_files_are_placed_still_fails_the_copy(world, monkeypatch):  # noqa: F811
+    """Some files may be in place by then, so the user looks first."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _assign(client, _artifact(roots), "ssd")
+
+    def place(_staging, dst_dir, _rels):
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(dst_dir))
+
+    monkeypatch.setattr(executor.mounts, "on_share", lambda root: True)
+    monkeypatch.setattr(transfer, "place", place)
+    assert agent.once()
+    assert [j[:3] for j in _jobs(client)] == [("copy", "ssd", "failed")]
+
+
+def test_a_source_file_on_a_share_that_does_not_answer_is_not_missing(tmp_path, monkeypatch):
+    src, spec = tmp_path / "a.gguf", transfer.FileSpec("a.gguf", 1)
+    src.write_bytes(b"x")
+    real = os.stat
+
+    def gone(path, *a, **kw):
+        if str(path) == str(src):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return real(path, *a, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", gone)
+        with pytest.raises(OSError) as e:
+            transfer._copy_one(src, tmp_path / "out/a.gguf", spec, lambda n: None)
+    assert e.value.errno == errno.EIO
+    src.unlink()
+    with pytest.raises(transfer.TransferError, match="source file is missing"):
+        transfer._copy_one(src, tmp_path / "out/a.gguf", spec, lambda n: None)
+
+
+def test_which_mounts_are_shares():
+    table = {"/": "/dev/sda1", "/mnt/flash": "nas.example.lan:/volume1/models-flash",
+             "/mnt/smb": "//user@nas.example.lan/models", "/mnt/disk": "tank/models",
+             "/mnt/flash/local": "/dev/sdb1", "/net": "map -hosts"}
+    said = {p: mounts.remote_source(p, table) for p in (
+        "/mnt/flash", "/mnt/flash/models", "/mnt/smb/a", "/mnt/flash2", "/mnt/disk/a",
+        "/mnt/flash/local/a", "/net/a", "/opt/models")}
+    assert [p for p, share in said.items() if share] == [
+        "/mnt/flash", "/mnt/flash/models", "/mnt/smb/a"]
+    assert mounts.remote_source("/mnt/flash", {}) is False
 
 
 def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # noqa: F811

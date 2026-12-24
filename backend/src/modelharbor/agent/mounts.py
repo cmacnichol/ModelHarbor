@@ -112,6 +112,22 @@ def _posix_table() -> dict[str, str]:
         return {}
 
 
+# What is mounted from another host: `host:/export`, `//host/share`, `//user@host/share`.
+_REMOTE = re.compile(r"//[^/]|[^/\s]+:/")
+
+
+def remote_source(path: str, table: dict[str, str]) -> bool:
+    """Whether the mount `path` is on, by the mount table alone, is a share of another host."""
+    at = [p for p in table if p == "/" or path == p or path.startswith(p.rstrip("/") + "/")]
+    return bool(at) and _REMOTE.match(table[max(at, key=len)]) is not None
+
+
+def on_share(root: Path) -> bool:
+    """Whether a tier root on Linux or macOS is on a network share. Asked while the share
+    answers: a share that is gone may be unmounted, or hang whoever looks at it."""
+    return os.name != "nt" and remote_source(os.path.realpath(root), _posix_table())
+
+
 def mount_info(root: Path) -> tuple[bool, str | None]:
     """(is a mount point, the mount's source or None) for a tier root that is there."""
     if os.name == "nt":
