@@ -681,7 +681,7 @@ Decided:
 - **The agent may listen, on the network as well as on its own machine,** for these requests. The service still never connects in to an agent, and file jobs still arrive only by the agent asking for them.
 - **Starting an engine is a setting per engine** on the Agents page: off, propose or automatic. It is separate from the approval of the copy. An engine that loads models itself needs no start and so no approval of one. A start is refused while the engine reports a busy slot, since it stops what the engine was serving. A request that came from a model (an MCP client) still waits for the user.
 - **A retired artifact is refused**, as above.
-- **llama-swap is adopted** for engines started by a command (`llama-server`, and others that start the same way). The check passed on Windows; macOS and Linux are checked on the hosts.
+- **llama-swap is adopted** for engines started by a command (`llama-server`, and others that start the same way). The check passed on Windows and [on Linux](https://github.com/cmacnichol/ModelHarbor/issues/95#issuecomment-8012202893); on macOS part of it is still open ([issue 94](https://github.com/cmacnichol/ModelHarbor/issues/94), checks 9.3 and M17).
 - **LM Studio on Windows is out of scope** until our own small proxy is built: llama-swap cannot hold a request in front of it, and nothing else is planned for it there. Monitoring it (step 10) is not affected.
 
 ### How a request reaches the agent (investigated 2026-12-11)

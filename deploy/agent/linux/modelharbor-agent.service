@@ -1,5 +1,5 @@
 # ModelHarbor host agent: systemd unit template (docs/host-agent.md, step 13).
-# Not run on a Linux host yet (issue 95): unverified.
+# Run on Ubuntu 24.04.5 with systemd 255 (issue 95).
 #
 # Replace <service-user>, <service-group> and the RequiresMountsFor= paths: the root (mount
 # point) of each share tier in agent.yml, not its model folder. Install as
