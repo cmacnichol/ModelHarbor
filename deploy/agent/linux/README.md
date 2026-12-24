@@ -98,7 +98,7 @@ The model shares are NFS with system authentication: no password on the host. SM
    findmnt /mnt/models-flash
    ```
 
-   - `soft` makes calls fail instead of hanging when the NAS is gone; the agent then sees the tier as not present or not reached and holds its job. `vers=3` is what passed on macOS; use what the NAS offers.
+   - `soft` makes calls fail in the end when the NAS is gone, but not soon. With these lines on Ubuntu 24.04, a copy reading the share failed after 9 minutes, and one writing it was still hanging after more than 13. The agent shows the tier as not reached after about a minute, while the copy still shows as running. Once the call fails, a copy whose files are still being staged goes back to the queue and runs again when the tier is reached. A shorter `timeo` ends the wait sooner but makes write errors more likely on a slow NAS; it has not been tested on a real one. `vers=3` is what passed on macOS; use what the NAS offers.
    - `nofail` lets the host boot without the NAS. The unit's `RequiresMountsFor=` then fails, so the agent does not start; once the share is back, `sudo systemctl start modelharbor-agent`. A mount the administrator stops while the unit runs stops the agent too.
    - `x-systemd.automount` is not used: the automount point counts as a mount point before the share is mounted, which weakens the `mount: true` check. systemd mount units instead of fstab lines are fine.
 

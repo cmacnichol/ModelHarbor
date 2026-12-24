@@ -31,8 +31,8 @@ from test_host_agent import (  # noqa: F401  (world is a fixture)
     world,
 )
 
-from modelharbor.agent import executor, mounts, transfer
-from modelharbor.agent.spec import MARKER_FILE
+from modelharbor.agent import executor, mounts, runner, transfer
+from modelharbor.agent.spec import MARKER_FILE, JobSpec, Place
 from modelharbor.catalog.models import TransferJob, utcnow
 from modelharbor.db import new_session
 
@@ -282,12 +282,14 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
     finally:
         release.set()
     assert done.wait(2)
-    # The old probe may still be unwinding. Only a new probe can restore reach.
-    deadline = time.monotonic() + 2
-    while not agent.access_pass():
+    # The old probe may still be unwinding. Only a new probe can restore reach. A report
+    # can also be about flash, which misses the short deadline on a busy machine.
+    agent.probe_timeout_s = 2
+    deadline = time.monotonic() + 10
+    while not _reported(client)["ssd"]["reached"]:
         assert time.monotonic() < deadline
+        agent.access_pass()
         time.sleep(0.01)
-    assert _reported(client)["ssd"]["reached"]
 
 
 def test_directory_timeout_and_recovery_with_marker_still_visible(world, monkeypatch):  # noqa: F811
@@ -312,6 +314,202 @@ def test_directory_timeout_and_recovery_with_marker_still_visible(world, monkeyp
         assert not agent.access_pass()
     assert agent.access_pass()
     assert _reported(client)["ssd"]["reached"]
+
+
+# ------------------------------------------------------------------ issue 303, during a job
+class Stalled:
+    """A share that stops answering: listing `root` blocks until `answer`, as a call on a
+    hung mount does. Counts the listings that blocked."""
+
+    def __init__(self, monkeypatch, root: Path):
+        self.gone, self.back = threading.Event(), threading.Event()
+        self.blocked = 0
+        real = os.scandir
+
+        def scandir(path="."):
+            if self.gone.is_set() and Path(path) == root:
+                self.blocked += 1
+                self.back.wait(20)
+            return real(path)
+        monkeypatch.setattr(os, "scandir", scandir)
+
+    def stop(self) -> None:
+        self.back.clear()
+        self.gone.set()
+
+    def answer(self) -> None:
+        self.gone.clear()
+        self.back.set()
+
+
+@pytest.fixture
+def busy(world, monkeypatch):  # noqa: F811
+    """An agent that said hello, the tier reports and the write probes it makes after that,
+    and its flash tier's share."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    agent.probe_timeout_s = 1.5   # long enough for the healthy tier on a busy machine
+    probes: list[str] = []
+    real = runner.write_probe
+
+    def write_probe(root, name):
+        probes.append(Path(root).parent.name)
+        real(root, name)
+    monkeypatch.setattr(runner, "write_probe", write_probe)
+    share = Stalled(monkeypatch, roots["flash"])
+    yield client, agent, roots, _counted(agent), probes, share
+    share.answer()
+
+
+def _job(op="copy", dest="ssd", source="flash") -> JobSpec:
+    return JobSpec(job=1, claim="c", op=op, dest=Place(dest, "hf/o/m"), files=[],
+                   source=Place(source, "hf/o/m") if source else None)
+
+
+WORK = {
+    "copy from it": lambda a: setattr(a, "job", _job(dest="ssd", source="flash")),
+    "copy to it": lambda a: setattr(a, "job", _job(dest="flash", source="ssd")),
+    "download to it": lambda a: setattr(a, "job", _job("download", "flash", None)),
+    "scan of it": lambda a: setattr(a, "scan", {"scan": 1, "claim": "c", "tier": "flash"}),
+}
+
+
+def _until(done, what: str) -> None:
+    deadline = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("start", WORK.values(), ids=WORK.keys())
+def test_a_share_that_stalls_under_running_work_is_reported(busy, start):
+    client, agent, _, sent, probes, share = busy
+    start(agent)
+    share.stop()
+    assert agent.access_pass() is True
+    t = _reported(client)["flash"]
+    assert t["reached"] is False and "timed out" in t["why"]
+    assert _tiers(client)["flash"]["agent_warning"].startswith("ai-01 does not reach flash")
+    assert _reported(client)["ssd"]["reached"] is True
+    # Later looks add no report and stack no probe on the blocked one.
+    assert not agent.access_pass() and not agent.access_pass()
+    assert len(sent) == 1 and share.blocked == 1 and probes == []
+
+
+def test_a_share_that_answers_again_under_a_running_job_is_reported(busy):
+    client, agent, _, sent, probes, share = busy
+    agent.job = _job()
+    share.stop()
+    assert agent.access_pass()
+    share.answer()
+    _until(agent.access_pass, "the tier is reached again")
+    t = _reported(client)["flash"]
+    # The write result is the last one a full check gave, not a failure of the look.
+    assert (t["reached"], t["read"], t["write"], t["write_why"]) == (True, True, True, None)
+    assert t["error"] is None
+    assert len(sent) == 2 and probes == []
+    agent.job = None   # the full check the outage called for was held back until now
+    assert agent.access_pass() and probes == ["flash"]
+    assert agent.access_pass() is False and len(sent) == 3
+
+
+def test_a_share_that_answers_again_after_the_job_is_checked_in_full(busy):
+    client, agent, _, _, probes, share = busy
+    agent.job = _job()
+    share.stop()
+    assert agent.access_pass()
+    agent.job = None
+    share.answer()
+    _until(lambda: agent.access_pass() and _reported(client)["flash"]["reached"],
+           "the tier is reached again")
+    assert probes == ["flash"] and _reported(client)["flash"]["write"] is True
+
+
+def test_a_marker_that_goes_during_a_job_writes_no_probe(busy):
+    client, agent, roots, sent, probes, _ = busy
+    agent.job = _job()
+    marker = roots["flash"] / MARKER_FILE
+    kept = marker.read_bytes()
+    marker.unlink()
+    assert agent.access_pass() and _reported(client)["flash"]["reached"] is False
+    marker.write_bytes(kept)
+    assert agent.access_pass() and _reported(client)["flash"]["reached"] is True
+    assert len(sent) == 2 and probes == []
+
+
+def test_a_healthy_tier_under_a_running_job_sends_nothing_and_its_due_check_waits(busy):
+    client, agent, _, sent, probes, _ = busy
+    agent.job = _job()
+    for _ in range(3):
+        assert agent.access_pass() is False
+    agent.access_s = 0   # the 30-minute check falls due during the job
+    assert agent.access_pass() is False
+    assert sent == [] and probes == [] and _reported(client)["flash"]["reached"] is True
+    agent.job = None
+    assert agent.access_pass() is True and sorted(probes) == ["flash", "ssd"]
+
+
+def test_a_failed_write_check_is_still_shown_during_a_job(busy, monkeypatch):
+    client, agent, _, _, _, share = busy
+
+    def denied(_root, _name):
+        raise PermissionError(errno.EACCES, "Permission denied")
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "write_probe", denied)
+        agent.run_checks(force=True)
+        agent._resend = True
+        assert agent.access_pass()
+    assert _reported(client)["flash"]["write"] is False
+    agent.job = _job()
+    share.stop()
+    assert agent.access_pass() and _reported(client)["flash"]["reached"] is False
+    share.answer()
+    _until(agent.access_pass, "the tier is reached again")
+    t = _reported(client)["flash"]
+    assert (t["reached"], t["write"], t["write_why"]) == (True, False, "Permission denied")
+
+
+def test_the_pages_show_the_stalled_share_while_its_copy_still_runs(busy, monkeypatch):
+    """A real copy, blocked reading the share as in the Linux run, and the agent's own
+    access loop: the tier turns not reached, the job runs on, and it ends well once the
+    share answers, with no restart."""
+    client, agent, roots, _, _, share = busy
+    copying = threading.Event()
+    real = transfer._copy_one
+
+    def copy_one(*args):
+        copying.set()
+        share.back.wait(20)
+        return real(*args)
+    monkeypatch.setattr(transfer, "_copy_one", copy_one)
+    _assign(client, _artifact(roots), "ssd")
+    share.stop()
+    agent.reach_s = 0.05
+    work = threading.Thread(target=agent.once)
+    loop = threading.Thread(target=agent._access_loop)
+    work.start()
+    try:
+        assert copying.wait(5)
+        loop.start()
+        _until(lambda: not _reported(client)["flash"]["reached"], "the tier is not reached")
+        assert _jobs(client) == [("copy", "ssd", "running", "ai-01")] and work.is_alive()
+        assert share.blocked == 1
+        share.answer()
+        work.join(10)
+        assert not work.is_alive()
+        _until(lambda: _reported(client)["flash"]["reached"], "the tier is reached again")
+        assert _jobs(client) == [("copy", "ssd", "done", "ai-01")]
+        assert _copies(client) == {"flash": "verified", "ssd": "verified"}
+    finally:
+        share.answer()
+        agent.stop.set()
+        agent.access_wake.set()
+        work.join(10)
+        if loop.ident is not None:
+            loop.join(10)
 
 
 def test_a_removed_marker_is_reported_after_a_look_with_no_job(world):  # noqa: F811
