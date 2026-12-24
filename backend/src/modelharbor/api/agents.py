@@ -214,17 +214,47 @@ def _token(given: str | None) -> str:
     return given or secrets.token_urlsafe(32)
 
 
+# Commented out: an agent told of an engine that does not run reports it as not reachable, and
+# a front door that does not answer holds back every removal on the serving tier.
+STARTER_ENGINES = """\
+# The engines on this host, or the front door, so that ModelHarbor knows which models are in
+# use. Uncomment and change what runs here. key_env names a variable in agent.env, never the
+# key itself. More types: agent.example.yml.
+#engines:
+#  - name: berth                 # a front door; only once it runs
+#    type: berth
+#    url: http://127.0.0.1:8767
+#    key_env: MODELHARBOR_BERTH_TOKEN
+#  - name: llama                 # an engine
+#    type: llama-server
+#    url: http://127.0.0.1:8002
+#    loads: at-start
+"""
+
+
+def _https(service: str) -> bool:
+    return service.lower().startswith("https://")
+
+
+def starter_config(service: str, name: str = "<agent name>") -> str:
+    """The agent.yml to start from, in the install panel and after adding an agent. The tiers
+    are for the person to fill in; the token is never here (it goes in agent.env)."""
+    http = "" if _https(service) else (
+        "allow_http: true  # this address is plain http: the agent token travels unencrypted\n")
+    return (f"service: {service}\n{http}name: {name}\ntiers:\n"
+            "  # <tier name>: <the tier's root on this host; the tier's folder is added>\n"
+            f"{STARTER_ENGINES}")
+
+
 def _created(session: Session, agent: Agent, token: str, cfg: Settings,
              request: Request) -> Created:
     service = str(request.base_url).rstrip("/")
-    config = (f"service: {service}\nname: {agent.name}\ntiers:\n"
-              "  # <tier name>: <the tier's root on this host; the tier's folder is added>\n")
     return Created(
         agent=agent_out(session, agent, cfg), token=token,
         env=("Put the token in a file only the service account can read, and point "
              "MODELHARBOR_AGENT_TOKEN_FILE at it (or set MODELHARBOR_AGENT_TOKEN):\n"
              "MODELHARBOR_AGENT_TOKEN=<the token above>"),
-        config=config)
+        config=starter_config(service, agent.name))
 
 
 class InstallOs(BaseModel):
@@ -246,6 +276,7 @@ class InstallOut(BaseModel):
     uv_source: str         # for `uv tool install "<uv_source>"`
     common: str            # deploy/agent/README.md at `ref`
     example: str           # deploy/agent/agent.example.yml at `ref`
+    config: str            # an agent.yml to start from, as `Created.config` has for one agent
     systems: list[InstallOs]
 
 
@@ -261,9 +292,10 @@ def install(request: Request, cfg: SettingsDep) -> InstallOut:
     service = str(request.base_url).rstrip("/")
     return InstallOut(
         version=__version__, ref=ref, ref_is_tag=tag is not None, service=service,
-        https=service.lower().startswith("https://"),
+        https=_https(service),
         uv_source=f"git+{repo}@{ref}#subdirectory=backend",
         common=f"{blob}/README.md", example=f"{blob}/agent.example.yml",
+        config=starter_config(service),
         systems=[
             InstallOs(id="macos", label="macOS", readme=f"{blob}/macos/README.md", files=[
                 {"label": "LaunchDaemon plist",

@@ -312,7 +312,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     job = jobq.queue_download(session, art, tier, row)
     session.commit()
     wake(request)
-    return DownloadOut(artifact=artifact_out(art), job=job_out(job, cfg))
+    return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg))
 
 
 class DownloadRequestIn(BaseModel):
@@ -393,7 +393,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
         reason += f": {body.note}"
     job = jobq.propose_download(session, art, tier, reason, wrote_entry=before is None)
     session.commit()
-    return DownloadOut(artifact=artifact_out(art), job=job_out(job, cfg))
+    return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg))
 
 
 def _tier_named(session: Session, name: str | None) -> Tier:

@@ -2,6 +2,8 @@
 
 ModelHarbor never starts, stops or polls an engine itself. An agent on the engine's host reads it over localhost and reports what it has loaded; that report feeds the in-use guard, the usage counts and the [Engines page](usage.md#engines). An engine nobody lists is invisible, and a model it has loaded is not protected from removal.
 
+While no engine is listed for the serving tier, ModelHarbor cannot know what is loaded there. The Engines page then warns and says what to add, and the Library shows the use of a model there as **Not known** instead of **Not in use**. Removals and automatic demotions still go ahead, so list the engines, or the front door, first. When exactly this applies: [host-agent.md](../host-agent.md#unwatched-serving-tier).
+
 ## Listing an engine
 
 - **On a host agent**: an entry under `engines:` in that host's `agent.yml` (template: [deploy/agent/agent.example.yml](../../deploy/agent/agent.example.yml)).
@@ -17,6 +19,7 @@ See step 10 of the [host agent specification](../host-agent.md) for the endpoint
 
 | `type` | What the entry needs besides `name`, `type` and `url` |
 |---|---|
+| `berth` | The front door. `url` is its hook address and `key_env` names the token both sides share. Add it only once Berth runs: until it answers, nothing on the serving tier is removed or replaced ([front door hooks](../host-agent.md#front-door-hooks)) |
 | `llama-server` | Nothing for one model started with `-m`; the same type covers router mode |
 | `llama-swap` | `key_env` when llama-swap asks for a key (see the [monitoring key permissions](../host-agent.md) for the two status endpoints and the operator grant); `config`, its config file, when its status does not carry each model's `cmd`. Starting models through `ready`: [llama-swap](llama-swap.md) |
 | `lm-studio` | `models`, mapping LM Studio's model ids to tier-relative folders, for a model whose path it does not give: [host-agent.md](../host-agent.md), "LM Studio on macOS" |

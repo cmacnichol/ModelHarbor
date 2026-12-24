@@ -38,7 +38,7 @@ from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.sources.model_type import ModelType
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import projectors, removal, roots
+from modelharbor.tiers import projectors, removal, roots, unwatched
 from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
@@ -129,7 +129,10 @@ class ArtifactOut(BaseModel):
     last_used: str | None = None   # last time an engine or client reported it used
     requests_30d: int = 0          # requests over 30 days (estimates included)
     loaded_on: list[str] = []      # engines that report it loaded now
-    in_use: list[InUseOut] = []    # why it is in use; empty when it is not
+    in_use: list[InUseOut] = []    # why it is in use; empty when it is not, or not known
+    # Why its use is not known: it has a copy on a serving tier whose engines nothing
+    # watches, and nothing else puts it in use. None: `in_use` says all there is.
+    in_use_unknown: str | None = None
     # None with no archive tier, for a superseded artifact without an archive copy, and for
     # a removed one
     archive: ArchiveOut | None = None
@@ -162,9 +165,10 @@ class Usage:
     loaded: dict[int, list[str]]
     in_use: dict[int, list[InUse]]
     offered_from: Tier | None = None   # the serving tier, when an agent lists a front door
+    unwatched: unwatched.Unwatched | None = None
 
     @classmethod
-    def read(cls, session) -> Usage:
+    def read(cls, session: Session, cfg: Settings) -> Usage:
         from modelharbor.catalog.models import EngineState
         from modelharbor.tiers.engines import counted, front_doors, requests_since
 
@@ -177,7 +181,12 @@ class Usage:
         return cls(requests=requests_since(session, since), loaded=loaded,
                    in_use=with_dependencies(session, in_use_reasons(session)),
                    offered_from=session.scalars(select(Tier).where(
-                       Tier.role == TierRole.serving)).first() if front_doors(session) else None)
+                       Tier.role == TierRole.serving)).first() if front_doors(session) else None,
+                   unwatched=unwatched.serving_tier(session, cfg))
+
+    def unknown(self, a: Artifact) -> str | None:
+        return self.unwatched.reason if removal.use_unknown(
+            a, self.unwatched, self.in_use) else None
 
 
 _JOB_WORDS = {"proposed": "copy proposed: waits for your approval", "queued": "copy queued",
@@ -276,6 +285,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         loaded_on=sorted(set(usage.loaded.get(a.id, []))) if usage else [],
         in_use=[InUseOut(kind=r.kind, name=r.name)
                 for r in (usage.in_use.get(a.id, []) if usage else [])],
+        in_use_unknown=usage.unknown(a) if usage else None,
         archive=(archive or {}).get(a.id),
         removed=("removing" if a.copies else "removed") if a.removed else None,
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
@@ -292,11 +302,11 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
     )
 
 
-def out_one(a: Artifact) -> ArtifactOut:
+def out_one(a: Artifact, cfg: Settings) -> ArtifactOut:
     """One artifact on its own, with the labels of its dependencies looked up."""
     session = object_session(a)
     users = dependents(session) if session is not None else {}
-    usage = Usage.read(session) if session is not None else None
+    usage = Usage.read(session, cfg) if session is not None else None
     archive = archive_states(session, [a]) if session is not None else None
     return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users, usage,
                 archive)
@@ -313,7 +323,7 @@ def artifacts(session: SessionDep,
     ).all()
     labels = {a.id: a.label for a in rows}
     users = dependents(session)
-    usage = Usage.read(session)
+    usage = Usage.read(session, cfg)
     archive = archive_states(session, list(rows), cfg.policy.idle_days, cfg)
     return [_out(a, labels, users, usage, archive) for a in rows]
 
@@ -441,7 +451,7 @@ def change_artifact(
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
     art = session.get(Artifact, artifact_id)
-    return _out(art, labels, dependents(session), Usage.read(session),
+    return _out(art, labels, dependents(session), Usage.read(session, cfg),
                 archive_states(session, [art], cfg.policy.idle_days, cfg))
 
 
@@ -506,7 +516,8 @@ class RemovalOut(BaseModel):
     artifact: str
     allowed: bool
     refusals: list[str]
-    notes: list[str]             # what confirming also does: a front door unloads the model
+    # what confirming also does (a front door unloads the model), or that use is not known
+    notes: list[str]
     going: list[RemovalItemOut]  # the model first, then the dependencies that go with it
     kept: list[KeptOut]          # its dependencies that stay, and why
 
@@ -539,7 +550,7 @@ def removal_preview(artifact_id: int, session: SessionDep,
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
-    return _removal_out(removal.plan(session, art, cfg.agents.engine_interval_s))
+    return _removal_out(removal.plan(session, art, cfg))
 
 
 @router.post("/artifacts/{artifact_id}/remove", response_model=RemovalOut)
@@ -555,7 +566,7 @@ def remove_model(artifact_id: int, body: RemoveIn, request: Request, session: Se
     if body.confirm != art.label:
         raise HTTPException(422, f"confirm with the model's name, {art.label}")
     try:
-        p = removal.remove(session, art, cfg.agents.engine_interval_s)
+        p = removal.remove(session, art, cfg)
     except removal.RemovalError as e:
         session.rollback()
         raise HTTPException(e.status, e.detail) from e
@@ -629,11 +640,12 @@ def choose_projector(artifact_id: int, body: ProjectorIn, request: Request,
     session.commit()
     reconcile(session, cfg.policy.idle_days)
     wake(request)
-    return out_one(art)
+    return out_one(art, cfg)
 
 
 @router.get("/by-repo/{repo:path}", response_model=list[ArtifactOut])
-def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
+def by_repo(repo: str, session: SessionDep,
+            cfg: Annotated[Settings, Depends(deps.settings)]) -> list[ArtifactOut]:
     """Artifacts in the catalog that come from one source repository (model detail page)."""
     rows = session.scalars(
         select(Artifact)
@@ -646,7 +658,7 @@ def by_repo(repo: str, session: SessionDep) -> list[ArtifactOut]:
     labels = {a.id: a.label
               for a in session.scalars(select(Artifact).where(Artifact.id.in_(wanted)))}
     users = dependents(session)
-    usage = Usage.read(session)
+    usage = Usage.read(session, cfg)
     return [_out(a, labels, users, usage) for a in rows]
 
 
@@ -694,7 +706,7 @@ def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.set
     labels = {a.id: a.label for a in all_rows}
     checked = [a for a in all_rows if a.id in ids]
     users = dependents(session)
-    usage = Usage.read(session)
+    usage = Usage.read(session, cfg)
     archive = archive_states(session, checked, cfg.policy.idle_days, cfg)
     return [_out(a, labels, users, usage, archive) for a in checked]
 
@@ -745,7 +757,7 @@ def apply_update(artifact_id: int, request: Request, session: SessionDep,
         raise
     session.commit()
     wake(request)
-    return UpdateAppliedOut(artifact=out_one(new), job=job_out(job, cfg))
+    return UpdateAppliedOut(artifact=out_one(new, cfg), job=job_out(job, cfg))
 
 
 class LookupOut(BaseModel):

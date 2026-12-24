@@ -1,5 +1,5 @@
 // What the Agents page tells someone installing a host agent (issue 143): the install command
-// for each OS and an agent.yml to start from. Pure, so the text is unit-tested (`npm test`).
+// for each OS. The agent.yml to start from comes from the service. Pure, so the text is unit-tested (`npm test`).
 // The OS pages under deploy/agent/ own the full steps; this only gives the first line and links.
 import type { AgentInstall } from "./api";
 
@@ -19,15 +19,6 @@ export function installCommand(os: OsId, info: Pick<AgentInstall, "uv_source">):
   if (os === "macos") return `sudo -u <service-user> -H /opt/homebrew/bin/${uv}`;
   if (os === "linux") return `sudo -u <service-user> -H ${uv}`;
   return uv; // Windows: from an elevated PowerShell, after the shared uv folders its README sets
-}
-
-// The agent.yml to start from. The name and each tier's root are for the person to fill in;
-// the token is never here (it goes in agent.env, the file MODELHARBOR_AGENT_TOKEN_FILE names).
-export function configSnippet(info: Pick<AgentInstall, "service" | "https">, name = "<agent name>"): string {
-  const lines = [`service: ${info.service}`];
-  if (!info.https) lines.push("allow_http: true  # this address is plain http: the agent token travels unencrypted");
-  lines.push(`name: ${name}`, "tiers:", "  # <tier name>: <the tier's root on this host; the tier's folder is added>");
-  return lines.join("\n") + "\n";
 }
 
 // One line saying which version the links are for, and why.

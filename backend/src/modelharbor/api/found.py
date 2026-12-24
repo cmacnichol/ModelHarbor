@@ -577,7 +577,7 @@ def import_one(found_id: int, body: ImportIn, request: Request, session: Session
         raise HTTPException(e.status, e.payload()) from e
     session.commit()
     wake(request)
-    return ImportOut(artifact=artifact_out(job.artifact), job=job_out(job, cfg),
+    return ImportOut(artifact=artifact_out(job.artifact, cfg), job=job_out(job, cfg),
                      warning=_warning(session, row.tier))
 
 

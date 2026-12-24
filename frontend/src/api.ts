@@ -179,6 +179,7 @@ export interface Artifact {
   requests_30d: number; // requests over 30 days, estimates included
   loaded_on: string[]; // engines that report it loaded now
   in_use: InUse[]; // why it is in use (the in-use guard reads the same); empty when it is not
+  in_use_unknown?: string | null; // why its use is not known; null: `in_use` says all there is
   // Its archive copy; null with no archive tier (and for a superseded or removed artifact without one)
   archive: ArchiveState | null;
   // Remove model: "removing" while copy records remain, "removed" once none does; null in the library
@@ -613,8 +614,16 @@ export interface EngineHost {
   engines: MonitoredEngine[];
 }
 
+// Nothing watches the engines on the serving tier: what is loaded there is not known.
+export interface Unwatched {
+  tier: string;
+  hosts: string[]; // the agents that work on it, "local" for the local agent; may be empty
+  reason: string;
+}
+
 export interface EnginesPage {
   hosts: EngineHost[];
+  unwatched?: Unwatched | null;
   engine_interval_s: number;
   stale_after_s: number;
 }
@@ -688,6 +697,7 @@ export interface AgentInstall {
   uv_source: string; // for `uv tool install "<uv_source>"`
   common: string; // deploy/agent/README.md at `ref`
   example: string; // deploy/agent/agent.example.yml at `ref`
+  config: string; // an agent.yml to start from, never with a token
   systems: { id: "macos" | "windows" | "linux"; label: string; readme: string;
     files: { label: string; url: string }[] }[];
 }

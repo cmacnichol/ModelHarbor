@@ -154,6 +154,22 @@ def check_tier(cfg, name: str, info: dict, known: dict | None,
     return lines, state == "reached" and read_ok is not False and write_ok is not False
 
 
+NO_ENGINE = ("this agent lists no engine, and this is the serving tier: ModelHarbor cannot know "
+             "which models are loaded here unless another agent reports them. List the engines "
+             "on this host, or the front door, under `engines:` in agent.yml; ignore this if "
+             "none runs")
+
+
+def no_engine_warning(cfg, name: str, known: dict | None) -> str | None:
+    """The serving tier, which this agent may write, with no engine listed (issue 309). None
+    too when the service does not say which tier serves (an older one, or no answer)."""
+    known = known or {}
+    if (not known.get("serving") or cfg.engines or cfg.tiers[name].read_only
+            or known.get("read_only")):
+        return None
+    return NO_ENGINE
+
+
 UNKNOWN_ALIAS = ("the service has no current model of that alias (never added, removed, or "
                  "renamed): llama-swap's hand-written config has drifted from the registry. "
                  "`ready` refuses to start it, and while it runs it is not in use for the "
@@ -233,7 +249,8 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None,
     """Exit 0 when the service answers and every tier is reached and passes its read check
     and, unless read-only for this agent, its write check, and no llama-swap model starts
     through `ready` with an alias the service does not know; 1 otherwise (2 for a config
-    error, from `main`). A llama-swap engine that does not answer is not a failure."""
+    error, from `main`). A llama-swap engine that does not answer is not a failure, nor is a
+    serving tier for which `agent.yml` lists no engine: that is a warning."""
     ok = True
     print(f"config: {cfg.source}")
     print(f"service: {cfg.service}")
@@ -260,6 +277,8 @@ def cmd_check(cfg, secrets, client: ServiceClient | None = None,
                                if (i or {}).get("folder") is not None})
     for name, info in report.items():
         lines, passed = check_tier(cfg, name, info, known.get(name), answered)
+        if warning := no_engine_warning(cfg, name, known.get(name)):
+            lines.append(f"  warning:       {warning}")   # not a failure
         print()
         print("\n".join(lines))
         ok = ok and passed

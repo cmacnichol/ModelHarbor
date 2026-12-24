@@ -71,8 +71,13 @@ export default function ArtifactControls({
   return (
     <div className="artifact-controls">
       <div className="in-use">
-        <strong>{a.in_use.length === 0 ? "Not in use" : "In use"}</strong>
-        {a.in_use.length === 0 ? (
+        <strong>{a.in_use.length > 0 ? "In use" : a.in_use_unknown ? "Not known" : "Not in use"}</strong>
+        {a.in_use.length === 0 && a.in_use_unknown ? (
+          <p className="muted small">
+            It is not known whether this model is in use: {a.in_use_unknown}. A removal or a demotion still goes
+            ahead. <a href="#engines">Engines</a> says what to add.
+          </p>
+        ) : a.in_use.length === 0 ? (
           <p className="muted small">
             No engine reports it loaded, and no active engine profile or workload points to it or to a
             model that needs it.
