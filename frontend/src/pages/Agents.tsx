@@ -13,7 +13,7 @@ import {
   type HostAgent,
 } from "../api";
 
-import { configSnippet, guessOs, installCommand, refNote } from "../agentInstall";
+import { guessOs, installCommand, refNote } from "../agentInstall";
 
 const MIN_TOKEN = 24;
 
@@ -150,7 +150,7 @@ function InstallPanel() {
           </p>
         </details>
       ))}
-      <CopyBlock label="agent.yml to start from (the token goes in agent.env, not here)" text={configSnippet(info)} />
+      <CopyBlock label="agent.yml to start from (the token goes in agent.env, not here)" text={info.config} />
       <p className="small">
         <a href={info.example} target="_blank" rel="noreferrer">agent.example.yml</a> has an example for each OS. Add the
         agent above first: its token is shown once.

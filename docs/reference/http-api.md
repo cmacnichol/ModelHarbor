@@ -197,7 +197,7 @@ Answers: `200` any (application/json); `202` no body; `409` no body.
 
 Access: agent token.
 
-Read-only: each named tier's folder (under the agent's root for it; protocol 5), marker id and the folders of its verified copies, for the agent's tier report, `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier read-only for this agent on the Tiers page (init-tier then writes no marker). Changes nothing.
+Read-only: each named tier's folder (under the agent's root for it; protocol 5), marker id and the folders of its verified copies, for the agent's tier report, `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier read-only for this agent on the Tiers page (init-tier then writes no marker), and `serving`, whether it is the serving tier. Changes nothing.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -1055,6 +1055,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `requests_30d` | integer | no | `0` |
 | `loaded_on` | list[string] | no | `[]` |
 | `in_use` | list[[InUseOut](#inuseout)] | no | `[]` |
+| `in_use_unknown` | string \| null | no |  |
 | `archive` | [ArchiveOut](#archiveout) \| null | no |  |
 | `removed` | "removing" \| "removed" \| null | no |  |
 | `removed_at` | string \| null | no |  |
@@ -1229,6 +1230,7 @@ Whether the artifact works with one engine type (docs/host-agent.md, "Engine sup
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `hosts` | list[[HostOut](#hostout)] | yes |  |
+| `unwatched` | [UnwatchedOut](#unwatchedout) \| null | yes |  |
 | `engine_interval_s` | number | yes |  |
 | `stale_after_s` | number | yes |  |
 
@@ -1427,6 +1429,7 @@ What someone installing a host agent needs (issue 143): the version this service
 | `uv_source` | string | yes |  |
 | `common` | string | yes |  |
 | `example` | string | yes |  |
+| `config` | string | yes |  |
 | `systems` | list[[InstallOs](#installos)] | yes |  |
 
 ### JobOut
@@ -2069,6 +2072,16 @@ oMLX lists none of the views on the serving tier (issue 268).
 |---|---|---|---|
 | `folder` | string | yes |  |
 | `aliases` | list[string] | yes |  |
+
+### UnwatchedOut
+
+What is loaded on the serving tier is not known: no agent that works on it lists an engine, and no agent lists a front door.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `tier` | string | yes |  |
+| `hosts` | list[string] | yes |  |
+| `reason` | string | yes |  |
 
 ### UpdateAppliedOut
 

@@ -44,6 +44,9 @@ h4 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-transform: u
 .toolbar { margin: 10px 0; }
 .error { color: var(--bad); padding: 8px 0; }
 .note { background: color-mix(in srgb, var(--accent) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); padding: 8px 12px; margin: 8px 0; border-radius: 6px; }
+.unwatched { background: color-mix(in srgb, var(--warn) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); padding: 10px 14px; margin: 10px 0; border-radius: 6px; }
+.unwatched p { margin: 0 0 6px; }
+.unwatched p:last-child { margin-bottom: 0; }
 
 /* Shell */
 .app { display: grid; grid-template-columns: 168px 1fr; height: 100vh; }

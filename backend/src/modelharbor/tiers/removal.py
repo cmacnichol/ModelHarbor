@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Artifact,
+    CopyState,
     Dependency,
     JobState,
     MoveRequest,
@@ -29,8 +30,10 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
+from modelharbor.config import Settings
 from modelharbor.tiers import engines, release
 from modelharbor.tiers.state import InUse, in_use_reasons, unknown_load, with_dependencies
+from modelharbor.tiers.unwatched import Unwatched, serving_tier
 
 USER_OPS = ("download", "import")
 
@@ -53,7 +56,8 @@ class Plan:
     going: list[Artifact] = field(default_factory=list)
     kept: list[tuple[Artifact, list[str]]] = field(default_factory=list)
     refusals: list[str] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)   # what confirming also does
+    # what confirming also does, or what is not known
+    notes: list[str] = field(default_factory=list)
 
 
 def _a(op: str) -> str:
@@ -78,9 +82,15 @@ def users(session: Session, dep: Artifact) -> list[Artifact]:
     return sorted((a for a in rows if not a.superseded or a.copies), key=lambda a: a.label)
 
 
-def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
-    """What removing `art` would delete, and every reason it is refused now. `interval_s` is
-    the engine interval, by which a front door's last report is stale."""
+def use_unknown(a: Artifact, found: Unwatched | None, in_use: dict[int, list[InUse]]) -> bool:
+    """`a` has files on a serving tier nothing watches, and nothing known has it in use
+    (`in_use`, dependencies included)."""
+    return found is not None and not in_use.get(a.id) and any(
+        c.tier.name == found.tier and c.state != CopyState.missing for c in a.copies)
+
+
+def plan(session: Session, art: Artifact, cfg: Settings) -> Plan:
+    """What removing `art` would delete, and every reason it is refused now."""
     from modelharbor.tiers.dispatch import copy_filename_problem
 
     p = Plan(artifact=art)
@@ -118,7 +128,7 @@ def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
     if serving and (why := unknown_load(session)):
         p.refusals.append(why)
     # Every copy goes, so this holds without one on the serving tier too (ADR 0007).
-    if why := engines.front_door_silent(session, interval_s):
+    if why := engines.front_door_silent(session, cfg.agents.engine_interval_s):
         p.refusals.append(why)
     direct = in_use_reasons(session)
     reasons = with_dependencies(session, direct)
@@ -154,12 +164,18 @@ def plan(session: Session, art: Artifact, interval_s: float) -> Plan:
                 # cancels it, rather than a removal doing so behind their back.
                 p.refusals.append(f"{_a(job.op)} of {who} to {job.tier.name} is "
                                   f"{job.state.value}: cancel it first")
+    # Said, never refused: a host may run no engine at all (issue 309).
+    found = serving_tier(session, cfg)
+    if blind := [g.label for g in p.going if use_unknown(g, found, reasons)]:
+        p.notes.append(f"It is not known whether {', '.join(blind)} "
+                       f"{'is' if len(blind) == 1 else 'are'} in use: {found.reason}. "
+                       "Removing goes ahead without that check")
     # Never refuse twice for the same thing (a reason shared by an artifact and its draft).
     p.refusals = list(dict.fromkeys(p.refusals))
     return p
 
 
-def remove(session: Session, art: Artifact, interval_s: float) -> Plan:
+def remove(session: Session, art: Artifact, cfg: Settings) -> Plan:
     """The user confirmed Remove model: mark the artifact, and the dependencies that go with
     it, removed. That is the approval of the removal jobs rule `remove-model` makes; the
     caller reconciles. Proposed and queued copies and removals of them are withdrawn by that
@@ -168,7 +184,7 @@ def remove(session: Session, art: Artifact, interval_s: float) -> Plan:
     Each artifact keeps its row, lock, note and alias. Its assignment goes back to automatic
     and its hold is cleared: there are no files left to hold, and Download again is the
     user's explicit choice of commit. Raises RemovalError when refused."""
-    p = plan(session, art, interval_s)
+    p = plan(session, art, cfg)
     if p.refusals:
         raise RemovalError("; ".join(p.refusals))
     now = utcnow()

@@ -31,14 +31,14 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import engines, refresh, roots
+from modelharbor.tiers import engines, refresh, roots, unwatched
 from modelharbor.tiers.paths import display_path
 
 router = APIRouter(prefix="/api/engines", tags=["engines"])
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
 
-LOCAL = "local"
+LOCAL = unwatched.LOCAL
 
 
 class LoadedModelOut(BaseModel):
@@ -153,8 +153,18 @@ class HostOut(BaseModel):
     engines: list[EngineOut]
 
 
+class UnwatchedOut(BaseModel):
+    """What is loaded on the serving tier is not known: no agent that works on it lists an
+    engine, and no agent lists a front door."""
+
+    tier: str
+    hosts: list[str]    # the agents that work on it, "local" for the local agent; may be empty
+    reason: str
+
+
 class EnginesOut(BaseModel):
     hosts: list[HostOut]
+    unwatched: UnwatchedOut | None  # None: the serving tier is watched, or there is none
     engine_interval_s: float
     stale_after_s: float
 
@@ -320,5 +330,8 @@ def list_engines(request: Request, session: SessionDep, cfg: SettingsDep) -> Eng
         if found:
             hosts.append(HostOut(agent_id=agent.id, host=agent.name,
                                  agent_status=status_of(agent, cfg), engines=found))
+    found = unwatched.serving_tier(session, cfg)
     return EnginesOut(hosts=hosts, engine_interval_s=interval,
+                      unwatched=UnwatchedOut(tier=found.tier, hosts=found.hosts,
+                                             reason=found.reason) if found else None,
                       stale_after_s=engines.STALE_INTERVALS * interval)

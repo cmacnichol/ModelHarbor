@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
 import { refreshNotice, viewsNotice } from "../engineRefresh";
+import { whereToList } from "../unwatched";
 
 const STATUS_CLASS: Record<EngineStatus, string> = {
   reachable: "copy copy-verified",
@@ -278,7 +279,20 @@ export default function EnginesPage() {
         contacts an engine itself. Add an engine, or its web UI link (ui_url), in the agent's agent.yml.
       </p>
       {error && <div className="error">{error}</div>}
-      {data.hosts.length === 0 && (
+      {data.unwatched && (
+        <div className="unwatched" role="status">
+          <p>
+            <strong className="warn-text">Not known what is loaded on {data.unwatched.tier}.</strong>{" "}
+            {data.unwatched.reason[0].toUpperCase() + data.unwatched.reason.slice(1)}.
+          </p>
+          <p>{whereToList(data.unwatched)}</p>
+          <p className="muted small">
+            Until then the Library shows the use of models there as not known, and nothing holds back removing
+            or demoting one that an engine has loaded.
+          </p>
+        </div>
+      )}
+      {data.hosts.length === 0 && !data.unwatched && (
         <p className="muted">No engines reported. List the engines on a host under engines: in its agent.yml.</p>
       )}
       {data.hosts.map((h) => (

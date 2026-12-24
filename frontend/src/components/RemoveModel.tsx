@@ -44,7 +44,7 @@ export default function RemoveModel({ artifact: a, onRemoved }: { artifact: Arti
   const [error, setError] = useState<string | null>(null);
 
   // The service is the authority: ask it what would go and why not, whenever the model changes.
-  const signature = `${a.id}:${a.protected}:${a.in_use.length}:${a.copies.map((c) => c.tier + c.state).join(",")}`;
+  const signature = `${a.id}:${a.protected}:${a.in_use.length}:${a.in_use_unknown ?? ""}:${a.copies.map((c) => c.tier + c.state).join(",")}`;
   useEffect(() => {
     let live = true;
     api

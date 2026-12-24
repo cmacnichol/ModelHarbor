@@ -313,8 +313,8 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
     """Read-only: each named tier's folder (under the agent's root for it; protocol 5),
     marker id and the folders of its verified copies, for the agent's tier report,
     `modelharbor-agent check` and `init-tier`, and `read_only` when the user set the tier
-    read-only for this agent on the Tiers page (init-tier then writes no marker). Changes
-    nothing."""
+    read-only for this agent on the Tiers page (init-tier then writes no marker), and
+    `serving`, whether it is the serving tier. Changes nothing."""
     wanted = {n for n in names.split(",") if n}
     out = {}
     for tier in session.scalars(select(Tier)):
@@ -326,7 +326,8 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
         out[tier.name] = {"folder": roots.folder(tier), "marker_id": tier.marker_id,
                           "folders": folders,
                           "marker_written": tier.marker_written is not None,
-                          "read_only": tier_access.set_read_only(tier, agent)}
+                          "read_only": tier_access.set_read_only(tier, agent),
+                          "serving": tier.role == TierRole.serving}
     return {"agent": agent.name, "tiers": out}
 
 

@@ -70,7 +70,7 @@ tiers:
     mount: true
 engines:
   - name: llama
-    type: llama-server          # llama-server, llama-swap, omlx, splash or lm-studio
+    type: llama-server          # llama-server, llama-swap, omlx, splash, lm-studio or berth
     url: http://127.0.0.1:8002
     loads: at-start             # serves the one model it was started with
   - name: omlx
@@ -94,6 +94,13 @@ engines:
     key_env: LLAMA_SWAP_KEY     # optional: a key that may read /running and the activity list
     config: /opt/ai/llama-swap/config.yaml   # llama-swap's own config file (read only)
     # No `models:` needed for a model started with `modelharbor-agent ready <alias> -- ...`.
+  # The front door (docs/host-agent.md, "Front door hooks"). Add it only once Berth runs: until
+  # it answers, nothing on the serving tier is removed or replaced. An engine it sends requests
+  # to then gets `front_door: berth`.
+  # - name: berth
+  #   type: berth
+  #   url: http://127.0.0.1:8767        # its hook address, not the one clients use
+  #   key_env: MODELHARBOR_BERTH_TOKEN  # the token both sides share; the value is in agent.env
 # For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
 # ready for llama-swap").
 ready_listen: 127.0.0.1:8770

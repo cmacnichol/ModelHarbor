@@ -483,3 +483,39 @@ def test_check_gives_the_hint_for_a_drive_letter_root_that_is_not_there(tmp_path
     monkeypatch.setattr(cli, "_on_windows", lambda: False)
     _, out = _check(capsys, cfg, _service())
     assert "hint:" not in out
+
+
+# ------------------------------------------------------------------ no engine listed (309)
+LLAMA = {"name": "llama", "type": "llama-server", "url": "http://127.0.0.1:8002"}
+
+
+def _engine_warnings(out: str) -> list[str]:
+    return [line for line in out.splitlines() if "warning:" in line and "engine" in line]
+
+
+def test_the_serving_tier_with_no_engine_listed_is_a_warning_not_a_failure(tmp_path, capsys):
+    _tier(tmp_path)
+    code, out = _check(capsys, _cfg(tmp_path), _service(serving=True))
+    assert code == 0
+    assert len(_engine_warnings(out)) == 1
+    assert "lists no engine" in _engine_warnings(out)[0]
+
+
+@pytest.mark.parametrize("case", ["engine listed", "read-only here", "read-only on the page",
+                                  "another tier", "older service"])
+def test_no_engine_warning_where_it_says_nothing(tmp_path, capsys, case):
+    _tier(tmp_path)
+    cfg = _cfg(tmp_path, read_only=case == "read-only here")
+    if case == "engine listed":
+        cfg.engines.append(LLAMA)
+    answer = {"serving": case != "another tier", "read_only": case == "read-only on the page"}
+    if case == "older service":
+        del answer["serving"]
+    code, out = _check(capsys, cfg, _service(**answer))
+    assert code == 0 and _engine_warnings(out) == []
+
+
+def test_no_engine_warning_while_the_service_does_not_answer(tmp_path, capsys):
+    _tier(tmp_path)
+    code, out = _check(capsys, _cfg(tmp_path), FakeService(down=True))
+    assert code == 1 and _engine_warnings(out) == []

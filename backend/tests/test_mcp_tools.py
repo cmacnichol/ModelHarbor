@@ -130,9 +130,9 @@ def test_list_in_use_names_the_reasons(env, monkeypatch):  # noqa: F811
     _add("used", on=("ssd",))
     _add("idle")
     FrontDoor(monkeypatch, worker).report(("writing-quality", "used", None))
-    assert _call(build(client), "list_in_use") == [
+    assert _call(build(client), "list_in_use") == {"note": None, "models": [
         {"alias": "used", "in_use": [{"kind": "workload", "name": "writing-quality"}],
-         "loaded_on": []}]
+         "loaded_on": []}]}
 
 
 def test_list_engines_shows_what_agents_report(env):  # noqa: F811

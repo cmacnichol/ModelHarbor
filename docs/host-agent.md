@@ -263,7 +263,7 @@ An agent is added on the Agents page first. That creates its **token**: generate
 
 | Call | Agent sends | Service does |
 |---|---|---|
-| `GET /api/agent/tiers?names=a,b` | (nothing) | Read-only, for the tiers named: each one's `folder`, `marker_id`, the folders of its verified copies, whether its marker was written, and `read_only` when the user set it read-only for this agent. The agent reads it before the checks of each `hello`, and `check` and `init-tier` read it too |
+| `GET /api/agent/tiers?names=a,b` | (nothing) | Read-only, for the tiers named: each one's `folder`, `marker_id`, the folders of its verified copies, whether its marker was written, `read_only` when the user set it read-only for this agent, and `serving`, whether it is the serving tier. The agent reads it before the checks of each `hello`, and `check` and `init-tier` read it too |
 | `GET /api/agent/aliases?name=a&name=b` | (nothing) | Read-only, for `check` (step 5): which of the named aliases it knows (`known`), meaning a current artifact that is not removed, and which not (`unknown`); at most 500 names (`422` beyond) |
 | `POST /api/agent/hello` | agent version, protocol version, the job ops it can run, OS, and for each tier in its map: `root`, `folder`, `path` (the model folder), `mount`, `mount_source`, present, the marker it found and why not, free and total bytes, `read_only`, and the read and write checks (`read`, `read_why`, `write`, `write_why`) | Records the agent as seen, what it reaches and its checks; answers with the poll, ping and lease settings, the marker id and the folder of each tier in its map (`markers`, `folders`), this agent's running and cancelling jobs with their claim ids, and its cleanup list (tiers it may write only). Answers `426` with the minimum version when the agent's protocol is below 5, keeping nothing it reported |
 | `POST /api/agent/access` | the same per-tier report as `hello`, sent when the 30-minute checks ran, and at once when a tier's root, mount, folder or marker changed (seen after a released or failed job or scan, or at the one-minute look) | Records it as `hello` does, nothing else |
@@ -304,7 +304,7 @@ A host agent tells the service it is alive with `POST /api/agent/ping`, on a fix
 
 A new section of the app beside Tiers and Settings. It lists the local agent and every configured agent.
 
-**Install an agent** (issue 143, built 2026-12-14). A collapsed panel above the list: one section per OS (the browser's own first) with the first command (`uv tool install` of the backend package, from `GET /api/agents/install`), links to that OS's page and service file under `deploy/agent/`, and an `agent.yml` to start from with this service's address (`allow_http: true` is added when the address is plain http, as an agent would refuse it otherwise; never a token). The OS pages and [deploy/agent/README.md](../deploy/agent/README.md) own the full steps; the panel repeats none of them. The links and the command point at the git tag in `agents.release_tag` (harbor.yml) when one is set; with none they point at the default branch, and the panel says that the branch may be newer than the service. `agents.repo_url` names the repository (default: the public one).
+**Install an agent** (issue 143, built 2026-12-14). A collapsed panel above the list: one section per OS (the browser's own first) with the first command (`uv tool install` of the backend package, from `GET /api/agents/install`), links to that OS's page and service file under `deploy/agent/`, and an `agent.yml` to start from with this service's address (`allow_http: true` is added when the address is plain http, as an agent would refuse it otherwise; never a token). It ends with a commented `engines:` example, a front door and a plain engine. The box shown after adding an agent has the same text with the agent's name; the service writes both (`starter_config`). The OS pages and [deploy/agent/README.md](../deploy/agent/README.md) own the full steps; the panel repeats none of them. The links and the command point at the git tag in `agents.release_tag` (harbor.yml) when one is set; with none they point at the default branch, and the panel says that the branch may be newer than the service. `agents.repo_url` names the repository (default: the public one).
 
 | For each configured agent | |
 |---|---|
@@ -337,6 +337,25 @@ Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /
 For a front door the answer also has `workloads`: what it last reported (`entries`, `null` when it never did), when, and its age. The page does not show them; MCP clients read them ([tiering.md](tiering.md), "Move requests").
 
 The service keeps how each engine is reached and whether it answered in an `engine_status` table (one row per agent and engine, written on every report, reachable or not). The guard reads `engine_state`, so an unreachable engine still keeps its last loaded models; it reads this table only to know whether a [front door](#front-door-hooks) answers, and whether an engine that does not answer the fresh read is known to be down (step 10). Removing an agent deletes its rows, and an engine its agent no longer lists loses its row ("Fail safe", step 10).
+
+### Unwatched serving tier
+
+Built 2026-12-23 (issue 309). ModelHarbor knows which models are loaded only from the engines an agent lists. The serving tier is **unwatched** when neither of these holds (`tiers/unwatched.py`, the one place that decides it):
+
+- An agent that works on the tier lists an engine, of any type. An agent works on it when it is the tier's chosen agent, or maps the tier and may write it. The local agent works on it when Local agent is ticked for the tier; its engines are those in `harbor.yml`.
+- Any agent, the local agent included, lists a front door (type `berth`), even an agent that maps no tier.
+
+A read-only mapping does not count: it is how another host copies out of the serving tier, and that host's own engines say nothing about the inference host. A revoked agent and one refused for its protocol never count. An engine that is listed counts whether it answers or not; its status is on the Engines page. With no serving tier nothing is unwatched. With a serving tier no agent works on, it is.
+
+| Where | While it is unwatched |
+|---|---|
+| Engines page, `GET /api/engines` (`unwatched`) | A warning with the tier, the hosts whose agents list no engine, the reason and what to add, also when other hosts list engines |
+| Library, catalog API (`in_use_unknown`) | A model with a copy on the serving tier (not `missing`) that nothing puts in use reads "Not known" with the reason, not "Not in use". The In use filter and its counts go on meaning known to be in use |
+| Remove model | The confirmation says that use is not known. It refuses nothing |
+| MCP `get_model`, `list_in_use` | `in_use_note` and `note` say it in words |
+| `modelharbor-agent check` | A warning when its `agent.yml` lists no engine and maps the serving tier, which it may write. The exit code stays the same. It sees only its own `agent.yml`, so it also warns when another agent reports the engines. An older service does not say which tier serves, and then there is no warning |
+
+**It holds back nothing.** The guards, proposals and jobs are the same as without the warning: a removal the user confirms goes ahead, and so does an automatic demotion or replacement, also of a model an engine has loaded.
 
 ## Steps
 
@@ -405,7 +424,7 @@ Second entry point of the same package (plan, "Agent packaging"); it imports onl
 
 | Command | Does |
 |---|---|
-| `modelharbor-agent check` | Reads the config, asks the service for each tier's folder and read-only setting (`GET /api/agent/tiers`; it does not call `hello`), and checks each tier: root, folder and model folder, mount, marker, free space, the read check and the write check (below); then each `llama-swap` engine in `agent.yml`: whether it answers, and which `ready` aliases its models start with that the service does not know (below). Its only change to a tier is the write probe, created and deleted |
+| `modelharbor-agent check` | Reads the config, asks the service for each tier's folder and read-only setting (`GET /api/agent/tiers`; it does not call `hello`), and checks each tier: root, folder and model folder, mount, marker, free space, the read check and the write check (below); then each `llama-swap` engine in `agent.yml`: whether it answers, and which `ready` aliases its models start with that the service does not know (below). Its only change to a tier is the write probe, created and deleted. It warns, without failing, when the serving tier has no engine listed ([unwatched serving tier](#unwatched-serving-tier)) |
 | `modelharbor-agent init-tier <name>` | Writes the tier marker in the tier's model folder, making the folder under an existing root for a tier with no verified copies ("Tier marker"). Dry-run unless `--execute` |
 | `modelharbor-agent run` | The loop: `hello`, claim, run, report, wait, with the health ping on its own thread. Dry-run unless `--execute`: without it, it pings and logs the job `GET /api/agent/jobs/next` gives, and claims nothing |
 
