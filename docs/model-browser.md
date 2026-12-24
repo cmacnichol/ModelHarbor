@@ -189,7 +189,7 @@ The Library narrows its table with the text box (alias, repository, note or a ta
 | Size (GB) | total size in decimal GB, from and to; a model of unknown size is left out while a bound is set |
 | State | protected, in use, held, update available, superseded, removed: every chosen state must hold. *Removed* also lists removed models, as Show removed does |
 
-Each active choice shows as a chip that removes only itself, with Clear all. The columns sort as before. The filters, the sort and Show removed (`showRemoved=1`) are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
+Each active choice shows as a chip that removes only itself, with Clear all. Click the **Size** or **Alias / Repository** column header to sort by it, and again to reverse it (size starts largest first), or use the sort menu, which also has last used and requests (30 d). The filters, the sort and Show removed (`showRemoved=1`) are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
 
 ## Reaching the source
 

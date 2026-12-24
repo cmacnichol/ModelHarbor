@@ -20,7 +20,7 @@ Select a model to see its copies, usage, dependencies, note and tags in the insp
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
 - **Tags** are your own labels for grouping models: add them in the inspector, click one to filter by it, and rename or delete one everywhere under **Filters → Tags**: [model-browser.md](../model-browser.md), "Tags".
 - **Updates**: [model-browser.md](../model-browser.md), "Updates in the Library", and [tiering.md](../tiering.md), "Updates".
-- **Filters**: [model-browser.md](../model-browser.md), "Filtering the Library".
+- **Filters** and **sorting**, by size for example: [model-browser.md](../model-browser.md), "Filtering the Library".
 - **Remove model** deletes every copy after you type the alias: [tiering.md](../tiering.md), "Removing a model".
 - **Found models** are files a scan found on a tier that no copy covers; import or ignore them: [tiering.md](../tiering.md), "Importing models already on a tier".
 
