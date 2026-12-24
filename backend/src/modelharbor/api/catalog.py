@@ -85,6 +85,7 @@ class EngineSupportOut(BaseModel):
     type: str
     state: Literal["incompatible", "verified", "compatible", "unknown"]
     last_seen: str | None  # when an engine of the type last reported it loaded
+    works: bool = False    # the user set the type as working with it
 
 
 class UpdateOut(BaseModel):
@@ -286,7 +287,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
             for f in serving.projectors_to_choose(a)],
         engine_support=[EngineSupportOut(
             type=s.type, state=s.state.value,
-            last_seen=s.last_seen.isoformat() if s.last_seen else None)
+            last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works)
             for s in engine_support.support(a)],
     )
 
@@ -317,6 +318,9 @@ def artifacts(session: SessionDep,
     return [_out(a, labels, users, usage, archive) for a in rows]
 
 
+ENGINE_FIELDS = {"compatible_engines", "incompatible_engines"}   # of ArtifactPatch
+
+
 class ArtifactPatch(BaseModel):
     assigned_tier_id: int | None = None  # send null for automatic placement
     protected: bool | None = None
@@ -327,6 +331,9 @@ class ArtifactPatch(BaseModel):
     # Every engine type the user marks as not working with the model, in place of those
     # marked before; empty or null clears them.
     incompatible_engines: list[str] | None = None
+    # The same for the types the user sets as working with it. These are suggested to the
+    # front door. A type is in one of the two lists at most.
+    compatible_engines: list[str] | None = None
 
 
 class RevisionOut(BaseModel):
@@ -356,19 +363,19 @@ def change_artifact(
     cfg: Annotated[Settings, Depends(deps.settings)],
 ) -> ArtifactOut:
     """Assign an artifact to a tier (or to automatic placement), set protected, or write
-    the user's note, tags or incompatible engine types.
+    the user's note, tags or engine types.
 
     The assignment is the approval for moving this artifact: the transfers it needs are
     queued at once and run in the background when no guard (such as in use) blocks them.
     A note and a tag are only text: writing one changes no assignment and queues nothing.
-    Setting or clearing the hold (Hold revision) changes nothing else either. An engine type
-    marked incompatible is only left out of what the front door is told.
+    Setting or clearing the hold (Hold revision) changes nothing else either. The engine
+    types set here change only what the front door is told.
     """
     art = session.get(Artifact, artifact_id)
     if art is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
     if art.removed and (body.model_fields_set & {"assigned_tier_id", "protected", "held",
-                                                  "incompatible_engines"}):
+                                                  *ENGINE_FIELDS}):
         raise HTTPException(409, f"{art.label} was removed from the library: download it "
                             "again to restore it first")
     if "assigned_tier_id" in body.model_fields_set:
@@ -410,18 +417,25 @@ def change_artifact(
             art.tags = tagging.normalise(session, body.tags or []) or None
         except tagging.TagError as e:
             raise HTTPException(422, str(e)) from e
-    if "incompatible_engines" in body.model_fields_set:
+    if ENGINE_FIELDS & body.model_fields_set:
         if art.superseded:
             raise HTTPException(409, "the engine types of a superseded artifact are read-only")
-        marked = set(body.incompatible_engines or [])
         known = [s.type for s in engine_support.support(art)]
-        if marked - set(known):
-            raise HTTPException(422, f"unknown engine type {sorted(marked - set(known))[0]!r}; "
-                                f"the types are {', '.join(known)}")
-        art.incompatible_engines = [t for t in known if t in marked] or None
+        for name in sorted(ENGINE_FIELDS & body.model_fields_set):
+            chosen = set(getattr(body, name) or [])
+            if chosen - set(known):
+                raise HTTPException(422, "unknown engine type "
+                                    f"{sorted(chosen - set(known))[0]!r}; the types are "
+                                    f"{', '.join(known)}")
+            setattr(art, name, [t for t in known if t in chosen] or None)
+        both = set(art.compatible_engines or []) & set(art.incompatible_engines or [])
+        if both:
+            session.rollback()
+            raise HTTPException(422, f"{sorted(both)[0]} is set both as working and as not "
+                                "working: change both lists in one request")
     session.commit()
     session.expire_all()
-    if body.model_fields_set - {"note", "tags", "held", "incompatible_engines"}:
+    if body.model_fields_set - {"note", "tags", "held", *ENGINE_FIELDS}:
         reconcile(session, cfg.policy.idle_days)
         wake(request)
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()

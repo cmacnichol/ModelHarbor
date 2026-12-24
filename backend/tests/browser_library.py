@@ -230,7 +230,7 @@ def test_library_says_why_a_build_is_not_offered(library: Library, tmp_path: Pat
     expect(line).to_have_count(0)
 
 
-def test_an_engine_type_is_marked_and_cleared_in_the_inspector(library: Library) -> None:
+def test_an_engine_type_is_set_and_cleared_in_the_inspector(library: Library) -> None:
     page, client, _, _, _ = library
     assert _start(client, alias="eight").status_code == 201
     page.goto("http://testserver/#library")
@@ -239,16 +239,27 @@ def test_an_engine_type_is_marked_and_cleared_in_the_inspector(library: Library)
     row = engines.get_by_role("listitem").filter(has_text="llama-server")
     expect(row.get_by_text("compatible", exact=True)).to_be_visible()
     expect(engines.get_by_role("listitem").filter(has_text="splash")).to_contain_text("unknown")
-    row.get_by_role("checkbox").click()     # the state is the service's answer, not the click
+    choice = row.get_by_role("combobox")
+    choice.select_option("not")     # the state is the service's answer, not the choice
     expect(row.get_by_text("incompatible", exact=True)).to_be_visible()
-    expect(row.get_by_role("checkbox")).to_be_checked()
+    expect(choice).to_have_value("not")
     page.reload()
     page.get_by_role("button", name="eight", exact=True).click()
-    expect(row.get_by_role("checkbox")).to_be_checked()
-    row.get_by_role("checkbox").click()
+    expect(choice).to_have_value("not")
+    choice.select_option("auto")
     expect(row.get_by_text("compatible", exact=True)).to_be_visible()
-    expect(row.get_by_role("checkbox")).not_to_be_checked()
+    expect(choice).to_have_value("auto")
     assert _artifact(client, "eight")["engine_support"][0]["state"] == "compatible"
+
+    # Set by hand, a type nothing else names is one the Library can filter by.
+    basalt = engines.get_by_role("listitem").filter(has_text="basalt")
+    basalt.get_by_role("combobox").select_option("works")
+    expect(basalt.get_by_text("compatible", exact=True)).to_be_visible()
+    page.goto("http://testserver/#library?engine=basalt")
+    expect(page.get_by_role("button", name="Remove filter engine basalt")).to_be_visible()
+    expect(page.get_by_role("button", name="eight", exact=True)).to_be_visible()
+    page.goto("http://testserver/#library?engine=omlx")
+    expect(page.get_by_role("button", name="eight", exact=True)).to_have_count(0)
 
 
 def test_statistics_show_an_old_transfer_that_ends_behind_newer_jobs(library: Library) -> None:

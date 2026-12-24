@@ -82,6 +82,7 @@ class Model:
                 **({"file": path["draft"]} if path is not None else {})})
         return self.required["model"].entry() | {
             "format": self.artifact.format, "engines": engine_types(self.artifact),
+            "suggested_engines": engine_support.suggested(self.artifact),
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
             "dependencies": [part.entry() | {"role": role}

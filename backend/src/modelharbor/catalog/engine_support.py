@@ -1,5 +1,5 @@
 """Engine support: which engine types an artifact works with (issue 235; CONTEXT.md). Two
-facts are stored, the user's marks and the loads engines reported; the states follow from
+facts are stored, what the user set and the loads engines reported; the states follow from
 them and the registry entry. Choosing the engine is the front door's (ADR 0007)."""
 
 from __future__ import annotations
@@ -19,15 +19,16 @@ from modelharbor.sources.variants import build_folder, is_companion_table, is_pr
 
 # The types that run a model themselves, as Berth's hook contract names them. Not here:
 # llama-swap and Berth, which hand it to another engine.
-ENGINE_TYPES = ("llama-server", "omlx", "splash", "lm-studio")
+ENGINE_TYPES = ("llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio")
 DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
 LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
 
 
 class State(StrEnum):
-    incompatible = "incompatible"   # the user marked it so; nothing else sets it
+    incompatible = "incompatible"   # the user set it so; nothing else does
     verified = "verified"           # an engine of the type reported this artifact loaded
-    compatible = "compatible"       # the registry entry names it, else the format's default
+    compatible = "compatible"       # the user or the registry entry names it, else the
+                                    # format's default
     unknown = "unknown"
 
 
@@ -36,6 +37,7 @@ class Support:
     type: str
     state: State
     last_seen: dt.datetime | None   # last reported loaded, kept under the user's mark
+    works: bool = False             # the user set it as working
 
 
 def expected(artifact: Artifact) -> list[str]:
@@ -49,17 +51,27 @@ def support(artifact: Artifact) -> list[Support]:
     """The state of every type that can be named for the artifact, the expected ones first."""
     named = expected(artifact)
     marked = artifact.incompatible_engines or []
+    works = artifact.compatible_engines or []
     lock = _lock_id(artifact) if artifact.engine_evidence else None
     seen = {e.engine_type: e.seen for e in artifact.engine_evidence if e.lock == lock}
     return [Support(t, State.incompatible if t in marked else State.verified if t in seen
-                    else State.compatible if t in named else State.unknown, seen.get(t))
-            for t in dict.fromkeys([*named, *ENGINE_TYPES, *marked])]
+                    else State.compatible if t in named or t in works else State.unknown,
+                    seen.get(t), t in works)
+            for t in dict.fromkeys([*named, *ENGINE_TYPES, *works, *marked])]
 
 
 def hint(artifact: Artifact) -> list[str]:
-    """The types the artifact works with as far as is known. Empty: unknown, not unusable."""
+    """The types the artifact works with as far as is known, those the user set first. Empty:
+    unknown, not unusable."""
+    known = [s for s in support(artifact) if s.state in (State.verified, State.compatible)]
+    return [s.type for s in sorted(known, key=lambda s: not s.works)]
+
+
+def suggested(artifact: Artifact) -> list[str]:
+    """The types the user set as working, and nothing worked out here: the engines to suggest
+    to the front door, whose own setting for the model comes before them."""
     return [s.type for s in support(artifact)
-            if s.state in (State.verified, State.compatible)]
+            if s.works and s.state is not State.incompatible]
 
 
 def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:

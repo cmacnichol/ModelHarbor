@@ -35,6 +35,7 @@ from modelharbor.sources.base import (
     TypeFilter,
     VariantInfo,
 )
+from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import ModelType, find_task, model_type, search_tasks
 from modelharbor.sources.variants import (
     RepoFile,
@@ -448,7 +449,8 @@ class HuggingFaceSource:
             for s in (info.siblings or [])
         ]
         tags = list(info.tags or [])
-        variants = [_variant_info(v, memory_budget_gb)
+        variants = [_variant_info(v, memory_budget_gb).model_copy(
+                        update={"engines": engines_for(repo, v.format, tags)})
                     for v in group_variants(repo, files, tags)]
         summary = _summary(info)
         if len({v.format for v in variants}) > 1:

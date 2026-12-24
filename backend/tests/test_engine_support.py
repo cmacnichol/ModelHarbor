@@ -26,7 +26,7 @@ from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, 
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 
-TYPES = {"llama-server", "omlx", "splash", "lm-studio"}
+TYPES = {"llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio"}
 
 
 def _loaded(kind: str, folder: str, file: str | None = None, **kw) -> dict:
@@ -220,6 +220,57 @@ def test_a_mark_takes_the_type_out_of_a_bundled_drafts_hint(env):  # noqa: F811
     assert found["engines"] == ["splash"] and found["drafts"][0]["engines"] == []
 
 
+def _set(client, label: str, **fields) -> dict:
+    r = _patch(client, _arts(client)[label], **fields)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_type_the_user_sets_as_working_is_told_first(env):  # noqa: F811
+    client, _, token, sc = env
+    _add("m", on=("ssd",))
+    row = next(r for r in _set(client, "m", compatible_engines=["basalt"])["engine_support"]
+               if r["type"] == "basalt")
+    assert (row["state"], row["works"], row["last_seen"]) == ("compatible", True, None)
+    assert _inventory(sc)["m"]["engines"] == ["basalt", "omlx"]
+    _report(client, token, _loaded("basalt", "hf/org/m"))      # evidence comes on top of it
+    row = next(r for r in _arts(client)["m"]["engine_support"] if r["type"] == "basalt")
+    assert row["state"] == "verified" and row["works"]
+    _mark(client, "m", "omlx")
+    assert _inventory(sc)["m"]["engines"] == ["basalt"]
+    assert _inventory(sc)["m"]["suggested_engines"] == ["basalt"]
+    _set(client, "m", compatible_engines=None, incompatible_engines=None)
+    assert _inventory(sc)["m"]["engines"] == ["omlx", "basalt"]
+
+
+def test_only_what_the_user_set_is_suggested(env):  # noqa: F811
+    """What ModelHarbor works out itself is in `engines` alone, so the front door can tell the
+    user's choice from a guess."""
+    client, _, token, sc = env
+    _add("m", on=("ssd",))
+    _report(client, token, _loaded("splash", "hf/org/m"))
+    found = _inventory(sc)["m"]
+    assert found["engines"] == ["omlx", "splash"] and found["suggested_engines"] == []
+    _set(client, "m", compatible_engines=["basalt", "splash"])
+    found = _inventory(sc)["m"]
+    assert found["suggested_engines"] == ["splash", "basalt"]       # no order of preference
+    assert set(found["suggested_engines"]) <= set(found["engines"])
+    _set(client, "m", compatible_engines=None)
+    assert _inventory(sc)["m"]["suggested_engines"] == []
+
+
+def test_a_type_is_never_set_both_ways(client):
+    client.post("/api/catalog/import/registry")
+    _mark(client, "big", "omlx")
+    r = _patch(client, _arts(client)["big"], compatible_engines=["omlx"])
+    assert r.status_code == 422 and "one request" in r.json()["detail"]
+    assert _states(client, "big") == {"omlx": "incompatible"}         # nothing was saved
+    _set(client, "big", compatible_engines=["omlx"], incompatible_engines=[])
+    assert _states(client, "big") == {"omlx": "compatible"}
+    r = _patch(client, _arts(client)["big"], compatible_engines=["berth"])
+    assert r.status_code == 422 and "'berth'" in r.json()["detail"]
+
+
 def test_marks_and_evidence_survive_a_restart(tmp_path):
     s = Settings(database_url=database_url(tmp_path), tiers=_tiers(tmp_path))
     s.llm.enabled = False
@@ -247,6 +298,7 @@ def test_a_database_from_before_engine_support_is_upgraded_at_startup(settings):
     with new_session() as session:
         session.execute(text("DROP TABLE engine_evidence"))
         session.execute(text("ALTER TABLE artifact DROP COLUMN incompatible_engines"))
+        session.execute(text("ALTER TABLE artifact DROP COLUMN compatible_engines"))
         session.commit()
     client = TestClient(create_app(settings))
     with new_session() as session:
@@ -289,6 +341,7 @@ def test_a_new_revision_has_the_mark_and_no_evidence(tmp_path):
     worker.tick()
     _seen(client, "m-gguf-q4")
     _mark(client, "m-gguf-q4", "omlx")
+    _set(client, "m-gguf-q4", compatible_engines=["basalt"])
     # Another quantization is another artifact: neither.
     assert _start(client, variant="Q8").status_code == 201
     assert _states(client, "m-gguf-q8") == {"llama-server": "compatible"}
@@ -296,10 +349,12 @@ def test_a_new_revision_has_the_mark_and_no_evidence(tmp_path):
     hub.revision = REV2
     assert _start(client).status_code == 201
     old = f"m-gguf-q4@{COMMIT[:8]}"
-    assert _states(client, "m-gguf-q4") == {"llama-server": "compatible", "omlx": "incompatible"}
+    assert _states(client, "m-gguf-q4") == {"llama-server": "compatible", "omlx": "incompatible",
+                                            "basalt": "compatible"}
     assert _states(client, old)["splash"] == "verified"
     refused = _patch(client, _arts(client)[old], incompatible_engines=[])
     assert refused.status_code == 409 and "read-only" in refused.json()["detail"]
+    assert _patch(client, _arts(client)[old], compatible_engines=[]).status_code == 409
     _mark(client, "m-gguf-q4")
     assert _states(client, old)["omlx"] == "incompatible"
 

@@ -1219,7 +1219,7 @@ def test_inventory_lists_models_by_alias_with_every_matching_draft(env, draft_pa
         session.commit()
     assert _inventory(sc) == {"target": {
         "alias": "target", "revision": f"target@{REV}", "format": "mlx", "engines": ["omlx"],
-        "bytes": 2048, "on_serving_tier": False, "dependencies": [],
+        "suggested_engines": [], "bytes": 2048, "on_serving_tier": False, "dependencies": [],
         "drafts": [
             {"alias": "matching-draft", "revision": f"matching-draft@{REV}",
              "engines": ["omlx"], "bytes": 2048, "on_serving_tier": False},

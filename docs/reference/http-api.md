@@ -411,7 +411,7 @@ Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
 
 Access: admin token, when one is set.
 
-Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note, tags or incompatible engine types. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either. An engine type marked incompatible is only left out of what the front door is told.
+Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note, tags or engine types. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either. The engine types set here change only what the front door is told.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -1073,6 +1073,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `note` | string \| null | no |  |
 | `tags` | list[string] \| null | no |  |
 | `incompatible_engines` | list[string] \| null | no |  |
+| `compatible_engines` | list[string] \| null | no |  |
 
 ### Automation
 
@@ -1216,6 +1217,7 @@ Whether the artifact works with one engine type (docs/host-agent.md, "Engine sup
 | `type` | string | yes |  |
 | `state` | "incompatible" \| "verified" \| "compatible" \| "unknown" | yes |  |
 | `last_seen` | string \| null | yes |  |
+| `works` | boolean | no | `false` |
 
 ### EnginesIn
 
@@ -2139,6 +2141,7 @@ The last update check (docs/tiering.md, "Updates").
 | `suggested_table` | string \| null | no |  |
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
+| `engines` | list[string] | no | `[]` |
 
 ### ViewsClaimIn
 

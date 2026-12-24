@@ -120,11 +120,13 @@ def folder_for(session: Session, repo: str, revision: str) -> str:
     raise EntryError(409, f"no free folder for {repo} at {revision}")
 
 
-def new_entry(session: Session, alias: str, format_: str, folder: str) -> Artifact:
+def new_entry(session: Session, alias: str, format_: str, folder: str,
+              engines: list[str] | None = None) -> Artifact:
     """A new registry entry under `alias`, to live in the library folder `folder`. Refused
     when the alias is taken, or when the folder is another artifact's but for case
     (catalog/folders.py): download, import, Add as a new alias and import as a local
-    artifact all come through here."""
+    artifact all come through here. `engines` is what the source says it is for; without
+    any, the format's default."""
     current = select(Artifact).where(Artifact.superseded_by_id.is_(None))
     if session.scalars(current.where(Artifact.alias == alias)).first() is not None:
         raise EntryError(409, f"the alias {alias} is taken by another artifact")
@@ -132,7 +134,7 @@ def new_entry(session: Session, alias: str, format_: str, folder: str) -> Artifa
     if clash is not None:
         raise EntryError(409, clash)
     art = Artifact(alias=alias, role="target",
-                   engines=["llama-cpp"] if format_ == "gguf" else ["omlx"])
+                   engines=list(engines or (["llama-cpp"] if format_ == "gguf" else ["omlx"])))
     session.add(art)
     return art
 
@@ -200,7 +202,7 @@ def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
             art = supersede(session, same) if same.revision else same
     else:
         art = new_entry(session, alias or suggest_alias(repo, v.quantization), v.format,
-                        copy_folder(repo))
+                        copy_folder(repo), v.engines)
     return _fill(session, art, repo, v, revision, license_, note)
 
 
@@ -245,7 +247,7 @@ def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
         alias = (new_alias_for(session, entries[0].alias, revision) if entries
                  else suggest_alias(repo, v.quantization))
     folder = folder_for(session, repo, revision)
-    art = new_entry(session, alias, v.format, folder)
+    art = new_entry(session, alias, v.format, folder, v.engines)
     art.folder = folder
     if entries:   # the same model: its licence terms and engines, not the user's choices
         art.personal_use = entries[0].personal_use
