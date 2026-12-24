@@ -23,7 +23,6 @@ import secrets
 import stat
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +37,7 @@ from modelharbor.agent.transfer import (
     safe_relative,
     under,
 )
+from modelharbor.agent.transfer import path_key as _key
 
 log = logging.getLogger("modelharbor.agent")
 
@@ -103,11 +103,6 @@ def make_link(target: str, path: Path) -> None:
 def is_whole(path: Path) -> bool:
     """The link leads to a file."""
     return path.is_file()
-
-
-def _key(path: str) -> str:
-    """A path as a volume that ignores case and Unicode form compares it."""
-    return unicodedata.normalize("NFC", path).casefold()
 
 
 def _litter(name: str) -> bool:

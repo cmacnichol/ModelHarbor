@@ -13,7 +13,8 @@ import hashlib
 import os
 import shutil
 import stat
-from collections.abc import Callable
+import unicodedata
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -60,6 +61,11 @@ def real_path(path: Path) -> Path:
 def under(path: Path, root: Path) -> bool:
     """True when real path `path` is `root` or lies below it (both from real_path)."""
     return path == root or root in path.parents
+
+
+def path_key(path: str) -> str:
+    """A path as a volume that ignores case and Unicode form compares it."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 class HashMismatch(TransferError):
@@ -425,7 +431,7 @@ def import_verified(src_dir: Path, dst_dir: Path, files: list[FileSpec],
         else:
             os.replace(src, final)
     remove_files(src_dir, [FileSpec(str(s.relative_to(src_dir).as_posix()), 0)
-                           for s, _ in moves], stop_at)
+                           for s, _ in moves], stop_at, placed=[final for _, final in moves])
     return hashes
 
 
@@ -458,14 +464,25 @@ def _clear_litter(folder: Path) -> None:
 
 
 def remove_files(directory: Path, files: list[FileSpec], stop_at: Path,
-                 removed: Callable[[str], None] = lambda path: None) -> None:
+                 removed: Callable[[str], None] = lambda path: None,
+                 placed: Iterable[Path] = ()) -> None:
     """Delete an artifact's files, then any folders left empty, up to but not including
     `stop_at` (the tier root). Other artifacts sharing the folder keep their files.
     `removed` is called with each file's lock path once that file is deleted, so a caller
-    knows whether a failure part way left some of them gone (issue 100)."""
+    knows whether a failure part way left some of them gone (issue 100).
+
+    `placed` are files the job has just put in place. On a volume that ignores case, another
+    spelling of such a name is that same file, and it is left alone (issue 324). A volume
+    that tells the spellings apart has two files, and the one named in `files` goes."""
+    kept: dict[str, list[Path]] = {}
+    for path in placed:
+        kept.setdefault(path_key(str(plain_path(path))), []).append(path)
     for spec in files:
         target = directory / safe_relative(spec.path)
         if target.is_file():
+            twins = kept.get(path_key(str(plain_path(target))), ())
+            if any(os.path.samefile(target, path) for path in twins):
+                continue
             target.unlink()
             removed(spec.path)
     stop = real_path(stop_at)

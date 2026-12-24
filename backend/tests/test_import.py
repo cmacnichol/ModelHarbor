@@ -974,6 +974,32 @@ def test_a_newer_commit_moves_the_alias(env):
     assert labels == ["m-gguf-q4", f"m-gguf-q4@{REV[:8]}"]
 
 
+def test_an_import_that_renames_a_file_only_in_case_keeps_it(env):
+    """Issue 324: the import replaces an older revision whose lock spells a file otherwise."""
+    client, worker, hub, root = env
+    _put(root, "flash", f"hf/{REPO}", Q4)
+    _import(client, _one(client, worker)["id"])
+    worker.tick()
+    folder = root / "flash" / "hf" / REPO
+    with new_session() as session:
+        art = session.scalars(select(Artifact)).one()
+        next(f for f in art.files if f.path == "m-Q4.gguf").path = "M-q4.gguf"
+        session.commit()
+    (folder / "m-Q4.gguf").rename(folder / "M-q4.gguf")
+    new = Q4 | {"m-Q4.gguf": b"n" * 1000}
+    hub.history, hub.at, hub.revision = [REV2, REV], {REV: dict(hub.content)}, REV2
+    hub.content = hub.content | new
+    _put(root, "flash", "mine/m-GGUF", new)
+    found = _one(client, worker)
+    client.post(f"/api/found/{found['id']}/match", json={"repo": REPO})
+    r = _import(client, found["id"])
+    assert r.status_code == 201, r.text
+    worker.tick()
+    assert _copies(client, "m-gguf-q4") == {"flash": "verified"}
+    assert {name: (folder / name).read_bytes() for name in new} == new
+    assert sorted(p.name.lower() for p in folder.iterdir()) == sorted(n.lower() for n in new)
+
+
 def test_cancelling_an_import_returns_the_found_model_to_the_list(env):
     client, worker, _, root = env
     _put(root, "flash", f"hf/{REPO}", Q4)

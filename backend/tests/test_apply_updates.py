@@ -233,6 +233,37 @@ def test_update_replaces_the_older_revision_on_every_tier(env):
     assert rules[("copy", "archive")] in ("download", "update-copy")
 
 
+def _respell(root: Path, artifact: int, tiers: tuple[str, ...], name: str, older: str) -> None:
+    """The older revision spells `name` as `older`, in its lock and on each tier in `tiers`."""
+    with new_session() as session:
+        next(f for f in session.get(Artifact, artifact).files if f.path == name).path = older
+        session.commit()
+    for tier in tiers:
+        folder = root / tier / "hf" / "org" / "m-GGUF"
+        (folder / name).rename(folder / older)
+
+
+@pytest.mark.parametrize("name, older", [("m-Q4.gguf", "M-q4.gguf"),
+                                         ("config.json", "Config.json")])
+def test_an_update_that_renames_a_file_only_in_case_keeps_it(env, name, older):
+    """Issue 324: where the file system ignores case, the older spelling is the new file."""
+    client, worker, hub, root = env
+    tiers = ("ssd", "flash", "archive")
+    old = _install(hub, tiers)
+    _respell(root, old, tiers, name, older)
+    hub.commit(REV2)
+    _check(client)
+    assert client.post(f"/api/catalog/artifacts/{old}/update").status_code == 201
+    _run(worker)
+    assert _copies(client) == {"m": dict.fromkeys(tiers, "verified")}
+    for tier in tiers:
+        folder = root / tier / "hf" / "org" / "m-GGUF"
+        assert (folder / "m-Q4.gguf").read_bytes() == NEW
+        assert (folder / "config.json").read_bytes() == CONFIG
+        # One file each: a file system that tells the spellings apart has lost the older one.
+        assert sorted(p.name.lower() for p in folder.iterdir()) == ["config.json", "m-q4.gguf"]
+
+
 def test_update_lands_on_the_default_tier_without_a_ready_copy(env):
     client, _, hub, _ = env
     old = _install(hub, ("ssd",))

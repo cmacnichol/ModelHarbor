@@ -13,7 +13,13 @@ from front_door import FrontDoor
 from sqlalchemy import select
 
 from modelharbor.agent.local import Worker, copy_dir
-from modelharbor.agent.transfer import FileSpec, TransferError, copy_verified, safe_relative
+from modelharbor.agent.transfer import (
+    FileSpec,
+    TransferError,
+    copy_verified,
+    remove_files,
+    safe_relative,
+)
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
     Artifact,
@@ -556,6 +562,40 @@ def test_a_link_left_in_a_downloads_staging_is_never_written_through_or_placed(t
     assert (outside / "other.gguf").read_bytes() == b"other"
     assert _no_links(dst)
     assert {p.name: p.read_bytes() for p in dst.iterdir()} == data
+
+
+@pytest.mark.parametrize("older, new", [
+    ("Config.json", "config.json"),
+    ("MLX-8bit/config.json", "mlx-8bit/config.json"),
+    ("cafe\u0301.json", "caf\u00e9.json"),   # one name in two Unicode forms (macOS)
+])
+def test_removing_an_older_spelling_never_removes_the_placed_file(tmp_path, older, new):
+    """Issue 324. Whether the two names are one file or two is the file system's to say."""
+    folder = tmp_path / "tier" / "m"
+    for name, data in ((older, b"old"), ("gone.json", b"old"), (new, b"new")):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+    deleted = []
+    remove_files(folder, [FileSpec(older, 0), FileSpec("gone.json", 0)], tmp_path / "tier",
+                 deleted.append, placed=[folder / new])
+    assert (folder / new).read_bytes() == b"new"
+    assert [p for p in folder.rglob("*") if p.is_file()] == [next(folder.rglob("*.json"))]
+    assert deleted[-1] == "gone.json"
+
+
+def test_an_import_whose_file_differs_only_in_case_keeps_it(tmp_path):
+    """Issue 324: moving a file to its own name in another case, then clearing where it was,
+    must not delete it. The library folder is given in its other form (Windows only), since
+    there two spellings of one path are equal and nothing would move."""
+    from modelharbor.agent.transfer import import_verified, long_path
+
+    folder, data = tmp_path / "tier" / "hf" / "org" / "m", b"w" * 64
+    folder.mkdir(parents=True)
+    (folder / "M-q4.gguf").write_bytes(data)
+    import_verified(folder, long_path(folder), [FileSpec("m-Q4.gguf", 64)],
+                    {"m-Q4.gguf": "M-q4.gguf"}, tmp_path / "tier")
+    assert (folder / "m-Q4.gguf").read_bytes() == data
+    assert [p.name.lower() for p in folder.iterdir()] == ["m-q4.gguf"]
 
 
 def test_a_copy_into_a_folder_another_variant_uses_keeps_that_variants_files(tmp_path):
