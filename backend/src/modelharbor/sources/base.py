@@ -99,6 +99,9 @@ class VariantInfo(BaseModel):
     # `total_bytes`. Empty and None for a repository without a projector.
     projectors: list[ProjectorInfo] = []
     projector: str | None = None
+    # The engines the repository says it is for (sources/engine_hint.py), by the registry's
+    # names; empty: it names none, and a new entry starts with the format's default.
+    engines: list[str] = []
 
     def with_projector(self, path: str) -> VariantInfo:
         """This variant with the projector at `path` in place of the chosen one. KeyError

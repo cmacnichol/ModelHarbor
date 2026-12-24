@@ -206,6 +206,7 @@ export interface EngineSupport {
   type: string;
   state: "incompatible" | "verified" | "compatible" | "unknown";
   last_seen: string | null; // when an engine of the type last reported it loaded
+  works?: boolean; // the user set it as working; absent from an older service
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
@@ -845,10 +846,10 @@ export const api = {
   // Every tag the model is to have, in place of those it has.
   setTags: (id: number, tags: string[]) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ tags }) }),
-  // Every engine type the user marks as not working with it, in place of those marked before.
-  setIncompatibleEngines: (id: number, types: string[]) =>
+  // Every engine type the user sets as working and as not working with it, in place of those before.
+  setEngines: (id: number, works: string[], not: string[]) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, {
-      method: "PATCH", body: JSON.stringify({ incompatible_engines: types }),
+      method: "PATCH", body: JSON.stringify({ compatible_engines: works, incompatible_engines: not }),
     }),
   // On every model that carries the tag; `models` counts them, superseded and removed included.
   renameTag: (tag: string, to: string) =>

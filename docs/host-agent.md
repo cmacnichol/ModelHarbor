@@ -510,7 +510,7 @@ Every OS's service template lives in `deploy/agent/<os>/`, with placeholders, ru
 
 ### 10. Engine monitoring: which models are in use
 
-Built: adapters for LM Studio, `llama-server` (single model and router mode), oMLX, Splash and llama-swap in `agent/engines/adapters.py`, with fixture tests. Live observations below apply only to the versions and platforms tested. The fresh read before a removal leaves the usage counters' baseline alone, so its differences still reach the next report. An engine that does not answer keeps its last report (fail safe).
+Built: adapters for LM Studio, `llama-server` (single model and router mode), oMLX, Splash, Basalt and llama-swap in `agent/engines/adapters.py`, with fixture tests. Live observations below apply only to the versions and platforms tested. The fresh read before a removal leaves the usage counters' baseline alone, so its differences still reach the next report. An engine that does not answer keeps its last report (fail safe).
 
 Can be built straight after step 5; it needs the agent records, routes and command, not the download or service steps. It closes the plan's "In-use data" gap, which is the one that lets an automatic idle or pressure rule remove a copy an engine is using.
 
@@ -560,14 +560,14 @@ An agent may have engines and no tiers, tiers and no engines, or both. An engine
 - An engine that does not answer keeps the capabilities of its last answer. An agent that sends none, or a version the service does not know, reads as not reported, never as not supported. The guard does not read them.
 - A name can be added without a new version. The version goes up when a name's meaning changes.
 - Loading and unloading are not listed, since no agent does either.
-- `backend` on a model names the engine that runs it: its own type for `llama-server` and `splash`, and for Berth the engine each load names. oMLX, LM Studio and llama-swap may use another engine without saying so, so they report none ([#242](https://github.com/cmacnichol/ModelHarbor/issues/242) covers oMLX).
+- `backend` on a model names the engine that runs it: its own type for `llama-server`, `splash` and `basalt`, and for Berth the engine each load names. oMLX, LM Studio and llama-swap may use another engine without saying so, so they report none ([#242](https://github.com/cmacnichol/ModelHarbor/issues/242) covers oMLX).
 
 Engines differ in how a model gets loaded, so each engine says which kind it is with `loads`:
 
 | `loads` | Meaning | Default for |
 |---|---|---|
 | `itself` | The engine loads any model it holds when a request names it, and reports which are loaded now | `lm-studio`, `llama-server` in router mode, `omlx` (to confirm) |
-| `at-start` | The engine serves the one model it was started with; another model means starting it again | `llama-server` with one model, `splash` |
+| `at-start` | The engine serves the one model it was started with; another model means starting it again | `llama-server` with one model, `splash`, `basalt` |
 
 Monitoring reads the setting to know what a report means: for `itself`, the loaded list is the truth; for `at-start`, the model the process was started with is in use for as long as the process runs. Starting an engine is not part of this step (see "Long-term goal").
 
@@ -578,11 +578,13 @@ Monitoring reads the setting to know what a report means: for `itself`, the load
 | `llama-server`, one model | The model it was started with | `GET /props` (model path) and `GET /slots` (a slot is busy) | See [live usage checks](plan.md#known-gaps-and-implementation-notes) for the builds tested without a request counter |
 | `omlx` | Yes | `GET /admin/api/activity` (loaded models and what is running) and `GET /admin/api/models` (load state), with the main key | See “oMLX on macOS” for observed response shapes and issue 181 |
 | `splash` | None: one model per process, memory freed when idle | The profile file the process was started with, reported as the active engine profile | See the [in-use guard](tiering.md#guards) |
+| `basalt` | The model it was started with, and side models (embedding, reranking) | `GET /v1/models/current` (its name, and whether it is ready), `GET /v1/models` (side models) and `GET /api/v1/stats` (requests now and in total, generated tokens). See "Basalt" below | From its docs and source at v0.24.0, 2026-12-23; not run |
 | `llama-swap` | Yes | `GET /running` (running models and their state) and `GET /api/metrics/activity` (requests and tokens); each model's `cmd` from `/running` where it has one, else from llama-swap's config file (`config`) | Both endpoints seen on v280 (2026-12-11, "Existing products as the man in the middle"); Windows v282 returned `cmd` in `/running` (issue 97) |
 
 - **Adapters in platform order.** This step builds the inference host's engines: `splash`, `omlx`, `llama-server` (both kinds) and `llama-swap`. `lm-studio` is built here only if LM Studio runs on the Mac (see "LM Studio on macOS"); otherwise it comes with step 12, for LM Studio on Windows.
 - `agent/engines/`: one small adapter per engine type with one method, `read() -> EngineState` (models loaded, the active profile, and counters where the engine has them). No database. An engine that does not answer is reported as not reachable, never as "nothing loaded".
 - **Which artifact is it?** An engine names a model by file path or by its own id. The agent turns a path under one of its tiers' model folders into the tier and relative path, and the service finds the copy that owns it. A model named only by id (LM Studio keys, oMLX ids) is matched by its folder: the agent's adapter asks the engine for the model's path where the engine gives one, and otherwise the engine entry in `agent.yml` may map ids to tier-relative folders (`models: {<id>: hf/owner/repo}`). A loaded model that matches nothing is shown on the Engines page and activates the [guard](tiering.md#guards) on the single serving tier. It contributes no usage until it can be identified.
+- **Basalt** (goodmai/basalt, for Apple silicon). Start it with `basalt serve --rest --model-path <absolute folder>`: it then names that folder, which gives the exact copy. Started with `--model <owner>/<repo>`, it uses the Hugging Face cache instead of ModelHarbor's copy and names only the repository. That is an unknown loaded model, which guards the serving tier, unless `models:` maps it. Its model counts as loaded while it answers, and as still loading until it is ready. Not covered: the other models of a compose file, which none of these calls list. With an API key, set `key_env`.
 - **Engines started through `ready`** (issue 97, item 2; built 2026-12-13). A llama-swap model whose `cmd` is `modelharbor-agent ready <alias> ... -- <command>` and whose command has no `-m` (Splash or another wrapper) has no path to read. The adapter reads the alias out of `ready`'s own arguments in the `cmd` (the executable by its name `modelharbor-agent`, with or without a path, quotes or `.exe`, or `python -m modelharbor.agent.cli`; `--config` and `-v` before `ready`; `ready`'s options before or after the alias, in `--opt value` or `--opt=value` form or abbreviated as the command accepts them; the alias is `ready`'s one positional argument before `--`, and nothing after `--` is read for it) and reports it as `alias` beside the model. The `cmd` comes from `GET /running` where llama-swap gives it there, else from the model's entry in llama-swap's config file named by `config` in `agent.yml` (`models: <id>: cmd:`; the initial executable may be a `${name}` macro defined in the top-level `macros` mapping as a literal path to `modelharbor-agent`. The agent does not expand other arguments or look up environment variables in the command). A config file named there that cannot be read makes the engine not reachable, so its last report stays in force (fail safe). The service ties `alias` to the alias's current artifact, removed or not (copies may remain while it is removed); an alias it does not know adds nothing, and the model is kept as an unknown loaded model, never an error. An alias says nothing of the revision, and an engine started before an update moved the alias still reads the older revision's files, which a newer copy replaces in place. So the superseded revisions of the alias that still have a copy are kept as loaded too, and the copy or download that replaces one waits as for any older revision in use; usage is counted for the current revision only. A wrapper engine started through `ready` therefore needs no `models:` entry.
 - **Which wins.** The folder: from `-m`/`--model` in the command, else from `models:` in `agent.yml`. The service matches by tier and folder first and uses the alias only when that finds no copy (a folder outside the tiers, or none at all), so a model is never left unguarded because its folder named nothing. The fresh read before a removal (below) counts a model as in use when either its folder or its alias names the copy being removed, whichever revision of the alias the engine loaded (fail safe). A model started before an update moved its alias is tied by alias to the newer artifact in the service's report; `-m` or `models:` ties it to the exact folder.
 - **What the agent calls on llama-swap**: `GET /running` and `GET /api/metrics/activity`, nothing else (no `/ui`, `/logs`, `/v1/models`, unload or config calls). With `key_env`, both carry the key as `Authorization: Bearer <key>` (the OpenAI-style header; accepted on Windows with llama-swap v282 and on macOS and Linux with v283). `/running` must answer; `/api/metrics/activity` answering `401` or `403` only leaves the usage counts out (`requests` is then null). `modelharbor-agent check` makes the same two calls.
@@ -974,16 +976,27 @@ Tested with real links on Linux, stopping at every file operation, and with stan
 
 ### Engine support
 
-Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an artifact is known to work with. The types are `llama-server`, `omlx`, `splash` and `lm-studio`; the registry spellings `llama-cpp` and `llama.cpp` mean `llama-server`. The first row that applies wins:
+Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an artifact is known to work with. The types are `llama-server`, `omlx`, `splash`, `basalt`, `mlx-serve` and `lm-studio`, by the names Berth's hook contract uses (it does not list `basalt` yet, and ignores a type it does not know). No agent reads an `mlx-serve` engine, so nothing verifies that type; the registry spellings `llama-cpp` and `llama.cpp` mean `llama-server`. The first row that applies wins:
 
 | State | When |
 |---|---|
-| Incompatible | The user marked it so. Nothing else does, and a failed load does not |
+| Incompatible | The user set it so. Nothing else does, and a failed load does not |
 | Verified | An engine of that type reported this exact artifact loaded. The time it was last seen is kept; it does not expire |
-| Compatible | The registry entry names the type; when it names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`) |
+| Compatible | The user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`) |
 | Unknown | Otherwise |
 
-Inventory's `engines` lists the verified and compatible types. An empty list means unknown, not unusable. Berth picks the engine.
+Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine; choosing the first type in this list that it has is a possible later step there.
+
+**What a new registry entry names** (`sources/engine_hint.py`). A download or import starts with the format's default (GGUF: `llama-server`, any other: `omlx`), unless the source repository says it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
+
+| Files | Engines |
+|---|---|
+| GGUF | `llama-server` and `basalt` |
+| MLX | `omlx` and `basalt` |
+| MLX in one of Basalt's own quantizations (MACaQ, QTIP, GSQ-RCO, PHOTON, FlatQuant, LIRQuant, Diff4Diff, Hadamard, by a source tag or the repository name) | `basalt` only: what undoes the packing is described only in Basalt's part of `config.json` |
+| Any other format | `basalt` only |
+
+An entry that already exists keeps the engines it has, also through an update; the user can set them.
 
 **What verifies a type** is stricter than what guards a file (step 10), because a guard may keep too much and evidence may not:
 
@@ -993,11 +1006,11 @@ Inventory's `engines` lists the verified and compatible types. An empty list mea
 - It is kept for the exact artifact, in the `engine_evidence` table. A new revision, another quantization and another conversion start without any, and so does a registry entry that is locked to other files.
 - A model's load says nothing of its draft. A draft in the model's own files is always listed for `omlx`, unless that type is marked.
 
-**The user's mark** is set in the Library's inspector, **Engines**, **Does not work** (`incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every marked type). It takes the type out of the hint, for a model and for a draft. Clearing it brings the earlier state back, evidence included.
+**The user's setting** per type is in the Library's inspector, **Engines**: Automatic, **Works** or **Does not work** (`compatible_engines` and `incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every type so set; one type in both is refused). Works puts the type first in the hint; Does not work takes it out, for a model and for a draft. Automatic brings the earlier state back, evidence included. The Library can be filtered by the types a model is known to work with.
 
-- **A newer revision inherits the marks**, like the note and the tags. Updates apply on their own by default, and without the mark Berth could pick an engine the user has ruled out. The marks are shown and can be cleared if the newer revision works.
+- **A newer revision inherits these settings**, like the note and the tags. Updates apply on their own by default, and without them Berth could pick an engine the user has ruled out. They are shown and can be changed.
 - A new alias beside a held revision, and an alias that the registry gives to another repository or format, start without them.
-- A superseded revision's marks are read-only, and a removed model's cannot be changed until it is restored (`409`).
+- A superseded revision's settings are read-only, and a removed model's cannot be changed until it is restored (`409`).
 
 **Prepare** takes an alias and one listed draft's alias, or `null`. It makes a one-time move to the serving tier of exactly those artifacts, under the **Front door** requester mode in Settings; calls that need the same copies share the move. The agent turns the paths into absolute ones under its serving-tier root.
 

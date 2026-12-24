@@ -1,11 +1,12 @@
 // The Library's structured filters (issue 142): format, quantization, the tiers holding a
-// verified copy, storage policy, tags, size and state flags, with a removable chip per choice. The
+// verified copy, storage policy, engine types, tags, size and state flags, with a removable chip per choice. The
 // rules live in ../libraryFilter.ts; this only draws them.
 import { useState } from "react";
 import type { Artifact, Tier } from "../api";
 import {
   FLAGS, activeCount, chips, distinct, emptyFilters, followTag, hasTag, tagsInUse, toggleTag, type Filters, type Flag,
 } from "../libraryFilter";
+import { worksWith } from "../engineChoice";
 import TagManager from "./TagManager";
 
 function toggle<T>(list: T[], v: T): T[] {
@@ -81,6 +82,10 @@ export default function LibraryFilters({ rows, tiers, filters, onChange, onTagsC
           <Group title="Storage policy">
             <Checks values={distinct(rows.map((a) => a.storage_policy))} chosen={filters.policies}
                     onToggle={(v) => onChange({ ...filters, policies: toggle(filters.policies, v) })} />
+          </Group>
+          <Group title="Works with engine">
+            <Checks values={distinct(rows.flatMap(worksWith))} chosen={filters.engines}
+                    onToggle={(v) => onChange({ ...filters, engines: toggle(filters.engines, v) })} />
           </Group>
           <Group title="Tags">
             <Checks values={tags} chosen={tags.filter((t) => hasTag(filters.tags, t))}

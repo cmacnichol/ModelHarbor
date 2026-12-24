@@ -206,15 +206,16 @@ _Avoid_: "endpoint" or "URL" alone for this
 ## Serving and LLM calls
 
 **Engine**:
-One configured inference server on the inference host, such as oMLX or llama.cpp `llama-server`. Candidates: Splash, oMLX and llama.cpp `llama-server` (example ports 8000–8002). A multi-model engine holds several loaded models in one engine instance; a one-model engine has one engine instance per loaded model. ModelHarbor reads engine state (which models are loaded) to enforce guards.
+One configured inference server on the inference host, such as oMLX or llama.cpp `llama-server`. Candidates: Splash, oMLX and llama.cpp `llama-server` (example ports 8000–8002), and Basalt for Apple silicon (goodmai/basalt; the CUDA engine of the same name is another one). A multi-model engine holds several loaded models in one engine instance; a one-model engine has one engine instance per loaded model. ModelHarbor reads engine state (which models are loaded) to enforce guards.
 _Avoid_: "engine" for one running process (that is an engine instance)
 
 **Engine instance**:
 One running process of an engine.
 
 **Engine support**:
-Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user marked it so, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: its registry entry names the type or, when it names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
-_Avoid_: "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
+Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user set it so, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: the user set the type as working, or its registry entry names it or, when that names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
+An engine a model is made for, such as Basalt, is recorded here.
+_Avoid_: a tag or a model type for the engine a model is made for, "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
 
 **Engine profile**:
 The load settings the front door uses for one model on one engine, such as context length, whether drafting is on and how many requests run at once. Kept in the front door, by a workload or as a model's default. ModelHarbor only says which drafts match.

@@ -420,6 +420,62 @@ def test_splash_down_is_unreachable(roots, tmp_path):
     assert r["reachable"] is False
 
 
+# ---------------------------------------------------------------- basalt
+
+def _basalt(name, ready=True, side=(), **stats):
+    return {"/v1/models/current": {"id": "claude-local/x", "display_name": str(name),
+                                   "is_ready": ready},
+            "/v1/models": {"data": [{"id": "claude-local/cached", "display_name": "o/cached",
+                                     "is_loaded": False}, *side]},
+            **({"/api/v1/stats": stats} if stats else {})}
+
+
+def test_basalt_reports_the_folder_it_was_started_with(roots):
+    folder = roots["mac-ssd"] / "hf" / "goodmai" / "gemma"
+    e = engine("basalt")
+    first = _basalt(folder, activeRequests=1, totalRequests=4, totalTokensGenerated=100)
+    m = only(engines.read(e, roots, client(first)))       # the cached model is not loaded
+    assert (m["tier"], m["dir"], m["file"]) == ("mac-ssd", "hf/goodmai/gemma", None)
+    assert m["loaded"] and m["busy"] and m["backend"] == "basalt"
+    assert "loading" not in m and "discovered" not in m
+    r = engines.read(e, roots, client(_basalt(
+        folder, activeRequests=0, totalRequests=6, totalTokensGenerated=150)))
+    m = only(r)
+    assert (m["requests"], m["tokens_in"], m["tokens_out"], m["busy"]) == (2, 0, 50, False)
+    assert r["loads"] == "at-start"
+    assert engines.loaded_under([r], "mac-ssd", "hf/goodmai/gemma")
+
+
+def test_basalt_guards_a_model_that_is_not_ready(roots):
+    folder = roots["mac-ssd"] / "hf" / "goodmai" / "gemma"
+    m = only(engines.read(engine("basalt"), roots, client(_basalt(folder, ready=False))))
+    assert m["loaded"] and m["loading"] and m["requests"] is None
+
+
+def test_basalt_started_with_a_repository_is_mapped_by_its_id(roots):
+    routes = _basalt("goodmai/gemma")       # in Basalt's own cache, under no tier
+    m = only(engines.read(engine("basalt"), roots, client(routes)))
+    assert m["model"] == "goodmai/gemma" and m["loaded"] and m["dir"] is None
+    e = engine("basalt", models={"goodmai/gemma": "mac-ssd:hf/goodmai/gemma"})
+    assert only(engines.read(e, roots, client(routes)))["dir"] == "hf/goodmai/gemma"
+
+
+def test_basalt_side_models_count_as_loaded(roots):
+    side = roots["mac-ssd"] / "hf" / "o" / "embed"
+    r = engines.read(engine("basalt"), roots, client(_basalt(
+        roots["mac-ssd"] / "hf" / "o" / "chat",
+        side=[{"id": str(side), "is_loaded": True, "task": "embedding"}])))
+    assert [m["dir"] for m in r["models"]] == ["hf/o/chat", "hf/o/embed"]
+    assert all(m["loaded"] for m in r["models"])
+
+
+@pytest.mark.parametrize("gone", ["/v1/models/current", "/v1/models"])
+def test_basalt_that_cannot_say_what_it_has_loaded_is_not_reachable(roots, gone):
+    routes = _basalt("o/m")
+    del routes[gone]
+    assert engines.read(engine("basalt"), roots, client(routes))["reachable"] is False
+
+
 # ---------------------------------------------------------------- llama-swap
 
 def test_llama_swap_running_and_activity(roots):
@@ -702,6 +758,10 @@ OMLX_ROUTES = {"/admin/api/models": [{"id": "a", "loaded": True}]}
      {"loaded", "refresh", "busy"}, {"backend"}),
     ("splash", {"/v1/models": {"data": [{"id": "a"}]}}, {"backend"},
      {"loaded", "busy", "requests", "tokens", "refresh"}),
+    ("basalt", _basalt("o/m"), {"loaded", "backend"},
+     {"busy", "requests", "tokens", "refresh"}),
+    ("basalt", _basalt("o/m", activeRequests=0, totalRequests=0, totalTokensGenerated=0),
+     {"loaded", "backend", "busy", "requests", "tokens"}, {"refresh"}),
     ("llama-swap", {"/running": []}, {"loaded"},
      {"busy", "requests", "tokens", "backend", "refresh"}),
     ("llama-swap", {"/running": [], "/api/metrics/activity": []},

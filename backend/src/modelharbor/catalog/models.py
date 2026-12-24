@@ -300,6 +300,8 @@ class Artifact(Base):
     # The engine types the user marked as not working with it (catalog/engine_support.py).
     # Nothing but the user sets one; a newer revision of the variant starts with them.
     incompatible_engines: Mapped[list[str] | None] = mapped_column(JSON)
+    # The engine types the user set as working with it, under the same rules.
+    compatible_engines: Mapped[list[str] | None] = mapped_column(JSON)
 
     last_used: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)

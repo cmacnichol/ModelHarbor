@@ -102,7 +102,7 @@ test("removed models show only with Show removed or the Removed flag", () => {
 test("the URL round-trips every filter and the sort", () => {
   const filters = f({
     text: "qwen", formats: ["gguf", "mlx"], quants: ["Q4_K_M"], tiers: ["nas-flash"],
-    policies: ["pinned"], tags: ["long context", "C++ & Q/A"], flags: ["held", "update"], minGb: 5, maxGb: 80.5,
+    policies: ["pinned"], engines: ["basalt"], tags: ["long context", "C++ & Q/A"], flags: ["held", "update"], minGb: 5, maxGb: 80.5,
   });
   const sort = { key: "size" as const, desc: true };
   const query = toQuery(filters, sort);
@@ -172,4 +172,18 @@ test("tags are compared by the same key as the service's", () => {
   const cases = [["  Long \t context ", "long context"], ["STRASSE", "strasse"], ["Straße", "straße"],
     ["ÉTÉ", "été"], ["ΟΔΟΣ", "οδος"], ["İ", "i\u0307"]];
   for (const [tag, key] of cases) assert.equal(tagKey(tag), key);
+});
+
+test("the engine filter keeps models known to work with any chosen type", () => {
+  const row = (type: string, state: string) => ({ type, state, last_seen: null });
+  const both = art({ engine_support: [row("omlx", "compatible"), row("basalt", "verified")] });
+  const ruledOut = art({ engine_support: [row("omlx", "compatible"), row("basalt", "incompatible")] });
+  const unknown = art({ engine_support: [row("basalt", "unknown")] });
+  const rows = [both, ruledOut, unknown, art()]; // the last from an older service
+  const basalt = f({ engines: ["basalt"] });
+  assert.deepEqual(apply(rows, basalt, false), [both]);
+  assert.deepEqual(apply(rows, f({ engines: ["basalt", "omlx"] }), false), [both, ruledOut]);
+  assert.deepEqual(chips(basalt).map((c) => c.label), ["engine basalt"]);
+  assert.deepEqual(chips(basalt)[0].remove(basalt), emptyFilters());
+  assert.equal(activeCount(basalt), 1);
 });

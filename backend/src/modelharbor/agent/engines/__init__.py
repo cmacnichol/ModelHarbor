@@ -60,7 +60,7 @@ from modelharbor.listen import is_loopback
 
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
                  "berth": "itself",
-                 "llama-server": "at-start", "splash": "at-start"}
+                 "llama-server": "at-start", "splash": "at-start", "basalt": "at-start"}
 
 
 CAPABILITIES_VERSION = 1

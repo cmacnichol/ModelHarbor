@@ -561,6 +561,54 @@ def splash(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dic
             "profile": engine.profile, "capabilities": _can(loaded=False, backend=True)}
 
 
+# ---------------------------------------------------------------- basalt
+
+@adapter("basalt")
+def basalt(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """Basalt for Apple silicon (goodmai/basalt), `basalt serve --rest`. From its docs and
+    source at v0.24.0; unverified against a live engine.
+
+    GET /v1/models/current: {"id", "display_name", "is_ready"}. `display_name` is what the
+    process was started with: the folder for `--model-path`, located under the tier roots,
+    else a Hub repository, which Basalt keeps in a cache of its own (mapped through
+    `models:`). The model counts as loaded while the process answers, as Splash's does: it
+    names one while loading, asleep or unloaded too. Unless `is_ready`, it is also reported
+    as loading, which guards it and proves nothing. GET /v1/models: the entries with a
+    `task` are side models (embedding, reranking) loaded beside it. GET /api/v1/stats:
+    `activeRequests`, `totalRequests` and `totalTokensGenerated` of the whole process,
+    counted for the main model; it has no count of prompt tokens. Other models of a compose
+    file are not listed by any of these.
+    """
+    headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
+    current = _get(http, f"{engine.url}/v1/models/current", headers)
+    name = str(_first(current, "display_name", "id") or "")
+    if not name:
+        raise ValueError("Basalt named no current model")
+    # Not optional: without it a loaded side model would go unseen, and unguarded.
+    side = [m for m in _items(_get(http, f"{engine.url}/v1/models", headers), "data")
+            if m.get("task") and m.get("id")]
+    stats: Any = None
+    with contextlib.suppress(httpx.HTTPStatusError, ValueError):
+        stats = _get(http, f"{engine.url}/api/v1/stats", headers)
+    stats = stats if isinstance(stats, dict) else {}
+    active, requests = _int(stats.get("activeRequests")), _int(stats.get("totalRequests"))
+    tokens = _int(stats.get("totalTokensGenerated"))
+
+    def entry(model: str, **kw: Any) -> dict:
+        path = model if PurePath(model).is_absolute() else None
+        out = _entry(engine, roots, model, path, True, backend=engine.type,
+                     directory=path is not None and not model.lower().endswith(".gguf"), **kw)
+        out.pop("discovered", None)   # said of oMLX's own folder listing only
+        return out
+
+    models = [entry(name, busy=bool(active), requests=requests, tokens_out=tokens,
+                    loading=current.get("is_ready") is not True),
+              *(entry(str(m["id"]), busy=False) for m in side if str(m["id"]) != name)]
+    return {"models": models, "capabilities": _can(
+        busy=active is not None, requests=requests is not None, tokens=tokens is not None,
+        backend=True)}
+
+
 # ---------------------------------------------------------------- llama-swap
 
 def _cmd_model(cmd: Any) -> str | None:
