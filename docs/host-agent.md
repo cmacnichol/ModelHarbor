@@ -955,7 +955,7 @@ How Berth learns which models exist, has them made ready, and reports what it us
 
 Once its view exists, the build is offered like any other, with the view as its path; a linked draft and the drafter in the `-mtp` folder likewise, each by its own view. A build with no copy on the serving tier has no view, so prepare does not promote it: the user assigns it there first.
 
-The `engines` of a model and of each draft is the hint from "Engine support", next.
+The `engines` of a model and of each draft is the hint from "Engine support", next. So is a model's `suggested_engines`.
 
 ### Views for builds oMLX cannot reach
 
@@ -985,7 +985,9 @@ Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an
 | Compatible | The user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`) |
 | Unknown | Otherwise |
 
-Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine; choosing the first type in this list that it has is a possible later step there.
+Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine.
+
+**`suggested_engines`**, on each model in inventory, lists only the types the user set to Works, so Berth can tell the user's choice from what ModelHarbor worked out. It is empty when the user set none, every type in it is in `engines` too, and its order means nothing. It is a suggestion: an engine set in Berth, by a workload or as the model's default, comes first. Drafts have no such field, since a draft runs on its model's engine. A Berth that does not know the field ignores it; using it is [Berth issue 80](https://github.com/cmacnichol/Berth/issues/80).
 
 **What a new registry entry names** (`sources/engine_hint.py`). A download or import starts with the format's default (GGUF: `llama-server`, any other: `omlx`), unless the source repository says it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
 
@@ -1006,7 +1008,7 @@ An entry that already exists keeps the engines it has, also through an update; t
 - It is kept for the exact artifact, in the `engine_evidence` table. A new revision, another quantization and another conversion start without any, and so does a registry entry that is locked to other files.
 - A model's load says nothing of its draft. A draft in the model's own files is always listed for `omlx`, unless that type is marked.
 
-**The user's setting** per type is in the Library's inspector, **Engines**: Automatic, **Works** or **Does not work** (`compatible_engines` and `incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every type so set; one type in both is refused). Works puts the type first in the hint; Does not work takes it out, for a model and for a draft. Automatic brings the earlier state back, evidence included. The Library can be filtered by the types a model is known to work with.
+**The user's setting** per type is in the Library's inspector, **Engines**: Automatic, **Works** or **Does not work** (`compatible_engines` and `incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every type so set; one type in both is refused). Works suggests the type to Berth; Does not work takes it out, for a model and for a draft. Automatic brings the earlier state back, evidence included. The Library can be filtered by the types a model is known to work with.
 
 - **A newer revision inherits these settings**, like the note and the tags. Updates apply on their own by default, and without them Berth could pick an engine the user has ruled out. They are shown and can be changed.
 - A new alias beside a held revision, and an alias that the registry gives to another repository or format, start without them.

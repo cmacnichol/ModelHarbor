@@ -238,8 +238,25 @@ def test_a_type_the_user_sets_as_working_is_told_first(env):  # noqa: F811
     assert row["state"] == "verified" and row["works"]
     _mark(client, "m", "omlx")
     assert _inventory(sc)["m"]["engines"] == ["basalt"]
+    assert _inventory(sc)["m"]["suggested_engines"] == ["basalt"]
     _set(client, "m", compatible_engines=None, incompatible_engines=None)
     assert _inventory(sc)["m"]["engines"] == ["omlx", "basalt"]
+
+
+def test_only_what_the_user_set_is_suggested(env):  # noqa: F811
+    """What ModelHarbor works out itself is in `engines` alone, so the front door can tell the
+    user's choice from a guess."""
+    client, _, token, sc = env
+    _add("m", on=("ssd",))
+    _report(client, token, _loaded("splash", "hf/org/m"))
+    found = _inventory(sc)["m"]
+    assert found["engines"] == ["omlx", "splash"] and found["suggested_engines"] == []
+    _set(client, "m", compatible_engines=["basalt", "splash"])
+    found = _inventory(sc)["m"]
+    assert found["suggested_engines"] == ["splash", "basalt"]       # no order of preference
+    assert set(found["suggested_engines"]) <= set(found["engines"])
+    _set(client, "m", compatible_engines=None)
+    assert _inventory(sc)["m"]["suggested_engines"] == []
 
 
 def test_a_type_is_never_set_both_ways(client):

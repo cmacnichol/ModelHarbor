@@ -58,7 +58,7 @@ export default function EngineSupport({ artifact: a, onSaved }: {
       <p className="muted small">
         {a.superseded
           ? "The engine settings of a superseded revision are read-only."
-          : "The front door is told the verified and compatible types, those you set to Works first, and picks the engine. A newer revision keeps your settings."}
+          : "The front door is told the verified and compatible types, with those you set to Works as your suggestion. An engine set in the front door itself comes first. A newer revision keeps your settings."}
       </p>
       {error && <p className="small error-text" role="alert">{error}</p>}
     </>

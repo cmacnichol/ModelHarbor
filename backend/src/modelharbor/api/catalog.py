@@ -331,8 +331,8 @@ class ArtifactPatch(BaseModel):
     # Every engine type the user marks as not working with the model, in place of those
     # marked before; empty or null clears them.
     incompatible_engines: list[str] | None = None
-    # The same for the types the user sets as working with it. The front door is told these
-    # first. A type is in one of the two lists at most.
+    # The same for the types the user sets as working with it. These are suggested to the
+    # front door. A type is in one of the two lists at most.
     compatible_engines: list[str] | None = None
 
 

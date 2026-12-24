@@ -61,10 +61,17 @@ def support(artifact: Artifact) -> list[Support]:
 
 
 def hint(artifact: Artifact) -> list[str]:
-    """The types the artifact works with as far as is known, those the user set first: the
-    front door may take the first it has. Empty: unknown, not unusable."""
+    """The types the artifact works with as far as is known, those the user set first. Empty:
+    unknown, not unusable."""
     known = [s for s in support(artifact) if s.state in (State.verified, State.compatible)]
     return [s.type for s in sorted(known, key=lambda s: not s.works)]
+
+
+def suggested(artifact: Artifact) -> list[str]:
+    """The types the user set as working, and nothing worked out here: the engines to suggest
+    to the front door, whose own setting for the model comes before them."""
+    return [s.type for s in support(artifact)
+            if s.works and s.state is not State.incompatible]
 
 
 def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
