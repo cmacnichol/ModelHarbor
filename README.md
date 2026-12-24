@@ -11,16 +11,16 @@ See the [project plan](docs/plan.md) for implementation status and outstanding c
 
 ## Quick start
 
-Requires Python 3.12+ with [uv](https://docs.astral.sh/uv/) and Node.js 20+.
+Requires Python 3.12+ with [uv](https://docs.astral.sh/uv/) and Node.js 20+. The commands work as written in PowerShell and in bash.
 
-```powershell
-copy config\harbor.example.yml config\harbor.yml   # then edit hosts, paths and gateway URL
+```sh
+cp config/harbor.example.yml config/harbor.yml   # then edit hosts, paths and gateway URL
 cd backend
 uv sync
 uv run modelharbor
 ```
 
-```powershell
+```sh
 cd frontend
 npm ci
 npm run dev
