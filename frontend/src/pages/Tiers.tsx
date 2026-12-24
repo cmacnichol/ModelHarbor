@@ -1,5 +1,5 @@
 // Tiers: manage tiers (Tier 1-10), budgets and usage, and dry-run proposals (docs/tiering.md).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api, gb, since, TIER_LEVELS, TIER_ROLES, type HostAgent, type Proposal, type Tier, type TierAgent, type TierInput,
   type TierRole,
@@ -376,12 +376,40 @@ export default function Tiers() {
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [tierError, setTierError] = useState<string | null>(null);
   const [agents, setAgents] = useState<HostAgent[]>([]);
+  const [pingS, setPingS] = useState(15);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const reload = () => api.tiers().then(setTiers).catch((e) => setError(String(e)));
+  // Only the latest request counts: a slow answer must not undo what a later one showed.
+  const latest = useRef(0);
+  const reload = async () => {
+    const request = ++latest.current;
+    try {
+      const list = await api.tiers();
+      if (request !== latest.current) return;
+      setTiers(list);
+      setLoadError(null);
+    } catch (e) {
+      if (request === latest.current) setLoadError(e instanceof Error ? e.message : String(e));
+    }
+  };
   useEffect(() => {
-    reload();
-    api.agents().then((a) => setAgents(a.agents)).catch(() => setAgents([]));
+    api.agents().then((a) => {
+      setAgents(a.agents);
+      setPingS(a.ping_interval_s);
+    }).catch(() => setAgents([]));
   }, []);
+
+  // Refresh about once per ping interval, as the Agents page does, so a share that goes away or
+  // comes back shows here too. Not while a form is open: it is compared with the tier it was
+  // opened on.
+  const refreshing = editing === null;
+  const interval = Math.max(5, pingS) * 1000;
+  useEffect(() => {
+    if (!refreshing) return;
+    reload();
+    const timer = setInterval(reload, interval);
+    return () => clearInterval(timer);
+  }, [refreshing, interval]);
 
   async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null,
                       readOnly?: ReadOnly) {
@@ -482,6 +510,7 @@ export default function Tiers() {
         Tier 1 is the hottest. Each tier has a role: one serving tier (the hottest, where inference
         reads), ready tiers, and at most one archive tier (the coldest).
       </p>
+      {loadError && <div className="error">{loadError}</div>}
       {tierError && <div className="error">{tierError}</div>}
       {tiers.length > 0 && !tiers.some((t) => t.role === "serving") && (
         <div className="note">No serving tier: set one tier's role to serving before evaluating.</div>
