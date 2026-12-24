@@ -12,12 +12,15 @@ def test_an_open_tiers_page_follows_what_agents_report(tmp_path):
     source.search = lambda *a, **kw: []   # Discover is loaded with every page
     tiers = client.get("/api/tiers").json()
     agents = client.get("/api/agents").json()
-    state = {"lost": False, "down": False, "asked": 0}
+    state = {"lost": False, "down": False, "asked": 0, "hold": False, "held": None}
 
     def answer(route):
         if route.request.method != "GET":
             return route.fallback()
         state["asked"] += 1
+        if state["hold"]:
+            state["held"] = route
+            return None
         if state["down"]:
             return route.fulfill(status=503, json={"detail": "the service is starting"})
         shown = [dict(t, agent_warning=LOST if state["lost"] and i == 0 else None)
@@ -50,6 +53,24 @@ def test_an_open_tiers_page_follows_what_agents_report(tmp_path):
         expect(name).to_have_value("typed")
         assert state["asked"] == before
         page.get_by_role("button", name="Cancel").click()   # read at once, not 15 s later
+        expect(warning).to_be_visible()
+
+        # An answer that was still on its way when the form opened is not used either: the
+        # form would be compared with a tier the user never saw.
+        state["lost"] = False
+        page.clock.run_for(16_000)
+        expect(warning).to_have_count(0)
+        state["hold"] = True
+        with page.expect_request("**/api/tiers"):
+            page.clock.run_for(16_000)
+        page.wait_for_timeout(200)
+        assert state["held"] is not None
+        edit.nth(1).click()   # the first tier's card, which would show the warning, stays
+        state["hold"], state["lost"] = False, True
+        answer(state["held"])
+        page.wait_for_timeout(300)
+        expect(warning).to_have_count(0)
+        page.get_by_role("button", name="Cancel").click()
         expect(warning).to_be_visible()
 
         # A service that does not answer is said, with the last tiers still shown.

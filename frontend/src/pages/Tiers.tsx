@@ -408,7 +408,10 @@ export default function Tiers() {
     if (!refreshing) return;
     reload();
     const timer = setInterval(reload, interval);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      latest.current++;   // an answer still on its way comes too late
+    };
   }, [refreshing, interval]);
 
   async function save(t: Tier | undefined, v: TierInput, swap: boolean, agentId: number | null,
