@@ -479,7 +479,7 @@ def add_usage(session: Session, artifact: Artifact, engine: str, agent: str,
         UsageHour.agent == agent, UsageHour.hour == hour))
     if row is None:
         row = UsageHour(artifact_id=artifact.id, engine=engine, agent=agent, hour=hour,
-                        requests=0, tokens_in=0, tokens_out=0, seconds_loaded=0,
+                        requests=0, tests=0, tokens_in=0, tokens_out=0, seconds_loaded=0,
                         estimated=False)
         session.add(row)
     row.requests += max(requests, 0)
@@ -728,10 +728,11 @@ def loaded_ids(session: Session) -> set[int]:
 
 
 def requests_since(session: Session, since: dt.datetime) -> dict[int, int]:
-    """Requests per artifact since `since`: hourly counts plus usage events from clients."""
+    """Requests per artifact since `since`: hourly counts plus usage events from clients,
+    without ModelKnots' tests."""
     counts: dict[int, int] = {}
     for artifact_id, n in session.execute(
-            select(UsageHour.artifact_id, func.sum(UsageHour.requests))
+            select(UsageHour.artifact_id, func.sum(UsageHour.requests - UsageHour.tests))
             .where(UsageHour.hour >= _hour(since)).group_by(UsageHour.artifact_id)):
         counts[artifact_id] = counts.get(artifact_id, 0) + int(n or 0)
     for artifact_id, n in session.execute(

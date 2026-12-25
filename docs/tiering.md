@@ -172,7 +172,7 @@ Rules are evaluated on every worker pass (`jobs.interval_s`). The assignment rul
 
 | Rule | Does | Reads |
 |---|---|---|
-| `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`; from MCP clients only when the user turned that on, see "Move requests") |
+| `demand` | Promotes an automatic artifact used at least `demand_uses` times in `demand_days` | Usage reports (`POST /api/usage`; from MCP clients only when the user turned that on, see "Move requests"), without the tests of ModelKnots ([host-agent.md](host-agent.md), step 11) |
 | `idle` | Takes an automatic artifact unused for `idle_days` off the serving tier (rule 3) | `last_used`, or when the serving copy was verified |
 | `pressure` | Takes least-recently-used automatic artifacts off the serving tier when it would cross high water (rule 4) | Copy sizes against the tier budget, and the promotions planned |
 | `archive` | Copies every current artifact without an archive copy to the archive tier (rule 6) | Copies per tier; the archive tier's budget and reported free space |

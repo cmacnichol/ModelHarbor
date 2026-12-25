@@ -705,6 +705,8 @@ class UsageHour(Base):
     agent: Mapped[str] = mapped_column(String(60))       # agent name; "local" or "client"
     hour: Mapped[dt.datetime] = mapped_column(UTCDateTime, index=True)
     requests: Mapped[int] = mapped_column(default=0)
+    # Those of `requests` that ModelKnots sent to measure the model: no use (modelknots.py).
+    tests: Mapped[int] = mapped_column(default=0)
     tokens_in: Mapped[int] = mapped_column(BigInteger, default=0)
     tokens_out: Mapped[int] = mapped_column(BigInteger, default=0)
     seconds_loaded: Mapped[int] = mapped_column(default=0)

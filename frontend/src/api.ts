@@ -258,6 +258,40 @@ export interface Usage {
   by_day: { day: string; requests: number }[]; // 30 entries
   estimated: boolean; // some counts are estimates
   seconds_loaded: number;
+  tests: number; // requests of ModelKnots' tests, which are not in the counts
+}
+
+// The latest test of one model with one preset in ModelKnots. Null: not measured.
+export interface MeasuredResult {
+  source_repository: string | null;
+  quantization: string | null;
+  revision: string | null;
+  provider: string;
+  model: string; // as the engine names it
+  preset: string;
+  engine: string;
+  engine_version: string | null;
+  prompt: string;
+  prompt_tokens: number | null;
+  output_tokens: number;
+  samples: string | null; // valid or unverified
+  samples_used: number | null;
+  prompt_tokens_per_s: number | null;
+  generation_tokens_per_s: number | null;
+  time_to_first_token_s: number | null;
+  load_s: number | null;
+  load_from_memory: boolean | null;
+  end_to_end_s: number | null;
+  end_to_end_is_incomplete: boolean | null;
+  started: string;
+  url: string; // its run in ModelKnots
+  series_url: string; // the same model over time
+}
+
+export interface Measured {
+  url: string | null; // where a browser opens ModelKnots; null: there is none
+  problem: string | null; // why it could not be read
+  results: MeasuredResult[];
 }
 
 export const NOTE_MAX = 4000;
@@ -935,6 +969,8 @@ export const api = {
   revisionHistory: (id: number) =>
     req<RevisionEntry[]>(`/api/catalog/artifacts/${id}/history`),
   usage: (id: number) => req<Usage>(`/api/catalog/artifacts/${id}/usage`),
+  results: (repos: string[]) =>
+    req<Measured>(`/api/results?${new URLSearchParams(repos.map((r) => ["repo", r]))}`),
   health: () => req<Health>("/api/health"),
   agents: () => req<Agents>("/api/agents"),
   agentInstall: () => req<AgentInstall>("/api/agents/install"),

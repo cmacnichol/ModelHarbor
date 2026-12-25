@@ -86,6 +86,15 @@ registry:
   # Provisioning repo holding storage/models.yml and storage/models.lock.json.
   repo: 'C:\path\to\provisioning-repo'
 
+# ModelKnots (https://github.com/cmacnichol/ModelKnots) measures how fast the models are. With
+# its address, a model's page shows the latest results, and the requests of its tests do not
+# count as use. Leave this out without one. The token comes from the environment only:
+# MODELHARBOR_MODELKNOTS_TOKEN, the same as ModelKnots' MODELKNOTS_API_TOKEN.
+# modelknots:
+#   url: http://knots.example.lan:8642       # where this service reads it
+#   ui_url: https://knots.example.lan        # where a browser opens it, if that is another address
+#   timeout_s: 5
+
 llm:
   # The assistant's provider: an OpenAI-compatible endpoint, normally the LLM gateway. Key:
   # MODELHARBOR_LLM_API_KEY env (store it in your secret manager, never in this file).

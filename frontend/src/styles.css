@@ -126,13 +126,16 @@ button.chip.add { padding: 3px 10px; color: var(--muted); border-style: dashed; 
 .option-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .option-tags .badge { margin-left: 0; }
 .option-size { font-variant-numeric: tabular-nums; }
-.model-side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 16px; }
+.model-side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+@media (max-width: 900px) { .model-side { position: static; max-height: none; } }
 .side-box { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
 .side-box h4 { margin-top: 0; }
 .facts { margin: 0; display: flex; flex-direction: column; gap: 7px; }
 .facts div { display: flex; justify-content: space-between; gap: 12px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.measured h4 { margin: 0; }
+.measured .facts { gap: 2px; margin: 2px 0; }
 .lib-entry { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-top: 1px solid var(--line); }
 .lib-entry:first-of-type { border-top: none; padding-top: 0; }
 .lib-entry .copy { margin-right: 4px; }

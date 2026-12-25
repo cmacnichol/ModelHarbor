@@ -19,6 +19,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from modelharbor import modelknots
 from modelharbor.agent import executor, views
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.scan import scan_tier
@@ -478,6 +479,7 @@ class Worker:
         # Always built; it works only on tiers that have the local agent enabled.
         self.agent = LocalAgent(fetch or hf_fetcher(hf.endpoint, settings.hf_token),
                                 settings.downloads.staging_dir, settings)
+        self.tests = modelknots.Tests(settings)
         self.last_pass: object | None = None  # the local agent's heartbeat
         self._engines_read: float | None = None
         self._source_rest_until: float | None = None  # monotonic; see source_resting
@@ -506,6 +508,7 @@ class Worker:
         with new_session() as session:
             dispatch.expire(session, self.settings)
             self.watch_engines(session)
+            self.tests.leave_out(session)  # before the rules read how much a model is used
             jobq.reconcile(session, idle_days)
             self.agent.sweep(session)
             self.agent.check_access(session)

@@ -7,9 +7,10 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.engine import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -93,6 +94,25 @@ class LLMConfig(BaseModel):
     enabled: bool = True
 
 
+class ModelKnotsConfig(BaseModel):
+    """ModelKnots, which measures the models (optional). Its token comes from the environment."""
+
+    url: str | None = None      # where this service reads it; unset: there is none
+    ui_url: str | None = None   # where a browser opens it, if that is another address
+    timeout_s: float = Field(default=5, gt=0, le=60)
+
+    @field_validator("url", "ui_url")
+    @classmethod
+    def _address(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        parts = urlsplit(v)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.query \
+                or parts.fragment or parts.username is not None:
+            raise ValueError("an address is http://host:port or https://host, without a login")
+        return v.rstrip("/")
+
+
 class DownloadsConfig(BaseModel):
     # Download staging: a folder per job, relative to the destination tier's root so the
     # final move is a rename on one filesystem. Never a folder an engine reads.
@@ -153,6 +173,7 @@ class Settings(BaseModel):
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    modelknots: ModelKnotsConfig = Field(default_factory=ModelKnotsConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     engines: list[EngineConfig] = Field(default_factory=list)
     # The local agent's root per tier name on this machine (a local folder or a mount
@@ -168,6 +189,11 @@ class Settings(BaseModel):
     @property
     def llm_api_key(self) -> str | None:
         return os.environ.get("MODELHARBOR_LLM_API_KEY") or None
+
+    @property
+    def modelknots_token(self) -> str | None:
+        """The one that ModelKnots has as MODELKNOTS_API_TOKEN. It only reads."""
+        return os.environ.get("MODELHARBOR_MODELKNOTS_TOKEN") or None
 
     @property
     def admin_token(self) -> str | None:

@@ -805,23 +805,27 @@ class UsageOut(BaseModel):
     by_day: list[dict]          # [{"day": "2026-12-01", "requests": 3}] for 30 days
     estimated: bool             # some counts are estimates (engines without counters)
     seconds_loaded: int
+    tests: int                  # requests of ModelKnots' tests, which are not in the counts
 
 
 @router.get("/artifacts/{artifact_id}/usage", response_model=UsageOut)
 def usage(artifact_id: int, session: SessionDep) -> UsageOut:
-    """Use of one model by hour of day and by day over 30 days. Counts only: nothing about
-    what was asked is recorded (docs/host-agent.md, step 11)."""
+    """Use of one model by hour of day and by day over 30 days, without the requests of
+    ModelKnots' tests. Counts only: nothing about what was asked is recorded
+    (docs/host-agent.md, step 11)."""
     from modelharbor.catalog.models import UsageEvent, UsageHour
 
     if session.get(Artifact, artifact_id) is None:
         raise HTTPException(404, f"no artifact {artifact_id}")
     since = utcnow() - dt.timedelta(days=30)
-    by_hour, by_day, estimated, loaded = [0] * 24, {}, False, 0
+    by_hour, by_day, estimated, loaded, tests = [0] * 24, {}, False, 0, 0
     for row in session.scalars(select(UsageHour).where(
             UsageHour.artifact_id == artifact_id, UsageHour.hour >= since)):
-        by_hour[row.hour.hour] += row.requests
+        used = row.requests - row.tests
+        by_hour[row.hour.hour] += used
         day = row.hour.date().isoformat()
-        by_day[day] = by_day.get(day, 0) + row.requests
+        by_day[day] = by_day.get(day, 0) + used
+        tests += row.tests
         estimated = estimated or row.estimated
         loaded += row.seconds_loaded
     for at in session.scalars(select(UsageEvent.at).where(
@@ -831,4 +835,4 @@ def usage(artifact_id: int, session: SessionDep) -> UsageOut:
     days = [(since + dt.timedelta(days=i + 1)).date().isoformat() for i in range(30)]
     return UsageOut(by_hour=by_hour, by_day=[{"day": d, "requests": by_day.get(d, 0)}
                                             for d in days],
-                    estimated=estimated, seconds_loaded=loaded)
+                    estimated=estimated, seconds_loaded=loaded, tests=tests)

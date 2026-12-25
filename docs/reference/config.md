@@ -18,6 +18,7 @@ The keys `harbor.yml` takes, with their defaults. Where the file is read from, a
 | `sources` | `SourcesConfig` | `see below` |  |
 | `registry` | `RegistryConfig` | `see below` |  |
 | `llm` | `LLMConfig` | `see below` |  |
+| `modelknots` | `ModelKnotsConfig` | `see below` |  |
 | `agents` | `AgentsConfig` | `see below` |  |
 | `engines` | `list[EngineConfig]` | `[]` |  |
 | `local_roots` | `dict[str, str]` | `{}` | The local agent's root per tier name on this machine (a local folder or a mount point); the model folder it opens is the root joined with the tier's folder. Overrides the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths"). |
@@ -96,6 +97,16 @@ Provisioning repo holding storage/models.yml and storage/models.lock.json.
 | `llm.model` | `str` | `"automation-fast"` |  |
 | `llm.timeout_s` | `float` | `60` |  |
 | `llm.enabled` | `bool` | `true` |  |
+
+## `modelknots`
+
+ModelKnots, which measures the models (optional). Its token comes from the environment.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `modelknots.url` | `str \| null` | `null` | where this service reads it; unset: there is none |
+| `modelknots.ui_url` | `str \| null` | `null` | where a browser opens it, if that is another address |
+| `modelknots.timeout_s` | `float` | `5` |  |
 
 ## `agents`
 

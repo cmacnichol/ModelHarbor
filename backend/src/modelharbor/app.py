@@ -23,6 +23,7 @@ from modelharbor.api import (
     engines,
     found,
     jobs,
+    results,
     sources,
     tiers,
 )
@@ -118,7 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router,
               settings_api.router, downloads.router, automation.router, found.router,
-              agents.router, agent.router, engines.router):
+              agents.router, agent.router, engines.router, results.router):
         app.include_router(r)
 
     dist = ui_dir()

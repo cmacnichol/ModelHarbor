@@ -40,6 +40,7 @@ flowchart LR
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
 | `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, workloads, jobs, transfer statistics and the source; request a move or a download; report usage); over HTTP, its client token check | 4 |
+| `modelknots.py` | What is read from ModelKnots: the latest results for a model's page, and which requests were its tests and so no use ([host-agent.md](host-agent.md), step 11) | 4 |
 | `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp` | 2 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
@@ -87,7 +88,7 @@ The assistant's LLM calls go to one OpenAI-compatible provider, normally the LLM
 
 ## Security
 
-- The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.
+- The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`), an optional `HF_TOKEN` for gated repos and an optional token for reading ModelKnots (`MODELHARBOR_MODELKNOTS_TOKEN`), which never reaches the browser. All come from the environment, populated from a secret manager.
 - Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). An optional admin token (`MODELHARBOR_ADMIN_TOKEN`) guards every route that is not a read, by one rule in `api/auth.py`; [plan.md](plan.md), "Known gaps", "Access control", owns what it covers and its exceptions.
 - In production the UI sits behind a reverse proxy with SSO.
 - The assistant receives public model cards and catalog names, and the user's notes and tags on Library models unless Settings turns either off; it never receives secrets.
