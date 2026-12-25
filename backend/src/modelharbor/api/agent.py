@@ -234,6 +234,12 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
     return tiers
 
 
+def _space_seen(session: Session, agent: Agent, cfg: Settings) -> None:
+    """A job that waited for room on a tier this report shows room on runs at once."""
+    dispatch.space_seen(session, cfg, agent,
+                        lambda t: ((agent.tiers or {}).get(t.name) or {}).get("free"))
+
+
 @router.post("/hello")
 def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsDep):
     now = utcnow()
@@ -257,6 +263,7 @@ def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsD
     # guard its model forever (issue 178). One still listed keeps it (fail safe).
     engines.forget(session, agent, engines.listed(body.engines))
     tiers = _record_tiers(session, agent, body.tiers, now)
+    _space_seen(session, agent, cfg)
     dispatch.cleaned(session, body.cleaned)
     session.commit()
     released = dispatch.release_unknown(session, agent, set(body.running), cfg)
@@ -282,11 +289,13 @@ def access(body: AccessIn, agent: AgentDep, session: SessionDep, cfg: SettingsDe
     """The tier report between hellos: the same per-tier fields as in `hello`, sent when
     the scheduled checks ran (every 30 minutes by default), so a permission that changes is
     seen without a restart, and at once when a tier's root, mount, folder or marker changed
-    (issue 117). An agent below the minimum protocol is refused, as at hello."""
+    (issue 117) or its free space moved (after each job, and by 1 GB or more at the
+    one-minute look). An agent below the minimum protocol is refused, as at hello."""
     old = _too_old(agent, cfg)
     if old is not None:
         return old
     _record_tiers(session, agent, body.tiers, utcnow())
+    _space_seen(session, agent, cfg)
     session.commit()
     return {"tiers": len(body.tiers)}
 

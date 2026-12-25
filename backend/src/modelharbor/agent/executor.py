@@ -19,7 +19,16 @@ from typing import Protocol
 
 from modelharbor.agent import mounts, views
 from modelharbor.agent.fetch import Fetch
-from modelharbor.agent.spec import IMPORT, IMPORT_HASHES_MAX, MARKER_FILE, JobResult, JobSpec
+from modelharbor.agent.spec import (
+    FREE_MARGIN,
+    IMPORT,
+    IMPORT_HASHES_MAX,
+    MARKER_FILE,
+    NO_SPACE,
+    JobResult,
+    JobSpec,
+    space_needed,
+)
 from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
@@ -37,7 +46,6 @@ from modelharbor.agent.transfer import (
     under,
 )
 
-FREE_MARGIN = 0.05
 WINDOWS = os.name == "nt"
 # How Linux and macOS report a network share that stopped answering, besides a timeout. A
 # `soft` NFS mount on Linux gives EIO, and so does a failing disk of the machine itself.
@@ -291,10 +299,10 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         if not spec.staging:
             raise TransferError("the job has no staging folder")
         staging = inside(dest_root, spec.staging)
-        need = int(spec.bytes * (1 + margin))
+        need = space_needed(spec.bytes, margin)
         free = shutil.disk_usage(dest_root).free
         if free < need:
-            raise Released(f"{spec.dest.tier} has {size_text(free)} free and this needs "
+            raise Released(f"{spec.dest.tier} has {size_text(free)}{NO_SPACE}"
                            f"{size_text(need)} with a {margin:.0%} margin")
 
         hashes: dict[str, str] = {}

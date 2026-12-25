@@ -12,7 +12,7 @@ Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation
 
 Access: agent token.
 
-The tier report between hellos: the same per-tier fields as in `hello`, sent when the scheduled checks ran (every 30 minutes by default), so a permission that changes is seen without a restart, and at once when a tier's root, mount, folder or marker changed (issue 117). An agent below the minimum protocol is refused, as at hello.
+The tier report between hellos: the same per-tier fields as in `hello`, sent when the scheduled checks ran (every 30 minutes by default), so a permission that changes is seen without a restart, and at once when a tier's root, mount, folder or marker changed (issue 117) or its free space moved (after each job, and by 1 GB or more at the one-minute look). An agent below the minimum protocol is refused, as at hello.
 
 Body (application/json): [AccessIn](#accessin)
 
