@@ -5,6 +5,7 @@ import datetime as dt
 from modelharbor.tiers.policy import (
     TRANSFERRING,
     ArtifactView,
+    Move,
     MoveStatus,
     TierSpec,
     Trigger,
@@ -637,6 +638,84 @@ def test_a_promotion_with_no_room_says_what_holds_the_tier():
     p = evaluate(TIERS, arts, Trigger("automation", ("big",), rules=frozenset({"demand"}),
                                       evict=False), NOW)
     assert "pressure rule is automatic" in blocked(p)[("copy", "big", "mac-ssd")]
+
+
+# ------------------------------------------------------------------ dependencies of a moved model
+ON_BOTH = {"mac-ssd": "verified", "nas-flash": "verified"}
+
+
+def moved_off(arts, *moves, **kw):
+    moves = moves or (Move("big", "nas-flash", True, "api", off_serving=True),)
+    return evaluate(TIERS, arts, Trigger("automation", moves=moves), NOW, **kw)
+
+
+def test_dependencies_leave_the_serving_tier_after_the_model_a_move_took_off():
+    """Issue 329: the model first, then what it needs once its own copy there is gone, then
+    the dependencies of that. The archive copies stay."""
+    all_three = ON_BOTH | {"nas-archive": "verified"}
+    draft = art("draft", 1, copies=dict(all_three), deps=["tokenizer"])
+    tokenizer = art("tokenizer", 1, copies=all_three)
+    move = Move("big", "nas-flash", True, "api", off_serving=False)
+    p = moved_off([art("big", 30, copies=ON_BOTH, deps=["draft"]), draft, tokenizer], move)
+    assert ops(p) == [("remove", "big", "mac-ssd")]
+
+    big = art("big", 30, deps=["draft"])
+    p = moved_off([big, draft, tokenizer], move)
+    assert [(a.op, a.alias, a.tier, a.rule) for a in p.actions] == [
+        ("remove", "draft", "mac-ssd", "request")]
+    del draft.copies["mac-ssd"]
+    p = moved_off([big, draft, tokenizer], move)
+    assert ops(p) == [("remove", "tokenizer", "mac-ssd")] and p.blocked == []
+
+
+def test_only_a_move_that_took_the_model_off_the_serving_tier_takes_its_dependencies():
+    arts = [art("big", 30, deps=["draft"]), art("draft", 1, copies=ON_BOTH)]
+    assert ops(moved_off(arts, Move("big", "nas-flash", True, "api"))) == []
+
+
+def test_a_dependency_with_an_assigned_tier_stays():
+    arts = [art("big", 30, deps=["draft"]), art("draft", 1, "pinned", copies=ON_BOTH)]
+    p = moved_off(arts)
+    assert ops(p) == [] and p.blocked == []   # not waited for either
+
+
+def test_a_dependency_another_model_on_the_serving_tier_needs_stays():
+    """A linked draft counts, though the serving tier's dependency guard leaves it free."""
+    arts = [art("big", 30, deps=["draft"]), art("draft", 1, copies=ON_BOTH, deps=["tokenizer"]),
+            art("tokenizer", 1, copies=ON_BOTH),
+            art("other", 20, copies=ON_BOTH, deps=["draft"], required_deps=[])]
+    p = moved_off(arts)
+    assert ops(p) == [] and p.blocked == []
+
+
+def test_a_dependency_stays_for_a_model_an_approved_request_brings_to_the_serving_tier():
+    arts = [art("big", 30, deps=["draft"]), art("draft", 1, copies=ON_BOTH),
+            art("other", 20, deps=["draft"], required_deps=[])]
+    p = moved_off(arts, Move("big", "nas-flash", True, "api", off_serving=True),
+                  Move("other", "mac-ssd"))
+    assert ops(p) == [("copy", "other", "mac-ssd")] and p.blocked == []
+
+
+def test_a_dependency_without_a_verified_copy_on_a_ready_tier_stays():
+    for copies in ({"nas-archive": "verified"}, {"nas-flash": "partial"}):
+        arts = [art("big", 30, deps=["draft"]),
+                art("draft", 1, copies={"mac-ssd": "verified"} | copies)]
+        p = moved_off(arts)
+        assert ops(p) == [] and p.blocked == []
+
+
+def test_the_guards_hold_a_dependency_that_should_leave():
+    big, key = art("big", 30, deps=["draft"]), ("remove", "draft", "mac-ssd")
+    p = moved_off([big, art("draft", 1, copies=ON_BOTH, in_use=True)])
+    assert ops(p) == [] and blocked(p)[key] == "in use"
+    p = moved_off([big, art("draft", 1, copies=ON_BOTH | {"mac-ssd": "transferring"})])
+    assert ops(p) == [] and blocked(p)[key] == TRANSFERRING
+
+
+def test_a_model_that_came_back_is_not_taken_off_again():
+    arts = [art("big", 30, copies=ON_BOTH, deps=["draft"]), art("draft", 1, copies=ON_BOTH)]
+    p = moved_off(arts)
+    assert ops(p) == [] and p.blocked == []
 
 
 def test_a_move_shows_the_step_that_most_needs_attention():

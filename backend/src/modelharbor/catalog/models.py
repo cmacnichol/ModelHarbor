@@ -593,6 +593,10 @@ class MoveRequest(Base):
     members: Mapped[list[int] | None] = mapped_column(JSON)
     assign: Mapped[bool] = mapped_column(default=False)
     remove_hotter: Mapped[bool] = mapped_column(default=False)
+    # An approved one-time move that takes the artifact off the serving tier (issue 329):
+    # False while its copy there is to go, True once it has gone and only its dependencies
+    # are left. Empty: every other request.
+    off_serving: Mapped[bool | None] = mapped_column(Boolean)
     state: Mapped[str] = mapped_column(String(20), default=MoveState.pending.value)
     note: Mapped[str | None] = mapped_column(String(300))    # the requester's reason
     detail: Mapped[str | None] = mapped_column(String(300))  # how it ended

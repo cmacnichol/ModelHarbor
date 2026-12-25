@@ -10,6 +10,7 @@ Nothing here touches a file.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from sqlalchemy import select, update
@@ -36,6 +37,7 @@ from modelharbor.tiers.policy import (
     MoveStatus,
     blocked_step,
     job_step,
+    leaving_dependencies,
     move_status,
 )
 
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
     from modelharbor.tiers.policy import Proposal
 
 OPEN = (MoveState.pending.value, MoveState.approved.value)
+COPIES = ("copy", "download")   # the job kinds of a step that puts a copy on a tier
+REMOVES = ("remove",)           # and of one that takes it off
 
 
 class MoveError(ValueError):
@@ -130,6 +134,26 @@ def removes_hotter(session: Session, req: MoveRequest) -> bool:
     return req.remove_hotter
 
 
+def _serving_copy(session: Session, art: Artifact) -> bool:
+    """Files of `art` are on the serving tier."""
+    return session.scalar(select(Copy.id).join(Tier).where(
+        Copy.artifact_id == art.id, Tier.role == TierRole.serving,
+        Copy.state.in_(OCCUPYING))) is not None
+
+
+def dependencies_left(session: Session, req: MoveRequest) -> list[Artifact]:
+    """The dependencies `req` still has to take off the serving tier, after the artifact
+    (policy.leaving_dependencies, which the policy engine plans their removals by)."""
+    from modelharbor.tiers.state import artifact_views, tier_specs
+
+    if req.off_serving is None:
+        return []
+    names = leaving_dependencies(
+        req.artifact.label, {a.alias: a for a in artifact_views(session)}, tier_specs(session),
+        tuple(m for _, m in approved_moves(session)))
+    return [a for a in closure(session, req.artifact) if a.label in names]
+
+
 def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
     req.state, req.detail, req.finished = state.value, detail, utcnow()
 
@@ -146,6 +170,8 @@ def _replace(session: Session, req: MoveRequest, states: tuple[str, ...]) -> Non
             continue
         approved = old.state == MoveState.approved.value
         _finish(old, MoveState.cancelled, "replaced by a newer request")
+        if approved and old.off_serving is not None and req.tier.role != TierRole.serving:
+            req.off_serving = True   # the dependencies `old` had left are now `req`'s
         if approved:   # only an approval replaces an approved request
             _withdraw_jobs(session, old, req)
 
@@ -153,12 +179,15 @@ def _replace(session: Session, req: MoveRequest, states: tuple[str, ...]) -> Non
 def _needs(session: Session, new: MoveRequest | None, job: TransferJob) -> bool:
     """Whether the approved request `new` wants the action `job` does: a copy to its tier
     (the artifact's, or on the serving tier a dependency's), or, for a move or an assignment
-    to a colder tier, the removal of a copy on a hotter one."""
+    to a colder tier, the removal of a copy on a hotter one (the artifact's, or on the
+    serving tier a dependency's)."""
     if new is None:
         return False
+    if job.op == "remove" and job.artifact_id != new.artifact_id:
+        return (new.off_serving is not None and job.tier.role == TierRole.serving
+                and job.artifact_id in {a.id for a in closure(session, new.artifact)})
     if job.op == "remove":
-        return (job.artifact_id == new.artifact_id and (new.assign or new.remove_hotter)
-                and job.tier.level < new.tier.level)
+        return (new.assign or new.remove_hotter) and job.tier.level < new.tier.level
     return (job.tier_id == new.tier_id and job.artifact_id in
             {a.id for a in request_members(session, new.artifact, new.members)})
 
@@ -166,9 +195,11 @@ def _needs(session: Session, new: MoveRequest | None, job: TransferJob) -> bool:
 def _withdraw_jobs(session: Session, old: MoveRequest, new: MoveRequest | None = None) -> None:
     """The queued jobs of `old`, an approved one-time move just cancelled or replaced by
     `new`, go with it (issue 106). Jobs are not linked to requests: these are the queued
-    `request` jobs of its artifact, and on the serving tier of the dependencies it brings.
+    `request` jobs of its artifact, and on the serving tier of the dependencies it brings
+    or takes off.
     A running job is left to finish. A job `new` wants is kept and carries `new`'s reason
-    from now on, and so is a dependency's copy another approved request still brings."""
+    from now on, and so is a dependency's copy another approved request still brings, or its
+    removal when another one takes it off too."""
     arts = {a.id for a in request_members(session, old.artifact, old.members)}
     jobs = session.scalars(select(TransferJob).where(
         TransferJob.artifact_id.in_(arts), TransferJob.rule == "request",
@@ -177,7 +208,8 @@ def _withdraw_jobs(session: Session, old: MoveRequest, new: MoveRequest | None =
         MoveRequest.state == MoveState.approved.value,
         MoveRequest.id != old.id)).all()
     for job in jobs:
-        if job.artifact_id != old.artifact_id and job.tier_id != old.tier_id:
+        if (job.artifact_id != old.artifact_id and job.tier_id != old.tier_id
+                and not (job.op == "remove" and old.off_serving is not None)):
             continue   # a dependency's job this request did not ask for
         if _needs(session, new, job):
             if new is not None and not new.assign:
@@ -214,6 +246,8 @@ def _apply(session: Session, req: MoveRequest) -> None:
         _finish(req, MoveState.done, f"assigned to {req.tier.name}")
     else:
         req.state = MoveState.approved.value
+        if req.remove_hotter and _serving_copy(session, req.artifact):
+            req.off_serving = False
 
 
 def request_move(session: Session, artifact: str | int, tier: str | int, source: auto.Source,
@@ -223,8 +257,10 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
 
     assign=False is a one-time move: the artifact is copied to the tier, and if the tier is
     colder than a tier that holds it, those hotter copies are removed once the new copy is
-    verified. assign=True assigns the artifact to the tier, which lasts; it removes hotter
-    copies in the same way. `remove_hotter` says so for both (`removes_hotter`).
+    verified, and with a serving copy those of the dependencies nothing else there needs
+    (`dependencies_left`). assign=True assigns the artifact to the tier, which lasts; it
+    removes the artifact's hotter copies in the same way. `remove_hotter` says so for both
+    (`removes_hotter`).
     """
     settings = auto.load(session)
     mode = getattr(settings.requests, source)
@@ -297,7 +333,8 @@ def approved_moves(session: Session) -> list[tuple[MoveRequest, Move]]:
     ).all()
     return [(r, Move(r.artifact.label, r.tier.name, r.remove_hotter, r.source,
                      tuple(a.label for a in request_members(session, r.artifact, r.members)
-                           if a.id != r.artifact_id) if r.members is not None else None))
+                           if a.id != r.artifact_id) if r.members is not None else None,
+                     r.off_serving))
             for r in rows]
 
 
@@ -316,8 +353,20 @@ def settle(session: Session) -> None:
                     "the artifact was superseded, assigned or removed since")
             continue
         there = not missing_on(session, art, req.tier, req.members)
-        if there and not (req.remove_hotter and on_hotter(session, art, req.tier)):
+        if req.off_serving is False and not _serving_copy(session, art):
+            req.off_serving = True
+        copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
+                                 .options(selectinload(Copy.tier))).all()
+        if there and not _to_remove(req, copies) and not dependencies_left(session, req):
             _finish(req, MoveState.done, f"on {req.tier.name}")
+
+
+def _to_remove(req: MoveRequest, copies: Sequence[Copy]) -> list[Copy]:
+    """The artifact's copies `req` still has to remove: those on hotter tiers. Not one on
+    the serving tier after `req` took it off there: that copy came back since."""
+    return [c for c in copies if req.remove_hotter and c.tier.level < req.tier.level
+            and c.state.value in OCCUPYING
+            and not (req.off_serving and c.tier.role == TierRole.serving)]
 
 
 def list_moves(session: Session, limit: int = 30) -> list[MoveRequest]:
@@ -357,13 +406,13 @@ def status(session: Session, req: MoveRequest, settings: Settings,
                            .order_by(TransferJob.id)).all()
     missing = missing_on(session, art, req.tier, req.members)
     if missing:   # the copies to the tier, the artifact's and its dependencies'
-        steps = _copy_steps(session, art, missing, req.tier, settings, proposal, now)
-    elif req.remove_hotter:
-        steps = [_step(session, art.label, c.tier, ("remove",), jobs, settings, proposal, now)
-                 for c in copies
-                 if c.tier.level < req.tier.level and c.state.value in OCCUPYING]
+        steps = _steps(session, art, missing, req.tier, COPIES, settings, proposal, now)
     else:
-        steps = []
+        steps = [_step(session, art.label, c.tier, REMOVES, jobs, settings, proposal, now)
+                 for c in _to_remove(req, copies)]
+        if left := dependencies_left(session, req):
+            serving = session.scalars(select(Tier).where(Tier.role == TierRole.serving)).one()
+            steps += _steps(session, art, left, serving, REMOVES, settings, proposal, now)
     return move_status(steps)
 
 
@@ -373,20 +422,21 @@ def copy_status(session: Session, art: Artifact, tier: Tier, settings: Settings,
     artifact assigned to the tier), in the phases of a move request. Changes nothing."""
     if proposal is None:
         return MoveStatus("blocked", "no serving tier: nothing is moved")
-    return move_status(_copy_steps(session, art, missing_on(session, art, tier), tier,
-                                   settings, proposal, now or utcnow()))
+    return move_status(_steps(session, art, missing_on(session, art, tier), tier, COPIES,
+                              settings, proposal, now or utcnow()))
 
 
-def _copy_steps(session: Session, main: Artifact, arts: list[Artifact], tier: Tier,
-                settings: Settings, proposal: Proposal,
-                now: dt.datetime) -> list[MoveStatus]:
-    """The copy step to `tier` of each of `arts` (`main` and the dependencies it is missing
-    there), each read from its own jobs. A dependency's reason names it."""
+def _steps(session: Session, main: Artifact, arts: list[Artifact], tier: Tier,
+           ops: tuple[str, ...], settings: Settings, proposal: Proposal,
+           now: dt.datetime) -> list[MoveStatus]:
+    """One step on `tier` of each of `arts` (`main` and its dependencies): the copy there of
+    those it is missing, or the removal of those that leave it, each read from its own jobs.
+    A dependency's reason names it."""
     steps = []
     for a in arts:
         jobs = session.scalars(select(TransferJob).where(TransferJob.artifact_id == a.id)
                                .order_by(TransferJob.id)).all()
-        st = _step(session, a.label, tier, ("copy", "download"), jobs, settings, proposal, now)
+        st = _step(session, a.label, tier, ops, jobs, settings, proposal, now)
         if a.id != main.id:
             st = MoveStatus(st.phase, f"dependency {a.label}: {st.reason or st.phase}",
                             st.progress)
