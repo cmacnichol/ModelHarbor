@@ -1,0 +1,52 @@
+name: Re-run jobs that got no runner
+
+# Sometimes GitHub never finds a hosted runner for the macOS job. The job then ends as
+# "cancelled" with no step run, and the CI run as "failure". This re-runs that job alone,
+# once per CI run. Nothing is reported as passed: the CI run stays failed until the job has
+# run and passed. Jobs that did run, and failed, are left alone.
+#
+# GitHub runs this file from the default branch, with a write token, also for pull requests
+# from forks. So it must never check out or run anything from the CI run it looks at.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    # A run that a newer push or a person cancelled ends as "cancelled", not "failure".
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run the job no runner picked up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')
+          if [ -z "$jobs" ]; then
+            echo "Every job got a runner, so nothing is re-run."
+            exit 0
+          fi
+          # CI keeps one run per branch, so re-running an old run would cancel a newer one.
+          newest=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -f per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $newest is newer than $RUN_ID, so nothing is re-run."
+            exit 0
+          fi
+          # GitHub accepts one job per run at a time. Were there a second one, its request is
+          # refused and this step fails, which leaves that job to be re-run by hand.
+          for job in $jobs; do
+            gh api --method POST "repos/$REPO/actions/jobs/$job/rerun"
+            echo "::notice::Job $job of CI run $RUN_ID got no runner and is run again."
+          done
