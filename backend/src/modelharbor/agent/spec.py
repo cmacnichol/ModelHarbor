@@ -70,6 +70,25 @@ VIEWS_ROOT, VIEWS_HIDDEN = "mlx-views", ".modelharbor-views"
 PROBE_PREFIX = ".modelharbor-probe-"  # + the agent's name: the write check's file
 ACCESS_INTERVAL_S = 1800.0             # the read and write checks run this often
 REACH_RECHECK_S = 60.0                 # a tier reported not reached is looked at this often
+# A copy or download starts only with this share of its bytes free on top of them.
+FREE_MARGIN = 0.05
+# A tier's free space that moved this much since the last tier report is reported at the next
+# look (every REACH_RECHECK_S), not at the next scheduled check.
+SPACE_CHANGE_BYTES = 1_000_000_000
+# In the reason of a job released for too little free space. The service reads it, so a job of
+# an agent from before SPACE_CHANGE_BYTES is known by it too: keep the wording.
+NO_SPACE = " free and this needs "
+
+
+def space_needed(size: int, margin: float = FREE_MARGIN) -> int:
+    """Free bytes a tier must have before a transfer of `size` bytes starts."""
+    return int(size * (1 + margin))
+
+
+def lacked_space(reason: str | None) -> bool:
+    """Whether an agent released a job because its tier had too little free space."""
+    return NO_SPACE in (reason or "")
+
 
 Status = Literal["done", "failed", "released", "cancelled", "lost"]
 
