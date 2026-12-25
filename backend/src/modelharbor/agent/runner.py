@@ -37,6 +37,7 @@ from modelharbor.agent.spec import (
     REACH_RECHECK_S,
     SCAN_PAGE_FILES,
     SCAN_PAGE_MODELS,
+    SPACE_CHANGE_BYTES,
     JobResult,
     JobSpec,
 )
@@ -160,7 +161,8 @@ def tier_report(cfg: AgentConfig, folders: dict[str, str] | None = None,
 
 def reach_key(info: dict) -> tuple:
     """What decides whether the service has a tier reached, from one tier report entry:
-    a report is sent again only when this changes (issue 117). Free space is left out."""
+    a report is sent again only when this changes (issue 117) or its free space moved
+    enough (SPACE_CHANGE_BYTES)."""
     return (info.get("present"), info.get("marker"), info.get("storage"), info.get("why"),
             info.get("folder"), info.get("read"), info.get("write"))
 
@@ -361,6 +363,7 @@ class Agent:
         # tiers it does not have reached. Every `reach_s` the tiers are looked at again.
         self.reach_s = reach_s
         self._sent: dict[str, tuple] = {}
+        self._sent_free: dict[str, int | None] = {}   # free bytes per tier in that report
         self._down: set[str] = set()
         self._resend = False
         # Views (issue 268): a pass is due at the start and after each job; where the last
@@ -540,21 +543,34 @@ class Agent:
         """The service took this tier report: remember what it says per tier."""
         self._resend = False
         self._sent = {name: reach_key(info) for name, info in report.items()}
+        self._sent_free = {name: info.get("free") for name, info in report.items()}
         self._down = {name for name, info in report.items()
                       if not reached(info, self.markers.get(name))}
+
+    def _space_moved(self, least: int) -> bool:
+        """A tier's free space, as last looked at, is `least` bytes or more away from what
+        the service last took (or was read in only one of the two)."""
+        for name, info in self._reports.items():
+            free, sent = info.get("free"), self._sent_free.get(name)
+            if free != sent and (free is None or sent is None or abs(free - sent) >= least):
+                return True
+        return False
 
     def report_access(self) -> bool:
         """Send a scheduled report only if full checks are due."""
         return self._report_checks(look=False)
 
-    def report_reach(self, names: list[str] | None = None) -> bool:
-        """Send a report on a reach change or when full checks are due."""
-        return self._report_checks(look=True, names=names)
+    def report_reach(self, names: list[str] | None = None,
+                     least: int = SPACE_CHANGE_BYTES) -> bool:
+        """Send a report on a reach change, when a tier's free space moved by `least` bytes
+        or more, or when full checks are due."""
+        return self._report_checks(look=True, names=names, least=least)
 
-    def _report_checks(self, look: bool, names: list[str] | None = None) -> bool:
+    def _report_checks(self, look: bool, names: list[str] | None = None,
+                       least: int = SPACE_CHANGE_BYTES) -> bool:
         with self._report_lock:
             checked = self.run_checks(names=names, look=look)
-            if not checked and not self._resend:
+            if not checked and not self._resend and not self._space_moved(least):
                 return False
             report = self._reports.copy()
             # A lost answer does not tell us whether the service took the report.
@@ -567,19 +583,19 @@ class Agent:
                          f"not reached ({report[name].get('why') or 'see the tier report'})")
             return True
 
-    def recheck(self, names: list[str]) -> None:
-        """After a job or scan on these tiers was released or failed: report a tier whose
-        state changed. A report that cannot be sent now is sent by the access loop."""
+    def recheck(self, names: list[str], least: int = SPACE_CHANGE_BYTES) -> None:
+        """After a job on these tiers ended, or a scan failed: report a tier whose state or
+        free space changed. A report that cannot be sent now is sent by the access loop."""
         try:
-            self.report_reach(names)
+            self.report_reach(names, least)
         except (Unreachable, Refused) as e:
             log.debug("tier report not sent: %s", e)
 
     def access_pass(self) -> bool:
         """One pass of the access loop: the scheduled checks when due, otherwise a look at
-        each tier's root, mount, folder and marker (no file written), with a report only
-        when one changed. A tier in use by a job or scan gets the look alone. True when a
-        report was sent."""
+        each tier's root, mount, folder, marker and free space (no file written), with a
+        report only when one changed. A tier in use by a job or scan gets the look alone.
+        True when a report was sent."""
         return self.report_reach()
 
     def _access_loop(self) -> None:
@@ -759,6 +775,9 @@ class Agent:
             # A root, mount, folder or marker that went away is reported now, not at the
             # next scheduled check (issue 117); nothing is sent when no tier changed.
             self.recheck(spec.tiers)
+        elif result.status in ("done", "cancelled"):
+            # It took or made room: whatever waits for room is judged by what is free now.
+            self.recheck(spec.tiers, least=1)
         return result
 
     def finish(self, spec: JobSpec, result: JobResult) -> None:

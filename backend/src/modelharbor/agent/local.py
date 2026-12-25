@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -234,6 +235,18 @@ class LocalAgent:
             ran.append(tier.name)
         session.commit()
         return ran
+
+    def check_space(self, session: Session) -> None:
+        """Let a job that waits for room on a tier this agent works run as soon as the tier
+        has it. A host agent's tier reports do the same for its tiers."""
+        def free(tier: Tier) -> int | None:
+            root = roots.local_folder(tier, self.settings)
+            try:
+                return shutil.disk_usage(root).free if root is not None else None
+            except OSError:
+                return None
+        dispatch.space_seen(session, self.settings, None, free)
+        session.commit()
 
     @staticmethod
     def _reach(tier: Tier, root: Path, result: dict) -> tuple[bool, str | None]:
@@ -496,6 +509,7 @@ class Worker:
             jobq.reconcile(session, idle_days)
             self.agent.sweep(session)
             self.agent.check_access(session)
+            self.agent.check_space(session)
             self.agent.tend_views(session)
             found.park_scans(session, self.settings)
             self.agent.run_scans(session)

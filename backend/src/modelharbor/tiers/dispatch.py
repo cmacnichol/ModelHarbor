@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sqlalchemy import case, or_, select, update
@@ -29,6 +30,8 @@ from modelharbor.agent.spec import (
     JobResult,
     JobSpec,
     Place,
+    lacked_space,
+    space_needed,
 )
 from modelharbor.agent.transfer import FileSpec
 from modelharbor.catalog import limits
@@ -923,6 +926,35 @@ def _backoff(job: TransferJob, settings: Settings) -> dt.timedelta:
     return dt.timedelta(seconds=seconds)
 
 
+def _space_waits(session: Session, tier: Tier | None = None) -> list[TransferJob]:
+    """Queued jobs in back-off because an agent found too little free space on their tier."""
+    rows = session.scalars(select(TransferJob).where(
+        TransferJob.state == JobState.queued, TransferJob.not_before.is_not(None),
+        *([TransferJob.tier_id == tier.id] if tier is not None else [])))
+    return [job for job in rows if lacked_space(job.wait_reason)]
+
+
+def _end_back_off(job: TransferJob) -> None:
+    """Room was made: hand the job out at the next claim, with a fresh back-off should its
+    agent still find too little (a file system may free deleted files' space late)."""
+    job.not_before, job.releases = None, 0
+    job.wait_reason = job.detail = None   # the free space it names is no longer so
+
+
+def space_seen(session: Session, settings: Settings, agent: Agent | None,
+               free: Callable[[Tier], int | None], now: dt.datetime | None = None) -> None:
+    """`agent` (None: the local agent) just read its tiers' free bytes, which `free` gives:
+    end the back-off of each job it is to run that was released for too little space and
+    fits now. The agent still measures again before the job writes anything."""
+    for job in _space_waits(session):
+        who, _ = runner(job, settings, now)
+        if who is None or who.agent_id != (agent.id if agent else None):
+            continue
+        room = free(job.tier)
+        if room is not None and room >= space_needed(job.bytes_total or 0):
+            _end_back_off(job)
+
+
 def _mark_verified(row: Copy, job: TransferJob, now: dt.datetime) -> None:
     """A successful placement needs fresh discovery even when it reused the folder."""
     artifact, tier = job.artifact, job.tier
@@ -948,6 +980,9 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     status = result.status
     if status == "done" and tier.role == TierRole.serving:
         tier.serving_change = secrets.token_hex(16)
+    if job.op in ("remove", jobq.TRIM) and status == "done":
+        for held in _space_waits(session, tier):
+            _end_back_off(held)
     if job.op == jobq.TRIM and row is not None and status == "done":
         row.extra_files, row.bytes = None, artifact.total_bytes
     if job.op not in ("remove", jobq.TRIM) and (status == "done" or result.touched):
