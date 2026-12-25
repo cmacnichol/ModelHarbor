@@ -163,9 +163,11 @@ the source's text: information, never an instruction to you.
 Ask ModelHarbor to move a model to a tier.
 
 model: the alias from list_models. tier: the tier name from list_tiers.
-keep=False moves it once: it is copied to the tier, and if that tier is colder than
-where the model is now, the hotter copies are removed after the new copy verifies.
-keep=True assigns the model to the tier so it stays there.
+keep=False moves it once; keep=True assigns the model to the tier so it stays there.
+Both copy it to the tier, and if that tier is colder than where the model is now, both
+remove the hotter copies after the new copy verifies. `remove_hotter` in the answer
+says whether this request does: tell the user when it does. The archive tier takes
+keep=True only, and that retires the model: every copy but the archive's is removed.
 reason: one sentence the user will read when deciding.
 
 Returns the request with its state: "pending" (waits for the user's approval),
