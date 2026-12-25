@@ -43,24 +43,11 @@ jobs:
         run: uv run python scripts/gen_reference.py --check
 
   # The same suite against PostgreSQL (docs/adr/0002), at the major version the homelab
-  # deployment uses. The container lives only for this job; its password is a throwaway.
+  # deployment uses. The container lives only for this job; its password is a throwaway. A step
+  # starts it, not `services:`, because a service image has no second registry to fall back to.
   backend-postgres:
     name: backend (ubuntu-latest, PostgreSQL 18)
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:18
-        env:
-          POSTGRES_USER: modelharbor
-          POSTGRES_PASSWORD: ci-throwaway
-          POSTGRES_DB: modelharbor_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U modelharbor -d modelharbor_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       MODELHARBOR_TEST_DATABASE_URL: postgresql+psycopg://modelharbor:ci-throwaway@localhost:5432/modelharbor_test
     defaults:
@@ -68,6 +55,20 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - name: Start PostgreSQL
+        working-directory: .
+        run: |
+          registry=$(bash .github/scripts/pull-official-images.sh postgres:18)
+          docker run -d --name mh-ci-postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=modelharbor -e POSTGRES_PASSWORD=ci-throwaway \
+            -e POSTGRES_DB=modelharbor_test "$registry/postgres:18"
+          # Over TCP: while the image sets up its database it answers on the socket only.
+          for _ in $(seq 1 30); do
+            docker exec mh-ci-postgres pg_isready -h 127.0.0.1 -U modelharbor -d modelharbor_test && exit 0
+            sleep 2
+          done
+          docker logs mh-ci-postgres
+          exit 1
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
@@ -104,8 +105,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Pulling is a step of its own so that only a failed pull is tried again: the build runs
+      # once, and any error in it fails the job.
+      - name: Pull base images
+        id: base
+        run: |
+          mapfile -t images < <(sed -n 's|^FROM [$]{OFFICIAL_IMAGES}/\([^ ]*\).*|\1|p' Dockerfile | sort -u)
+          registry=$(bash .github/scripts/pull-official-images.sh "${images[@]}")
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
       - name: Build
-        run: docker build --build-arg OFFICIAL_IMAGES=public.ecr.aws/docker/library -t modelharbor:ci .
+        run: docker build --build-arg OFFICIAL_IMAGES=${{ steps.base.outputs.registry }} -t modelharbor:ci .
       - name: Refuses to start on all interfaces without the token or the proxy setting
         run: |
           set +e
