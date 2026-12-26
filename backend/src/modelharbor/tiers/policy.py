@@ -162,6 +162,9 @@ class Move:
     remove_hotter: bool = False
     asked_by: str = ""
     members: tuple[str, ...] | None = None  # exact dependencies for a scoped serving move
+    # MoveRequest.off_serving: set when the move takes the artifact off the serving tier, and
+    # True once it has, from when only its dependencies are left to take off.
+    off_serving: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -211,6 +214,28 @@ class Proposal:
     warnings: list[str] = field(default_factory=list)
     usage_before: dict[str, int] = field(default_factory=dict)
     usage_after: dict[str, int] = field(default_factory=dict)
+
+
+def leaving_dependencies(alias: str, arts: Mapping[str, ArtifactView], tiers: list[TierSpec],
+                         moves: tuple[Move, ...]) -> list[str]:
+    """The dependencies that leave the serving tier next, after `alias`, a model a one-time
+    move takes off it (issue 329): those there with no assigned tier and with a verified copy
+    on a ready tier, that nothing there needs, nor a model an approved request brings there.
+    An artifact needs every dependency linked to it, a draft included, so none leaves before
+    `alias`, and a dependency's own go after it. The guards are not read here: a dependency
+    one of them holds is still to leave."""
+    hot = next((t.name for t in tiers if t.role == "serving"), None)
+    ready = [t.name for t in tiers if t.role == "ready"]
+    there = {a.alias for a in arts.values() if a.copies.get(hot) in OCCUPYING}
+    needed = {d for x in there | {m.alias for m in moves if m.tier == hot} if x in arts
+              for d in arts[x].deps}
+    of_it = [alias]
+    for x in of_it:   # grows while it is read: the dependencies of dependencies too
+        of_it += [d for d in dict.fromkeys(arts[x].deps if x in arts else ())
+                  if d not in of_it]
+    return [d for d in of_it[1:] if d in there and d not in needed
+            and arts[d].policy == "cached"
+            and any(arts[d].copies.get(t) == "verified" for t in ready)]
 
 
 class _Planner:
@@ -662,7 +687,8 @@ class _Planner:
 
     def rule_requests(self, moves: tuple[Move, ...]) -> None:
         """Approved move requests. Same shape as an assignment, for one move: copy to the
-        tier; a move to a colder tier then removes the hotter copies. Guards apply."""
+        tier; a move to a colder tier then removes the hotter copies, and after the serving
+        copy those of the dependencies nothing else there needs. Guards apply."""
         for m in moves:
             a = self.arts.get(m.alias)
             if a is None or m.tier not in self.tier:
@@ -680,8 +706,16 @@ class _Planner:
             elif m.remove_hotter:
                 level = self.tier[m.tier].level
                 for t in self.tiers:
+                    if m.off_serving and t.name == self.hot:
+                        continue   # it took that copy off: one there now came back since
                     if t.level < level and m.alias in self.present[t.name]:
                         self.remove(m.alias, t.name, "request", why)
+        for m in moves:
+            if m.off_serving is None:
+                continue
+            for dep in leaving_dependencies(m.alias, self.arts, self.tiers, moves):
+                self.remove(dep, self.hot, "request", f"dependency of {m.alias}, taken off "
+                                                      f"{self.hot} with it")
 
     def rule_pressure(self) -> None:
         for t in self.tiers:

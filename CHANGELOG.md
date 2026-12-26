@@ -24,7 +24,7 @@ This will be 1.0, the first release. It is meant for one person running local mo
 ### Move models between storage tiers
 
 - Define up to ten tiers, from the fast disk the engines read to an archive, each with a role, a budget and an agent that does its file work.
-- Assign a model to a tier and the copies follow in the background, or leave it automatic. Assigned to a colder tier, its hotter copies go only after the new copy is verified.
+- Assign a model to a tier and the copies follow in the background, or leave it automatic. Assigned to a colder tier, its hotter copies go only after the new copy is verified. A model moved off the serving tier takes its draft along when no other model there needs it.
 - With an archive tier, every model is meant to keep a copy there: a download makes one, and for other models it is proposed.
 - ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model. An engine you do not list is not seen, and the pages warn when none is.
 - Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
