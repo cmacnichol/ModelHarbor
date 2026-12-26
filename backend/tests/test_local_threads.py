@@ -57,6 +57,7 @@ class Share:
 
     def __init__(self, monkeypatch):
         self.root: Path | None = None
+        self.at_copy: Path | None = None   # goes at the start of the next copy that uses it
         self.back = threading.Event()
         self.back.set()
         self.listings = 0       # that blocked
@@ -70,6 +71,8 @@ class Share:
             return listed(path)
 
         def copy_one(src, dst, *args):
+            if self.at_copy and (self.under(src, self.at_copy) or self.under(dst, self.at_copy)):
+                self.stop(self.at_copy)
             if self.gone(src) or self.gone(dst):
                 self.working.set()
                 self.wait()
@@ -89,15 +92,24 @@ class Share:
             return False
         if isinstance(path, int):   # a folder shutil.rmtree has open (macOS, Linux)
             return False
+        return self.under(path, self.root, exact)
+
+    @staticmethod
+    def under(path, root: Path, exact: bool = False) -> bool:
         plain = transfer.plain_path(Path(path))
-        return plain == self.root or (not exact and self.root in plain.parents)
+        return plain == root or (not exact and root in plain.parents)
 
     def wait(self) -> None:
         assert self.back.wait(30)
 
     def stop(self, root: Path) -> None:
-        self.root = root
+        self.root, self.at_copy = root, None
         self.back.clear()
+
+    def stop_at_copy(self, root: Path) -> None:
+        """Stop once a copy runs. Stopped before it, a look may say so first on a slow
+        machine, and the job then waits instead of hanging."""
+        self.at_copy = root
 
     def answer(self) -> None:
         self.back.set()
@@ -134,7 +146,7 @@ class World:
     def hang_a_copy(self, on: str = "flash") -> int:
         """A copy from flash to slow that hangs because the share of `on` is gone."""
         art = _artifact(self.roots, on="flash")
-        self.share.stop(self.roots[on])
+        self.share.stop_at_copy(self.roots[on])
         _assign(self.client, art, "slow")
         self.worker.wake()
         assert self.share.working.wait(10)
@@ -470,7 +482,7 @@ def test_the_service_stops_while_a_job_hangs(world, monkeypatch):
     with TestClient(app):
         worker = app.state.worker
         _until(lambda: len(world.reached()) == len(LOCAL), "the first checks")
-        world.share.stop(world.roots["flash"])
+        world.share.stop_at_copy(world.roots["flash"])
         _assign(world.client, art, "slow")
         worker.wake()
         assert world.share.working.wait(10)
