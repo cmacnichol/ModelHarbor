@@ -112,6 +112,24 @@ def missing_on(session: Session, art: Artifact, tier: Tier,
                 Copy.state == CopyState.verified)) is None]
 
 
+def on_hotter(session: Session, art: Artifact, tier: Tier) -> bool:
+    """Whether `art` has a copy on a tier hotter than `tier`."""
+    return session.scalars(
+        select(Copy.id).join(Tier, Copy.tier_id == Tier.id)
+        .where(Copy.artifact_id == art.id, Tier.level < tier.level,
+               Copy.state.in_(OCCUPYING)).limit(1)).first() is not None
+
+
+def removes_hotter(session: Session, req: MoveRequest) -> bool:
+    """Whether the request takes copies off hotter tiers, which the user is to know before
+    approving it. An assignment removes what is hotter when it is approved, so while it
+    waits this is read from the copies there are now. A one-time move keeps the answer it
+    was given when it was made: that is what it does."""
+    if req.assign and req.state == MoveState.pending.value:
+        return on_hotter(session, req.artifact, req.tier)
+    return req.remove_hotter
+
+
 def _finish(req: MoveRequest, state: MoveState, detail: str) -> None:
     req.state, req.detail, req.finished = state.value, detail, utcnow()
 
@@ -190,6 +208,7 @@ def _apply(session: Session, req: MoveRequest) -> None:
     one-time move stays approved until its copies are in place."""
     _replace(session, req, OPEN)
     if req.assign:
+        req.remove_hotter = on_hotter(session, req.artifact, req.tier)
         # Another client's request stays that client's, also once the user approved it.
         req.artifact.assign(req.tier, by_user=req.source == "ui")
         _finish(req, MoveState.done, f"assigned to {req.tier.name}")
@@ -204,7 +223,8 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
 
     assign=False is a one-time move: the artifact is copied to the tier, and if the tier is
     colder than a tier that holds it, those hotter copies are removed once the new copy is
-    verified. assign=True assigns the artifact to the tier, which lasts.
+    verified. assign=True assigns the artifact to the tier, which lasts; it removes hotter
+    copies in the same way. `remove_hotter` says so for both (`removes_hotter`).
     """
     settings = auto.load(session)
     mode = getattr(settings.requests, source)
@@ -231,15 +251,13 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
                 members is None or art.assigned_tier_id != dest.id):
             raise MoveError(f"{art.alias} is assigned to {art.assigned_tier.name}; a one-time "
                             "move would be undone. Ask for an assignment (assign) instead")
-    copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
-                             .options(selectinload(Copy.tier))).all()
-    hotter = any(c.tier.level < dest.level and c.state.value in OCCUPYING for c in copies)
+    hotter = on_hotter(session, art, dest)
     # Already there means with every dependency: a missing one is what the move brings.
     if not assign and not hotter and not missing_on(session, art, dest, members):
         raise MoveError(f"{art.alias} is already on {dest.name}")
 
     req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
-                      remove_hotter=hotter and not assign, members=members, agent_id=agent_id,
+                      remove_hotter=hotter, members=members, agent_id=agent_id,
                       note=limits.cut(note, MoveRequest.note) or None)  # the requester's text
     session.add(req)
     session.flush()
@@ -297,12 +315,8 @@ def settle(session: Session) -> None:
             _finish(req, MoveState.cancelled,
                     "the artifact was superseded, assigned or removed since")
             continue
-        copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)
-                                 .options(selectinload(Copy.tier))).all()
         there = not missing_on(session, art, req.tier, req.members)
-        hotter = any(c.tier.level < req.tier.level and c.state.value in OCCUPYING
-                     for c in copies)
-        if there and not (req.remove_hotter and hotter):
+        if there and not (req.remove_hotter and on_hotter(session, art, req.tier)):
             _finish(req, MoveState.done, f"on {req.tier.name}")
 
 

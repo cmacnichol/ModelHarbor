@@ -69,6 +69,8 @@ class MoveOut(BaseModel):
     tier: str
     source: str
     assign: bool
+    # Whether it takes copies off hotter tiers once the one on `tier` is verified: a one-time
+    # move or an assignment to a colder tier. For an assignment that waits, as things are now.
     remove_hotter: bool
     state: str  # pending (needs approval) | approved (in progress) | done | cancelled
     note: str | None
@@ -93,8 +95,8 @@ def _move_out(session: Session, cfg: Settings, r: MoveRequest,
     st = moves.status(session, r, cfg, proposal)
     return MoveOut(id=r.id, artifact=r.artifact.label, artifact_id=r.artifact_id,
                    tier=r.tier.name, source=r.source, assign=r.assign,
-                   remove_hotter=r.remove_hotter, state=r.state, note=r.note, detail=r.detail,
-                   phase=st.phase, reason=st.reason, progress=st.progress)
+                   remove_hotter=moves.removes_hotter(session, r), state=r.state, note=r.note,
+                   detail=r.detail, phase=st.phase, reason=st.reason, progress=st.progress)
 
 
 def _move(session: Session, move_id: int) -> MoveRequest:
