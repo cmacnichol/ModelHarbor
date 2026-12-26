@@ -240,7 +240,7 @@ def test_a_running_scan_that_hangs_stays_running(world, monkeypatch):
     world.share.stop(world.roots["flash"])
     # The scan starts before the first look knows better.
     monkeypatch.setattr(world.worker._looked, "wait", lambda _t: True)
-    monkeypatch.setattr(world.worker.agent, "_look", _late(world))
+    monkeypatch.setattr(world.worker.agent, "check_access", _late(world))
     world.worker.start()
     assert world.share.working.wait(10)
     _until(lambda: world.reached().get("flash") is False, "flash not reached")
@@ -252,12 +252,14 @@ def test_a_running_scan_that_hangs_stays_running(world, monkeypatch):
 
 
 def _late(world):
-    real = world.worker.agent._look
+    """The checks, held back until the scan hangs. Not each look: all looks share one deadline,
+    and a scan slow to start would have every tier miss it."""
+    real = world.worker.agent.check_access
 
-    def look(*args):
-        world.share.working.wait(5)
-        return real(*args)
-    return look
+    def check_access(*args, **kwargs):
+        world.share.working.wait(10)
+        return real(*args, **kwargs)
+    return check_access
 
 
 def test_a_tier_without_work_turns_not_reached(running):
