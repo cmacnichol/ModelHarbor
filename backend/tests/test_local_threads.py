@@ -244,6 +244,8 @@ def test_a_running_scan_that_hangs_stays_running(world, monkeypatch):
     world.worker.start()
     assert world.share.working.wait(10)
     _until(lambda: world.reached().get("flash") is False, "flash not reached")
+    # Each tier's result is saved by itself, so the others may follow a moment later.
+    _until(lambda: len(world.reached()) == len(LOCAL), "the first checks")
     assert world.scan_row(1)["state"] == "running"
     assert {n: r for n, r in world.reached().items() if n != "flash"} == {
         "slow": True, "cold": True}
