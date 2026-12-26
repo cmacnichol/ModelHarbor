@@ -58,6 +58,7 @@ This will be 1.0, the first release. It is meant for one person running local mo
 ### Install and run it
 
 - One Python package with the service, the agent and the MCP server, and a Dockerfile for one image with all three. SQLite by default, PostgreSQL as an option.
+- A [guide](docs/guides/backup.md) to back up and restore the database and to go back to an earlier build, and a command that copies an SQLite database to PostgreSQL.
 - The service listens on the local machine only by default, and refuses any other address unless an admin token is set or a reverse proxy with single sign-on is declared. It answers only to host names you list in `allowed_hosts`, and refuses changes that another website sends through your browser ([README](README.md#security)). Each agent has its own token, which you can replace or revoke.
 - The service, the agent and the MCP server say which version and commit they were built from: with `--version`, in `GET /api/health` and on the Agents page.
 

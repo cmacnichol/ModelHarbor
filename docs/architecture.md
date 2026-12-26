@@ -30,6 +30,7 @@ flowchart LR
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint); values saved in Settings override some of them ("Deployment") | 0 |
 | `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
+| `to_postgres.py` | `modelharbor-to-postgres`: copy an SQLite database into an empty PostgreSQL one ([guide](guides/backup.md#from-sqlite-to-postgresql)) | 2 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
@@ -61,13 +62,13 @@ flowchart LR
 
 ## Deployment
 
-One Python package, `modelharbor`, with the service (`modelharbor`), the host agent (`modelharbor-agent`) and the MCP server (`modelharbor-mcp`). Its wheel carries the built UI (`modelharbor/ui`, added at build time by `backend/hatch_build.py` from `frontend/dist`); a checkout serves `frontend/dist` directly, and `npm run dev` proxies `/api` to the service.
+One Python package, `modelharbor`, with the service (`modelharbor`), the host agent (`modelharbor-agent`), the MCP server (`modelharbor-mcp`) and the one-time copy of an SQLite database to PostgreSQL (`modelharbor-to-postgres`). Its wheel carries the built UI (`modelharbor/ui`, added at build time by `backend/hatch_build.py` from `frontend/dist`); a checkout serves `frontend/dist` directly, and `npm run dev` proxies `/api` to the service.
 
 The service reads `MODELHARBOR_CONFIG`, else `config/harbor.yml` under its home folder: `MODELHARBOR_HOME`, the repository root in a checkout, or `~/.modelharbor` when installed. A relative SQLite path resolves against the same folder.
 
 A value saved on the Settings page is kept in the database and overrides the file's until the page resets it ([ADR 0005](adr/0005-ui-settings-override-harbor-yml.md)).
 
-The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
+The `Dockerfile` builds one image with every command, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
 
@@ -83,13 +84,13 @@ A build also knows the commit it was made from. The wheel build hook asks Git, a
 | the build did not record it | A wheel or image built without Git and without the variable. `uv build` without `--wheel` is one: it builds the wheel from a source archive |
 | with uncommitted changes (beside a commit) | The checkout had changes that are not in that commit |
 
-It is shown by `--version` of the three commands, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`0.1.0+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
+It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`0.1.0+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
 
 ### The old workload table
 
 A database made before issue 269 has a table `workload`. The front door owns workloads ([ADR 0007](adr/0007-the-front-door-owns-workloads.md)) and nothing reads this table any more. Startup drops no table, so it stays, and it may be left there: ModelHarbor never wrote a row to it, and empty it has no effect. A new database does not get it.
 
-If it does hold rows, they put nothing in use, but the foreign key still protects the artifacts they point to. A failed or cancelled import or a dismissed download request then keeps its registry entry, and the job's detail says so. To drop the table, stop the service, back up the database, then:
+If it does hold rows, they put nothing in use, but the foreign key still protects the artifacts they point to. A failed or cancelled import or a dismissed download request then keeps its registry entry, and the job's detail says so. To drop the table, stop the service, [back up the database](guides/backup.md), then:
 
 - SQLite, with the database file (`data/modelharbor.db` under the home folder by default): `python -c "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('DROP TABLE IF EXISTS workload')" <database file>`
 - PostgreSQL, as the service's database user: `psql -h <host> -U <user> -d <database> -c "DROP TABLE IF EXISTS workload"`

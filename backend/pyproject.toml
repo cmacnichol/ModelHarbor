@@ -22,6 +22,7 @@ postgres = ["psycopg[binary]>=3.2"]
 modelharbor = "modelharbor.app:main"
 modelharbor-mcp = "modelharbor.mcp_server:main"
 modelharbor-agent = "modelharbor.agent.cli:main"
+modelharbor-to-postgres = "modelharbor.to_postgres:main"
 
 [dependency-groups]
 dev = [

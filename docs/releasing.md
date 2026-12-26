@@ -81,7 +81,7 @@ docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<X.Y.Z> .
 
 - [ ] Note what runs now: the version and commit of the service and of each agent, from the Agents page
 - [ ] Wait until no transfer is running
-- [ ] Stop the service and back up its database and `config/harbor.yml`. Startup changes the database of an older version, so this copy is the way back
+- [ ] Stop the service and back up its database and `config/harbor.yml` ([guide](guides/backup.md)). Startup changes the database of an older version, so this copy is the way back
 - [ ] Install the new wheel or image and start the service
 - [ ] Upgrade each host agent and restart it: [deploy/agent/README.md](../deploy/agent/README.md), "Upgrading", and the page of its system
 - [ ] Point the install links on the Agents page at the release: `agents.release_tag: v<X.Y.Z>` in `harbor.yml`
@@ -98,4 +98,4 @@ docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<X.Y.Z> .
 - [ ] The Library lists as many models as before, with the same copies
 - [ ] One small transfer, for example a one-time move of a small model to a ready tier, ends as done
 
-**Going back.** Stop the service, put back the database copy, and start the earlier build. Do not start an earlier build on the upgraded database. Agents that were upgraded can stay when the protocol is the same.
+**Going back.** Stop the service, put back the database copy, and start the earlier build: [the steps](guides/backup.md#go-back-to-the-build-before-an-upgrade). Do not start an earlier build on the upgraded database. Agents that were upgraded can stay when the protocol is the same.

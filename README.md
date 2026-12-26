@@ -98,13 +98,13 @@ docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
 - It runs as user `10001:10001`. To match the owner of mounted folders, run it as another user with `--user <uid>:<gid>` (compose and Swarm: `user:`); the data and tier mount points are writable by any user id, and a bind-mounted folder must be writable by the one you choose.
 - `docker run --rm modelharbor modelharbor-agent --help` runs the host agent instead. The health check calls `GET /api/health`.
 
-The database is SQLite by default. To use PostgreSQL instead, install the `postgres` extra (`uv sync --extra postgres`, or `uv tool install "modelharbor[postgres]"`) and set `database_url` to `postgresql://<user>@<host>:5432/<database>`; the password comes only from the environment, never the config file ([ADR 0002](docs/adr/0002-sqlite-default-postgres-in-the-homelab.md)). To run the tests against PostgreSQL, set `MODELHARBOR_TEST_DATABASE_URL` to a database whose name contains `test`: each test gets its own schema there, dropped when it ends.
+The database is SQLite by default. To use PostgreSQL instead, install the `postgres` extra (`uv sync --extra postgres`, or `uv tool install "modelharbor[postgres]"`) and set `database_url` to `postgresql://<user>@<host>:5432/<database>`; the password comes only from the environment, never the config file ([ADR 0002](docs/adr/0002-sqlite-default-postgres-in-the-homelab.md)). [Back up, restore, and move to PostgreSQL](docs/guides/backup.md) has the backup commands for both, and copies an existing SQLite database to PostgreSQL. To run the tests against PostgreSQL, set `MODELHARBOR_TEST_DATABASE_URL` to a database whose name contains `test`: each test gets its own schema there, dropped when it ends.
 
 ## Documentation
 
 | Doc | Contents |
 |---|---|
-| [docs/guides/](docs/guides/README.md) | How to use it: each page, supported engines, llama-swap |
+| [docs/guides/](docs/guides/README.md) | How to use it: each page, supported engines, llama-swap, backup and restore |
 | [docs/reference/](docs/reference/README.md) | Generated from the code: configuration keys, environment variables, HTTP API, MCP tools, command line |
 | [CONTEXT.md](CONTEXT.md) | Vocabulary |
 | [docs/plan.md](docs/plan.md) | Decisions, phases, open questions |
