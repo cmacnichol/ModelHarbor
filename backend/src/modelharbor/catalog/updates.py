@@ -146,18 +146,46 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
     format, the one variant of another that fits is the artifact's, as long as it is the only
     one, is not GGUF, and has weights the artifact selects. It comes back under the recorded
     format, so what is locked from it is an update of this artifact and not another one.
-    Only the update check and applying an update match this loosely: Download, Import and
-    the match of found models keep to the format."""
+    Download and the model page go by the same rule (`library_format`); the match of found
+    models goes by their files."""
     mine = [v for v in variants if v.repo in ("", art.repo)]
     fits = _fitting(art, [v for v in mine if v.format == art.format])
     if fits:
         return fits[0]
+    v = _relabelled(art, mine)
+    return v.model_copy(update={"format": art.format}) if v is not None else None
+
+
+def _relabelled(art: Artifact, mine: Sequence[VariantInfo]) -> VariantInfo | None:
+    """The one of `mine` that is the artifact's under another format label (`variant_for`),
+    for an artifact with no variant of its own format there."""
     if _is_gguf(art):
         return None
     fits = _fitting(art, [v for v in mine if v.format not in ("gguf", art.format)])
     if len(fits) != 1 or not has_weights(filtered_variant(art, fits[0]).files):
         return None
-    return fits[0].model_copy(update={"format": art.format})
+    return fits[0]
+
+
+def library_format(session: Session, v: VariantInfo,
+                   variants: Sequence[VariantInfo]) -> str | None:
+    """The format the library has `v` under when the source labels it with another one, or
+    None (issue 348). `v` is one of `variants`, those of its repository at one commit. An
+    entry of the variant's own format comes first; then the one the update check follows
+    with this variant, with the same quantization. Of several, the one a download goes to
+    (`registry.pick_entry`): at the variant's commit, else in the default folder."""
+    if v.format == "gguf":
+        return None
+    entries = [a for a in session.scalars(select(Artifact).where(
+        Artifact.superseded_by_id.is_(None), Artifact.repo == v.repo).options(
+        selectinload(Artifact.files)).order_by(Artifact.id))
+        if a.quantization == v.quantization]
+    if any(a.format == v.format for a in entries):
+        return None
+    fits = [a for a in entries
+            if (own := variant_for(a, variants)) is not None and own.key == v.key]
+    fits.sort(key=lambda a: (a.revision != v.revision, a.folder is not None))
+    return fits[0].format if fits else None
 
 
 def _is_gguf(art: Artifact) -> bool:

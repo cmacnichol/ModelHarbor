@@ -10,7 +10,7 @@ import { cardHeadings } from "../cardHeadings";
 import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
-import { pickVariant, type ModelAt } from "../modelLink";
+import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
 import { appliesItself, asksFirstText, updateWarning } from "../updateText";
@@ -198,7 +198,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     const same = current.filter(
       (a) =>
         a.repo === v.repo &&
-        a.format === v.format &&
+        isRecordedAs(v, a.format) &&
         (perRepo(v.repo) === 1 || (a.quantization ?? "default") === (v.quantization ?? "default")),
     );
     return (

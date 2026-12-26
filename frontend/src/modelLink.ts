@@ -28,6 +28,7 @@ interface VariantLike {
   revision: string | null;
   format: string;
   quantization: string | null;
+  library_format?: string | null;
 }
 
 const COMMIT = /^[0-9a-f]{40}$/i;
@@ -71,6 +72,13 @@ export function parseModelAt(query: string): ModelAt {
 
 const same = (a: string | null, b: string | null) => (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
 
+// Whether an entry recorded with `format` can be this variant: the source's label for it, or the
+// one its entry in the library has when the source labels the same files otherwise. The service
+// decides which entry that is (docs/tiering.md, "Update check"), as it does for a download.
+export function isRecordedAs(v: Pick<VariantLike, "format" | "library_format">, format: string): boolean {
+  return format === v.format || format === v.library_format;
+}
+
 // The variant the address asks for: the repository's own, with that format and quantization
 // (compared as the update check compares them), at that commit when the variant names one.
 // Undefined when the address asks for no variant or the page has none like it.
@@ -79,7 +87,7 @@ export function pickVariant<V extends VariantLike>(variants: V[], repo: string, 
   return variants.find(
     (v) =>
       (v.repo === "" || v.repo === repo) &&
-      v.format === at.format &&
+      isRecordedAs(v, at.format!) &&
       same(v.quantization, at.quantization) &&
       (!at.revision || !v.revision || v.revision === at.revision),
   );

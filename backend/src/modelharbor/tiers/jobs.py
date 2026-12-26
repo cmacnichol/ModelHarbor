@@ -45,7 +45,6 @@ from modelharbor.tiers.policy import (
     PROJECTOR,
     REDOWNLOAD,
     REMOVE_MODEL,
-    TRANSFERRING,
     UPDATE,
     UPDATE_COPY,
     Action,
@@ -59,6 +58,7 @@ from modelharbor.tiers.policy import (
     archive_wait,
     evaluate,
     size_text,
+    waits_for_transfer,
 )
 from modelharbor.tiers.state import artifact_views, copy_routing, tier_specs
 
@@ -580,7 +580,7 @@ def refresh_source(session: Session, job: TransferJob, action: Action | None,
         detail = next((b.reason for b in proposal.blocked
                        if b.op == "copy" and b.alias == job.artifact.label
                        and b.tier == job.tier.name
-                       and (isinstance(b, SourceWait) or b.reason == TRANSFERRING)), None)
+                       and (isinstance(b, SourceWait) or waits_for_transfer(b))), None)
         # A download proposal cannot spend an existing copy approval. Keep that
         # approval while the route is missing, until a download actually starts.
         if job.state == JobState.queued and any(

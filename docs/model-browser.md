@@ -109,7 +109,7 @@ A Download click and a download request both use the repository name returned by
 
 `POST /api/downloads` does three things in one request and fetches no weights:
 
-1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias.
+1. **Registry entry.** A variant is identified by repository, format and quantization, and has one alias. When the source labels an artifact's files with another format than the Library records, the variant is still that artifact, here and on the page ([tiering.md](tiering.md), "Update check", "Which variant"); the entry keeps the format it has.
    - Not in the registry: a new artifact under the alias. A taken alias is refused.
    - In the registry at this commit: that artifact is used, so an imported entry with no copies can be downloaded, and one with a copy can be downloaded to another tier.
    - **Removed** from the library (Remove model): downloading the variant again restores the entry under its alias, with its lock, note and tags, at this commit; at another commit the rules below apply. The Library's **Download again** opens this page at the removed model's commit with its variant selected (`#model/<owner>/<repo>?revision=<commit>&format=<format>&quantization=<label>`), so the click on Download restores that same entry; opening the page downloads nothing. Refused while the removal still has copies to delete. Rules: [tiering.md](tiering.md), "Removing a model".

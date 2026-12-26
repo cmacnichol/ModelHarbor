@@ -206,6 +206,16 @@ class SourceWait(Blocked):
     """A copy still wanted but without an eligible source. Keep its approval."""
 
 
+class DependencyWait(Blocked):
+    """A copy to the serving tier that waits only for another open transfer of an artifact it
+    needs, as the transferring guard does for one of its own. Keep its approval."""
+
+
+def waits_for_transfer(b: Blocked) -> bool:
+    """Whether an open transfer is all that blocks the action, so that nobody has to act."""
+    return isinstance(b, DependencyWait) or b.reason == TRANSFERRING
+
+
 @dataclass
 class Proposal:
     trigger: Trigger
@@ -340,10 +350,21 @@ class _Planner:
         )
 
     def _block(self, op: Op, alias: str, tier: str, rule: str, reason: str,
-               *, source_wait: bool = False) -> None:
-        if not any(b.op == op and b.alias == alias and b.tier == tier for b in self.p.blocked):
-            kind = SourceWait if source_wait else Blocked
+               *, kind: type[Blocked] = Blocked) -> None:
+        if self._blocked(op, alias, tier) is None:
             self.p.blocked.append(kind(op, alias, tier, rule, reason))
+
+    def _blocked(self, op: Op, alias: str, tier: str) -> Blocked | None:
+        return next((b for b in self.p.blocked
+                     if b.op == op and b.alias == alias and b.tier == tier), None)
+
+    def _cannot_come(self, alias: str, tier: str) -> bool:
+        """No transfer that is open now ends what keeps `alias` off `tier`."""
+        a = self.arts.get(alias)
+        if a is None or a.removed or a.superseded:
+            return True
+        return (self._lacks_copy(alias, tier) and not self._transferring(alias)
+                and not self._verified_colder(alias, tier))
 
     # ------------------------------------------------------------ guards
     def _held(self, alias: str, tier: str) -> str | None:
@@ -446,13 +467,25 @@ class _Planner:
         if a.superseded:
             self._block("copy", alias, tier, rule, "superseded by a newer revision")
             return False
-        # Dependencies travel first.
+        # Dependencies travel first. One with another open transfer is waited for, and nothing
+        # more is planned meanwhile; what no transfer ends is said all the same.
         deps = a.deps if members is None else members
+        held = None
         for dep in deps:
-            if not self.promote(dep, tier, rule, f"dependency of {alias}", seen,
-                                () if members is not None else None, keep_loaded):
+            if held is not None and not self._cannot_come(dep, tier):
+                continue
+            if self.promote(dep, tier, rule, f"dependency of {alias}", seen,
+                            () if members is not None else None, keep_loaded):
+                continue
+            why = self._blocked("copy", dep, tier)
+            if why is None or not waits_for_transfer(why):
                 self._block("copy", alias, tier, rule, f"dependency {dep} cannot be promoted")
                 return False
+            held = dep
+        if held is not None and not self._cannot_come(alias, tier):
+            self._block("copy", alias, tier, rule, f"waiting: another transfer of {held}, "
+                        "which it needs, must end first", kind=DependencyWait)
+            return False
         state = self._state(alias, tier)
         if alias in self.present[tier] and state in ("verified", "transferring"):
             return True
@@ -464,7 +497,7 @@ class _Planner:
         sources = self._verified_colder(alias, tier)
         if not sources:
             self._block("copy", alias, tier, rule, "no verified source copy on a colder tier",
-                        source_wait=True)
+                        kind=SourceWait)
             return False
         high = self._limit(tier, "high_water")
         if high is not None:
@@ -940,7 +973,7 @@ class _Planner:
             key=lambda t: abs(t.level - level),
         )
         if not src:
-            self._block("copy", a.alias, tier, rule, "no verified source", source_wait=True)
+            self._block("copy", a.alias, tier, rule, "no verified source", kind=SourceWait)
             return
         why = self._fits(tier, a)
         if why:
@@ -976,7 +1009,7 @@ class _Planner:
         (rule `redownload`, which only the user approves), or, with no source, wait."""
         no = self._no_source(a)
         if no:
-            self._block("copy", a.alias, tier, rule, f"waiting: {why}; {no}", source_wait=True)
+            self._block("copy", a.alias, tier, rule, f"waiting: {why}; {no}", kind=SourceWait)
             return
         self.present[tier].add(a.alias)
         self.adding.add((a.alias, tier))
@@ -1178,13 +1211,13 @@ def move_status(steps: list[MoveStatus]) -> MoveStatus:
         "queued", "in place: the request closes at the next worker pass"))
 
 
-def blocked_step(reason: str) -> MoveStatus:
-    """A step the policy engine reported blocked and that has no job. The transferring
-    guard waits for a transfer that is open; every other block lasts until something
-    outside the queue changes (an engine unloads, the user changes a setting)."""
-    if reason == TRANSFERRING:
+def blocked_step(b: Blocked) -> MoveStatus:
+    """A step the policy engine reported blocked and that has no job. A transfer that is open,
+    the artifact's own or that of one it needs, ends by itself; every other block lasts until
+    something outside the queue changes (an engine unloads, the user changes a setting)."""
+    if b.reason == TRANSFERRING:
         return MoveStatus("queued", "waiting: another transfer of this model must end first")
-    return MoveStatus("blocked", reason)
+    return MoveStatus("queued" if waits_for_transfer(b) else "blocked", b.reason)
 
 
 def job_step(state: str, wait: tuple[JobWait, str] | None, no_runner: str | None,

@@ -115,8 +115,11 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
 
 
 def _variant(
-    src: Source, body: DownloadIn,
+    session: Session, src: Source, body: DownloadIn,
 ) -> tuple[VariantInfo, str, str | None, SourceType]:
+    """The variant asked for, its commit, its licence and its model type. One the library
+    has under another format label comes under that label, so the download goes to that
+    entry, as an update of it does, and not to a second one for the same files."""
     with reading_source():
         detail = src.detail(body.repo, body.revision, 0)
     # The source may correct the spelling. Only its own variants qualify, even
@@ -127,6 +130,9 @@ def _variant(
     v = next((x for x in detail.variants if x.key == body.variant and x.repo == repo), None)
     if v is None:
         raise HTTPException(404, f"variant {body.variant} not in {repo}")
+    recorded = updates.library_format(session, v, detail.variants)
+    if recorded is not None:
+        v = v.model_copy(update={"format": recorded})
     v = _with_table(repo, v, body.table)
     revision = v.revision or detail.revision
     if not revision:
@@ -249,7 +255,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         assign = session.get(Tier, body.assignment)
         if assign is None:
             raise HTTPException(404, f"no tier {body.assignment}")
-    v, revision, license_, kind = _variant(src, body)
+    v, revision, license_, kind = _variant(session, src, body)
 
     # The current entry this download moves to another commit, if any: then it is an update,
     # and the click approves replacing the older revision on every tier (rule 12).
@@ -347,7 +353,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
                       alias=body.alias, table=body.table, projector=body.projector)
-    v, revision, license_, kind = _variant(src, want)
+    v, revision, license_, kind = _variant(session, src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:

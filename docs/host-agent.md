@@ -1072,13 +1072,14 @@ An entry that already exists keeps the engines it has, also through an update; t
 
 | The move waits for | Answer |
 |---|---|
-| Its turn, its running copy, another transfer of the model, queued removals that make room, an agent to run its job | `202` |
+| Its turn, its running copy, another transfer of the model or of a dependency or draft it needs, queued removals that make room, an agent to run its job | `202` |
+| A copy that an automation rule had only proposed: the front door's request approves it, and the next worker pass queues it | `202` |
 | Only the in-use guard: by the last engine report the older revision that the copy replaces is loaded, or another model that shares a file with it | `202` |
 | The in-use guard, for something no report will end: a load the front door keeps resident, the last report of an engine that has not answered for three engine intervals (45 s), an engine profile written by hand | `409` |
-| The user's approval, room that nothing queued makes, a retry of a failed job, or any other guard, such as an unknown loaded model or a front door that does not answer. Also when the in-use guard holds the move too | `409` |
+| The user's approval (of the request itself, under the **Front door** requester mode, or of a proposed download), room that nothing queued makes, a retry of a failed job, or any other guard, such as an unknown loaded model or a front door that does not answer. Also when the in-use guard holds the move too | `409` |
 
 - **Why a wait.** Berth asks for a load it does not have. When it has just unloaded the model, the guard still rests on the last report, and the next one (every 15 s) ends the wait.
-- **It counts for every part** the load needs: the model, its dependencies and the draft Berth named. One part that needs somebody makes the answer a refusal, with that part's reason. One gap: a dependency or draft with another open transfer is still refused (`cannot be promoted`) until that transfer ends.
+- **It counts for every part** the load needs: the model, its dependencies and the draft Berth named. One part that needs somebody makes the answer a refusal, with that part's reason. So a transfer of the draft that ends by itself does not hide a projector with no copy to come from. Whether there is room is known only once such a transfer has ended, and the answer can then still be a refusal.
 - **How long.** The service sets no limit. While the older revision really stays loaded, for example in Berth with other load settings, the answer stays `202`, and each request ends at Berth's own hold limit. Transfers shows the move as blocked, with the reason.
 - **Only the answer differs.** The copy still waits for the guard, which is read again just before the files change (step 10).
 - The service tells the waits apart by their kind (`policy.JobWait`, `engines.needs_user`), never by the words of a reason. The agent passes the answer on as it gets it. `modelharbor-agent ready` (llama-swap) does not follow this rule: it still ends on such a wait.

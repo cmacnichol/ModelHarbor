@@ -63,6 +63,9 @@ export interface Variant {
   // older service.
   projectors?: TableInfo[];
   projector?: string | null;
+  // The format its entry in the library is recorded with, when the source labels the same
+  // files with another one (modelLink.ts, isRecordedAs). Absent from an older service.
+  library_format?: string | null;
 }
 
 export interface TableInfo extends FileInfo {
