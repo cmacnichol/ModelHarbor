@@ -55,6 +55,13 @@ cd backend; uv run --group browser playwright install --only-shell chromium   # 
 cd backend; uv run --group browser pytest -q -o "python_files=browser_*.py"   # or the path of one file
 ```
 
+On Linux the browser also needs system libraries, which the second line does not install. On Debian and Ubuntu, run these in its place; both install system packages and ask for `sudo`. A bare server has no `libatomic1`, and without it Playwright does not start at all:
+
+```sh
+sudo apt-get install -y libatomic1
+cd backend; uv run --group browser playwright install --with-deps --only-shell chromium
+```
+
 `BROWSER_CHANNEL=msedge` in the environment uses an installed Edge, and then the second line is not needed.
 
 ## Install and configure an agent
