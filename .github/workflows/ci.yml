@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # Windows is off for now: its job took an hour or more. The suite is run on a Windows
+        # machine by hand instead. Add windows-latest here to turn it on again.
+        os: [macos-latest, ubuntu-latest]
     defaults:
       run:
         working-directory: backend

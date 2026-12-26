@@ -551,7 +551,7 @@ Every OS's service template lives in `deploy/agent/<os>/`, with placeholders, ru
 - CI runs the executor and command tests on a macOS runner (the project has no CI yet; plan, "Project hygiene"). Parts 2 and 3 add Windows and Linux runners.
 - By hand on the inference host, from the handoff's acceptance list: a copy interrupted by a service stop, a share that is not mounted (and one unmounted during a copy), a destination without room, a cancelled copy, a download resumed after a stop, a removal of a variant that shares a projector, the service restarted during a job, the agent stopped and shown inactive within three ping intervals and active again after `launchctl` restarts it, a reboot with nobody logged in, and a tier falling back to the local agent while its agent is stopped.
 - This run replaces the provisioning repo's staging script (phase 3).
-- Built: `.github/workflows/ci.yml` runs ruff and pytest on macOS, Windows and Linux runners and builds the frontend. **Not done:** the checks by hand; they need the inference host.
+- Built: `.github/workflows/ci.yml` runs ruff and pytest on macOS and Linux runners (Windows is off for now; plan, "Project hygiene") and builds the frontend. **Not done:** the checks by hand; they need the inference host.
 
 ### 10. Engine monitoring: which models are in use
 

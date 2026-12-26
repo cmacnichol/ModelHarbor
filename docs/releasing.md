@@ -30,7 +30,8 @@ A test compares these numbers with the code (`PROTOCOL` and `MIN_PROTOCOL` in `b
 
 ### 2. Tests
 
-- [ ] CI passed on the commit to release: backend on macOS, Windows and Linux, the suite on PostgreSQL, the frontend, the browser checks, and the image, which is built and started
+- [ ] CI passed on the commit to release: backend on macOS and Linux, the suite on PostgreSQL, the frontend, the browser checks, and the image, which is built and started
+- [ ] The backend tests passed on a Windows machine on the same commit (`uv run pytest`): CI does not run them on Windows for now
 
 ### 3. Platform checks
 
