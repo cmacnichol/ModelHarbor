@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextlib import contextmanager
 
-from sqlalchemy import Column, MetaData, create_engine, event, inspect, literal, text
-from sqlalchemy.engine import Dialect, Engine, make_url
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from modelharbor import schema
 
 
 class Base(DeclarativeBase):
@@ -73,86 +76,36 @@ def check_foreign_keys(engine: Engine) -> int:
 
 
 def init_db(url: str) -> Engine:
+    """Open the database and bring it up to date: its tables (modelharbor/schema.py), then the
+    values an older version wrote (tiers/upgrade.py)."""
     global _engine, _SessionLocal, foreign_key_violations
     from modelharbor.catalog import follow, models  # noqa: F401  (tables; dependency rule)
+    from modelharbor.tiers import upgrade
 
     if _engine is not None:
         _engine.dispose()   # a second start in one process (tests) releases the old pool
     _engine = make_engine(url)
     _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False)
-    Base.metadata.create_all(_engine)
+    schema.upgrade(_engine)
     foreign_key_violations = check_foreign_keys(_engine)
-    add_missing_columns(_engine, Base.metadata)
-    from modelharbor.tiers import upgrade
-
-    upgrade.add_enum_values(_engine)
-    with _SessionLocal() as session:   # a database written before the rule existed
+    with starting() as session:   # a database written before the rule existed
         changed = follow.follow_dependents(session)
-        session.commit()
         upgrade.run(session)
     for alias in changed:
         log.info("%s is a dependency: its tier now follows the models that use it", alias)
     return _engine
 
 
-def add_column_sql(column: Column, dialect: Dialect) -> str | None:
-    """The statement that adds `column` to its table, or None when it cannot be added to a
-    table that has rows: a column that is neither nullable nor has a default."""
-    quote = dialect.identifier_preparer
-    sql = (f"ALTER TABLE {quote.format_table(column.table)} ADD COLUMN "
-           f"{quote.quote(column.name)} {column.type.compile(dialect=dialect)}")
-    default = None
-    if column.server_default is not None:
-        arg = getattr(column.server_default, "arg", None)
-        if arg is None:
-            return None  # a computed or identity default: not something to add in place
-        default = (str(literal(arg).compile(dialect=dialect,
-                                            compile_kwargs={"literal_binds": True}))
-                   if isinstance(arg, str) else
-                   str(arg.compile(dialect=dialect, compile_kwargs={"literal_binds": True})))
-    elif column.default is not None and column.default.is_scalar:
-        default = str(literal(column.default.arg, column.type).compile(
-            dialect=dialect, compile_kwargs={"literal_binds": True}))
-    if default is not None:
-        sql += f" DEFAULT {default}"
-    if not column.nullable:
-        if default is None:
-            return None
-        sql += " NOT NULL"
-    return sql
-
-
-def add_missing_columns(engine: Engine, metadata: MetaData) -> list[str]:
-    """Add the columns `metadata` declares that an existing table lacks, so a database made
-    by an older version works with this one. Returns what was added, as "table.column".
-
-    Only ever adds a column that is nullable or has a default; existing rows read back
-    empty, or with the default. Nothing is dropped, renamed or retyped, and no data is
-    touched. A column that cannot be added is reported and left out (the service will fail
-    where it uses that column). Constraints declared on a column (a foreign key, an index)
-    are not created for a column added this way."""
-    inspector = inspect(engine)
-    present = set(inspector.get_table_names())
-    added: list[str] = []
-    for table in metadata.sorted_tables:
-        if table.name not in present:
-            continue  # create_all makes whole tables
-        have = {c["name"] for c in inspector.get_columns(table.name)}
-        for column in table.columns:
-            if column.name in have:
-                continue
-            name = f"{table.name}.{column.name}"
-            sql = add_column_sql(column, engine.dialect)
-            if sql is None:
-                log.error("the database lacks column %s, which is neither nullable nor has "
-                          "a default, so it was not added; add it by hand or start from a "
-                          "new database", name)
-                continue
-            with engine.begin() as conn:
-                conn.execute(text(sql))
-            log.info("added column %s", name)
-            added.append(name)
-    return added
+@contextmanager
+def starting() -> Iterator[Session]:
+    """A session for what a start writes: another process that starts at the same moment waits
+    until it is done. It is one transaction, whatever is committed in it."""
+    if _engine is None:
+        raise RuntimeError("init_db() has not been called")
+    with schema.exclusive(_engine) as conn, Session(bind=conn, expire_on_commit=False,
+                                                    join_transaction_mode="rollback_only") as s:
+        yield s
+        s.commit()
 
 
 def health() -> dict:

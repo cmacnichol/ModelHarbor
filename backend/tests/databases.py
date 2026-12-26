@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session
 
 ENV = "MODELHARBOR_TEST_DATABASE_URL"
 
@@ -57,6 +58,12 @@ def database_url(folder: Path, name: str = "t") -> str:
         url = make_url(base).update_query_dict({"options": f"-csearch_path={schema}"})
         _made[key] = (url.render_as_string(hide_password=False), schema)
     return _made[key][0]
+
+
+def forget_version(session: Session) -> None:
+    """Make the database one from before schema versions, as every build until 2026-12-26 left
+    it: the next start takes it over and gives it the columns the test dropped."""
+    session.execute(text("DROP TABLE schema_version"))
 
 
 def drop_test_databases() -> None:

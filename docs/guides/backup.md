@@ -140,7 +140,7 @@ Assignments and the values saved on the Settings page are also those of the back
 
 `modelharbor-to-postgres` copies every row of every table into an empty database, sets the sequences that give new rows their ids, and compares the row counts of every table at the end. It only reads the SQLite file. When a row is refused or a count differs, it says which, keeps nothing, and the target stays empty.
 
-1. **Start the current build on the SQLite database once**, then stop the service and the host agents. The first start adds what an older database lacks.
+1. **Start the current build on the SQLite database once**, then stop the service and the host agents. The first start brings an older database to this build's [schema version](../architecture.md#schema-version), and the command refuses any other.
 2. **Install the `postgres` extra** if the service does not have it (`uv sync --extra postgres`, or `uv tool install "modelharbor[postgres]"`). The Docker image has it.
 3. **Make an empty database** that the service's user owns:
 
@@ -170,7 +170,9 @@ PostgreSQL is stricter than SQLite, so a database that has been in use for long 
 
 ## Go back to the build before an upgrade
 
-An upgrade changes the database when the new build first starts: it adds columns, and now and then rewrites values. Nothing undoes that. An older build may start on the upgraded database without a complaint and read it wrong, for example tiers with no path. So going back needs the database from before the upgrade.
+An upgrade changes the database when the new build first starts: it brings it to the build's [schema version](../architecture.md#schema-version), and now and then rewrites values. Nothing undoes that. An older build refuses a database with a newer schema version and says so. A build from before 2026-12-26 cannot tell: it may start on the upgraded database without a complaint and read it wrong, for example tiers with no path. So going back needs the database from before the upgrade.
+
+If the upgrade of the database itself fails, the new build does not start, says why, and leaves the database as it was. Then no restore is needed: install the earlier build and start it.
 
 **Before each upgrade**, back up the database as above, and keep what you run now: the wheel, the image under a tag of its own (`docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<commit> .`), or the commit of the checkout. `modelharbor --version` and the Agents page name the commit a build was made from ([architecture.md](../architecture.md#version-and-commit)); the version number alone does not tell two builds apart.
 

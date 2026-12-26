@@ -31,6 +31,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import DBAPIError
 
+from modelharbor import schema
 from modelharbor.catalog import models  # noqa: F401  (declares the tables)
 from modelharbor.config import load_settings
 from modelharbor.db import Base, engine_url, make_engine
@@ -55,19 +56,25 @@ def _count(conn: Connection, table: str) -> int:
 
 
 def _check_source(conn: Connection, tables: list[Table]) -> None:
-    """Refuse a file that has not every table and column of this version, or that has rows in
-    a table this version does not know: neither could be copied whole."""
+    """Refuse a file that is not at this build's schema version, that has not every table and
+    column of it, or that has rows in a table this version does not know: none could be copied
+    whole."""
+    known_versions, at = schema.versions(), schema.version(conn)
+    if at is not None and at not in known_versions:
+        raise CopyRefused(schema.newer(at, known_versions))
     inspector = inspect(conn)
     present = {name: {c["name"] for c in inspector.get_columns(name)}
                for name in inspector.get_table_names()}
     lacking = [t.name if t.name not in present else f"{t.name}.{c.name}"
                for t in tables for c in t.columns if c.name not in present.get(t.name, ())]
-    if lacking:
+    if lacking or at != known_versions[-1]:
+        what = (f"lacks {', '.join(dict.fromkeys(lacking))}" if lacking else
+                f"has schema version {at or 'none'} and this version needs {known_versions[-1]}")
         raise CopyRefused(
-            f"the file lacks {', '.join(dict.fromkeys(lacking))}: an older version of "
-            "ModelHarbor wrote it. Start this version of the service on it once, stop the "
-            "service, and run this command again")
+            f"the file {what}: an older version of ModelHarbor wrote it. Start this version of "
+            "the service on it once, stop the service, and run this command again")
     known = {t.name: set(t.columns.keys()) for t in tables}
+    present.pop(schema.VERSION_TABLE)   # the target gets its own
     for name, columns in present.items():
         quote = conn.dialect.identifier_preparer.quote
         if name not in known:
@@ -148,7 +155,7 @@ def copy_database(source: Engine, target: Engine) -> list[tuple[str, int, int]]:
             raise CopyRefused("the target database is not empty: it has the table(s) "
                               f"{', '.join(sorted(there))}. Give an empty database")
         _check_source(src, tables)
-        Base.metadata.create_all(dst)
+        schema.migrate(dst)
         for table in tables:
             _copy_table(src, dst, table)
         _set_sequences(dst, tables)

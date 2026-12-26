@@ -8,6 +8,7 @@ import datetime as dt
 
 import httpx
 import pytest
+from databases import forget_version
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 from test_apply_updates import _current, _install, _set
@@ -306,6 +307,7 @@ def test_a_database_from_before_model_types_is_upgraded_at_startup(checks):  # n
     _lock(hub, "four", GGUF, "Q4_K_M")
     with new_session() as session:
         session.execute(text("ALTER TABLE artifact DROP COLUMN model_type"))
+        forget_version(session)
         session.commit()
         assert "model_type" not in {
             c["name"] for c in inspect(session.get_bind()).get_columns("artifact")}

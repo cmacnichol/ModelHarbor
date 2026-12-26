@@ -29,7 +29,8 @@ flowchart LR
 | Module | Owns | Phase |
 |---|---|---|
 | `config.py` | Settings from `MODELHARBOR_*` env and `config/harbor.yml` (initial tiers, registry path, LLM endpoint); values saved in Settings override some of them ("Deployment") | 0 |
-| `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), startup upgrade (added columns), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
+| `db.py`, `catalog/models.py` | Engine (SQLite by default with foreign keys enforced, or PostgreSQL through psycopg 3; a foreign-key check at start whose count `/api/health` reports), and the catalog schema: Tier, Agent, StagingCleanup, Artifact, ArtifactFile, Dependency, Copy, EngineProfile, EngineState, Setting, TransferJob, MoveRequest, UsageEvent, UsageHour, Scan, FoundModel | 0 |
+| `schema.py`, `migrations/` | The schema's version and the migrations that bring a database to it ("Schema version") | 2 |
 | `to_postgres.py` | `modelharbor-to-postgres`: copy an SQLite database into an empty PostgreSQL one ([guide](guides/backup.md#from-sqlite-to-postgresql)) | 2 |
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
@@ -87,9 +88,37 @@ A build also knows the commit it was made from. The wheel build hook asks Git, a
 
 It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`0.1.0+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
 
+### Schema version
+
+The database keeps the version of its tables in the table `schema_version`. The versions are [Alembic](https://alembic.sqlalchemy.org) migrations in `migrations/versions/`, numbered in one line from `0001`. At every start `schema.py` compares the two before anything else uses the database:
+
+| The database | What a start does |
+|---|---|
+| New | Runs every migration |
+| At an older version | Runs the migrations it lacks |
+| From a build before 2026-12-26, so without a version | The first migration takes it over: it adds the tables, columns, foreign keys and enum values that are missing, and keeps every row. What this version no longer uses stays. Only the first two builds of 2026-12-10, which stored no tiers, are refused |
+| At a newer version | Does not start, and says so. A build from before 2026-12-26 cannot tell: it starts and may read the database wrong |
+
+All of it is one transaction, on SQLite too. When a migration fails, or would leave rows that refer to missing rows, the service does not start, says why, and the database is as it was. Two services that start at the same moment take turns (a write lock on SQLite, an advisory lock on PostgreSQL), and the second finds nothing left to do; after 60 seconds of waiting it gives up.
+
+Startup then corrects values that builds before versions wrote (`tiers/upgrade.py`). A new change of values belongs in a migration.
+
+**To add a migration**, when a table in `catalog/models.py` changes:
+
+1. Change the model. A new column that may not be empty needs a `server_default`, for the rows that are there. Give a new constraint a name, so a later migration can remove it.
+2. In `backend/`: `uv run python scripts/new_migration.py "Add the column artifact.example"`. It compares the models with the migrations and writes the next one.
+3. Read what it wrote, and finish by hand what Alembic does not see:
+   - A renamed column comes out as one dropped and one added, which loses its values. Write `batch_op.alter_column("old", new_column_name="new")` instead.
+   - A new value of an enum: `op.execute("ALTER TYPE jobstate ADD VALUE IF NOT EXISTS 'paused'")`, on PostgreSQL only (`op.get_bind().dialect.name`). No migration that runs in the same start can use the value.
+   - A new or changed `CHECK` constraint: `batch_op.create_check_constraint("<name>", "<condition>")`.
+   - Values to fill in or convert: write them as SQL. A migration never imports the models, which change after it.
+4. Run `uv run pytest tests/test_schema.py`. It compares the tables the migrations make with the models, so CI fails on SQLite and on PostgreSQL when they disagree. Add a test when the migration changes values.
+
+Never edit a migration that is on `main`: a database that has run it does not run it again.
+
 ### The old workload table
 
-A database made before issue 269 has a table `workload`. The front door owns workloads ([ADR 0007](adr/0007-the-front-door-owns-workloads.md)) and nothing reads this table any more. Startup drops no table, so it stays, and it may be left there: ModelHarbor never wrote a row to it, and empty it has no effect. A new database does not get it.
+A database made before issue 269 has a table `workload`. The front door owns workloads ([ADR 0007](adr/0007-the-front-door-owns-workloads.md)) and nothing reads this table any more. No migration drops it, so it stays, and it may be left there: ModelHarbor never wrote a row to it, and empty it has no effect. A new database does not get it.
 
 If it does hold rows, they put nothing in use, but the foreign key still protects the artifacts they point to. A failed or cancelled import or a dismissed download request then keeps its registry entry, and the job's detail says so. To drop the table, stop the service, [back up the database](guides/backup.md), then:
 

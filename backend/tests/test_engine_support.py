@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pytest
-from databases import database_url
+from databases import database_url, forget_version
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 from test_api import _relock
@@ -367,6 +367,7 @@ def test_a_database_from_before_engine_support_is_upgraded_at_startup(settings):
         session.execute(text("DROP TABLE engine_evidence"))
         session.execute(text("ALTER TABLE artifact DROP COLUMN incompatible_engines"))
         session.execute(text("ALTER TABLE artifact DROP COLUMN compatible_engines"))
+        forget_version(session)
         session.commit()
     client = TestClient(create_app(settings))
     with new_session() as session:

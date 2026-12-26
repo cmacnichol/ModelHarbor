@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
+from databases import forget_version
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from test_host_agent import (  # noqa: F401  (world is a fixture)
@@ -87,7 +88,7 @@ OLD = {   # tier name -> its root before tier folders
 
 def test_the_upgrade_splits_old_roots_once_through_the_start_up_steps(settings, tmp_path):
     """A database from before tier folders: no `folder` or `local_root` column, and an
-    absolute root on each tier. Starting adds the columns (db.add_missing_columns) and
+    absolute root on each tier. Starting adds the columns (migrations/versions) and
     splits each root (upgrade.tier_folders); a second start changes nothing."""
     local = tmp_path / "svc" / "models"
     local.mkdir(parents=True)
@@ -101,6 +102,7 @@ def test_the_upgrade_splits_old_roots_once_through_the_start_up_steps(settings, 
         session.commit()
         session.execute(text("ALTER TABLE tier DROP COLUMN folder"))
         session.execute(text("ALTER TABLE tier DROP COLUMN local_root"))
+        forget_version(session)
         session.commit()
 
     client = TestClient(create_app(settings))      # the service starts again: upgraded

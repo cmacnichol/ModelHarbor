@@ -39,7 +39,7 @@ The checks are listed in the [test plan (#92)](https://github.com/cmacnichol/Mod
 
 - [ ] For each system, the checks for what changed since its last run were done again on the commit to release, and the results are in its issue
 - [ ] Each check that did not pass or was not run has a reason there, and an issue when it is a defect
-- [ ] An upgrade from the previous build was tried on a copy of a real database (check 3.6)
+- [ ] An upgrade from the previous build was tried on a copy of a real database (check 3.6), and its rows are all there
 
 Check 14.6, a share that goes away during a job, is never run against a macOS host that others use: [plan.md](plan.md), "Platform checks", says why.
 
@@ -82,7 +82,7 @@ docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<X.Y.Z> .
 
 - [ ] Note what runs now: the version and commit of the service and of each agent, from the Agents page
 - [ ] Wait until no transfer is running
-- [ ] Stop the service and back up its database and `config/harbor.yml` ([guide](guides/backup.md)). Startup changes the database of an older version, so this copy is the way back
+- [ ] Stop the service and back up its database and `config/harbor.yml` ([guide](guides/backup.md)). The first start changes the database to its [schema version](architecture.md#schema-version), so this copy is the way back
 - [ ] Install the new wheel or image and start the service
 - [ ] Upgrade each host agent and restart it: [deploy/agent/README.md](../deploy/agent/README.md), "Upgrading", and the page of its system
 - [ ] Point the install links on the Agents page at the release: `agents.release_tag: v<X.Y.Z>` in `harbor.yml`
@@ -92,11 +92,11 @@ docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<X.Y.Z> .
 ### 8. After the upgrade
 
 - [ ] `GET /api/health` answers `"ok": true` with the new version and commit, and `foreign_key_violations` is what it was before
-- [ ] The service's log has no error from the database upgrade
+- [ ] When the database was changed, the service's log says `the database is at schema version ...`, and it has no error
 - [ ] On the Agents page every agent is active and shows the new version and commit, none says **needs upgrade**, and each of its tiers is reached with the access it should have
 - [ ] On macOS, tiers on network shares and external drives are still reached after the agent's restart: a new Python needs its own [Full Disk Access](../deploy/agent/macos/README.md#full-disk-access)
 - [ ] On the Engines page every engine is `reachable` with a recent report, and a model that is loaded is marked in use in the Library
 - [ ] The Library lists as many models as before, with the same copies
 - [ ] One small transfer, for example a one-time move of a small model to a ready tier, ends as done
 
-**Going back.** Stop the service, put back the database copy, and start the earlier build: [the steps](guides/backup.md#go-back-to-the-build-before-an-upgrade). Do not start an earlier build on the upgraded database. Agents that were upgraded can stay when the protocol is the same.
+**Going back.** Stop the service, put back the database copy, and start the earlier build: [the steps](guides/backup.md#go-back-to-the-build-before-an-upgrade). Do not start an earlier build on the upgraded database; one from before 2026-12-26 does not refuse it. Agents that were upgraded can stay when the protocol is the same.

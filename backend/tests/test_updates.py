@@ -11,7 +11,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-from databases import database_url
+from databases import database_url, forget_version
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 
@@ -506,6 +506,7 @@ def test_startup_adds_the_update_columns_to_an_older_database(env):
         for table, columns in dropped.items():
             for column in columns:
                 session.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+        forget_version(session)
         session.commit()
     client = TestClient(create_app(s))   # the service starts again
     client.app.state.hf = hub
