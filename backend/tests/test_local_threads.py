@@ -87,6 +87,8 @@ class Share:
     def gone(self, path, exact: bool = False) -> bool:
         if self.back.is_set() or self.root is None:
             return False
+        if isinstance(path, int):   # a folder shutil.rmtree has open (macOS, Linux)
+            return False
         plain = transfer.plain_path(Path(path))
         return plain == self.root or (not exact and self.root in plain.parents)
 
