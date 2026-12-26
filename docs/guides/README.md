@@ -7,5 +7,6 @@ How to use ModelHarbor. The guides say what to do and where; each fact they rely
 | [Using ModelHarbor](usage.md) | Each page: Discover, Library, Transfers, Tiers, Agents, Engines, Settings, and MCP clients |
 | [Supported engines](engines.md) | Which inference engines an agent can watch, and what each needs |
 | [llama-swap](llama-swap.md) | Starting models through llama-swap with `modelharbor-agent ready` |
+| [Back up, restore, and move to PostgreSQL](backup.md) | Backing up and restoring the database, from SQLite to PostgreSQL, going back to the build before an upgrade |
 
 Installation and running: the [README](../../README.md). Agents on other hosts: [deploy/agent/README.md](../../deploy/agent/README.md).

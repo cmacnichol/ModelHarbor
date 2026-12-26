@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
+import time
+
+import pytest
+from test_downloads import _make, _tiers
 
 from modelharbor.catalog.models import Agent
 from modelharbor.db import get_session
@@ -97,3 +102,78 @@ def test_an_old_report_is_marked_and_does_not_warn(client):
 def test_a_tier_nobody_reports_for_has_no_space_not_zero(client):
     t = _tier(client, "nas-flash")
     assert (t["reported_free"], t["reported_total"], t["space_warning"]) == (None, None, None)
+
+
+# ------------------------------------------------------------------ a folder that hangs
+def _within(seconds, call):
+    """What `call` gives, or a failure when it takes longer: a hung call is left behind."""
+    out: list = []
+    thread = threading.Thread(target=lambda: out.append(call()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert out, f"no answer in {seconds} s"
+    return out[0]
+
+
+@pytest.fixture
+def hangs(monkeypatch):
+    """Whoever looks at a volume waits, as on a dead share, until the test ends. Gives the
+    folders asked for."""
+    asked: list[str] = []
+    gone = threading.Event()
+
+    def usage(path):
+        asked.append(str(path))
+        gone.wait(30)
+        raise OSError("the share is gone")
+
+    space._local_cache.clear()
+    monkeypatch.setattr(space, "LOCAL_WAIT_S", 0.2)
+    monkeypatch.setattr(space.shutil, "disk_usage", usage)
+    yield asked
+    gone.set()
+
+
+def test_the_tiers_answer_while_a_local_folder_hangs(tmp_path, hangs):
+    client, _, _, _ = _make(tmp_path, _tiers(tmp_path))
+    for name in ("ssd", "flash", "archive"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    for _ in range(3):   # every page asks again, and no reading is added to the one that hangs
+        rows = _within(10, lambda: client.get("/api/tiers").json())
+        assert [(t["name"], t["reported_free"], t["space_warning"]) for t in rows] == [
+            ("ssd", None, None), ("flash", None, None), ("archive", None, None)]
+    assert len(hangs) == len(set(hangs)) == 3
+
+
+def test_a_folder_that_hangs_keeps_its_last_reading_with_its_age(tmp_path, hangs):
+    path = str(tmp_path)
+    ago = space.LOCAL_CACHE_S + 60
+    space._local_cache[path] = (time.monotonic() - ago, (5 * GB, 100 * GB))
+    got = _within(10, lambda: space.local_usage(path, NOW))
+    assert (got.free, got.total, got.stale) == (5 * GB, 100 * GB, False)
+    assert abs((NOW - got.reported).total_seconds() - ago) < 5
+    # In the end it is as old as a host agent's report that stopped coming, and warns no more.
+    space._local_cache[path] = (time.monotonic() - space.STALE_AFTER_S - 60, (5 * GB, 100 * GB))
+    old = _within(10, lambda: space.local_usage(path, NOW))
+    assert old.stale and space.warning("flash", old, 0.9) is None
+
+
+def test_a_folder_that_answers_again_is_read_again(tmp_path, monkeypatch):
+    space._local_cache.clear()
+    monkeypatch.setattr(space, "LOCAL_WAIT_S", 0.2)
+    back = threading.Event()
+    real = space.shutil.disk_usage
+
+    def usage(path):
+        back.wait(30)
+        return real(path)
+
+    monkeypatch.setattr(space.shutil, "disk_usage", usage)
+    assert not _within(10, lambda: space.local_usage(str(tmp_path), NOW)).known
+    back.set()
+    for _ in range(100):
+        if space.local_usage(str(tmp_path), NOW).known:
+            break
+        time.sleep(0.05)
+    assert space.local_usage(str(tmp_path), NOW).known
+    assert str(tmp_path) not in space._local_reads

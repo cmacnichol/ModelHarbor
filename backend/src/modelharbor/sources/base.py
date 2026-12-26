@@ -211,7 +211,8 @@ _NO_WAITING: ContextVar[bool] = ContextVar("modelharbor_source_no_waiting", defa
 def no_waiting() -> Iterator[None]:
     """Reads in this block do not wait out a rate limit: a source raises
     `SourceRateLimited` at the first 429 in place of sleeping and retrying. The worker pass
-    reads this way so that one rate limit cannot hold it (issue 155); Discover does not."""
+    reads this way so that one rate limit cannot hold it (issue 155), and so does Check now,
+    which stops there and says what it did not reach (issue 314); Discover does not."""
     token = _NO_WAITING.set(True)
     try:
         yield

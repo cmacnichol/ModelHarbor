@@ -6,11 +6,14 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.engine import make_url
+
+from modelharbor.listen import parse_host, parse_origin
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GB = 1_000_000_000
@@ -93,6 +96,25 @@ class LLMConfig(BaseModel):
     enabled: bool = True
 
 
+class ModelKnotsConfig(BaseModel):
+    """ModelKnots, which measures the models (optional). Its token comes from the environment."""
+
+    url: str | None = None      # where this service reads it; unset: there is none
+    ui_url: str | None = None   # where a browser opens it, if that is another address
+    timeout_s: float = Field(default=5, gt=0, le=60)
+
+    @field_validator("url", "ui_url")
+    @classmethod
+    def _address(cls, v: str | None) -> str | None:
+        if not v:
+            return None
+        parts = urlsplit(v)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.query \
+                or parts.fragment or parts.username is not None:
+            raise ValueError("an address is http://host:port or https://host, without a login")
+        return v.rstrip("/")
+
+
 class DownloadsConfig(BaseModel):
     # Download staging: a folder per job, relative to the destination tier's root so the
     # final move is a rename on one filesystem. Never a folder an engine reads.
@@ -153,12 +175,60 @@ class Settings(BaseModel):
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    modelknots: ModelKnotsConfig = Field(default_factory=ModelKnotsConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     engines: list[EngineConfig] = Field(default_factory=list)
     # The local agent's root per tier name on this machine (a local folder or a mount
     # point); the model folder it opens is the root joined with the tier's folder. Overrides
     # the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths").
     local_roots: dict[str, str] = Field(default_factory=dict)
+    # The names and addresses this service is reached by, without scheme or port, as browsers,
+    # host agents, other clients and a reverse proxy send them in `Host`. A request under any
+    # other is refused (403); `localhost` and the loopback addresses are always known. Empty: a
+    # service listening on the network, or behind a single-sign-on proxy, answers to every name
+    # and warns at start; any other answers to the loopback names only.
+    # MODELHARBOR_ALLOWED_HOSTS (comma-separated) overrides it.
+    allowed_hosts: list[str] = Field(default_factory=list)
+    # Origins (scheme, name and port, such as `https://harbor.example.lan`) whose pages may
+    # change things, besides the service's own page. Needed when a reverse proxy does not pass
+    # on the original `Host`: then the address the UI is opened at.
+    # MODELHARBOR_ALLOWED_ORIGINS (comma-separated) overrides it.
+    allowed_origins: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _allowed_from_environment(cls, data: Any) -> Any:
+        """For an install without a harbor.yml, such as a container."""
+        if isinstance(data, dict):
+            for key, value in (("allowed_hosts", os.environ.get("MODELHARBOR_ALLOWED_HOSTS")),
+                               ("allowed_origins",
+                                os.environ.get("MODELHARBOR_ALLOWED_ORIGINS"))):
+                if value:
+                    data = data | {key: [v for v in map(str.strip, value.split(",")) if v]}
+        return data
+
+    # An entry that could never match would lock its user out without a word, so it is an error.
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _host_names(cls, value: list[str]) -> list[str]:
+        out = []
+        for entry in value:
+            host = parse_host(entry) or parse_host(f"[{entry}]")   # an IPv6 address
+            if host is None or host[1] is not None:
+                raise ValueError(f"allowed_hosts: {entry!r} is not a host name or address; "
+                                 "write it without scheme, port or path (harbor.example.lan)")
+            out.append(host[0])
+        return out
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _origins(cls, value: list[str]) -> list[str]:
+        out = [entry.removesuffix("/") for entry in value]
+        for entry in out:
+            if parse_origin(entry) is None:
+                raise ValueError(f"allowed_origins: {entry!r} is not an origin; write scheme, "
+                                 "name and port only (https://harbor.example.lan)")
+        return out
 
     # Secrets: environment only, never config files or CLI arguments.
     @property
@@ -168,6 +238,11 @@ class Settings(BaseModel):
     @property
     def llm_api_key(self) -> str | None:
         return os.environ.get("MODELHARBOR_LLM_API_KEY") or None
+
+    @property
+    def modelknots_token(self) -> str | None:
+        """The one that ModelKnots has as MODELKNOTS_API_TOKEN. It only reads."""
+        return os.environ.get("MODELHARBOR_MODELKNOTS_TOKEN") or None
 
     @property
     def admin_token(self) -> str | None:

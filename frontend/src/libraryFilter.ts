@@ -3,6 +3,7 @@
 // value (two formats: either); across filters it must match every one.
 import type { Artifact } from "./api";
 import { worksWith } from "./engineChoice.ts";
+import { MODEL_TYPES, isModelType, knownTypeLabel, type ModelType } from "./modelType.ts";
 
 export type Flag = "protected" | "in_use" | "held" | "update" | "superseded" | "removed";
 
@@ -22,6 +23,7 @@ export interface Filters {
   tiers: string[]; // a tier holding a verified copy
   policies: string[]; // storage policy
   engines: string[]; // an engine type it is known to work with (verified or compatible)
+  types: ModelType[]; // its model type; "unknown" for a model without one
   tags: string[]; // the user's tags, compared ignoring case
   showSuperseded: boolean;
   flags: Flag[]; // every chosen flag must hold
@@ -30,7 +32,7 @@ export interface Filters {
 }
 
 export const emptyFilters = (): Filters => ({
-  text: "", formats: [], quants: [], tiers: [], policies: [], engines: [], tags: [],
+  text: "", formats: [], quants: [], tiers: [], policies: [], engines: [], types: [], tags: [],
   showSuperseded: false, flags: [], minGb: null, maxGb: null,
 });
 
@@ -53,6 +55,11 @@ export function followTag(f: Filters, tag: string, to: string | null): Filters {
   return { ...f, tags: to === null ? rest : [...rest, to] };
 }
 
+// A type the service did not send, or one this page does not know, is unknown, as its badge says.
+const typeOf = (a: Artifact): ModelType => (a.model_type && isModelType(a.model_type) ? a.model_type : "unknown");
+export const typeName = (type: ModelType) => knownTypeLabel(type) ?? "Unknown";
+export const typesInUse = (rows: Artifact[]) => MODEL_TYPES.filter((t) => rows.some((a) => typeOf(a) === t));
+
 const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
   protected: (a) => a.protected,
   in_use: (a) => a.in_use.length > 0,
@@ -73,6 +80,7 @@ export function matches(a: Artifact, f: Filters): boolean {
   if (f.quants.length && !(a.quantization !== null && f.quants.includes(a.quantization))) return false;
   if (f.policies.length && !f.policies.includes(a.storage_policy)) return false;
   if (f.engines.length && !worksWith(a).some((t) => f.engines.includes(t))) return false;
+  if (f.types.length && !f.types.includes(typeOf(a))) return false;
   if (f.tags.length && !f.tags.some((t) => hasTag(a.tags, t))) return false;
   if (f.tiers.length && !a.copies.some((c) => c.state === "verified" && f.tiers.includes(c.tier))) return false;
   if (f.minGb !== null || f.maxGb !== null) {
@@ -108,7 +116,7 @@ export function quickViews(rows: Artifact[], filters: Filters, showRemoved: bool
 
 export const activeCount = (f: Filters) =>
   (f.text.trim() ? 1 : 0) + f.formats.length + f.quants.length + f.tiers.length + f.policies.length +
-  f.engines.length + f.tags.length +
+  f.engines.length + f.types.length + f.tags.length +
   Number(f.showSuperseded) + f.flags.length + (f.minGb !== null ? 1 : 0) + (f.maxGb !== null ? 1 : 0);
 
 // The distinct values a filter can offer, from the catalog itself.
@@ -128,6 +136,7 @@ export function toQuery(f: Filters, sort: SortState | null, showRemoved = false)
   for (const v of f.tiers) p.append("tier", v);
   for (const v of f.policies) p.append("policy", v);
   for (const v of f.engines) p.append("engine", v);
+  for (const v of f.types) p.append("type", v);
   for (const v of f.tags) p.append("tag", v);
   if (f.showSuperseded) p.set("showSuperseded", "1");
   if (showRemoved) p.set("showRemoved", "1");
@@ -161,6 +170,7 @@ export function fromQuery(query: string): { filters: Filters; sort: SortState | 
       tiers: p.getAll("tier"),
       policies: p.getAll("policy"),
       engines: p.getAll("engine"),
+      types: p.getAll("type").filter(isModelType).filter((v, i, all) => all.indexOf(v) === i),
       tags: p.getAll("tag").filter((v, i, all) => v.trim() !== "" && all.findIndex((x) => sameTag(x, v)) === i),
       showSuperseded: p.get("showSuperseded") === "1",
       flags: p.getAll("is").filter((v): v is Flag => known.has(v)),
@@ -182,6 +192,7 @@ export function chips(f: Filters): Chip[] {
   for (const v of f.tiers) out.push({ label: `on ${v}`, remove: (x) => ({ ...x, tiers: x.tiers.filter((y) => y !== v) }) });
   for (const v of f.policies) out.push({ label: `policy ${v}`, remove: (x) => ({ ...x, policies: x.policies.filter((y) => y !== v) }) });
   for (const v of f.engines) out.push({ label: `engine ${v}`, remove: (x) => ({ ...x, engines: x.engines.filter((y) => y !== v) }) });
+  for (const v of f.types) out.push({ label: `type ${typeName(v)}`, remove: (x) => ({ ...x, types: x.types.filter((y) => y !== v) }) });
   for (const v of f.tags) out.push({ label: `tag ${v}`, remove: (x) => ({ ...x, tags: x.tags.filter((y) => y !== v) }) });
   if (f.showSuperseded) out.push({ label: "Show superseded", remove: (x) => ({ ...x, showSuperseded: false }) });
   for (const v of f.flags) {

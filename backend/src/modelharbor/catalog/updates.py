@@ -36,6 +36,7 @@ from modelharbor.sources.base import (
 )
 from modelharbor.sources.variants import (
     build_folder,
+    has_weights,
     is_projector,
     is_split_main,
     is_table,
@@ -136,8 +137,47 @@ def _same(a: str | None, b: str | None) -> bool:
 
 
 def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo | None:
-    """The variant of the artifact's own repository with its format and quantization, as a
-    download picks it: the one whose include is the artifact's when several are.
+    """The variant of the artifact's own repository that an update of it follows: the one of
+    its format that fits it (`_fitting`).
+
+    For an artifact that is not GGUF the format is a label, which the source works out from
+    tags and the repository's name, and a registry import takes from the provisioning repo:
+    the two can differ for the same files (issue 338). When no variant has the recorded
+    format, the one variant of another that fits is the artifact's, as long as it is the only
+    one, is not GGUF, and has weights the artifact selects. It comes back under the recorded
+    format, so what is locked from it is an update of this artifact and not another one.
+    Only the update check and applying an update match this loosely: Download, Import and
+    the match of found models keep to the format."""
+    mine = [v for v in variants if v.repo in ("", art.repo)]
+    fits = _fitting(art, [v for v in mine if v.format == art.format])
+    if fits:
+        return fits[0]
+    if _is_gguf(art):
+        return None
+    fits = _fitting(art, [v for v in mine if v.format not in ("gguf", art.format)])
+    if len(fits) != 1 or not has_weights(filtered_variant(art, fits[0]).files):
+        return None
+    return fits[0].model_copy(update={"format": art.format})
+
+
+def _is_gguf(art: Artifact) -> bool:
+    """Whether the artifact is GGUF, by its format or, whatever a registry import calls it,
+    by its files."""
+    paths = [*(art.include or []), *(f.path for f in art.files)]
+    return art.format.lower() == "gguf" or any(p.lower().endswith(".gguf") for p in paths)
+
+
+def no_variant(art: Artifact, detail: ModelDetail, where: str) -> str:
+    """Why `variant_for` found nothing in `detail`, with the formats the source has now."""
+    now = sorted({v.format for v in detail.variants if v.repo in ("", art.repo)})
+    return (f"{art.repo} has no {art.format} {art.quantization or 'default'} variant at {where}"
+            f" (the source has {' and '.join(now) or 'no variant'} there now)")
+
+
+def _fitting(art: Artifact, mine: Sequence[VariantInfo]) -> list[VariantInfo]:
+    """Those of `mine`, variants of the artifact's own repository and of one format, that
+    are the artifact's by its quantization, as a download picks it: the one whose include is
+    the artifact's first when several are.
 
     An artifact downloaded from a build folder is that folder's variant, whatever either is
     labelled now, and has no variant once the folder is gone from a repository that still
@@ -151,35 +191,32 @@ def variant_for(art: Artifact, variants: Sequence[VariantInfo]) -> VariantInfo |
     the same reason (its key gains the trunk marker when another variant takes the label),
     and has no variant once no complete build holds it. Any other artifact is never a
     Strata build's variant."""
-    mine = [v for v in variants if v.repo in ("", art.repo) and v.format == art.format]
     include = list(art.include or [])
     exact = not any(_GLOB & set(p) for p in include)
     folder = build_folder(include) if exact else None
     if exact and art.format == "gguf":
         trunks = {p for p in include if is_trunk(p)}
         if trunks:
-            return next((v for v in mine if trunks <= {f.path for f in v.files}), None)
+            return [v for v in mine if trunks <= {f.path for f in v.files}]
         mine = [v for v in mine if not any(is_trunk(f.path) for f in v.files)]
         # A split build is followed by its main file in the same way: its label passes to
         # a complete build added later, its main file cannot.
         mains = {p for p in include if is_split_main(p)}
         if mains:
-            return next((w for v in mine if mains <= {f.path for f in v.files}
-                         and (w := own_table(art, v)) is not None), None)
+            return [w for v in mine if mains <= {f.path for f in v.files}
+                    and (w := own_table(art, v)) is not None]
         mine = [v for v in mine if not any(is_split_main(f.path) for f in v.files)]
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
-            return next((v for v in builds if build_folder(v.include) == folder), None)
+            return [v for v in builds if build_folder(v.include) == folder]
         # No longer one build per folder: a whole-repository variant of that same folder.
         whole = [v for v in mine if build_folder(v.include) == folder]
         if whole:
-            return whole[0]
+            return whole
     own = [w for v in mine if _same(v.quantization, art.quantization)
            and (w := own_table(art, v)) is not None]
-    if not own:
-        return None
-    return next((v for v in own if sorted(v.include) == sorted(art.include or [])), own[0])
+    return sorted(own, key=lambda v: sorted(v.include) != sorted(include))
 
 
 def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
@@ -324,9 +361,8 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
     v = variant_for(art, latest.variants)
     commit = _commit(latest, v)
     if v is None:
-        _record_error(art, f"{art.repo} has no {art.format} "
-                      f"{art.quantization or 'default'} variant at its latest commit "
-                      f"{(commit or '?')[:8]}", now)
+        _record_error(
+            art, no_variant(art, latest, f"its latest commit {(commit or '?')[:8]}"), now)
         return
     if _needs_blob_ids(art):
         at_lock = latest if commit == art.revision else answer.at_commit.get(art.revision)
@@ -406,6 +442,15 @@ def _lock_of(art: Artifact) -> tuple:
             tuple(sorted((f.path, f.size, f.sha256 or "") for f in art.files)))
 
 
+@dataclass
+class Checked:
+    """What one run of the check did. At a rate limit it also says what it did not reach."""
+
+    artifacts: list[Artifact] = field(default_factory=list)   # those with a result
+    not_reached: list[int] = field(default_factory=list)      # ids: left exactly as they were
+    limited: SourceRateLimited | None = None                  # the rate limit that ended it
+
+
 def check(session: Session, source: Source, artifacts: Iterable[Artifact],
           now: dt.datetime) -> list[Artifact]:
     """Check these artifacts (those `checkable`) now and record the result on each. One
@@ -421,23 +466,44 @@ def check(session: Session, source: Source, artifacts: Iterable[Artifact],
     A rate limit (`SourceRateLimited`, only inside `no_waiting`) is not an answer: nothing is
     recorded for the artifact it stopped at, and it is raised once the results of those
     checked before it are committed."""
+    out = _check(session, source, artifacts, now)
+    if out.limited is not None:
+        raise out.limited
+    return out.artifacts
+
+
+def check_now(session: Session, source: Source, artifacts: Iterable[Artifact],
+              now: dt.datetime) -> Checked:
+    """Check now, for a user's request: as `check`, inside `no_waiting`. The first rate limit
+    ends it, which is an answer and not an error: the artifacts it did not reach keep their
+    previous result and the time of it, so those that were due stay due (issue 314)."""
+    with no_waiting():
+        return _check(session, source, artifacts, now)
+
+
+def _check(session: Session, source: Source, artifacts: Iterable[Artifact],
+           now: dt.datetime) -> Checked:
     by_repo: dict[str, list[int]] = {}
     for art in artifacts:
         if checkable(art):
             by_repo.setdefault(art.repo, []).append(art.id)
     session.commit()
-    done: list[Artifact] = []
+    out, later = Checked(), dict(by_repo)
     for repo, ids in by_repo.items():
+        del later[repo]
         arts = [a for a in _read(session, ids) if a.repo == repo]
         locks = {a.id: _lock_of(a) for a in arts}
         session.commit()   # ends the read; the objects stay loaded (expire_on_commit=False)
         if not arts:
             continue
         answer = _ask(source, repo, arts)
-        done += _save(session, answer, locks, now)
+        out.artifacts += _save(session, answer, locks, now)
         if answer.limited is not None:
-            raise answer.limited
-    return done
+            out.limited = answer.limited
+            out.not_reached = [a.id for a in arts if a.id not in answer.ids]
+            out.not_reached += [i for rest in later.values() for i in rest]
+            break
+    return out
 
 
 def _save(session: Session, answer: _Answer, locks: dict[int, tuple],
@@ -489,7 +555,8 @@ def check_due(session: Session, source: Source, settings: Settings, automation: 
     a rate limit: at the first 429 the results so far are saved and `SourceRateLimited` is
     raised; the artifact it stopped at, and those after it, stay due (issue 155). The
     Check now route (`POST /api/catalog/updates/check`, the model page's per-repository
-    check) is a user's request outside the worker pass and reads as before."""
+    check) stops at the first 429 in the same way and answers what it did not reach
+    (`check_now`)."""
     rows = due(session, settings, automation, now)
     if not rows:
         return []

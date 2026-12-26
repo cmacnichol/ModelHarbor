@@ -98,6 +98,39 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The built UI in a real browser, answered by the service inside the test process: no port is
+  # opened and no outside service is asked (backend/tests/browser_support.py). pytest finds the
+  # files by name, so a new browser_*.py runs without a change here, and finding none fails.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the UI
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        working-directory: backend
+        run: uv sync --locked --group browser
+      # The browser build belongs to the locked Playwright version.
+      - name: Install Chromium
+        working-directory: backend
+        run: uv run --group browser playwright install --with-deps --only-shell chromium
+      - name: Test
+        working-directory: backend
+        run: uv run --group browser pytest -q -o "python_files=browser_*.py"
+
   # Builds the Docker image and runs it standalone (SQLite, one volume, no external service).
   # Nothing is published: no registry login, no secrets. The admin token is generated here
   # and lives only for this job.
@@ -114,7 +147,9 @@ jobs:
           registry=$(bash .github/scripts/pull-official-images.sh "${images[@]}")
           echo "registry=$registry" >> "$GITHUB_OUTPUT"
       - name: Build
-        run: docker build --build-arg OFFICIAL_IMAGES=${{ steps.base.outputs.registry }} -t modelharbor:ci .
+        run: >-
+          docker build --build-arg OFFICIAL_IMAGES=${{ steps.base.outputs.registry }}
+          --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:ci .
       - name: Refuses to start on all interfaces without the token or the proxy setting
         run: |
           set +e
@@ -139,7 +174,8 @@ jobs:
           done
           docker logs mh-ci
           test "$status" = healthy
-          curl -fsS http://127.0.0.1:18765/api/health
+          curl -fsS http://127.0.0.1:18765/api/health | tee health.json
+          grep -q "$(git rev-parse HEAD)" health.json
           curl -fsS http://127.0.0.1:18765/ | grep -qi '<div id="root"'
           docker exec mh-ci test -f /var/lib/modelharbor/data/modelharbor.db
           docker run --rm modelharbor:ci modelharbor-agent --help > /dev/null

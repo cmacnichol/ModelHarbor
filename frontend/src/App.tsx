@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, type Tier } from "./api";
 import { noModelAt, parseModelAt, type ModelAt } from "./modelLink";
 import AgentsPage from "./pages/Agents";
 import Discover from "./pages/Discover";
@@ -9,6 +9,7 @@ import Transfers from "./pages/Transfers";
 import { useTransfers } from "./useTransfers";
 import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
+import { tierWarnings } from "./tierWarnings";
 
 type Page = "discover" | "library" | "transfers" | "tiers" | "agents" | "engines" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
@@ -40,6 +41,10 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const page = route.page;
+  const title = route.repo ?? PAGES.find((p) => p.id === page)?.label;
+  useEffect(() => {
+    document.title = `${title} · ModelHarbor`;
+  }, [title]);
   const [libraryHref, setLibraryHref] = useState("#library");
   const feed = useTransfers(page === "library" || page === "transfers");
   const setPage = (p: Page) => (location.hash = p === "library" ? libraryHref : p);
@@ -54,12 +59,36 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  // The Tiers link warns while a tier has a warning. The Tiers page reads the tiers itself and
+  // hands them on, so the link and the page never differ there.
+  const [tiers, setTiers] = useState<Tier[]>([]);
+  const onTiersPage = page === "tiers";
+  useEffect(() => {
+    if (onTiersPage) return;
+    let stopped = false;
+    let timer: number;
+    async function poll() {
+      const list = await api.tiers().catch(() => null); // no answer: the last one stays
+      if (stopped) return;
+      if (list) setTiers(list);
+      timer = window.setTimeout(poll, 30_000);
+    }
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [onTiersPage]);
+  const warnings = tierWarnings(tiers);
+
   return (
     <div className="app">
       <nav className="sidebar">
         <div className="brand">ModelHarbor</div>
         {PAGES.map((p) => (
-          <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}>
+          <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}
+                  aria-current={page === p.id ? "page" : undefined}
+                  title={p.id === "tiers" ? warnings?.text : undefined}>
             <span className="icon">{p.icon}</span>
             {p.label}
             {p.id === "transfers" && feed.approvals.count > 0 && (
@@ -72,6 +101,9 @@ export default function App() {
                     aria-label={`${inactive} inactive`}>
                 ●
               </span>
+            )}
+            {p.id === "tiers" && warnings && (
+              <span className="nav-warn tier-warn" role="img" aria-label={warnings.label}>⚠</span>
             )}
           </button>
         ))}
@@ -87,7 +119,7 @@ export default function App() {
           </div>
         )}
         {page === "transfers" && <Transfers feed={feed} libraryHref={libraryHref} />}
-        {page === "tiers" && <Tiers />}
+        {page === "tiers" && <Tiers onTiers={setTiers} />}
         {page === "agents" && <AgentsPage />}
         {page === "engines" && <EnginesPage />}
         {page === "settings" && <SettingsPage />}

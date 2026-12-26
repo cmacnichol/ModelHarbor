@@ -6,7 +6,7 @@ import { figures, PERIODS, route } from "../transferStats";
 // How many transfers were done and failed, how much they moved, how long they took and how
 // fast they were (docs/tiering.md, "Transfer statistics"). While open, read every 10 seconds,
 // and at once when the period or `ended` changes. `ended` names the jobs of the page's list
-// that ended; that list is the newest 30, so a long transfer can end without being in it.
+// that ended; it has the newest 30 of those, so a long transfer can end without being in it.
 const REFRESH_MS = 10000;
 
 export default function TransferStats({ ended }: { ended: string }) {
@@ -37,7 +37,7 @@ export default function TransferStats({ ended }: { ended: string }) {
   const shown = stats?.days === days ? stats : null; // never one period's figures under another
   return (
     <details className="found-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary><h3>Statistics</h3></summary>
+      <summary><h2>Statistics</h2></summary>
       <p>
         <label>
           Period{" "}

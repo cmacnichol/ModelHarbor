@@ -81,6 +81,10 @@ class AccessIn(BaseModel):
 
 class HelloIn(BaseModel):
     version: str | None = None
+    # The commit its build was made from, and why that is not known or not all there is to
+    # say. An agent from before issue 344 sends neither.
+    commit: str | None = None
+    commit_note: str | None = None
     protocol: int = 1
     # An agent that lists no ops runs what protocol 2 had: never a scan or an import.
     ops: list[str] = Field(default_factory=lambda: list(OPS_V2))
@@ -246,6 +250,8 @@ def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsD
     # Display text, cut to the column sizes: PostgreSQL refuses a longer value, where
     # SQLite kept it (catalog/limits.py).
     agent.version, agent.protocol = limits.cut(body.version, Agent.version) or None, body.protocol
+    agent.commit = limits.cut(body.commit, Agent.commit) or None
+    agent.commit_note = limits.cut(body.commit_note, Agent.commit_note) or None
     agent.os = limits.cut(body.os, Agent.os) or None
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"
@@ -829,7 +835,9 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))
         if (done := ready()) is not None:
             return done
-        if st.phase in {"pending", "blocked", "failed", "cancelled", "done"}:
+        # A block that passes by itself is a wait: the front door unloaded the model, and the
+        # guard rests on the last report until the next one (issue 334).
+        if st.phase in {"pending", "blocked", "failed", "cancelled", "done"} and not st.passes:
             return JSONResponse({"state": "refused", "reason": st.reason
                                  or "the required copies are not verified"}, status_code=409)
         return preparing({a.id for a in moves.missing_on(session, art, tier, members)})

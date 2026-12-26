@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
 import { refreshNotice, viewsNotice } from "../engineRefresh";
 import { whereToList } from "../unwatched";
+import { aliasesOf, frontDoorWorkloads, namesWorkloads, type Pointed } from "../workloads";
 
 const STATUS_CLASS: Record<EngineStatus, string> = {
   reachable: "copy copy-verified",
@@ -103,7 +104,47 @@ function RefreshControl({ e, host }: { e: MonitoredEngine; host: string }) {
   );
 }
 
-function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: number; host: string }) {
+function PointedAlias({ to }: { to: Pointed }) {
+  return to.missing ? (
+    <span className="warn-text">{to.alias} (no artifact has this alias)</span>
+  ) : (
+    <span className="muted">{to.alias}</span>
+  );
+}
+
+// What a front door's workloads point to, which the in-use guard keeps also while nothing is loaded.
+function Workloads({ e, aliases }: { e: MonitoredEngine; aliases: Set<string> | null }) {
+  const shown = frontDoorWorkloads(e, aliases);
+  if (!shown) return null;
+  return (
+    <>
+      <h3>Workloads</h3>
+      {shown.earlier && (
+        <p className="small muted">
+          From its last answer{shown.earlier.reported && <>, {since(shown.earlier.reported)}</>}.
+        </p>
+      )}
+      {shown.empty ? (
+        <p className="small muted">{shown.empty}</p>
+      ) : (
+        <ul className="plain" aria-label={`Workloads of ${e.name}`}>
+          {shown.rows.map((w) => (
+            <li key={w.name}>
+              <span className="mono">{w.name}</span> <span className="muted">→</span> <PointedAlias to={w.artifact} />
+              {w.draft && (
+                <span className="small"> <span className="muted">· draft</span> <PointedAlias to={w.draft} /></span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function EngineCard({ e, staleAfter, host, aliases }: {
+  e: MonitoredEngine; staleAfter: number; host: string; aliases: Set<string> | null;
+}) {
   const loaded = e.models.filter((m) => m.loaded);
   return (
     <section className="side-box agent">
@@ -204,7 +245,7 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
         </div>
       </dl>
       {e.status === "not reachable" && e.error && <p className="small warn-text">{e.error}</p>}
-      <h4>Models {loaded.length > 0 && <span className="muted small">({loaded.length} loaded)</span>}</h4>
+      <h3>Models {loaded.length > 0 && <span className="muted small">({loaded.length} loaded)</span>}</h3>
       {e.models.length === 0 ? (
         <p className="small muted">{e.status === "not reported" ? "Not reported yet." : "None loaded."}</p>
       ) : (
@@ -228,22 +269,25 @@ function EngineCard({ e, staleAfter, host }: { e: MonitoredEngine; staleAfter: n
           ))}
         </ul>
       )}
+      <Workloads e={e} aliases={aliases} />
     </section>
   );
 }
 
-function HostGroup({ h, staleAfter }: { h: EngineHost; staleAfter: number }) {
+function HostGroup({ h, staleAfter, aliases }: {
+  h: EngineHost; staleAfter: number; aliases: Set<string> | null;
+}) {
   const local = h.agent_id === null;
   return (
     <div className="engine-host">
-      <h3>
+      <h2>
         {local ? "This machine" : h.host}{" "}
         <span className={`badge agent-${h.agent_status.replace(" ", "-")}`}>
           {local ? "local agent" : "agent"} {h.agent_status}
         </span>
-      </h3>
+      </h2>
       {h.engines.map((e) => (
-        <EngineCard key={e.name} e={e} host={h.host} staleAfter={staleAfter} />
+        <EngineCard key={e.name} e={e} host={h.host} staleAfter={staleAfter} aliases={aliases} />
       ))}
     </div>
   );
@@ -252,11 +296,14 @@ function HostGroup({ h, staleAfter }: { h: EngineHost; staleAfter: number }) {
 export default function EnginesPage() {
   const [data, setData] = useState<EnginesPage | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The Library's aliases, read only for a front door's workloads; null: not known.
+  const [aliases, setAliases] = useState<Set<string> | null>(null);
 
   const load = () =>
     api.engines().then((d) => {
       setData(d);
       setError(null);
+      if (namesWorkloads(d)) api.artifacts().then((rows) => setAliases(aliasesOf(rows))).catch(() => setAliases(null));
     }).catch((e) => setError(e instanceof Error ? e.message : String(e)));
 
   // Refresh about once per engine interval, so status and ages stay current.
@@ -267,12 +314,12 @@ export default function EnginesPage() {
     return () => clearInterval(timer);
   }, [interval]);
 
-  if (!data) return <div className="page muted">{error ?? "Loading…"}</div>;
+  if (!data) return <div className="page"><h1>Engines</h1><p className="muted">{error ?? "Loading…"}</p></div>;
 
   return (
     <div className="page agents">
       <div className="row page-head">
-        <h2>Engines</h2>
+        <h1>Engines</h1>
       </div>
       <p className="muted small">
         The inference engines each agent watches on its host, as the agent last reported them. This service never
@@ -296,7 +343,7 @@ export default function EnginesPage() {
         <p className="muted">No engines reported. List the engines on a host under engines: in its agent.yml.</p>
       )}
       {data.hosts.map((h) => (
-        <HostGroup key={h.agent_id ?? "local"} h={h} staleAfter={data.stale_after_s} />
+        <HostGroup key={h.agent_id ?? "local"} h={h} staleAfter={data.stale_after_s} aliases={aliases} />
       ))}
     </div>
   );

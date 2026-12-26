@@ -136,7 +136,8 @@ class ArtifactView:
     # copies it to every tier in `older_on`.
     update_approved: bool = False
     # Tiers where a superseded revision of the same alias and repository has a verified copy
-    # (the copies a copy of this artifact there replaces in place).
+    # (the copies a copy of this artifact there replaces in place), or one that a copy of
+    # this artifact stopped replacing part way: both are partial there (state.py).
     older_on: list[str] = field(default_factory=list)
     # An existing copy job can lose its last source. Keep evaluating its destination
     # without creating work for a model that has never had a verified copy.
@@ -308,6 +309,12 @@ class _Planner:
     def _state(self, alias: str, tier: str) -> State | None:
         return self.arts[alias].copies.get(tier)
 
+    def _lacks_copy(self, alias: str, tier: str) -> bool:
+        """No verified copy on `tier` and none on its way there. A `partial` one counts as
+        lacking: only a new copy makes it whole (issue 331). That a failed copy is not
+        repeated by itself is up to its job (jobs.reconcile), not to the rules."""
+        return self._state(alias, tier) not in ("verified", "transferring")
+
     def _verified_colder(self, alias: str, tier: str) -> list[str]:
         level = self.tier[tier].level
         return [
@@ -461,20 +468,22 @@ class _Planner:
             return False
         high = self._limit(tier, "high_water")
         if high is not None:
+            # A partial copy there is counted already, and the new copy replaces its files.
+            need = 0 if alias in self.present[tier] else a.bytes
             keep = {alias, *deps, *keep_loaded} | {x for x, t in self.adding if t == tier}
             if self.may_evict:
                 # Relief the tier needs anyway is plain pressure and does not wait for this
                 # promotion; only the further removals are made for it.
                 self.make_room(tier, high, keep, "pressure")
-                fits = self.make_room(tier, high - a.bytes, keep, "pressure", enables=alias)
+                fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
             else:
-                fits = self._usage(tier) + a.bytes <= high
+                fits = self._usage(tier) + need <= high
             if not fits:
                 self._block("copy", alias, tier, rule,
                             f"not enough room on {tier} below the high-water mark; "
                             + self._no_room(tier, keep))
                 if tier == self.hot:
-                    self.wanted_room += a.bytes
+                    self.wanted_room += need
                 return False
         # The hottest verified colder copy an agent copies from to this tier: with several
         # ready tiers, the hottest one that holds a copy, unless no configured agent reads it
@@ -547,7 +556,7 @@ class _Planner:
             if alias in chosen or not self._promotable(alias):
                 # A promotion that cannot happen says why without making any room.
                 self.promote(alias, self.hot, "demand", "requested")
-            elif alias not in self.present[self.hot]:
+            elif alias not in self.present[self.hot] or self._lacks_copy(alias, self.hot):
                 # It waits, and nothing is taken off for it (no `wanted_room`): until it is
                 # used again, or what is ahead of it leaves.
                 ahead = [x for x in ranked[:i] if x in chosen]
@@ -582,7 +591,7 @@ class _Planner:
             a = self.arts[x]
             if a.removed or a.superseded:
                 return False
-            if x in self.present[self.hot]:
+            if x in self.present[self.hot] and not self._lacks_copy(x, self.hot):
                 continue
             if self._transferring(x) or not self._verified_colder(x, self.hot):
                 return False
@@ -658,13 +667,17 @@ class _Planner:
                 self.take_off(a.alias, "idle", why)
 
     def rule_home(self) -> None:
-        """An artifact assigned to a ready tier gets a verified copy there; once it has one,
-        its copies on hotter tiers go. Colder copies stay."""
+        """An artifact assigned to a ready tier gets a verified copy there, also when a copy
+        stopped part way left it `partial` (issue 350); once it has one, its copies on hotter
+        tiers go. Colder copies stay."""
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if a.policy != "nas-only" or a.home not in self.tier or a.superseded:
                 continue
             state = self._state(a.alias, a.home)
-            if state in (None, "missing"):
+            if (state == "partial" and a.home not in a.pending_copies
+                    and "verified" not in a.copies.values()):
+                continue   # a download that failed: its own Retry finishes it, not a copy
+            if self._lacks_copy(a.alias, a.home):
                 self._copy_to(a, a.home, "assigned", f"assigned to {a.home}")
             elif state == "verified":
                 level = self.tier[a.home].level
@@ -765,14 +778,16 @@ class _Planner:
 
     def _fits(self, tier: str, a: ArtifactView) -> str | None:
         """Why a copy of `a` does not fit on `tier`, or None. The archive takes copies up to
-        its budget and the free space an agent reports; any other tier, up to high water."""
+        its budget and the free space an agent reports; any other tier, up to high water.
+        A partial copy of `a` there is counted already, and the new copy replaces its files."""
+        used = self._usage(tier) - (a.bytes if a.alias in self.present[tier] else 0)
         if tier != self.archive:
             high = self._limit(tier, "high_water")
-            if high is not None and self._usage(tier) + a.bytes > high:
+            if high is not None and used + a.bytes > high:
                 return f"not enough room on {tier} below the high-water mark"
             return None
         planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
-        room = archive_room(self.tier[tier], self._usage(tier), planned)
+        room = archive_room(self.tier[tier], used, planned)
         if room is not None and a.bytes > room[0]:
             return archive_wait(tier, room, a.bytes)
         return None
@@ -825,16 +840,18 @@ class _Planner:
         return not a.superseded and not a.removed
 
     def _needs_archive(self, a: ArtifactView) -> bool:
-        """Current, ready to archive or already pending, and not on the archive yet."""
+        """Current, ready to archive or already pending, and with no whole archive copy yet."""
         archive = self.archive
         return (archive is not None and self._current(a)
-                and self._state(a.alias, archive) in (None, "missing")
+                and self._lacks_copy(a.alias, archive)
                 and (a.alias, archive) not in self.adding
                 and (archive in a.pending_copies or "verified" in a.copies.values()))
 
     def rule_retire(self) -> None:
         """Rule 5: an artifact assigned to the archive tier keeps only its archive copy.
-        When that copy exists, its working copies are removed; otherwise it is made first."""
+        When that copy exists, its working copies are removed; otherwise it is made first,
+        also when a copy stopped part way left it `partial`. An older revision is not copied
+        there: the archive folder it shares holds the newer one's files (issue 331)."""
         if self.archive is None:
             if any(a.policy == "archived" for a in self.arts.values()):
                 self.p.warnings.append("no archive tier: archived artifacts stay where they are")
@@ -842,10 +859,9 @@ class _Planner:
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if a.policy != "archived":
                 continue
-            state = self._state(a.alias, self.archive)
-            if state is None or state == "missing":
+            if self._current(a) and self._lacks_copy(a.alias, self.archive):
                 self._copy_to(a, self.archive, "retire", "retired: assigned to the archive tier")
-            elif state == "verified":
+            elif self._state(a.alias, self.archive) == "verified":
                 # Archive copy confirmed: the working copies go (guards still apply).
                 for t in self.tiers:
                     if t.name != self.archive and a.alias in self.present[t.name]:
@@ -864,7 +880,8 @@ class _Planner:
     def rule_update_copies(self) -> None:
         """Rule 12: an artifact whose update was approved, with a verified copy, is copied to
         every tier where an older revision of its alias has a verified copy and it has none,
-        from its nearest verified copy, replacing the older files in place. Approved by the
+        or only the part of one that a stopped copy left, from its nearest verified copy,
+        replacing the older files in place. Approved by the
         update itself. Not for a removed, superseded or retired artifact; an artifact assigned
         to a ready tier is not copied to a tier hotter than that one (rule 8 would only take
         it off again). Budget and routing apply as to any copy (`_copy_to`); the in-use guard
@@ -881,7 +898,7 @@ class _Planner:
                     continue
                 if home is not None and t.level < home.level:
                     continue
-                if self._state(a.alias, t.name) not in (None, "missing"):
+                if not self._lacks_copy(a.alias, t.name):
                     continue   # a copy is there or on its way
                 self._copy_to(a, t.name, UPDATE_COPY,
                               f"update: replaces the older revision on {t.name}")
@@ -1128,9 +1145,9 @@ def evaluate(
 MovePhase = Literal["pending", "queued", "running", "waiting_room", "waiting_agent",
                     "blocked", "failed", "done", "cancelled"]
 # Why a queued job is not handed out (dispatch.hand_out_wait): a guard that nothing queued
-# clears, removals queued or running on the tier that make room, or its turn (a back-off
-# after an agent released it).
-JobWait = Literal["guard", "room", "turn"]
+# clears, the in-use guard and no other one, removals queued or running on the tier that make
+# room, or its turn (a back-off after an agent released it).
+JobWait = Literal["guard", "in_use", "room", "turn"]
 
 
 @dataclass(frozen=True)
@@ -1138,10 +1155,14 @@ class MoveStatus:
     phase: MovePhase
     reason: str | None = None
     progress: float | None = None  # bytes done / total of a running copy or download
+    # Blocked by the in-use guard alone, which a coming engine report ends: nobody has to act,
+    # so the front door is told to wait (issue 334).
+    passes: bool = False
 
 
 # A move is shown by the step of it that most needs attention, in this order: a failure or
-# a block stops it, the user's approval or an agent is needed, then it only waits.
+# a block stops it, the user's approval or an agent is needed, then it only waits. A block
+# that passes by itself comes after the approval, which does not.
 ATTENTION: tuple[MovePhase, ...] = ("failed", "blocked", "pending", "waiting_agent",
                                     "waiting_room", "running", "queued")
 
@@ -1150,11 +1171,11 @@ def move_status(steps: list[MoveStatus]) -> MoveStatus:
     """One approved move from its steps (the copy to its tier, then the removals of hotter
     copies): the step that most needs attention. No step left: it closes at the next
     worker pass."""
-    for phase in ATTENTION:
-        for step in steps:
-            if step.phase == phase:
-                return step
-    return MoveStatus("queued", "in place: the request closes at the next worker pass")
+    def rank(step: MoveStatus) -> float:
+        return ATTENTION.index("pending") + 0.5 if step.passes else ATTENTION.index(step.phase)
+
+    return min(steps, key=rank, default=MoveStatus(
+        "queued", "in place: the request closes at the next worker pass"))
 
 
 def blocked_step(reason: str) -> MoveStatus:
@@ -1182,8 +1203,8 @@ def job_step(state: str, wait: tuple[JobWait, str] | None, no_runner: str | None
     if state == "failed":
         return MoveStatus("failed", f"a job failed: {detail or 'no reason given'}; "
                                     "the user retries it")
-    if wait is not None and wait[0] == "guard":
-        return MoveStatus("blocked", wait[1])
+    if wait is not None and wait[0] in ("guard", "in_use"):
+        return MoveStatus("blocked", wait[1], passes=wait[0] == "in_use")
     if no_runner is not None:
         return MoveStatus("waiting_agent", no_runner)
     if wait is not None:

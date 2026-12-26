@@ -13,14 +13,20 @@ import logging
 import shutil
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from modelharbor import modelknots
 from modelharbor.agent import executor, views
 from modelharbor.agent.fetch import Fetch, hf_fetcher
+from modelharbor.agent.probes import Probes
 from modelharbor.agent.scan import scan_tier
 from modelharbor.agent.spec import (
     ACCESS_INTERVAL_S,
@@ -32,7 +38,6 @@ from modelharbor.agent.spec import (
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
 from modelharbor.catalog import found, limits
 from modelharbor.catalog.models import (
-    CLAIMED_JOB_STATES,
     OPEN_JOB_STATES,
     Artifact,
     Copy,
@@ -60,36 +65,90 @@ log = logging.getLogger("modelharbor.agent")
 # and the longest delay it honours (issue 155).
 RATE_LIMIT_REST_S = 300.0
 RATE_LIMIT_MAX_REST_S = 3600.0
+NOT_RECORDED = ("that the job is about to change files could not be saved, so it changed none "
+                "and runs again")
 
 
 class LocalReport:
     """Progress of a job the local agent runs, saved to the job row. Cancel is seen by
-    reading the job's state back between chunks."""
+    reading the job's state back between chunks. A save that fails, as while another
+    connection holds the database's write lock, does not end the job: the next one saves what
+    it held (issue 312)."""
 
     def __init__(self, session: Session, job: TransferJob):
-        self.session, self.job, self.last = session, job, time.monotonic()
+        self.session, self.job, self.claim = session, job.id, job.claim_id or ""
+        self.total, self.done, self.step = job.bytes_total, job.bytes_done, job.detail
+        self.last = time.monotonic()
+        self.confirmed = False
 
     def _save(self) -> None:
-        self.session.commit()
-        self.session.refresh(self.job, ["state"])
-        if self.job.state in (JobState.cancelling, JobState.cancelled):
+        saved = False
+        try:
+            # Only while it runs: what a cancel wrote on the row stays.
+            saved = self.session.execute(
+                update(TransferJob)
+                .where(TransferJob.id == self.job, TransferJob.claim_id == self.claim,
+                       TransferJob.state == JobState.running)
+                .values(bytes_done=self.done, detail=limits.cut(self.step, TransferJob.detail))
+                .execution_options(synchronize_session=False)).rowcount == 1
+            self.session.commit()
+        except SQLAlchemyError as e:
+            saved = False
+            self.session.rollback()
+            log.warning("job %s: its progress could not be saved, and it goes on: %s",
+                        self.job, e)
+        self.last = time.monotonic()
+        if not saved:
+            self._look()
+
+    def _look(self) -> None:
+        """Raise Cancelled when the user cancelled the job, Lost when its claim has ended.
+        When the state cannot be read either, the job goes on and the next save looks."""
+        try:
+            row = self.session.execute(select(TransferJob.state, TransferJob.claim_id).where(
+                TransferJob.id == self.job)).first()
+        except SQLAlchemyError as e:
+            log.warning("job %s: its state could not be read: %s", self.job, e)
+            return
+        finally:
+            self.session.rollback()   # nothing is pending: this only ends the read
+        if row is None or row.claim_id != self.claim:
+            raise executor.Lost
+        if row.state in (JobState.cancelling, JobState.cancelled):
             raise Cancelled
+        if row.state != JobState.running:
+            raise executor.Lost
 
     def progress(self, n: int) -> None:
-        self.job.bytes_done = min(self.job.bytes_done + n, self.job.bytes_total or n)
+        self.done = min(self.done + n, self.total or n)
         if time.monotonic() - self.last >= 1:
-            self.last = time.monotonic()
             self._save()
 
     def status(self, text: str) -> None:
-        self.job.detail = text
+        self.step = text
         self._save()
 
     def checkpoint(self) -> None:
         self._save()
 
     def confirm(self) -> bool:
-        return True  # the local agent's claim lives in this process
+        """Record that the job is about to change files, before the first one, on every tier:
+        a service that stops from here on cannot tell what is left of them. Not saved: the
+        job changes nothing and runs again later."""
+        if self.confirmed:
+            return True
+        try:
+            self.session.expire_all()
+            job = self.session.get(TransferJob, self.job)
+            self.confirmed = job is not None and dispatch.begin_changes(
+                self.session, job, self.claim)
+        except SQLAlchemyError as e:
+            self.session.rollback()
+            log.warning("job %s: could not record that it changes files: %s", self.job, e)
+            raise executor.Released(NOT_RECORDED) from e
+        if not self.confirmed:
+            self._look()
+        return self.confirmed
 
 
 def copy_dir(tier: Tier, artifact: Artifact, settings: Settings | None = None) -> Path:
@@ -98,6 +157,27 @@ def copy_dir(tier: Tier, artifact: Artifact, settings: Settings | None = None) -
     if folder is None:
         raise ValueError(f"the local agent {roots.no_root_text(tier)}")
     return folder.joinpath(*artifact.library_folder.split("/"))
+
+
+@dataclass(frozen=True)
+class _Tier:
+    """What a look needs of a tier, read before it: the look runs on a thread of its own,
+    which may never end, and uses no session."""
+
+    id: int
+    name: str
+    folder: str | None
+    local_root: str | None
+    root: Path
+    marker: str | None    # the id its marker must have; None before it was written
+    read_only: bool
+    last: dict
+
+
+def _said(info: dict) -> tuple:
+    """What a look compares: whether the tier can be read and is reached, or why not."""
+    down = info.get("reached") is False
+    return info.get("read"), down, info.get("why") if down else None
 
 
 class LocalAgent:
@@ -117,6 +197,19 @@ class LocalAgent:
         self.reach_s = reach_s    # how often a tier not reached is checked again
         self.stop = threading.Event()
         self._views_last: float | None = None   # the last pass over the views (issue 268)
+        # The claim this agent runs now, and the result of the last job while it is not saved.
+        # Both are in this process only. The lock is held from taking a claim until it is
+        # noted here, and while claims nothing runs are ended, so the one is never taken for
+        # the other, whatever thread asks (issue 312).
+        self._claims = threading.RLock()
+        self._running: str | None = None
+        self._unsaved: tuple[JobSpec, JobResult] | None = None
+        # The tiers that job or scan is on: only looked at until it ends (issue 311).
+        self._busy: frozenset[str] = frozenset()
+        self._owed: set[str] = set()   # tiers whose full check waits for that
+        self.probe_timeout_s = 10.0
+        self._probes = Probes()
+        self._checks = threading.Lock()   # one round of looks at a time
 
     def request_move(self, session: Session, artifact: str | int, tier: str | int,
                      assign: bool = False, note: str | None = None) -> MoveRequest:
@@ -141,9 +234,12 @@ class LocalAgent:
             base = roots.local_root(tier, self.settings)
             if root is None or base is None:
                 return f"the local agent {roots.no_root_text(tier)}"
-            if access.read_only(tier, None) is not None:
+            read_only = access.read_only(tier, None) is not None
+            session.commit()   # no lock is held while the folder is read: it may not answer
+            if read_only:
                 if executor.read_marker(root) == tier.marker_id:
                     tier.marker_written = tier.marker_written or utcnow()
+                    session.commit()
                     spec.markers[name] = tier.marker_id  # there already: only read it
                     continue
                 return (f"the tier marker of {tier.name} is not written, and the local agent "
@@ -171,123 +267,171 @@ class LocalAgent:
                             "mounted, then use Write marker on the Tiers page")
                 executor.write_marker(root, tier.marker_id or "", tier.name)
             tier.marker_written = tier.marker_written or utcnow()
+            session.commit()
             spec.markers[name] = tier.marker_id
-        session.commit()
         return None
 
     # ------------------------------------------------------------ access checks
     def check_access(self, session: Session, force: bool = False,
-                     names: list[str] | None = None) -> list[str]:
+                     names: list[str] | None = None, look: bool = False) -> list[str]:
         """The read and write checks of each tier this agent works (as its agent or as the
         fallback; only `names` when given), the same as a host agent's: when a tier first
-        has it, then every `access_s`, and every `reach_s` while it is not reached. A tier
-        with a job of this agent's claimed is skipped until the job ends. Results go to
-        `Tier.local_access`, with whether the tier is reached (its folder there, and its
-        marker once written) and why not. Returns the tiers checked."""
-        from modelharbor.agent.runner import check_access, probe_name
-
-        now = utcnow()
-        busy: set[int] = set()
-        for job in session.scalars(select(TransferJob).where(
-                TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_(None))):
-            busy.add(job.tier_id)
-            if job.source_tier_id is not None:
-                busy.add(job.source_tier_id)
-        ran = []
-        for tier in session.scalars(select(Tier).where(Tier.local_agent.is_(True))):
-            root = roots.local_folder(tier, self.settings)
-            if tier.id in busy or (names is not None and tier.name not in names):
-                continue
-            if root is None:
-                # No root on this machine: no file work, and the pages say why.
-                if (tier.local_access or {}).get("read_why") != self._no_root(tier):
-                    tier.local_access = {"read": None, "read_why": self._no_root(tier),
-                                         "write": None, "write_why": None,
-                                         "checked": now.isoformat()}
-                continue
-            last = (tier.local_access or {}).get("checked")
-            if not force and last is not None:
-                try:
-                    age = (now - dt.datetime.fromisoformat(last)).total_seconds()
-                except (TypeError, ValueError):
-                    age = None
-                # Between the scheduled checks, the folder and marker are looked at every
-                # `reach_s` (no file written), so a share that goes or comes back is seen
-                # soon; the checks run again only when that changed.
-                if age is not None and (age < self.reach_s or (
-                        age < self.access_s and self._unchanged(tier, root))):
+        has it, then every `access_s`. Between them the folder and marker are looked at every
+        `reach_s`, or now with `look`, and the checks run again only when that changed. A tier
+        with this agent's job or scan on it is only looked at: a share that stops answering
+        hangs that as well, so nothing else would say so. Its full check waits until the work
+        ends. All looks share one deadline, and a tier that misses it is not reached
+        (runner.observe, probes.Probes). Results go to `Tier.local_access`, with whether the
+        tier is reached (its folder there, and its marker once written) and why not. Returns
+        the tiers whose result was saved."""
+        with self._checks:
+            now = utcnow()
+            tiers: dict[str, tuple[_Tier, bool]] = {}
+            for tier in session.scalars(select(Tier).where(Tier.local_agent.is_(True))):
+                if names is not None and tier.name not in names:
                     continue
-            try:
-                present = root.is_dir()
-            except OSError:
-                present = False
-            if present:
-                # No write probe on a tier set read-only for the local agent (issue 32).
-                result = check_access(root, probe_name(dispatch.LOCAL),
-                                      access.read_only(tier, None) is not None)
-                result["reached"], result["why"] = self._reach(tier, root, result)
-                result["storage"] = executor.read_storage(root)
-            else:
-                result = {"read": None, "read_why": "not checked: the folder is not there",
-                          "write": None, "write_why": None, "reached": False,
-                          "why": f"the folder of {tier.name} is not there: {root}"}
-            tier.local_access = {**result, "checked": now.isoformat()}
-            ran.append(tier.name)
-        session.commit()
-        return ran
-
-    def check_space(self, session: Session) -> None:
-        """Let a job that waits for room on a tier this agent works run as soon as the tier
-        has it. A host agent's tier reports do the same for its tiers."""
-        def free(tier: Tier) -> int | None:
-            root = roots.local_folder(tier, self.settings)
-            try:
-                return shutil.disk_usage(root).free if root is not None else None
-            except OSError:
-                return None
-        dispatch.space_seen(session, self.settings, None, free)
-        session.commit()
+                root = roots.local_folder(tier, self.settings)
+                last = tier.local_access or {}
+                if root is None:
+                    # No root on this machine: no file work, and the pages say why.
+                    if last.get("read_why") != self._no_root(tier):
+                        tier.local_access = {"read": None, "read_why": self._no_root(tier),
+                                             "write": None, "write_why": None,
+                                             "checked": now.isoformat()}
+                    continue
+                age = self._age(last, now)
+                due = force or age is None or age >= self.access_s or tier.name in self._owed
+                if not (due or look or age is None or age >= self.reach_s):
+                    continue
+                if due and tier.name in self._busy:
+                    self._owed.add(tier.name)
+                    due = False
+                tiers[tier.name] = _Tier(
+                    tier.id, tier.name, tier.folder, tier.local_root, root,
+                    tier.marker_id if tier.marker_written else None,
+                    access.read_only(tier, None) is not None, last), due
+            session.commit()   # nothing is held open while the folders are read
+            seen = self._probes.run({name: partial(self._look, tier, due)
+                                     for name, (tier, due) in tiers.items()},
+                                    self.probe_timeout_s)
+            ran = []
+            for name, (tier, due) in tiers.items():
+                if isinstance(seen[name], OSError):
+                    # Held back like a failed read, so no new job hangs on it too.
+                    why = str(seen[name])
+                    info, whole = {"read": False, "read_why": why,
+                                   "write": tier.last.get("write"),
+                                   "write_why": tier.last.get("write_why"),
+                                   "reached": False, "why": why}, True
+                else:
+                    info, whole = seen[name]
+                changed = _said(info) != _said(tier.last)
+                if due or changed:
+                    if whole and name not in self._busy:
+                        self._owed.discard(name)
+                    else:
+                        self._owed.add(name)
+                if changed or (due and whole):
+                    self._keep(session, tier, {**info, "checked": now.isoformat()})
+                    ran.append(name)
+            return ran
 
     @staticmethod
-    def _reach(tier: Tier, root: Path, result: dict) -> tuple[bool, str | None]:
+    def _age(info: dict, now: dt.datetime) -> float | None:
+        """Seconds since a tier was last checked, or None when it was not."""
+        try:
+            return (now - dt.datetime.fromisoformat(info["checked"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _keep(session: Session, tier: _Tier, info: dict) -> None:
+        """Save what was seen of a tier, unless the user changed where it is meanwhile."""
+        session.execute(
+            update(Tier)
+            .where(Tier.id == tier.id, Tier.local_agent.is_(True),
+                   Tier.folder.is_not_distinct_from(tier.folder),
+                   Tier.local_root.is_not_distinct_from(tier.local_root))
+            .values(local_access=info).execution_options(synchronize_session="fetch"))
+        session.commit()
+
+    def _look(self, tier: _Tier, due: bool, deadline: float) -> tuple[dict, bool]:
+        """One tier's folder, on a thread of its own: what `Tier.local_access` holds of it,
+        and whether everything there was to check was checked."""
+        from modelharbor.agent import runner
+
+        try:
+            present = tier.root.is_dir()
+        except OSError:
+            present = False
+        if not present:
+            return {"read": None, "read_why": "not checked: the folder is not there",
+                    "write": None, "write_why": None, "reached": False,
+                    "why": f"the folder of {tier.name} is not there: {tier.root}"}, True
+        info: dict = {"read": None, "read_why": None, "write": tier.last.get("write"),
+                      "write_why": tier.last.get("write_why")}
+        whole = False
+
+        def held() -> bool:
+            return tier.name in self._busy
+
+        def changed(seen: dict) -> bool:
+            seen["reached"], seen["why"] = self._reach(tier, seen)
+            return _said(seen) != _said(tier.last)
+
+        def full() -> dict:
+            nonlocal whole
+            # No write probe on a tier set read-only for the local agent (issue 32).
+            out = runner.check_access(tier.root, runner.probe_name(dispatch.LOCAL),
+                                      tier.read_only, deadline=deadline, held=held)
+            whole = "write" in out
+            return out
+
+        runner.observe(tier.root, info, due, held, changed, full, deadline)
+        info["reached"], info["why"] = self._reach(tier, info)
+        info["storage"] = executor.read_storage(tier.root)
+        return info, whole
+
+    @staticmethod
+    def _reach(tier: _Tier, result: dict) -> tuple[bool, str | None]:
         """Whether the local agent reaches a tier whose model folder is there: it can read
         it and, once the tier's marker was written, the marker is there and is this tier's.
         A tier whose marker is not written yet is reached: the local agent writes it before
         its first job there (prepare_markers)."""
         if result.get("read") is False:
             return False, f"cannot read the tier root: {result.get('read_why')}"
-        if tier.marker_written is None:
-            return True, None
         try:
-            executor.check_marker(root, tier.name, tier.marker_id)
+            executor.check_marker(tier.root, tier.name, tier.marker)
         except executor.Released as e:
             return False, str(e)
         return True, None
 
-    @staticmethod
-    def _unchanged(tier: Tier, root: Path) -> bool:
-        """The folder, read access and marker agree with the last check."""
-        from modelharbor.agent.runner import read_root
+    def check_space(self, session: Session) -> None:
+        """Let a job that waits for room on a tier this agent works run as soon as the tier
+        has it. A host agent's tier reports do the same for its tiers."""
+        wanted: dict[str, Path] = {}
 
-        info = tier.local_access or {}
-        try:
-            present = root.is_dir()
-        except OSError:
-            present = False
-        if not present:
-            return info.get("read") is None and info.get("reached") is False
-        if info.get("read") is None:
-            return False  # it was not there and is now
-        try:
-            read_root(root)
-        except OSError:
-            return info.get("read") is False
-        if info.get("read") is False:
-            return False
-        was = info.get("reached") is not False
-        if tier.marker_written is None:
-            return was
-        return was == (executor.read_marker(root) == tier.marker_id)
+        def note(tier: Tier) -> None:
+            root = roots.local_folder(tier, self.settings)
+            if root is not None and (tier.local_access or {}).get("reached") is not False:
+                wanted[tier.name] = root
+
+        def free(root: Path, _deadline: float) -> int:
+            return shutil.disk_usage(root).free
+
+        dispatch.space_seen(session, self.settings, None, note)
+        session.commit()
+        if not wanted:
+            return
+        with self._checks:
+            seen = self._probes.run({n: partial(free, root) for n, root in wanted.items()},
+                                    self.probe_timeout_s)
+
+        def room(tier: Tier) -> int | None:
+            found = seen.get(tier.name)
+            return found if isinstance(found, int) else None
+        dispatch.space_seen(session, self.settings, None, room)
+        session.commit()
 
     @staticmethod
     def _no_root(tier: Tier) -> str:
@@ -303,8 +447,67 @@ class LocalAgent:
         return out
 
     # ------------------------------------------------------------ jobs
+    @property
+    def unsaved(self) -> bool:
+        """Whether the result of its last job is not saved yet: it starts nothing new."""
+        return self._unsaved is not None
+
     def next_job(self, session: Session) -> tuple[TransferJob, JobSpec] | None:
-        return dispatch.claim(session, self.settings, None)
+        with self._claims:
+            claimed = dispatch.claim(session, self.settings, None)
+            if claimed is not None:
+                self._began(claimed[1].claim, claimed[1].tiers)
+        return claimed
+
+    def _began(self, claim: str | None, tiers: list[str]) -> None:
+        self._running, self._busy = claim, frozenset(tiers)
+
+    def _ended(self) -> None:
+        self._running, self._busy = None, frozenset()
+
+    def settle(self, session: Session) -> bool:
+        """Before any new work: save the result the last pass could not, then end the jobs
+        and scans that are claimed here and that this agent does not run, by the rules of a
+        restart (jobs.fail_interrupted). False while the database refuses either."""
+        with self._claims:
+            if not self._save_result(session):
+                return False
+            session.expire_all()
+            try:
+                jobq.fail_interrupted(session, self.staging_dir,
+                                      running={self._running} if self._running else set())
+            except SQLAlchemyError as e:
+                session.rollback()
+                log.warning("lost jobs and scans could not be ended yet: %s", e)
+                return False
+        return True
+
+    def _save_result(self, session: Session) -> bool:
+        """Apply the result kept in this process, if there is one. False when the database
+        refused it: it is kept, and nobody has to work the files again."""
+        if self._unsaved is None:
+            return True
+        spec, result = self._unsaved
+        session.rollback()     # nothing of the job itself, or of an earlier try, is pending
+        session.expire_all()   # its progress was saved past the session's objects
+        try:
+            job = session.get(TransferJob, spec.job)
+            if job is None:
+                raise dispatch.Stale(f"job {spec.job} is gone")
+            dispatch.apply(session, job, spec.claim, result, self.settings)
+        except dispatch.Stale as e:   # ended meanwhile, by whoever ended it
+            session.rollback()
+            log.warning("job %s: its result (%s) is dropped: %s", spec.job, result.status, e)
+        except SQLAlchemyError as e:
+            session.rollback()
+            log.warning("job %s: its result (%s) could not be saved and is saved later: %s",
+                        spec.job, result.status, e)
+            return False
+        except Exception:
+            self._unsaved = None   # no later try can do better: the next pass ends the claim
+            raise
+        self._unsaved = None
+        return True
 
     def _in_use(self, session: Session, spec: JobSpec, folders: dict[str, Path]):
         """A fresh engine read before a removal or serving replacement (step 10)."""
@@ -320,9 +523,16 @@ class LocalAgent:
                 return engine_io.read_all(engines, folders, counters=False)
 
             def ask(reports: list[dict], released: list[str]) -> tuple[str | None, list[str]]:
-                session.commit()  # read the latest reports after a long transfer
-                return dispatch.go_ahead(session, session.get_one(TransferJob, spec.job),
-                                         spec.claim, reports, released)
+                try:
+                    session.commit()
+                    session.expire_all()  # read the latest reports after a long transfer
+                    return dispatch.go_ahead(session, session.get_one(TransferJob, spec.job),
+                                             spec.claim, reports, released)
+                except SQLAlchemyError as e:
+                    session.rollback()
+                    log.warning("job %s: could not record that it changes files: %s",
+                                spec.job, e)
+                    raise executor.Released(NOT_RECORDED) from e
 
             if not spec.guard_serving:
                 reports = read()
@@ -336,30 +546,42 @@ class LocalAgent:
         return check
 
     def run_claimed(self, session: Session, job: TransferJob, spec: JobSpec) -> TransferJob:
-        """Run a job dispatch.claim gave the local agent and apply the result."""
-        wait = self.prepare_markers(session, spec)
-        if wait is not None:
-            result = JobResult("released", wait)
-        else:
-            folders = self.model_folders(session, spec.tiers)
-            result = executor.run(spec, folders, LocalReport(session, job), self.fetch,
-                                  in_use=self._in_use(session, spec, folders), stop=self.stop)
-            session.refresh(job)
+        """Run a job dispatch.claim gave the local agent and apply the result. A result that
+        cannot be saved is kept, and `settle` saves it at a later pass."""
+        try:
+            result = self._run(session, job, spec)
+            with self._claims:
+                self._unsaved = spec, result
+                self._ended()
+                saved = self._save_result(session)
+        finally:
+            self._ended()
         if result.status == "failed":
-            log.warning("job %s failed: %s", job.id, result.reason)
-        dispatch.apply(session, job, spec.claim, result, self.settings)
-        if result.status in ("released", "failed"):
+            log.warning("job %s failed: %s", spec.job, result.reason)
+        if saved and result.status in ("released", "failed"):
             # A folder or marker that went away shows on the Tiers and Agents pages now,
             # not at the next scheduled check (issue 117).
             self.check_access(session, force=True, names=spec.tiers)
         return job
 
+    def _run(self, session: Session, job: TransferJob, spec: JobSpec) -> JobResult:
+        try:
+            wait = self.prepare_markers(session, spec)
+            folders = self.model_folders(session, spec.tiers)
+            session.commit()   # nothing is held open while the folders are read
+        except SQLAlchemyError as e:
+            session.rollback()
+            log.warning("job %s was not started: %s", spec.job, e)
+            return JobResult("released", "the database refused a save before the job started")
+        if wait is not None:
+            return JobResult("released", wait)
+        return executor.run(spec, folders, LocalReport(session, job), self.fetch,
+                            in_use=self._in_use(session, spec, folders), stop=self.stop)
+
     def sweep(self, session: Session) -> None:
         """Delete the staging folders on the cleanup list of tiers this agent works, and
         clear copy records left transferring with no open job behind them. Runs between
-        jobs, so a local claim still cancelling here was cut off (the service stopped) and
-        is settled as cancelled."""
-        jobq.fail_interrupted(session, self.staging_dir, only_cancelling=True)
+        jobs, after `settle`."""
         for row in session.scalars(select(StagingCleanup)).all():
             tier = row.tier
             if not dispatch.local_can(tier, dispatch.WRITE, self.settings):
@@ -367,6 +589,7 @@ class LocalAgent:
             root = roots.local_folder(tier, self.settings)
             if root is None:
                 continue
+            session.commit()   # nothing is held open while the folder is deleted
             try:
                 if root.is_dir():
                     remove_staging(executor.inside(root, row.folder))
@@ -374,12 +597,17 @@ class LocalAgent:
                 log.warning("staging %s on %s not deleted: %s", row.folder, tier.name, e)
                 continue
             session.delete(row)
-        session.commit()
-        open_keys = {(j.artifact_id, j.tier_id) for j in session.scalars(
-            select(TransferJob).where(TransferJob.state.in_(OPEN_JOB_STATES)))}
-        for row in session.scalars(select(Copy).where(Copy.state == CopyState.transferring)):
-            if (row.artifact_id, row.tier_id) not in open_keys:
-                session.delete(row)  # nothing is under way, so it is not a copy
+            session.commit()
+        # Nothing is under way for these, so they are no copies. One statement, since a
+        # request may start a job at any moment.
+        session.execute(
+            delete(Copy).where(
+                Copy.state == CopyState.transferring,
+                ~select(TransferJob.id).where(
+                    TransferJob.artifact_id == Copy.artifact_id,
+                    TransferJob.tier_id == Copy.tier_id,
+                    TransferJob.state.in_(OPEN_JOB_STATES)).exists())
+            .execution_options(synchronize_session="fetch"))
         session.commit()
 
     # ---------------------------------------------------------------- views
@@ -393,6 +621,7 @@ class LocalAgent:
         who, _ = dispatch.tier_runner(tier, dispatch.WRITE, VIEWS, self.settings)
         if who is None or not who.local:
             return
+        session.commit()   # nothing is held open while the folder is read
         try:
             executor.check_marker(root, tier.name,
                                   tier.marker_id if tier.marker_written else None)
@@ -413,48 +642,81 @@ class LocalAgent:
             self._views_last = started
 
     # ----------------------------------------------------------------- scan
-    def run_scans(self, session: Session) -> None:
+    def run_scans(self, session: Session) -> int:
         """Run the open scans dispatch gives this agent (the tier has it ticked and no host
         agent takes the scan): list each tier and record what no copy covers, with the same
         scanner a host agent runs. A scan waits while a job holds a folder on its tier. The
-        tier's folder is expected here, so a missing one fails the scan."""
-        while (scan := dispatch.claim_scan(session, self.settings, None)) is not None:
-            tier = scan.tier
-            root = roots.local_folder(tier, self.settings)
+        tier's folder is expected here, so a missing one fails the scan. A scan whose end
+        cannot be saved recorded nothing, and `settle` ends it at the next pass. Returns how
+        many it ran."""
+        ran = 0
+        while (scan := self._next_scan(session)) is not None:
+            scan_id = scan.id
             try:
-                readable = root is not None and root.is_dir()
-            except OSError:
-                readable = False
-            if root is None or not readable:
-                scan.state = ScanState.failed.value
-                scan.detail = limits.cut(
-                    f"the local agent {roots.no_root_text(tier)}" if root is None else
-                    f"the folder of {tier.name} is not there: {root}", Scan.detail)
-                scan.finished = utcnow()
-                session.commit()
-                if root is not None:
-                    self.check_access(session, force=True, names=[tier.name])  # issue 117
-                continue
-            if self._scan_one(session, scan, root):
-                scan.finished = utcnow()
-                session.commit()
+                self._run_scan(session, scan)
+            except SQLAlchemyError as e:
+                session.rollback()
+                log.warning("scan %s: its end could not be saved, so nothing was recorded: %s",
+                            scan_id, e)
+            finally:
+                self._ended()
+            ran += 1
+        return ran
+
+    def _next_scan(self, session: Session) -> Scan | None:
+        with self._claims:
+            scan = dispatch.claim_scan(session, self.settings, None)
+            if scan is not None:
+                self._began(scan.claim_id, [scan.tier.name])
+        return scan
+
+    def _run_scan(self, session: Session, scan: Scan) -> None:
+        tier = scan.tier
+        root = roots.local_folder(tier, self.settings)
+        session.commit()   # nothing is held open while the folder is read
+        try:
+            readable = root is not None and root.is_dir()
+        except OSError:
+            readable = False
+        if root is None or not readable:
+            scan.state = ScanState.failed.value
+            scan.detail = limits.cut(
+                f"the local agent {roots.no_root_text(tier)}" if root is None else
+                f"the folder of {tier.name} is not there: {root}", Scan.detail)
+            scan.finished = utcnow()
+            session.commit()
+            self._ended()
+            if root is not None:
+                self.check_access(session, force=True, names=[tier.name])  # issue 117
+        elif self._scan_one(session, scan, root):
+            scan.finished = utcnow()
+            session.commit()
 
     def _scan_one(self, session: Session, scan: Scan, root: Path) -> bool:
         """List one tier and record the result. False when the user cancelled meanwhile: the
         cancel already set the state, and nothing is recorded."""
         checked = time.monotonic()
+        scan_id = scan.id
 
         def check(now: bool = False) -> None:
             nonlocal checked
             if not now and time.monotonic() - checked < 1.0:
                 return
             checked = time.monotonic()
-            session.refresh(scan)
-            if scan.state == ScanState.cancelled.value:
+            try:
+                state = session.scalar(select(Scan.state).where(Scan.id == scan_id))
+            except SQLAlchemyError as e:   # the next look sees a cancel
+                log.warning("scan %s: its state could not be read: %s", scan_id, e)
+                return
+            finally:
+                session.rollback()   # nothing is pending: this only ends the read
+            if state != ScanState.running.value:
                 raise Cancelled
 
         try:
-            seen = scan_tier(root, found.covered_paths(session, scan.tier), check)
+            covered = found.covered_paths(session, scan.tier)
+            session.commit()
+            seen = scan_tier(root, covered, check)
             check(now=True)
             scan.found, skipped = found.record(session, scan.tier, seen)
             scan.state, scan.detail = ScanState.done.value, skipped
@@ -478,56 +740,147 @@ class Worker:
         # Always built; it works only on tiers that have the local agent enabled.
         self.agent = LocalAgent(fetch or hf_fetcher(hf.endpoint, settings.hf_token),
                                 settings.downloads.staging_dir, settings)
+        self.tests = modelknots.Tests(settings)
         self.last_pass: object | None = None  # the local agent's heartbeat
         self._engines_read: float | None = None
         self._source_rest_until: float | None = None  # monotonic; see source_resting
         self._stop = threading.Event()
-        self._wake = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._wake = threading.Event()         # housekeeping: something changed
+        self._files_wake = threading.Event()   # file work: a job or scan may be ready
+        self._access_wake = threading.Event()  # checks: file work ended on a tier
+        self._looked = threading.Event()       # the first round of checks is over
 
     def start(self) -> None:
+        """Three threads, so that a call on a share that does not answer holds up only its
+        own (issue 311): housekeeping, which opens no tier folder; the local agent's file
+        work, one job or scan at a time; and the checks of its tiers, which have a deadline.
+        None is waited for at a stop."""
         with new_session() as session:
             jobq.fail_interrupted(session, self.settings.downloads.staging_dir)
-        self._thread = threading.Thread(target=self._loop, name="modelharbor-jobs", daemon=True)
-        self._thread.start()
+        for name, work, wake, every_s in (
+                ("housekeeping", self._housekeep, self._wake, self.settings.jobs.interval_s),
+                ("files", self._file_work, self._files_wake, self.settings.jobs.interval_s),
+                ("access", self._check_tiers, self._access_wake,
+                 min(self.agent.access_s, self.agent.reach_s))):
+            threading.Thread(target=self._loop, name=f"modelharbor-{name}", daemon=True,
+                             args=(work, wake, every_s)).start()
 
     def stop(self) -> None:
         self._stop.set()
         self.agent.stop.set()  # a running job is released between chunks
-        self._wake.set()
+        for event in (self._wake, self._files_wake, self._access_wake, self._looked):
+            event.set()
 
     def wake(self) -> None:
         """Run a pass now (called after an assignment changes)."""
         self._wake.set()
 
     def tick(self) -> None:
-        idle_days = self.settings.policy.idle_days
+        """One pass of everything on the calling thread, each part once and in turn: what the
+        three threads do between them."""
         self.last_pass = utcnow()
         with new_session() as session:
-            dispatch.expire(session, self.settings)
-            self.watch_engines(session)
-            jobq.reconcile(session, idle_days)
-            self.agent.sweep(session)
+            settled = self.agent.settle(session)
+            self._look_after(session)
+            if settled:
+                self.agent.sweep(session)
             self.agent.check_access(session)
             self.agent.check_space(session)
-            self.agent.tend_views(session)
+            if settled:
+                self.agent.tend_views(session)
             found.park_scans(session, self.settings)
-            self.agent.run_scans(session)
-            if self.source is not None:
-                if not self.source_resting():
-                    self.match_found(session)
-                if not self.source_resting():
-                    self.check_updates(session)
-                self.apply_updates(session)
-            # Each job is chosen from the tiers as they are now, so clearing a tier's local
-            # agent stops work there after the job that is running.
-            while not self._stop.is_set():
-                claimed = self.agent.next_job(session)
-                if claimed is None:
-                    break
-                self.agent.run_claimed(session, *claimed)
-                self.agent.tend_views(session, force=True)
-                jobq.reconcile(session, idle_days)  # a finished copy may unblock a removal
+            if settled:
+                self.agent.run_scans(session)
+            self._read_source(session)
+            if settled:
+                # A finished copy may unblock a removal.
+                self._run_jobs(session, partial(self._reconcile, session))
+
+    # ------------------------------------------------------------ the three threads
+    def _loop(self, work: Callable[[], None], wake: threading.Event, every_s: float) -> None:
+        while not self._stop.is_set():
+            try:
+                work()
+            except Exception:  # keep the loop alive; the next pass retries
+                log.exception("%s pass failed", threading.current_thread().name)
+            wake.wait(every_s)
+            wake.clear()
+
+    def _housekeep(self) -> None:
+        self.last_pass = utcnow()
+        with new_session() as session:
+            self._look_after(session)
+            found.park_scans(session, self.settings)
+            self._files_wake.set()     # before the source, which may be slow to answer
+            self._read_source(session)
+        self._files_wake.set()
+
+    def _file_work(self) -> None:
+        # The first checks come first, so nothing starts on a share that is gone already.
+        self._looked.wait(2 * self.agent.probe_timeout_s)
+        with new_session() as session:
+            kept = self.agent.unsaved
+            if not self.agent.settle(session):
+                return
+            if kept:
+                self._work_ended()
+            self.agent.sweep(session)
+            self.agent.tend_views(session)
+            if self.agent.run_scans(session):
+                self._work_ended()   # match the new found models
+            self._run_jobs(session, self._work_ended)
+
+    def _check_tiers(self) -> None:
+        try:
+            with new_session() as session:
+                self.agent.check_access(session, look=True)
+                self._looked.set()
+                self.agent.check_space(session)
+        finally:
+            self._looked.set()
+        self._files_wake.set()   # a tier may be back, or have room
+
+    def _work_ended(self) -> None:
+        """A job or scan ended: housekeeping decides what follows from it, and the full
+        check it held back is due."""
+        self._wake.set()
+        self._access_wake.set()
+
+    # ------------------------------------------------------------ parts of a pass
+    def _look_after(self, session: Session) -> None:
+        """The part of housekeeping that comes before any file work."""
+        dispatch.expire(session, self.settings)
+        self.watch_engines(session)
+        self.tests.leave_out(session)  # before the rules read how much a model is used
+        self._reconcile(session)
+
+    def _reconcile(self, session: Session) -> None:
+        session.expire_all()   # other threads and requests write too
+        jobq.reconcile(session, self.settings.policy.idle_days)
+
+    def _read_source(self, session: Session) -> None:
+        if self.source is None:
+            return
+        if not self.source_resting():
+            self.match_found(session)
+        if not self.source_resting():
+            self.check_updates(session)
+        self.apply_updates(session)
+
+    def _run_jobs(self, session: Session, after: Callable[[], object]) -> None:
+        """Run the local agent's queued jobs, one at a time, with `after` behind each. Each
+        is chosen from the tiers as they are now, so clearing a tier's local agent stops
+        work there after the job that is running."""
+        while not self._stop.is_set():
+            session.expire_all()   # other threads and requests write too
+            claimed = self.agent.next_job(session)
+            if claimed is None:
+                return
+            self.agent.run_claimed(session, *claimed)
+            if self.agent.unsaved:
+                return   # saved at a later pass, before anything else is started
+            self.agent.tend_views(session, force=True)
+            after()
 
     def source_resting(self) -> bool:
         """Whether the source rate-limited a read of this worker's and its delay has not
@@ -585,11 +938,11 @@ class Worker:
             return
         try:
             if apply_update.run(session, self.source, read_source=not self.source_resting()):
-                jobq.reconcile(session, self.settings.policy.idle_days)
+                self._reconcile(session)
         except SourceRateLimited as e:   # what was applied before it is committed
             session.rollback()
             self._rest_source(e)
-            jobq.reconcile(session, self.settings.policy.idle_days)
+            self._reconcile(session)
         except Exception:
             session.rollback()
             log.exception("applying updates failed")
@@ -623,12 +976,3 @@ class Worker:
             if task := refresh.claim(session, None, engine.name, engine.url):
                 ok = engine_io.refresh_omlx(engine, immediate=task.immediate, http=http)
                 refresh.finish(session, None, task.claim, task.change, ok)
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.tick()
-            except Exception:  # keep the loop alive; the next pass retries
-                log.exception("job pass failed")
-            self._wake.wait(self.settings.jobs.interval_s)
-            self._wake.clear()

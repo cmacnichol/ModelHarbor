@@ -18,9 +18,12 @@ The keys `harbor.yml` takes, with their defaults. Where the file is read from, a
 | `sources` | `SourcesConfig` | `see below` |  |
 | `registry` | `RegistryConfig` | `see below` |  |
 | `llm` | `LLMConfig` | `see below` |  |
+| `modelknots` | `ModelKnotsConfig` | `see below` |  |
 | `agents` | `AgentsConfig` | `see below` |  |
 | `engines` | `list[EngineConfig]` | `[]` |  |
 | `local_roots` | `dict[str, str]` | `{}` | The local agent's root per tier name on this machine (a local folder or a mount point); the model folder it opens is the root joined with the tier's folder. Overrides the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths"). |
+| `allowed_hosts` | `list[str]` | `[]` | The names and addresses this service is reached by, without scheme or port, as browsers, host agents, other clients and a reverse proxy send them in `Host`. A request under any other is refused (403); `localhost` and the loopback addresses are always known. Empty: a service listening on the network, or behind a single-sign-on proxy, answers to every name and warns at start; any other answers to the loopback names only. MODELHARBOR_ALLOWED_HOSTS (comma-separated) overrides it. |
+| `allowed_origins` | `list[str]` | `[]` | Origins (scheme, name and port, such as `https://harbor.example.lan`) whose pages may change things, besides the service's own page. Needed when a reverse proxy does not pass on the original `Host`: then the address the UI is opened at. MODELHARBOR_ALLOWED_ORIGINS (comma-separated) overrides it. |
 
 ## `downloads`
 
@@ -96,6 +99,16 @@ Provisioning repo holding storage/models.yml and storage/models.lock.json.
 | `llm.model` | `str` | `"automation-fast"` |  |
 | `llm.timeout_s` | `float` | `60` |  |
 | `llm.enabled` | `bool` | `true` |  |
+
+## `modelknots`
+
+ModelKnots, which measures the models (optional). Its token comes from the environment.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `modelknots.url` | `str \| null` | `null` | where this service reads it; unset: there is none |
+| `modelknots.ui_url` | `str \| null` | `null` | where a browser opens it, if that is another address |
+| `modelknots.timeout_s` | `float` | `5` |  |
 
 ## `agents`
 

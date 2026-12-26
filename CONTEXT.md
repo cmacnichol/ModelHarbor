@@ -172,7 +172,7 @@ An event that makes the policy engine evaluate: a worker pass (every `jobs.inter
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user, and so does a download from the source in place of a copy no agent can make, whatever approved the copy it replaces.
 
 **Automation rule**:
-A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions.
+A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions, with one exception: the update of an embedding model, or of one whose model type the source has not settled, is still only proposed and waits for the user.
 
 **Move request**:
 A request, from the user, an API client, an agent, the front door or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.
@@ -228,6 +228,10 @@ _Avoid_: "pinned" for this (pinned is a storage policy: the copy stays on the se
 **Front door**:
 The service on the inference host that receives model requests, picks the engine, has the model made ready, loads it and forwards the request. It owns the workloads and decides which loaded models leave memory. A separate project from ModelHarbor, which it can ask which models exist and to make an artifact ready.
 _Avoid_: "gateway" for this (the LLM gateway routes between the front door and cloud providers), "proxy"
+
+**ModelKnots**:
+The app that measures how fast the models are and keeps the results. A separate project from ModelHarbor, which only reads from it. A request of its tests is not a use of the model.
+_Avoid_: "benchmark" for a model's use, or for ModelHarbor's own records (it has none)
 
 **LLM gateway**:
 The OpenAI-compatible router clients use to reach the engines and any cloud providers (for example Manifest or LiteLLM). Example: `http://gateway.example.lan:4000/v1`. ModelHarbor's own LLM calls go through it as an ordinary client.

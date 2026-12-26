@@ -172,9 +172,13 @@ def test_a_removed_artifact_is_never_downloaded():
 
 
 def test_a_superseded_artifact_is_not_downloaded_again():
-    p = run([art("m@aaaaaaaa", superseded=True, policy="archived")], Trigger("assignment"))
+    old = art("m@aaaaaaaa", superseded=True, policy="archived")
+    p = run([old], Trigger("automation", moves=(Move("m@aaaaaaaa", "nas-archive"),)))
     assert ops(p) == []
     assert "superseded" in blocked(p)[("copy", "m@aaaaaaaa", "nas-archive")]
+    # Its own assignment to the archive tier does not even ask for it (issue 331).
+    p = run([old], Trigger("assignment"))
+    assert ops(p) == [] and ("copy", "m@aaaaaaaa", "nas-archive") not in blocked(p)
 
 
 @pytest.mark.parametrize("mode", ["off", "propose", "auto"])

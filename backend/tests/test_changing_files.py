@@ -53,6 +53,7 @@ from modelharbor.catalog.models import (
     CopyState,
     Dependency,
     DependencyKind,
+    EngineState,
     JobState,
     Tier,
     TransferJob,
@@ -441,6 +442,31 @@ def test_a_loaded_variant_holds_a_replacement_of_the_projector_it_uses(door, mon
     agent.once()
     assert _jobs(client)[-1][2] == "queued"
     assert (roots["ssd"] / "hf/org/shared/mmproj.gguf").read_bytes() == b"p1"
+
+
+def test_a_request_is_held_while_a_loaded_variant_uses_the_projector_it_replaces(listed):
+    """The wait ends once the other variant is unloaded (issue 334). A resident one stays until
+    the user acts, so that is a refusal."""
+    front, agent, client, settings, roots = listed
+    _variant(roots, "other", {"o-q8.gguf": b"q8", "mmproj.gguf": b"p1"}, on="ssd")
+    _variant(roots, "first", {"m-q4.gguf": b"q4", "mmproj.gguf": b"p2"}, on="flash")
+    front.loaded = [("other", "other@" + "a" * 40)]
+    agent.poll_engines()
+    assert front.prepare("first").status_code == 202    # no job yet
+    with new_session() as session:
+        jobq.reconcile(session, settings.policy.idle_days)
+        assert "is loaded" in jobq.blocked(session, session.scalars(select(TransferJob)).one())
+    assert front.prepare("first").status_code == 202
+    agent.once()
+    assert (roots["ssd"] / "hf/org/shared/mmproj.gguf").read_bytes() == b"p1"
+    with new_session() as session:
+        session.scalars(select(EngineState)).one().resident = True
+        session.commit()
+    r = front.prepare("first")
+    assert r.status_code == 409 and "other is loaded" in r.json()["reason"]
+    front.loaded = []
+    agent.poll_engines()
+    assert agent.once() and front.prepare("first").status_code == 200
 
 
 def test_an_alias_moved_back_is_not_offered_while_the_newer_copy_lands(door):

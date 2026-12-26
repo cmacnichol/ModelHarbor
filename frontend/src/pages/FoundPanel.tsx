@@ -183,7 +183,7 @@ export default function FoundPanel({ tiers, onChange }: { tiers: Tier[]; onChang
       }}
     >
       <summary>
-        <h3>Found on disk</h3>
+        <h2>Found on disk</h2>
         <span className="muted small">{status.length > 0 ? status.join(" · ") : "Scan storage for models the Library does not know"}</span>
       </summary>
       <div className="row toolbar">

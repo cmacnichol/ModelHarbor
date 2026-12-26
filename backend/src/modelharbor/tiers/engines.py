@@ -479,7 +479,7 @@ def add_usage(session: Session, artifact: Artifact, engine: str, agent: str,
         UsageHour.agent == agent, UsageHour.hour == hour))
     if row is None:
         row = UsageHour(artifact_id=artifact.id, engine=engine, agent=agent, hour=hour,
-                        requests=0, tokens_in=0, tokens_out=0, seconds_loaded=0,
+                        requests=0, tests=0, tokens_in=0, tokens_out=0, seconds_loaded=0,
                         estimated=False)
         session.add(row)
     row.requests += max(requests, 0)
@@ -711,6 +711,34 @@ def status(seen: dt.datetime | None, reachable: bool, now: dt.datetime,
     return "reachable" if reachable else "not reachable"
 
 
+def needs_user(session: Session, job: TransferJob, interval_s: float,
+               now: dt.datetime) -> bool:
+    """Whether something no coming report ends keeps a copy that `job` replaces in use, so that
+    somebody has to act: a load that a front door keeps resident, a load by the last report of
+    an engine that has gone quiet (`stale` above), or an engine profile written by hand."""
+    from modelharbor.tiers import dispatch
+    from modelharbor.tiers.state import InUse, with_dependencies
+
+    twice = reported_twice(session)
+    direct: dict[int, list[InUse]] = {}
+    for row in session.scalars(select(EngineState).where(
+            EngineState.loaded.is_(True), EngineState.artifact_id.is_not(None),
+            counted(EngineState.agent_id))):
+        # Its rows are written anew by each report in which the engine answered.
+        if (row.agent_id, row.engine, row.artifact_id) not in twice and (
+                row.resident or status(row.seen, True, now, interval_s) == "stale"):
+            direct.setdefault(row.artifact_id, []).append(
+                InUse("loaded", row.engine, drafts=not row.scoped))
+    for p in session.scalars(select(EngineProfile).where(
+            EngineProfile.active.is_(True), EngineProfile.agent_id.is_(None),
+            EngineProfile.artifact_id.is_not(None))):
+        direct.setdefault(p.artifact_id, []).append(InUse("profile", f"{p.engine}/{p.name}"))
+    if not direct:
+        return False
+    kept = with_dependencies(session, direct)
+    return any(c.artifact_id in kept for c in dispatch.changed_copies(session, job))
+
+
 def counted(agent_id: ColumnElement) -> ColumnElement[bool]:
     """Rows (EngineState, EngineProfile) whose reports count: the local agent's, hand-written
     ones, and those of every agent whose last hello was not refused for its protocol. A
@@ -728,10 +756,11 @@ def loaded_ids(session: Session) -> set[int]:
 
 
 def requests_since(session: Session, since: dt.datetime) -> dict[int, int]:
-    """Requests per artifact since `since`: hourly counts plus usage events from clients."""
+    """Requests per artifact since `since`: hourly counts plus usage events from clients,
+    without ModelKnots' tests."""
     counts: dict[int, int] = {}
     for artifact_id, n in session.execute(
-            select(UsageHour.artifact_id, func.sum(UsageHour.requests))
+            select(UsageHour.artifact_id, func.sum(UsageHour.requests - UsageHour.tests))
             .where(UsageHour.hour >= _hour(since)).group_by(UsageHour.artifact_id)):
         counts[artifact_id] = counts.get(artifact_id, 0) + int(n or 0)
     for artifact_id, n in session.execute(

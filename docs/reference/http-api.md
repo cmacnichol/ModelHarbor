@@ -2,9 +2,9 @@
 
 # HTTP API
 
-`ModelHarbor` 0.1.0. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control").
+`ModelHarbor` 0.1.0. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
-Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [settings](#settings), [sources](#sources), [tiers](#tiers).
+Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
 ## agent
 
@@ -341,6 +341,8 @@ Answers: `200` [AutomationOut](#automationout) (application/json).
 
 Access: open (a read).
 
+The move requests, newest first: every pending or approved one, however old, and the newest `limit` that are done or cancelled.
+
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
 | `limit` | query | integer | no | `30` |
@@ -501,7 +503,7 @@ Answers: `201` [UpdateAppliedOut](#updateappliedout) (application/json).
 
 Access: open (a read).
 
-Use of one model by hour of day and by day over 30 days. Counts only: nothing about what was asked is recorded (docs/host-agent.md, step 11).
+Use of one model by hour of day and by day over 30 days, without the requests of ModelKnots' tests. Counts only: nothing about what was asked is recorded (docs/host-agent.md, step 11).
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -567,11 +569,11 @@ Answers: `200` [TagChangeOut](#tagchangeout) (application/json).
 
 Access: admin token, when one is set.
 
-Check now (Check now in the Library): every current artifact with a source, or the one named. Reads the source and records what it found; queues nothing. Returns the artifacts checked.
+Check now (Check now in the Library): every current artifact with a source, or the one named. Reads the source and records what it found; queues nothing. Returns the artifacts checked. Stops at the source's first rate limit: the results before it are kept, and the artifacts not reached are returned as they were.
 
 Body (application/json): [UpdateCheckIn](#updatecheckin) | null
 
-Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
+Answers: `200` [UpdateCheckOut](#updatecheckout) (application/json).
 
 ### `GET /api/catalog/updates/status`
 
@@ -753,6 +755,8 @@ Answers: `200` [ScanOut](#scanout) (application/json).
 
 Access: open (a read).
 
+The transfer jobs, newest first, and the actions a guard holds back (`waiting`). Every job that is proposed, queued, running, cancelling or failed is listed, however old. `limit` counts only the others: it gives the newest that are done or cancelled, and with them a failed job that a newer job for the same operation, model and tier replaced.
+
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
 | `limit` | query | integer | no | `50` |
@@ -812,6 +816,20 @@ Access: open (a read).
 The service's own health. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
 
 Answers: `200` dict[str, any] (application/json).
+
+## results
+
+### `GET /api/results`
+
+Access: open (a read).
+
+The latest result of each measured model from these repositories, with links into ModelKnots. Without a ModelKnots, or when it cannot be read, there are none.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `repo` | query | list[string] | yes |  |
+
+Answers: `200` [ResultsOut](#resultsout) (application/json).
 
 ## settings
 
@@ -995,6 +1013,8 @@ Answers: `200` [TierOut](#tierout) (application/json).
 | `changed` | string \| null | yes |  |
 | `doing` | string \| null | yes |  |
 | `version` | string \| null | yes |  |
+| `commit` | string \| null | yes |  |
+| `commit_note` | string \| null | yes |  |
 | `protocol` | integer \| null | yes |  |
 | `needs_upgrade` | boolean | yes |  |
 | `os` | string \| null | yes |  |
@@ -1347,6 +1367,8 @@ After an import failed on a hash mismatch: the search for the commit the files c
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `version` | string \| null | no |  |
+| `commit` | string \| null | no |  |
+| `commit_note` | string \| null | no |  |
 | `protocol` | integer | no | `1` |
 | `ops` | list[string] | no |  |
 | `os` | string \| null | no |  |
@@ -1503,6 +1525,9 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
+| `version` | string | yes |  |
+| `commit` | string \| null | yes |  |
+| `commit_note` | string \| null | yes |  |
 | `active` | boolean | yes |  |
 | `last_pass` | string \| null | yes |  |
 | `works` | list[string] | yes |  |
@@ -1826,6 +1851,44 @@ What a move request from each kind of requester does.
 | `front_door` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `mcp` | "off" \| "propose" \| "auto" | no | `"propose"` |
 
+### Result
+
+The latest test of one model with one preset, one prompt and one answer length. What ModelKnots could not measure is unset.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `source_repository` | string \| null | yes |  |
+| `quantization` | string \| null | yes |  |
+| `revision` | string \| null | yes |  |
+| `provider` | string | yes |  |
+| `model` | string | yes |  |
+| `preset` | string | yes |  |
+| `engine` | string | yes |  |
+| `engine_version` | string \| null | yes |  |
+| `prompt` | string | yes |  |
+| `prompt_tokens` | integer \| null | yes |  |
+| `output_tokens` | integer | yes |  |
+| `samples` | string \| null | yes |  |
+| `samples_used` | integer \| null | yes |  |
+| `prompt_tokens_per_s` | number \| null | yes |  |
+| `generation_tokens_per_s` | number \| null | yes |  |
+| `time_to_first_token_s` | number \| null | yes |  |
+| `load_s` | number \| null | yes |  |
+| `load_from_memory` | boolean \| null | yes |  |
+| `end_to_end_s` | number \| null | yes |  |
+| `end_to_end_is_incomplete` | boolean \| null | yes |  |
+| `started` | string | yes |  |
+| `url` | string | yes |  |
+| `series_url` | string | yes |  |
+
+### ResultsOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `url` | string \| null | yes |  |
+| `problem` | string \| null | no |  |
+| `results` | list[[Result](#result)] | no | `[]` |
+
 ### RevisionOut
 
 | Field | Type | Required | Default |
@@ -2099,6 +2162,15 @@ What is loaded on the serving tier is not known: no agent that works on it lists
 | `artifact_id` | integer \| null | no |  |
 | `repos` | list[string] \| null | no |  |
 
+### UpdateCheckOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `checked` | list[[ArtifactOut](#artifactout)] | yes |  |
+| `rate_limited` | boolean | no | `false` |
+| `not_reached` | list[[ArtifactOut](#artifactout)] | no | `[]` |
+| `retry_after` | number \| null | no |  |
+
 ### UpdateOut
 
 The last update check (docs/tiering.md, "Updates").
@@ -2110,6 +2182,7 @@ The last update check (docs/tiering.md, "Updates").
 | `files` | list[string] | yes |  |
 | `checked_at` | string | yes |  |
 | `error` | string \| null | no |  |
+| `asks_first` | boolean | no | `false` |
 
 ### UpdateStatusOut
 
@@ -2134,6 +2207,7 @@ The last update check (docs/tiering.md, "Updates").
 | `by_day` | list[dict[str, any]] | yes |  |
 | `estimated` | boolean | yes |  |
 | `seconds_loaded` | integer | yes |  |
+| `tests` | integer | yes |  |
 
 ### VariantInfo
 

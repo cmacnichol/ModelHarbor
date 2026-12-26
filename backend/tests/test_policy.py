@@ -316,12 +316,74 @@ def test_the_archive_rule_skips_what_it_must_not_or_cannot_copy():
             art("gone", 5, removed=True),
             art("nothing-yet", 5, copies={"nas-flash": "transferring"}),
             art("no-copy", 5, copies={}),
-            art("partial", 5, copies={"nas-flash": "verified", "nas-archive": "partial"}),
+            art("on-its-way", 5, copies={"nas-flash": "verified", "nas-archive": "transferring"}),
             art("wanted", 5)]
     p = evaluate(TIERS, arts, ARCHIVE_RULE, NOW)
     # The removed artifact's copy goes (rule remove-model); nothing copies it to the archive.
     assert ops(p) == [("remove", "gone", "nas-flash"), ("copy", "wanted", "nas-archive")]
     assert p.blocked == []
+
+
+PARTIAL = {"nas-flash": "verified", "nas-archive": "partial"}
+
+
+def test_a_partial_archive_copy_is_wanted_again_by_every_rule_that_makes_one():
+    """Issue 331: only a verified copy on the archive counts, so a copy that stopped part way
+    is made again. A failed one waits for Retry all the same (jobs.reconcile)."""
+    for rule, a, trigger in (
+            ("archive", art("m", 5, copies=dict(PARTIAL)), ARCHIVE_RULE),
+            ("retire", art("m", 5, "archived", copies=dict(PARTIAL)), Trigger("assignment")),
+            ("download", art("m", 5, copies=dict(PARTIAL), archive_approved=True),
+             Trigger("assignment")),
+            ("update-copy", _updated(copies=dict(PARTIAL), older_on=["nas-archive"]),
+             Trigger("automation"))):
+        p = evaluate(TIERS, [a], trigger, NOW)
+        # The copy alone: a retired artifact's working copies stay until it is verified.
+        assert [(x.op, x.tier, x.rule) for x in p.actions] == [("copy", "nas-archive", rule)]
+        assert p.actions[0].source_tier == "nas-flash"
+        assert p.blocked == []
+        # Nothing to copy it from, or a copy on its way: no action.
+        a.copies = {"nas-archive": "partial"}
+        assert evaluate(TIERS, [a], trigger, NOW).actions == [], rule
+        a.copies = {"nas-flash": "verified", "nas-archive": "transferring"}
+        assert evaluate(TIERS, [a], trigger, NOW).actions == [], rule
+
+
+def test_an_older_or_removed_artifacts_partial_archive_copy_is_left_alone():
+    """The folder it shares holds the newer revision's files, whole or in part."""
+    everything = Trigger("automation", rules=frozenset({"archive"}))
+    for policy in ("cached", "archived"):
+        for state in ("partial", "missing"):
+            old = art("m@abc12345", 5, policy, superseded=True,
+                      copies={"nas-flash": "verified", "nas-archive": state})
+            p = evaluate(TIERS, [old], everything, NOW)
+            assert (p.actions, p.blocked) == ([], []), (policy, state)
+        gone = art("gone", 5, policy, copies=dict(PARTIAL), removed=True)
+        p = evaluate(TIERS, [gone], everything, NOW)
+        assert ops(p) == [("remove", "gone", "nas-flash")]
+
+
+def test_a_partial_archive_copy_does_not_take_its_room_twice():
+    """Its files are counted already, and the new copy replaces them (60 of 100 GB used)."""
+    small = [*TIERS[:2], TierSpec("nas-archive", 3, 100 * GB, role="archive")]
+    p = evaluate(small, [art("m", 60, copies=dict(PARTIAL))], ARCHIVE_RULE, NOW)
+    assert ops(p) == [("copy", "m", "nas-archive")]
+    assert p.usage_after["nas-archive"] == 60 * GB
+    # On the disk the new files are staged beside the old ones, so the free space an agent
+    # reports has to take all of them.
+    full = [*TIERS[:2], TierSpec("nas-archive", 3, 100 * GB, role="archive",
+                                 free_bytes=40 * GB, total_bytes=1000 * GB)]
+    p = evaluate(full, [art("m", 60, copies=dict(PARTIAL))], ARCHIVE_RULE, NOW)
+    assert ops(p) == []
+    assert "an agent reports 40.0 GB free" in blocked(p)[("copy", "m", "nas-archive")]
+
+
+def test_a_partial_ready_copy_is_made_again_to_take_a_model_off_the_serving_tier():
+    a = art("m", 60, copies={"mac-ssd": "verified", "nas-flash": "partial",
+                             "nas-archive": "verified"}, last_used=NOW - dt.timedelta(days=30))
+    tiers = [TIERS[0], TierSpec("nas-flash", 2, 100 * GB, 0.90, 0.80), TIERS[2]]
+    p = evaluate(tiers, [a], Trigger("idle"), NOW)
+    assert ops(p) == [("copy", "m", "nas-flash")]
 
 
 def test_the_archive_rule_is_off_unless_switched_on():
@@ -726,6 +788,20 @@ def test_a_move_shows_the_step_that_most_needs_attention():
     assert move_status([room, MoveStatus("running", None, 0.5)]) == room
     assert move_status([room, stop, MoveStatus("failed", "x")]).phase == "failed"
     assert move_status([]).phase == "queued"
+
+
+def test_a_step_only_the_in_use_guard_blocks_never_hides_one_that_needs_somebody():
+    """The front door waits for a move whose shown step passes, so any other block, a failure
+    and an approval come first (issue 334). The kind decides, never the wording."""
+    text = "waiting: the older revision on mac-ssd is in use"
+    held = job_step("queued", ("in_use", text), "no agent", None, "r")
+    assert held == MoveStatus("blocked", text, passes=True)
+    for wait in (("guard", text), ("room", text), ("turn", text), None):
+        assert not job_step("queued", wait, None, None, "r").passes
+    for step in (blocked_step(text), MoveStatus("failed", "x"), MoveStatus("pending", "x")):
+        assert move_status([held, step]) == step == move_status([step, held])
+    for step in (MoveStatus("running"), MoveStatus("waiting_room"), MoveStatus("queued")):
+        assert move_status([step, held]) == held
 
 
 def test_only_queued_removals_make_a_wait_for_room():

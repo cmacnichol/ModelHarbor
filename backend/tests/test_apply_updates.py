@@ -295,6 +295,105 @@ def test_a_retired_artifact_updates_on_the_archive_tier(env):
     assert _served(root, "archive") == NEW
 
 
+def test_a_retired_older_revision_is_not_copied_over_the_newer_ones_archive_copy(env):
+    """Issue 331: retired and then updated before its archive copy was made, so the older
+    revision still has a working copy. The archive folder is the newer one's now."""
+    client, worker, hub, root = env
+    with new_session() as session:
+        archive_id = _tier(session, "archive").id
+    old = _install(hub, ("flash",), assigned_tier_id=archive_id)
+    hub.commit(REV2)
+    _check(client)
+    r = client.post(f"/api/catalog/artifacts/{old}/update")
+    assert r.status_code == 201, r.text
+    _run(worker)
+    assert _copies(client)["m"] == {"archive": "verified"}
+    assert _served(root, "archive") == NEW
+    assert [j[:4] for j in _jobs(client)] == [("download", "m", "archive", "update")]
+
+
+@pytest.mark.parametrize("tier", ["ssd", "archive"])
+def test_retry_of_an_update_copy_that_failed_part_way_ends_verified(env, monkeypatch, tier):
+    """Rule 12 alone (issue 331). The copy failed while it replaced the older revision's
+    files, so both revisions are partial on the tier and the copy is still to be finished."""
+    from modelharbor.agent import transfer
+
+    client, worker, hub, root = env
+    _set(client, idle="off", pressure="off")
+    old = _install(hub, ("flash", tier))
+    hub.commit(REV2)
+    _check(client)
+    new = client.post(f"/api/catalog/artifacts/{old}/update").json()["artifact"]["id"]
+    with new_session() as session:   # no other rule asks for the archive copy
+        session.get(Artifact, new).archive_approved = None
+        session.commit()
+    real = transfer.place
+
+    def place(staging, dst_dir, rels):
+        if tier in dst_dir.parts:
+            raise OSError("the disk went away")
+        real(staging, dst_dir, rels)
+
+    with monkeypatch.context() as m:
+        m.setattr(transfer, "place", place)
+        _run(worker)
+    old_label = f"m@{REV[:8]}"
+    assert _copies(client) == {"m": {"flash": "verified", tier: "partial"},
+                               old_label: {tier: "partial"}}
+    job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["tier"] == tier)
+    assert (job["rule"], job["state"], job["attempts"]) == ("update-copy", "failed", 1)
+
+    assert client.post(f"/api/jobs/{job['id']}/retry").status_code == 200
+    _run(worker)
+    assert _copies(client) == {"m": {"flash": "verified", tier: "verified"}}
+    assert _served(root, tier) == NEW
+
+
+@pytest.mark.parametrize("act", ["hold", "retire", "remove", "dismiss"])
+@pytest.mark.parametrize("by", ["rule", "approval"])
+def test_what_the_user_does_while_an_update_reads_the_source_counts(env, by, act):
+    """Issue 349. The read can take long, and the older answer about the artifact must not
+    decide after it: nothing is written, and no alias moves."""
+    if (by, act) in (("rule", "dismiss"), ("approval", "retire")):
+        pytest.skip("no proposal to dismiss; a retired artifact is updated when the user asks")
+    client, _, hub, _ = env
+    old = _install(hub, ("flash", "archive"))
+    hub.commit(REV2)
+    _check(client)
+    with new_session() as session:   # settled: the rule applies it
+        session.get(Artifact, old).model_type = "text"
+        archive_id = _tier(session, "archive").id
+        session.commit()
+    _set(client, update="propose" if by == "approval" else "auto")
+    if by == "approval":
+        assert _rule(hub) == [("download", "update", "proposed")]
+    job = next(iter(client.get("/api/jobs").json()["jobs"]), None)
+    path, real, answers = f"/api/catalog/artifacts/{old}", hub.repo_detail, []
+
+    def acted(*args, **kwargs):
+        hub.repo_detail = real
+        answers.append({
+            "hold": lambda: client.patch(path, json={"held": True}),
+            "retire": lambda: client.patch(path, json={"assigned_tier_id": archive_id}),
+            "remove": lambda: client.post(f"{path}/remove", json={"confirm": "m"}),
+            "dismiss": lambda: client.post(f"/api/jobs/{job['id']}/cancel"),
+        }[act]().status_code)
+        return real(*args, **kwargs)
+
+    hub.repo_detail = acted
+    if by == "rule":
+        assert _rule(hub) == []
+    else:
+        assert client.post(f"/api/jobs/{job['id']}/approve").status_code == 409
+    assert answers and answers[0] < 300
+    with new_session() as session:
+        rows = session.scalars(select(Artifact)).all()
+        assert [(a.id, a.superseded, a.revision) for a in rows] == [(old, False, REV)]
+        assert not session.scalars(select(TransferJob).where(
+            TransferJob.op == "download",
+            TransferJob.state.in_((JobState.queued, JobState.running)))).all()
+
+
 def test_a_held_artifact_is_refused_with_the_held_payload(env):
     client, _, hub, _ = env
     old = _install(hub, ("flash",), held=True)
@@ -422,6 +521,77 @@ def test_a_load_only_the_front_door_has_does_not_hold_back_the_users_update(env,
     _run(worker)   # no engine reads the ready tier
     assert _job(client, "download", "flash")["state"] == "done"
     assert _served(root, "flash") == NEW
+
+
+def test_two_workloads_that_share_an_alias_both_follow_its_update(env, door):
+    """Issue 236: a workload guards its alias's current artifact only, so neither of them
+    holds the update back; each guards the newer revision from then on."""
+    client, worker, hub, root = env
+    old = _install(hub, ("ssd", "flash"))
+    coding = ("coding", "m", None)
+
+    def guarding() -> list[str]:
+        return sorted(u["name"] for u in _current(client)["in_use"] if u["kind"] == "workload")
+
+    door.report(CHAT, coding)
+    assert guarding() == ["chat", "coding"]
+    _set(client, update="auto")
+    hub.commit(REV2)
+    _run(worker)
+    new = _current(client)
+    assert new["id"] != old and guarding() == ["chat", "coding"]
+    assert _copies(client) == {"m": {"ssd": "verified", "flash": "verified",
+                                     "archive": "verified"}}
+    assert _served(root, "ssd") == NEW
+
+    def refusals() -> str:
+        return " ".join(client.get(
+            f"/api/catalog/artifacts/{new['id']}/removal").json()["refusals"])
+
+    assert "workload chat points to m" in refusals()
+    assert "workload coding points to m" in refusals()
+    door.report(coding)   # the one that is left still guards it
+    assert guarding() == ["coding"] and "workload coding points to m" in refusals()
+    door.report()
+    assert guarding() == [] and refusals() == ""
+
+
+def test_an_alias_that_advances_during_a_copy_leaves_the_copy_to_its_revision(env, monkeypatch):
+    """Issue 236: a copy that is running when the alias moves on finishes as the revision it
+    was approved for, and never counts as a copy of the newer one, which replaces it."""
+    from modelharbor.agent import transfer
+
+    client, worker, hub, root = env
+    old = _install(hub, ("flash",))
+    hub.commit(REV2)
+    _check(client)
+    ssd = next(t["id"] for t in client.get("/api/tiers").json() if t["name"] == "ssd")
+    assert client.patch(f"/api/catalog/artifacts/{old}",
+                        json={"assigned_tier_id": ssd}).status_code == 200
+    copy_one, during, after = transfer._copy_one, [], []
+
+    def advanced(*args):
+        if not during:   # the first file of the running copy: the user clicks Update
+            r = client.post(f"/api/catalog/artifacts/{old}/update")
+            assert r.status_code == 201, r.text
+            during.append((_current(client)["revision"], _copies(client),
+                           _job(client, "copy", "ssd")))
+        return copy_one(*args)
+
+    monkeypatch.setattr(transfer, "_copy_one", advanced)
+    # The update's download starts once the copy has ended.
+    hub.on_fetch = lambda: after or after.append((_copies(client), _served(root, "ssd")))
+    _run(worker)
+    older = f"m@{REV[:8]}"
+    [(revision, copies, job)] = during
+    assert revision == REV2 and "ssd" not in copies["m"]
+    assert (job["artifact"], job["artifact_id"], job["state"]) == (older, old, "running")
+    [(copies, served)] = after
+    assert copies[older]["ssd"] == "verified" and "ssd" not in copies["m"]
+    assert served == OLD
+    assert _copies(client) == {"m": {"ssd": "verified", "flash": "verified",
+                                     "archive": "verified"}}
+    assert [_served(root, t) for t in ("ssd", "flash", "archive")] == [NEW] * 3
 
 
 def test_cancelling_an_update_copy_withdraws_the_approval(env):

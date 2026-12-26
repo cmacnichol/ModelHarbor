@@ -38,7 +38,7 @@ export default function EngineSupport({ artifact: a, onSaved }: {
 
   return (
     <>
-      <h4>Engines</h4>
+      <h3>Engines</h3>
       <ul className="engine-support small" aria-label={`Engine types for ${a.label}`}>
         {rows.map((r) => (
           <li key={r.type}>

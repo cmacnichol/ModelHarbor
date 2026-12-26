@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
@@ -370,10 +371,15 @@ def _to_remove(req: MoveRequest, copies: Sequence[Copy]) -> list[Copy]:
 
 
 def list_moves(session: Session, limit: int = 30) -> list[MoveRequest]:
+    """Newest first: every open request (pending or approved), however old, and the newest
+    `limit` of the closed ones."""
+    is_open = MoveRequest.state.in_(OPEN)
+    closed = (select(MoveRequest.id).where(~is_open).order_by(MoveRequest.id.desc())
+              .limit(limit).correlate(None))
     return list(session.scalars(
-        select(MoveRequest)
+        select(MoveRequest).where(or_(is_open, MoveRequest.id.in_(closed)))
         .options(selectinload(MoveRequest.artifact), selectinload(MoveRequest.tier))
-        .order_by(MoveRequest.id.desc()).limit(limit)
+        .order_by(MoveRequest.id.desc())
     ))
 
 
@@ -438,8 +444,7 @@ def _steps(session: Session, main: Artifact, arts: list[Artifact], tier: Tier,
                                .order_by(TransferJob.id)).all()
         st = _step(session, a.label, tier, ops, jobs, settings, proposal, now)
         if a.id != main.id:
-            st = MoveStatus(st.phase, f"dependency {a.label}: {st.reason or st.phase}",
-                            st.progress)
+            st = replace(st, reason=f"dependency {a.label}: {st.reason or st.phase}")
         steps.append(st)
     return steps
 
@@ -449,21 +454,30 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
           now: dt.datetime) -> MoveStatus:
     """One step of an approved move: its latest open, proposed or failed job, else what
     the policy engine says of the action (blocked, or wanted and queued at the next worker
-    pass). A failed job stays the step's state: the user retries it, nothing else does."""
-    from modelharbor.tiers import dispatch
+    pass). A failed job stays the step's state: the user retries it, nothing else does. A job
+    only the in-use guard holds passes by itself, unless the policy engine blocks the action
+    too, or what keeps the model in use does not end without somebody (engines.needs_user)."""
+    from modelharbor.tiers import dispatch, engines
 
+    block = next((blocked_step(b.reason) for b in proposal.blocked
+                  if b.alias == label and b.tier == tier.name and b.op in ops), None)
     job = next((j for j in reversed(jobs) if j.tier_id == tier.id and j.op in ops), None)
     if job is not None and job.state not in (JobState.done, JobState.cancelled):
         queued = job.state == JobState.queued
+        who, no_runner = dispatch.runner(job, settings, now) if queued else (None, None)
+        wait = dispatch.hand_out_wait(session, job, now) if queued else None
+        if wait is not None and wait[0] == "in_use":
+            if block is not None and block.phase == "blocked":
+                return block
+            if engines.needs_user(session, job, settings.agents.engine_interval_s, now):
+                wait = "guard", wait[1]
+        elif wait is None and (busy := dispatch.local_turn(session, who)) is not None:
+            wait = "turn", busy
         return job_step(
-            job.state.value,
-            dispatch.hand_out_wait(session, job, now) if queued else None,
-            dispatch.runner(job, settings, now)[1] if queued else None,
+            job.state.value, wait, no_runner,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
-    block = next((b for b in proposal.blocked
-                  if b.alias == label and b.tier == tier.name and b.op in ops), None)
     if block is not None:
-        return blocked_step(block.reason)
+        return block
     if any(a.alias == label and a.tier == tier.name and a.op in ops
            for a in proposal.actions):
         return MoveStatus("queued", "waiting: the next worker pass queues its job")

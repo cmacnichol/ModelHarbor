@@ -29,7 +29,9 @@ const RULES: { key: "demand" | "idle" | "pressure" | "archive"; label: string; h
 ];
 const UPDATE_HELP =
   "Download a newer commit of a model whose files changed on the source; it then replaces the older " +
-  "revision on every tier that holds it. Starts automatic. Held and retired models are never updated by it.";
+  "revision on every tier that holds it. Starts automatic. Held and retired models are never updated by it. " +
+  "With Automatic, an embedding model's update still waits for your approval, since indexes built with the older " +
+  "revision may have to be rebuilt, and so does one whose model type the source has not settled.";
 const MAX_INTERVAL = 8760; // hours: one year
 
 const SOURCES: { key: MoveSource; label: string; help: string }[] = [
@@ -90,7 +92,7 @@ function AutomationBox() {
 
   return (
     <section className="side-box">
-      <h3>Automation</h3>
+      <h2>Automation</h2>
       <p className="muted small">
         What may move automatic models between tiers without you. <em>Propose</em> lists the action in the
         Library and waits for your approval; <em>Automatic</em> runs it. A rule never removes the last
@@ -176,7 +178,7 @@ function AutomationBox() {
             {form.window_start && form.window_end && (state.in_window ? "The window is open now." : "The window is closed now.")}
           </p>
         </div>
-        <h3>Move requests</h3>
+        <h2>Move requests</h2>
         <div className="auto-grid">
           {SOURCES.map((s) => (
             <Fragment key={s.key}>
@@ -243,7 +245,7 @@ export default function SettingsPage() {
     }
   }
 
-  if (!settings) return <div className="page muted">{note?.text ?? "Loading…"}</div>;
+  if (!settings) return <div className="page"><h1>Settings</h1><p className="muted">{note?.text ?? "Loading…"}</p></div>;
 
   const b = Number(budget);
   const valid = Number(memory) > 0 && b > 0 && b <= Number(memory);
@@ -255,10 +257,10 @@ export default function SettingsPage() {
 
   return (
     <div className="page settings">
-      <h2>Settings</h2>
+      <h1>Settings</h1>
 
       <section className="side-box">
-        <h3>Inference host memory</h3>
+        <h2>Inference host memory</h2>
         <p className="muted small">
           How much memory (VRAM, or unified memory on Apple silicon) the inference host{" "}
           <span className="mono">{settings.host}</span> has for models. The budget decides the{" "}
@@ -307,7 +309,7 @@ export default function SettingsPage() {
       {settings.llm && <LLMProviderBox initial={settings.llm} />}
 
       <section className="side-box">
-        <h3>Detect automatically</h3>
+        <h2>Detect automatically</h2>
         <p className="muted small">
           Not available yet. Agents will report each host's memory, and this page will offer the detected
           value; a value set here by hand will keep priority until you reset it.
@@ -384,7 +386,7 @@ function LLMProviderBox({ initial }: { initial: LLMProvider }) {
 
   return (
     <section className="side-box">
-      <h3>Assistant provider</h3>
+      <h2>Assistant provider</h2>
       <p className="muted small">
         Where the assistant's LLM calls go: any OpenAI-compatible endpoint, normally the LLM gateway. Prefer a
         local-only route. The assistant only suggests; nothing it answers approves or runs an action.
@@ -517,7 +519,7 @@ function McpAssistantBox({ initial }: { initial: McpAssistantValue }) {
 
   return (
     <section className="side-box">
-      <h3>MCP clients and the assistant</h3>
+      <h2>MCP clients and the assistant</h2>
       <p className="muted small">
         A note or a tag leaves ModelHarbor when it goes to an MCP client or to the LLM gateway. The service has no
         authentication, so these switches stop an honest MCP server; they are not a security boundary.

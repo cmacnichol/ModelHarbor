@@ -333,7 +333,8 @@ def _starters(client) -> dict[str, str]:
 
 @pytest.mark.parametrize("base", ["http://harbor.example.lan:8765", "https://harbor.example.lan"])
 def test_both_starter_configs_are_the_same_and_work_once_filled_in(world, tmp_path, base):
-    client = TestClient(world.client.app, base_url=base)
+    world.settings.allowed_hosts = ["harbor.example.lan"]
+    client = TestClient(create_app(world.settings), base_url=base)
     texts = _starters(client)
     assert texts["install"].replace("<agent name>", "ai-01") == texts["created"]
     for text in texts.values():

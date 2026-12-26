@@ -76,7 +76,7 @@ Search results use the first two, so the type costs a search no request. A famil
 2. The type already recorded. So a source that cannot be read, or names no task any more, never clears it. A new revision, and a commit added as a new alias, start with the type of the artifact they continue.
 3. The base model's task, as above: read only when neither of the first two gives a type, and at most once per repository in one check. A read that fails does not fail the check or the request.
 
-The column is empty while no source read has settled the type (never checked, the base could not be read, or a local artifact) and holds `unknown` when the source was read and names no type. The API and the MCP tools `list_models` and `get_model` return `unknown` for both. The Library shows a known type as a badge on the model's row, and the inspector says **Unknown** when there is none. Superseded and removed artifacts are not checked, so one that had no type keeps none. The type is for display: no storage policy, guard, proposal or front-door inventory entry reads it, and the user cannot set it.
+The column is empty while no source read has settled the type (never checked, the base could not be read, or a local artifact) and holds `unknown` when the source was read and names no type. The API and the MCP tools `list_models` and `get_model` return `unknown` for both. The Library shows a known type as a badge on the model's row, and the inspector says **Unknown** when there is none. Superseded and removed artifacts are not checked, so one that had no type keeps none. One decision about copies reads the type: with the `update` rule on automatic, an embedding model's update waits for the user, and an empty type is settled first ([tiering.md](tiering.md), "Embedding models ask first"). Otherwise it is for display: no storage policy, guard, policy engine proposal or front-door inventory entry reads it. The user cannot set it.
 
 The reranker name rule covers the Embedding tasks because many GGUF rerankers have an empty task field and only the source tag `feature-extraction` (65 of 548 sampled repositories with "rerank" in the name, checked on Hugging Face 2026-12-23; decided by the project owner the same day). It does not cover any other task, or a repository without one.
 
@@ -145,9 +145,10 @@ The model page and the Transfers page both show progress, Cancel and Retry.
 The update check and how an update is applied: [tiering.md](tiering.md), "Updates". In the Library:
 
 - A current artifact with an update shows an **update** badge (title: the latest commit and the files that changed) and an **Update** button in the inspector. Update approves that one update: the download to the tier "Applying an update" names, and the copies that replace the older revision on every other tier. With the `update` rule automatic, the badge says the update is queued or waiting, with the reason, and the button is not shown.
+- An embedding model's update never applies by itself ([tiering.md](tiering.md), "Embedding models ask first"). So its badge and **Update** button stay as with the rule on propose, the text says that it waits for the user's approval, and a warning beside the button says that indexes built with the older revision may have to be rebuilt. A model whose type the source has not settled is shown the same way, without the warning. The API says which updates these are (`update.asks_first`).
 - A held artifact with an update shows the badge as **update held** and no button; its inspector says to untick Hold revision or add the commit as a new alias on the model page. A retired one shows **Update** (to the archive tier); the rule leaves it.
 - A source error shows as a muted **not checked** badge with the reason.
-- **Check now** in the Library header checks every artifact at once; the inspector has one for that artifact. The header shows when the last check ran.
+- **Check now** in the Library header checks every artifact at once; the inspector has one for that artifact. The header shows when the last check ran. When the source limits requests, the message names the models that were not checked and how long the source asks to wait, when it says so; their badges and buttons stay as they were.
 
 On the model page, "A newer revision is on the source" shows only when the update check found the variant's files changed (not when only the repository's commit moved), and Update in the download form approves the copies to every tier as above.
 
@@ -183,6 +184,7 @@ The Library narrows its table with the text box (alias, repository, note or a ta
 | Filter | Matches |
 |---|---|
 | Format, Quantization | the artifact's format or quantization (the choices come from the library itself) |
+| Model type | the artifact's [model type](#model-type) (the choices are the types in use). *Unknown* finds the models without one |
 | On tier | a tier that holds a **verified** copy |
 | Storage policy | pinned, nas-only, archived or cached |
 | Tags | a tag the artifact carries, ignoring case (the choices are the tags in use). Clicking a tag on a row or in the inspector filters by that tag alone |
@@ -197,9 +199,13 @@ A source host can resolve to IPv6 addresses first on a machine where IPv6 does n
 
 - For a host with both kinds of address, a test connection over IPv6, at most 3 seconds, to its first two IPv6 addresses in turn. When neither connects and one of its first four IPv4 addresses does, requests to that host use IPv4. The answer is kept 10 minutes, then checked again, and the switch is logged once as a warning.
 - When none of those addresses connects, the request fails without the long wait: Discover and a download's reason say the source did not answer, with "could not connect to <host> over IPv6 or IPv4".
-- A request that names no connect timeout gets 10 seconds.
 
-A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries still goes through that proxy and is not checked. Not covered: large files fetched through Xet, which uses its own client.
+A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries still goes through that proxy, and its address family is not checked. Not covered: large files fetched through Xet, which uses its own client.
+
+**Timeouts.** A request that names no timeout, which is every read of a search, a repository's details or a commit list, gets 10 seconds to connect and 30 seconds to read, through a proxy too. The read timeout is how long the source may be silent, not how long the whole answer may take. A request that names its own keeps it: the model card (30 seconds), a base model's type (10 seconds) and the files of a download, which are never cut off for taking long.
+
+- A search, a repository's details or a commit list that times out fails after that one try: the source did not answer, and it timed out. It is never read as an answer about the repository, such as missing or gated. Searches and commit lists are still repeated after a server error and, where the caller waits, after a rate limit.
+- Each repository can take one timeout, so a check of many repositories against a source that says nothing can take minutes.
 
 ## What we add
 

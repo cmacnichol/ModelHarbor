@@ -178,6 +178,10 @@ class Agent(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=False)
     changed: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)  # last active/inactive
     version: Mapped[str | None] = mapped_column(String(40))
+    # The commit its build was made from, and why that is not known or not all there is to
+    # say (buildinfo.py). Both None: an agent that does not report it.
+    commit: Mapped[str | None] = mapped_column(String(40))
+    commit_note: Mapped[str | None] = mapped_column(String(100))
     protocol: Mapped[int | None] = mapped_column()
     # Its last hello was refused for its protocol (issue 153): its stored engine reports and
     # the profiles they made are kept but count for nothing until a hello is accepted.
@@ -709,6 +713,8 @@ class UsageHour(Base):
     agent: Mapped[str] = mapped_column(String(60))       # agent name; "local" or "client"
     hour: Mapped[dt.datetime] = mapped_column(UTCDateTime, index=True)
     requests: Mapped[int] = mapped_column(default=0)
+    # Those of `requests` that ModelKnots sent to measure the model: no use (modelknots.py).
+    tests: Mapped[int] = mapped_column(default=0)
     tokens_in: Mapped[int] = mapped_column(BigInteger, default=0)
     tokens_out: Mapped[int] = mapped_column(BigInteger, default=0)
     seconds_loaded: Mapped[int] = mapped_column(default=0)

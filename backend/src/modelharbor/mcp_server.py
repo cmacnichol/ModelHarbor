@@ -46,6 +46,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from modelharbor import buildinfo
 from modelharbor.agent.client import explain
 from modelharbor.listen import ListenRefused, is_loopback
 
@@ -186,7 +187,8 @@ def _figure_notes(g: dict) -> list[str]:
 
 def build(client: httpx.Client) -> MCPServer:
     """The server, talking to ModelHarbor through `client` (whose base_url is the service)."""
-    server = MCPServer("modelharbor", instructions=INSTRUCTIONS)
+    server = MCPServer("modelharbor", instructions=INSTRUCTIONS,
+                       version=buildinfo.THIS.semver())
     service = Service(client)
 
     def said(a: dict, allowed: dict) -> dict:
@@ -349,10 +351,12 @@ def build(client: httpx.Client) -> MCPServer:
 
     @server.tool()
     def list_jobs(limit: int = 50) -> dict:
-        """Recent transfer jobs, newest first: op (copy, remove, download, import), model,
-        tier, state (proposed, queued, running, done, failed, cancelled), the rule or
-        request behind it, why, and progress in bytes. `waiting` lists actions a guard
-        holds back, with the reason. A proposed job waits for the user's approval."""
+        """Transfer jobs, newest first: op (copy, remove, download, import), model, tier,
+        state (proposed, queued, running, cancelling, done, failed, cancelled), the rule or
+        request behind it, why, and progress in bytes. Every job that is not over is listed,
+        however old, a failed one included; `limit` counts only those done or cancelled, and
+        failed ones a newer job has replaced. `waiting` lists actions a guard holds back,
+        with the reason. A proposed job waits for the user's approval."""
         jobs = _check(service.get("/api/jobs", params={"limit": max(1, min(limit, 200))}))
         return {
             "jobs": [{k: j[k] for k in ("id", "op", "artifact", "tier", "source_tier", "state",
@@ -492,8 +496,8 @@ def build(client: httpx.Client) -> MCPServer:
 
     @server.tool()
     def list_moves() -> dict:
-        """Show recent move requests and the transfer jobs carrying them out, with their
-        states and any reason a job is waiting."""
+        """Show every open move request and the recent closed ones, and the transfer jobs
+        as list_jobs gives them, with their states and any reason a job is waiting."""
         jobs = _check(service.get("/api/jobs"))
         return {
             "requests": _check(service.get("/api/moves")),
@@ -585,6 +589,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"for streamable-http (default 127.0.0.1); any non-loopback address "
                         f"needs {MCP_TOKEN_ENV}")
     p.add_argument("--port", type=int, default=8766, help="for streamable-http")
+    p.add_argument("--version", action="version", version=f"%(prog)s {buildinfo.THIS.text()}",
+                   help="print the version and the commit it was built from")
     return p
 
 

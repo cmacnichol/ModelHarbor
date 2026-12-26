@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quickViews } from "./libraryFilter.ts";
-import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagKey, tagsInUse, toggleTag, toQuery } from "./libraryFilter.ts";
+import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagKey, tagsInUse, toggleTag, toQuery, typesInUse } from "./libraryFilter.ts";
 
 // Only the fields the filters read; the rest of an Artifact is not needed here.
 function art(over: Record<string, unknown> = {}) {
@@ -102,7 +102,8 @@ test("removed models show only with Show removed or the Removed flag", () => {
 test("the URL round-trips every filter and the sort", () => {
   const filters = f({
     text: "qwen", formats: ["gguf", "mlx"], quants: ["Q4_K_M"], tiers: ["nas-flash"],
-    policies: ["pinned"], engines: ["basalt"], tags: ["long context", "C++ & Q/A"], flags: ["held", "update"], minGb: 5, maxGb: 80.5,
+    policies: ["pinned"], engines: ["basalt"], types: ["embedding", "unknown"], tags: ["long context", "C++ & Q/A"],
+    flags: ["held", "update"], minGb: 5, maxGb: 80.5,
   });
   const sort = { key: "size" as const, desc: true };
   const query = toQuery(filters, sort);
@@ -186,4 +187,42 @@ test("the engine filter keeps models known to work with any chosen type", () => 
   assert.deepEqual(chips(basalt).map((c) => c.label), ["engine basalt"]);
   assert.deepEqual(chips(basalt)[0].remove(basalt), emptyFilters());
   assert.equal(activeCount(basalt), 1);
+});
+
+test("the type filter matches any chosen type, and every other filter and the quick views too", () => {
+  const text = art({ model_type: "text", held: true });
+  const embed = art({ model_type: "embedding", format: "mlx" });
+  const image = art({ model_type: "image", format: "mlx", held: true });
+  const rows = [text, embed, image];
+  assert.deepEqual(apply(rows, f({ types: ["embedding"] }), false), [embed]);
+  assert.deepEqual(apply(rows, f({ types: ["embedding", "text"] }), false), [text, embed]);
+  assert.deepEqual(apply(rows, f({ types: ["embedding", "text"], formats: ["mlx"] }), false), [embed]);
+  assert.deepEqual(quickViews(rows, f({ types: ["text", "embedding"] }), false).map((v) => v.count), [2, 0, 0, 0, 1]);
+});
+
+test("Unknown finds the models without a type, also one this page does not know", () => {
+  const none = art({ model_type: "unknown" });
+  const older = art(); // from an older service, which sends no type
+  const newer = art({ model_type: "hologram" });
+  const rows = [none, older, newer, art({ model_type: "text" })];
+  assert.deepEqual(apply(rows, f({ types: ["unknown"] }), false), [none, older, newer]);
+});
+
+test("the types offered are those in use, in the order of the badges, Unknown last", () => {
+  const rows = [art(), art({ model_type: "embedding" }), art({ model_type: "text" }), art({ model_type: "text" })];
+  assert.deepEqual(typesInUse(rows), ["text", "embedding", "unknown"]);
+  assert.deepEqual(typesInUse([]), []);
+});
+
+test("a type in a link that this page does not know is ignored, and one given twice counts once", () => {
+  assert.deepEqual(fromQuery("?type=hologram&type=toString&type=").filters, emptyFilters());
+  assert.deepEqual(fromQuery("?type=audio&type=hologram&type=text&type=audio").filters, f({ types: ["audio", "text"] }));
+});
+
+test("each chosen type is one chip that removes only itself", () => {
+  const filters = f({ types: ["embedding", "unknown"], formats: ["gguf"] });
+  const list = chips(filters);
+  assert.equal(list.length, activeCount(filters));
+  assert.deepEqual(list.map((c) => c.label), ["format gguf", "type Embedding", "type Unknown"]);
+  assert.deepEqual(list[1].remove(filters), f({ types: ["unknown"], formats: ["gguf"] }));
 });

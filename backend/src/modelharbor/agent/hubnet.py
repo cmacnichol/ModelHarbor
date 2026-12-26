@@ -1,4 +1,4 @@
-"""How requests to the source pick an address family (issue 96).
+"""How requests to the source pick an address family (issue 96), and when they are given up.
 
 A source host may resolve to IPv6 addresses first on a machine where IPv6 does not route.
 The HTTP client then tries every IPv6 address in turn, each for its whole connect timeout,
@@ -12,9 +12,11 @@ downloads alike. A request that a proxy from the environment (HTTPS_PROXY, ALL_P
 carries still goes through that proxy and is not checked here. Large files fetched
 through Xet use that library's own client, which this does not change.
 
-The same transport ends a read inside `sources.base.no_waiting` at its first `429` with
-`SourceRateLimited`, where `huggingface_hub` would sleep out the delay (issue 155). A
-request through a proxy is not checked, so it still waits.
+The client itself (`HubClient`) sees every request, one that a proxy carries included. It
+gives a request that names no timeout both of ours, since `huggingface_hub` sends metadata
+requests with none at all (issue 313), and it ends a read inside `sources.base.no_waiting`
+at its first `429` with `SourceRateLimited`, where the library would sleep out the delay
+(issue 155).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 import httpx2
 
@@ -36,6 +39,7 @@ PROBE_S = 3.0        # how long one test connection may take
 PROBE_V6 = 2         # how many IPv6 addresses are tested before IPv6 counts as down
 PROBE_V4 = 4         # how many IPv4 addresses are tested before the host counts as down
 CONNECT_S = 10.0     # connect timeout of a request that names none
+READ_S = 30.0        # how long the source may be silent in a request that names no timeout
 REMEMBER_S = 600.0   # how long a host's answer is kept before it is checked again
 
 Address = tuple[socket.AddressFamily, tuple]
@@ -142,28 +146,63 @@ class FamilyFallback(httpx2.BaseTransport):
         except httpx2.ConnectError as e:
             e.request = request
             raise
-        response = (self._ipv4 if ipv4 else self._default).handle_request(request)
-        if response.status_code == 429 and not waits_on_rate_limit():
-            # `huggingface_hub` would sleep out the delay and retry, holding the caller for
-            # minutes (issue 155); inside `no_waiting` the caller hears of it at once.
-            wait = retry_after(response.headers)
-            response.close()
-            raise SourceRateLimited(
-                f"the source answered 429 Too Many Requests for {url.path}"
-                + (f"; it asks to wait {wait:g} seconds" if wait is not None else ""), wait)
-        return response
+        return (self._ipv4 if ipv4 else self._default).handle_request(request)
 
     def close(self) -> None:
         self._default.close()
         self._ipv4.close()
 
 
-def client() -> httpx2.Client:
-    """The client `huggingface_hub` uses: its own defaults, a connect timeout for requests
-    that name none, and the address-family check."""
+class SourceTimeout(TimeoutError):
+    """The source did not connect, or was silent, for longer than a request may wait that
+    named no timeout. Not one of the client's own errors: `huggingface_hub` repeats those,
+    a search or a commit list five more times, which would make the wait six times as long.
+    `sources.huggingface.source_error` makes it a `SourceUnavailable`."""
+
+
+class HubClient(httpx2.Client):
+    """The client with what holds for every request, whichever route carries it: our
+    timeouts where the request names none, and an end at a rate limit inside `no_waiting`.
+    A transport would not do: a proxy's requests pass by `FamilyFallback`, and an answer
+    that stops half way is read after the transport returned."""
+
+    def send(self, request: httpx2.Request, **kwargs: Any) -> httpx2.Response:
+        named = request.extensions.get("timeout") or {}
+        # Sent with `timeout=None`, as every metadata read is. A request that gives no
+        # timeout has this client's default, with a connect timeout: the token a download
+        # through Xet asks for, which the library may repeat like the download's others.
+        unbounded = named.get("connect") is None
+        limits = dict(named)
+        for kind, seconds in (("connect", CONNECT_S), ("read", READ_S)):
+            if limits.get(kind) is None:
+                limits[kind] = seconds
+        request.extensions = {**request.extensions, "timeout": limits}
+        try:
+            response = super().send(request, **kwargs)
+        except httpx2.TimeoutException as e:
+            if not unbounded:
+                raise
+            raise SourceTimeout(
+                f"timed out: no connection within {limits['connect']:g} seconds"
+                if isinstance(e, httpx2.ConnectTimeout) else
+                f"timed out: nothing received for {limits['read']:g} seconds") from e
+        if response.status_code == 429 and not waits_on_rate_limit():
+            # `huggingface_hub` would sleep out the delay and retry, holding the caller for
+            # minutes (issue 155); inside `no_waiting` the caller hears of it at once.
+            wait = retry_after(response.headers)
+            response.close()
+            raise SourceRateLimited(
+                f"the source answered 429 Too Many Requests for {response.request.url.path}"
+                + (f"; it asks to wait {wait:g} seconds" if wait is not None else ""), wait)
+        return response
+
+
+def client() -> HubClient:
+    """The client `huggingface_hub` uses: its own defaults, our timeouts for requests that
+    name none, the end at a rate limit, and the address-family check."""
     from huggingface_hub.utils._http import hf_request_event_hook
 
-    made = httpx2.Client(
+    made = HubClient(
         event_hooks={"request": [hf_request_event_hook]},
         follow_redirects=True,
         timeout=httpx2.Timeout(None, connect=CONNECT_S),
