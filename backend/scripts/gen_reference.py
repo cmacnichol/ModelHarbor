@@ -6,7 +6,7 @@
 Every page comes from the code, never from a hand-kept list: the configuration model
 (`modelharbor.config.Settings`, its keys, defaults and the comments beside them), the
 environment variables the package reads, the OpenAPI schema of the service, the MCP tool
-definitions, and the `--help` of `modelharbor`, `modelharbor-mcp` and `modelharbor-agent`.
+definitions, and the `--help` of each command the package installs.
 
 The output is deterministic: stable order, no timestamps, no machine paths, LF line endings,
 the same on Windows, macOS and Linux. It is generated from the defaults only, never from a
@@ -319,7 +319,9 @@ def api_page() -> str:
            "serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with "
            "`MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or "
            "a bearer token) except the listed open ones; `/api/agent/` routes take an agent "
-           "token ([plan](../plan.md), \"Known gaps\", \"Access control\").\n\n"]
+           "token ([plan](../plan.md), \"Known gaps\", \"Access control\"). Every route answers "
+           "`403` to a host name the service does not know, and every route that is not a read "
+           "to a page of another origin ([README](../../README.md#security)).\n\n"]
     out.append("Routes: " + ", ".join(f"[{t}](#{_anchor(t)})" for t in sorted(groups)) + ".\n")
     for tag in sorted(groups):
         out.append(f"\n## {tag}\n")
@@ -416,13 +418,15 @@ def cli_page() -> str:
     from modelharbor.agent.cli import build_parser as agent_parser
     from modelharbor.app import build_parser as service_parser
     from modelharbor.mcp_server import build_parser as mcp_parser
+    from modelharbor.to_postgres import build_parser as to_postgres_parser
 
-    out = [_header("the argparse definitions of the three commands"),
+    out = [_header("the argparse definitions of the commands"),
            "# Command line\n\n",
            "The `--help` of each command the package installs. Environment variables: "
            "[environment.md](environment.md).\n"]
     for title, build in (("modelharbor", service_parser), ("modelharbor-mcp", mcp_parser),
-                         ("modelharbor-agent", agent_parser)):
+                         ("modelharbor-agent", agent_parser),
+                         ("modelharbor-to-postgres", to_postgres_parser)):
         out.append(f"\n## {title}\n")
         for prog, text in _helps(build()):
             if prog != title:
@@ -445,7 +449,8 @@ TITLES = {
     "environment.md": "Environment variables the package reads",
     "http-api.md": "HTTP API: every route, its access rule and its schemas",
     "mcp-tools.md": "MCP tools of `modelharbor-mcp`",
-    "cli.md": "Command line: `modelharbor`, `modelharbor-mcp`, `modelharbor-agent`",
+    "cli.md": "Command line: `modelharbor`, `modelharbor-mcp`, `modelharbor-agent`, "
+              "`modelharbor-to-postgres`",
 }
 
 

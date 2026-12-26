@@ -72,6 +72,12 @@ def _drop_test_databases():
     drop_test_databases()
 
 
+@pytest.fixture(autouse=True)
+def _known_test_host(monkeypatch):
+    """The service refuses a host name it does not know, and the test client's is `testserver`."""
+    monkeypatch.setenv("MODELHARBOR_ALLOWED_HOSTS", "testserver")
+
+
 @pytest.fixture
 def provisioning_repo(tmp_path):
     root = tmp_path / "provisioning"

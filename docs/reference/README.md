@@ -10,4 +10,4 @@ Generated from the code, so it says what the code does today. CI regenerates it 
 | [environment.md](environment.md) | Environment variables the package reads |
 | [http-api.md](http-api.md) | HTTP API: every route, its access rule and its schemas |
 | [mcp-tools.md](mcp-tools.md) | MCP tools of `modelharbor-mcp` |
-| [cli.md](cli.md) | Command line: `modelharbor`, `modelharbor-mcp`, `modelharbor-agent` |
+| [cli.md](cli.md) | Command line: `modelharbor`, `modelharbor-mcp`, `modelharbor-agent`, `modelharbor-to-postgres` |

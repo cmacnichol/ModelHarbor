@@ -1,0 +1,315 @@
+"""Which waits prepare answers with `202 preparing`, and which are refusals (issue 334).
+
+An update waits while the older revision is loaded. The front door unloads it, and a client asks
+for the model again before the next engine report: the wait ends by itself, so the request is to be
+held. What needs somebody, or more room, is still refused at once. Every question goes through the
+host agent's listener, with a host agent or the local agent doing the file work.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import httpx
+import pytest
+from sqlalchemy import select
+from test_apply_updates import NEW, OLD, REV2, _check, _download, _set
+from test_changing_files import TOKEN
+from test_host_agent import _tier_id
+from test_release_loaded import R1, R2, _other, host, world  # noqa: F401  (fixtures)
+
+from modelharbor.agent import executor
+from modelharbor.agent.client import ServiceClient
+from modelharbor.agent.listener import ReadyListener
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    Dependency,
+    DependencyKind,
+    EngineProfile,
+    EngineState,
+    JobState,
+    MoveRequest,
+    Tier,
+    TransferJob,
+    utcnow,
+)
+from modelharbor.config import GB
+from modelharbor.db import new_session
+
+
+class Asking:
+    """The front door's question, through the listener of the inference host's agent."""
+
+    def __init__(self, world):  # noqa: F811
+        if world.agent is not None:
+            client = world.agent.client
+        else:   # it only asks: the local agent does the file work
+            token = world.client.post("/api/agents", json={"name": "ai-01"}).json()["token"]
+            client = ServiceClient("http://testserver", token, http=world.client)
+            marker = client.tiers(["ssd"])["tiers"]["ssd"]["marker_id"]
+            (world.root / "ssd").mkdir(exist_ok=True)
+            executor.write_marker(world.root / "ssd", marker, "ssd")
+            client.hello({"protocol": 5, "tiers": {
+                "ssd": {"path": "/x/ssd", "present": True, "marker": marker}}})
+        self.listener = ReadyListener(("127.0.0.1", 0), client, berth_token=TOKEN,
+                                      roots={"ssd": world.root}).start()
+
+    def __call__(self, alias: str = "m", draft: str | None = None) -> tuple[int, dict]:
+        r = httpx.post(f"http://127.0.0.1:{self.listener.port}/v1/prepare", trust_env=False,
+                       timeout=30, headers={"Authorization": f"Bearer {TOKEN}"},
+                       json={"alias": alias, "draft": draft, "request_id": "t"})
+        return r.status_code, r.json()
+
+    def refused(self, *args) -> str:
+        status, answer = self(*args)
+        assert (status, answer.get("state")) == (409, "refused"), answer
+        return answer["reason"]
+
+
+@pytest.fixture
+def ask(request):
+    world = request.getfixturevalue(  # noqa: F811
+        "world" if "world" in request.fixturenames else "host")
+    asking = Asking(world)
+    yield asking
+    asking.listener.stop()
+
+
+def _waiting(world) -> None:  # noqa: F811
+    """`m` is loaded from ssd, and the copy that brings its newer revision there waits."""
+    world.installed("ssd", "archive")   # so that the download replaces nothing
+    world.berth.load()
+    world.watch()
+    world.hub.commit(REV2)
+    _check(world.client)
+    _set(world.client, update="auto")
+    world.run(3)
+    job = world.ssd_job()
+    assert (job["op"], job["state"]) == ("copy", "queued") and "is in use" in job["detail"]
+
+
+# ------------------------------------------------------------------ the wait that ends by itself
+def test_a_request_is_held_while_an_update_waits_for_the_older_revision(world, ask):  # noqa: F811
+    """The front door has unloaded it and the last report still says loaded. The next report
+    lets the copy run, and the same question is then answered with the files."""
+    _waiting(world)
+    world.berth.loads.clear()
+    size = sum(len(data) for data in world.hub.commits[REV2].values())
+    held = {"state": "preparing", "done_bytes": 0, "total_bytes": size, "retry_after_s": 5}
+    assert [ask() for _ in range(3)] == [(202, held)] * 3     # nothing has been reported yet
+    assert world.weights() == OLD
+    with new_session() as session:   # asking again makes neither requests nor jobs
+        (move,) = session.scalars(select(MoveRequest)).all()
+        assert (move.source, move.state) == ("front_door", "approved")
+        assert session.scalar(select(TransferJob).where(TransferJob.rule == "request")) is None
+        move = move.id
+    shown = world.client.get(f"/api/moves/{move}").json()     # as before, for who follows it
+    assert shown["phase"] == "blocked" and "is in use" in shown["reason"]
+
+    world.run(2)
+    status, answer = ask()
+    assert (status, answer["revisions"]) == (200, {"model": R2})
+    assert world.weights() == NEW
+
+
+def test_the_files_stay_while_the_model_is_really_loaded(world, ask):  # noqa: F811
+    """`preparing` is only an answer: with a load that goes on, nothing is released or
+    changed however often it is asked."""
+    _waiting(world)
+    for _ in range(3):
+        assert ask()[0] == 202
+        world.run()
+    assert world.berth.released == [] and world.weights() == OLD
+
+
+def test_a_request_is_held_while_a_users_update_waits_for_a_busy_model(host, ask):  # noqa: F811
+    art = host.installed()
+    load = host.berth.load(in_flight=1)
+    host.watch()
+    host.update(art)
+    host.run(2)
+    assert "answering requests" in host.ssd_job()["detail"]
+    assert ask()[0] == 202
+    load.update(in_flight=0, resident=True)
+    host.watch()
+    assert "clear its resident mark" in ask.refused()   # only the user can
+    load["resident"] = False
+    host.run(2)
+    assert ask()[0] == 200 and host.weights() == NEW
+
+
+@pytest.mark.parametrize("kind", ["projector", "draft"])
+def test_a_request_is_held_while_a_part_of_the_model_waits(host, ask, kind):  # noqa: F811
+    """The model is on the serving tier; what waits is the update of its dependency or draft."""
+    art = host.installed("ssd", "archive")
+    big = _other(host, "big", needs=art, kind=DependencyKind(kind))
+    _real_file(host, big)
+    host.berth.load("big", f"big@{'c' * 40}", dependencies=[
+        {"alias": "m", "revision": R1, "role": "draft" if kind == "draft" else "mmproj"}])
+    host.watch()
+    host.hub.commit(REV2)
+    _check(host.client)
+    _set(host.client, update="auto")
+    host.run(3)
+    assert "is in use" in host.ssd_job()["detail"]
+    host.berth.loads.clear()
+    draft = "m" if kind == "draft" else None
+    status, answer = ask("big", draft)
+    assert (status, answer["state"]) == (202, "preparing"), answer
+    if draft:   # without it nothing is missing
+        assert ask("big")[0] == 200
+    host.run(2)
+    assert ask("big", draft)[0] == 200 and host.weights() == NEW
+
+
+def _real_file(world, artifact: int) -> None:  # noqa: F811
+    with new_session() as session:
+        art = session.get(Artifact, artifact)
+        art.files.append(ArtifactFile(path="big-Q4.gguf", size=1, sha256="c" * 64))
+        session.commit()
+
+
+# ------------------------------------------------------------------ what stays a refusal
+def _budget(world, tier: str, bytes_: int) -> None:  # noqa: F811
+    r = world.client.patch(f"/api/tiers/{_tier_id(world.client, tier)}",
+                           json={"budget_gb": bytes_ / GB})
+    assert r.status_code == 200, r.text
+
+
+def _no_room(world) -> str:  # noqa: F811
+    _budget(world, "ssd", len(OLD) + 4)
+    return "not enough room on ssd"
+
+
+def _approval(world) -> str:  # noqa: F811
+    _set(world.client, requests={"front_door": "propose"})
+    return "waits for the user's approval"
+
+
+def _resident(world) -> str:  # noqa: F811
+    world.berth.loads[0]["resident"] = True
+    world.watch()
+    return "is in use"
+
+
+def _profile(world) -> str:  # noqa: F811
+    """An engine profile written by hand: no report ends it."""
+    with new_session() as session:
+        session.add(EngineProfile(host="ai-01", engine="splash", name="default", active=True,
+                                  artifact_id=_older(session).id))
+        session.commit()
+    return "is in use"
+
+
+def _quiet_engine(world) -> str:  # noqa: F811
+    """An engine that stopped answering keeps its last report, and no other will come."""
+    with new_session() as session:
+        session.add(EngineState(engine="lms", model="m", loaded=True,
+                                artifact_id=_older(session).id,
+                                seen=utcnow() - dt.timedelta(minutes=5)))
+        session.commit()
+    return "is in use"
+
+
+def _unknown_load(world) -> str:  # noqa: F811
+    with new_session() as session:
+        session.add(EngineState(engine="lms", model="what", loaded=True))
+        session.commit()
+    return "unknown loaded model (what)"
+
+
+def _silent_front_door(world) -> str:  # noqa: F811
+    world.berth.down = True
+    world.watch()
+    return "berth cannot be read"
+
+
+def _failed(world) -> str:  # noqa: F811
+    with new_session() as session:
+        job = session.get(TransferJob, world.ssd_job()["id"])
+        job.state, job.detail = JobState.failed, "disk full"
+        session.commit()
+    return "disk full"
+
+
+def _bad_record(world) -> str:  # noqa: F811
+    """The newer revision's record on ssd is at a path no job can use."""
+    with new_session() as session:
+        job = session.get(TransferJob, world.ssd_job()["id"])
+        session.add(Copy(artifact_id=job.artifact_id, tier_id=job.tier_id, path="/elsewhere",
+                         state="missing", path_mismatch=True))
+        session.commit()
+    return "recorded at a path outside the tier root"
+
+
+def _older(session) -> Artifact:
+    return session.scalars(select(Artifact).where(
+        Artifact.alias == "m", Artifact.superseded_by_id.is_not(None))).one()
+
+
+@pytest.mark.parametrize("also", [
+    _no_room, _approval, _resident, _profile, _quiet_engine, _unknown_load, _silent_front_door,
+    _failed, _bad_record])
+def test_a_wait_that_also_needs_somebody_is_a_refusal(host, ask, also):  # noqa: F811
+    """Each beside the in-use guard, which alone would hold the request."""
+    _waiting(host)
+    reason = also(host)
+    assert reason in ask.refused()
+    assert reason in ask.refused()   # the next question gets the same answer
+    assert host.weights() == OLD
+
+
+def test_a_download_that_waits_for_the_older_revision_and_for_room_is_refused(
+        host, ask):  # noqa: F811
+    """An update that lands on the serving tier: the older copy counts until it is replaced."""
+    host.installed()
+    host.berth.load(in_flight=1)
+    host.watch()
+    host.hub.commit(REV2)
+    r = _download(host.client, tier_id=_tier_id(host.client, "ssd"))
+    assert r.status_code == 201, r.text
+    job = host.ssd_job()
+    assert (job["op"], job["state"]) == ("download", "queued")
+    assert ask()[0] == 202
+    _budget(host, "ssd", len(OLD) + 4)
+    assert "under its budget" in ask.refused()
+
+
+def test_one_part_that_needs_somebody_makes_the_answer_a_refusal(host, ask):  # noqa: F811
+    """The model's own update waits for the in-use guard alone, and the copy of its projector
+    has failed. The answer names what needs somebody."""
+    _waiting(host)
+    host.berth.loads.clear()
+    needed = _other(host, "eyes")
+    with new_session() as session:
+        for copy in session.get(Artifact, needed).copies:
+            if copy.tier.name == "ssd":
+                session.delete(copy)
+        job = TransferJob(op="copy", artifact_id=needed, rule="request", reason="test",
+                          state=JobState.failed,
+                          tier=session.scalars(select(Tier).where(Tier.name == "ssd")).one(),
+                          detail="disk full")
+        new = session.scalars(select(Artifact).where(
+            Artifact.alias == "m", Artifact.superseded_by_id.is_(None))).one()
+        session.add_all([job, Dependency(artifact_id=new.id, requires_id=needed,
+                                         kind=DependencyKind.projector)])
+        session.commit()
+    assert "dependency eyes" in ask.refused()
+
+
+def test_a_quiet_engine_is_waited_for_a_while(host, ask):  # noqa: F811
+    """Up to three engine intervals after its last answer, as the Engines page counts."""
+    _waiting(host)
+    host.berth.loads.clear()
+    with new_session() as session:
+        (row,) = session.scalars(select(EngineState))
+        row.seen = utcnow() - dt.timedelta(seconds=2.5 * host.settings.agents.engine_interval_s)
+        session.commit()
+    assert ask()[0] == 202
+    with new_session() as session:
+        (row,) = session.scalars(select(EngineState))
+        row.seen = utcnow() - dt.timedelta(seconds=3.5 * host.settings.agents.engine_interval_s)
+        session.commit()
+    assert "is in use" in ask.refused()

@@ -1,0 +1,76 @@
+# Changelog
+
+What each release of ModelHarbor contains, for the people who use it. Terms are used as [CONTEXT.md](CONTEXT.md) defines them. Decisions and the full history are in [docs/plan.md](docs/plan.md). How a release is made: [docs/releasing.md](docs/releasing.md).
+
+## Unreleased
+
+This will be 1.0, the first release. It is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+
+### Find and download models
+
+- Search Hugging Face by text, format (MLX, GGUF, Safetensors), model type and size, and sort the results. Repositories of one author that hold the same model in another quantization or format show as one model.
+- Read the model card and see each variant with its size and whether it fits the memory of your inference host.
+- Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
+- For models with vision projectors or companion tables, choose the one to download with them.
+
+### Keep a library
+
+- See every model with its exact revision, its copies on every tier, its usage, and what it needs to serve (drafts, projectors).
+- Filter and sort the list. Add your own notes and tags.
+- Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
+- See when the source has a newer revision and update to it. An update replaces the older files on every tier that holds them. **Hold revision** keeps a model at its commit.
+- Remove a model with all its copies, after a preview and after typing its name. It stays listed as removed, so it can be downloaded again under the same name. **Protected** marks a model that cannot be downloaded again and blocks its removal.
+
+### Move models between storage tiers
+
+- Define up to ten tiers, from the fast disk the engines read to an archive, each with a role, a budget and an agent that does its file work.
+- Assign a model to a tier and the copies follow in the background, or leave it automatic. Assigned to a colder tier, its hotter copies go only after the new copy is verified.
+- With an archive tier, every model is meant to keep a copy there: a download makes one, and for other models it is proposed.
+- ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model. An engine you do not list is not seen, and the pages warn when none is.
+- Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
+- See the measured free space of every tier, with a warning when a drive is nearly full.
+
+### Decide what happens on its own
+
+- Five automation rules: bring a model that is used often to the serving tier, take one off that is idle or that is in the way when space runs short, make missing archive copies, and apply updates. Each is off, proposes, or runs automatically.
+- All of them start by proposing, except updates, which are **applied automatically** unless you hold the model or turn the rule down in Settings. An embedding model's update always waits for your approval, because a new revision can make existing indexes useless.
+- Limit automatic housekeeping to a time window.
+
+### Run agents on your machines
+
+- A host agent for macOS, Windows and Linux does the file work on the machine that holds the files and reports free space, access and engines. It only connects out to the service. Service definitions for all three systems are included, and the Agents page shows how to install one.
+- The service has a built-in local agent for its own machine, so one installation without host agents is enough to start.
+- A tier has a marker file, so a share that is not mounted is not mistaken for an empty tier.
+- Host agents have to speak protocol 5: [which agents work with which service](docs/releasing.md#which-agents-work-with-which-service).
+
+### See what the engines use
+
+- Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash and Basalt have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to.
+- With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
+
+### Use it from other programs
+
+- An HTTP API for everything the pages do, described at `/docs` of the running service.
+- An MCP server (`modelharbor-mcp`) that lets a model read the library and ask for a move or a download. A move waits for your approval by default and a download always does. It has no tool that removes a model or approves anything.
+- An optional assistant that uses your own OpenAI-compatible provider to summarize model cards, recommend a variant, turn plain language into a search and explain a proposal. It only suggests. Your notes and tags can be kept from it, and from MCP clients, in Settings.
+
+### Install and run it
+
+- One Python package with the service, the agent and the MCP server, and a Dockerfile for one image with all three. SQLite by default, PostgreSQL as an option.
+- A [guide](docs/guides/backup.md) to back up and restore the database and to go back to an earlier build, and a command that copies an SQLite database to PostgreSQL.
+- The service listens on the local machine only by default, and refuses any other address unless an admin token is set or a reverse proxy with single sign-on is declared. It answers only to host names you list in `allowed_hosts`, and refuses changes that another website sends through your browser ([README](README.md#security)). Each agent has its own token, which you can replace or revoke.
+- The service, the agent and the MCP server say which version and commit they were built from: with `--version`, in `GET /api/health` and on the Agents page.
+
+### Known limits
+
+- One inference host and one serving tier.
+- No user accounts. Without an admin token, whoever reaches the service can use all of it. Reads stay open even with one.
+- Hugging Face is the only source, and gated repositories are untested.
+- An update downloads every file of the model again, unchanged ones included.
+- Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
+- On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux, that check is still to be repeated after its fixes.
+- The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The Basalt adapter was not tested with a running Basalt.
+- The image is built and started in CI. It has not been run on a container cluster.
+
+What is verified on which system: [docs/plan.md](docs/plan.md), "Phases" and "Still unverified".

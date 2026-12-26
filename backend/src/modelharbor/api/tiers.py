@@ -60,7 +60,7 @@ class TierAgentOut(BaseModel):
     mount: bool | None = None
     mount_source: str | None = None
     # The free and total bytes of the volume it has the tier on, as it last reported them (the
-    # local agent: read now); `space_free` None: it reports none. Old: three scheduled
+    # local agent: its last reading); `space_free` None: it reports none. Old: three scheduled
     # reports missed (issue 137).
     space_free: int | None = None
     space_total: int | None = None
@@ -198,9 +198,8 @@ def _pair(tier: Tier, agent: Agent | None, cfg: Settings) -> tuple[str, bool]:
         if roots.local_root(tier, cfg) is None:
             return roots.no_root_text(tier), True
         info = tier.local_access
-        if info and info.get("reached") is False and info.get("read") is not False:
-            why = info.get("why")  # its folder or marker went away (issue 117)
-            return f"does not reach {tier.name}" + (f" ({why})" if why else ""), True
+        if text := dispatch.not_reached(tier):
+            return text, True
         if not info or (info.get("read") is None and info.get("write") is None):
             return (f"read-only ({ro})" if ro else "not checked yet"), False
     else:

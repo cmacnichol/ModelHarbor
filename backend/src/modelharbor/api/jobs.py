@@ -76,7 +76,7 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         started=job.started, finished=job.finished,
         agent=job.agent.name if job.agent else (
             "local" if job.claim_id and job.state.value != "queued" else None),
-        waits_for=dispatch.runner(job, cfg)[1] if job.state.value == "queued" else None,
+        waits_for=dispatch.agent_wait(job, cfg) if job.state.value == "queued" else None,
     )
 
 
@@ -88,6 +88,10 @@ def wake(request: Request) -> None:
 
 @router.get("", response_model=JobsOut)
 def jobs(session: SessionDep, cfg: SettingsDep, limit: int = 50) -> JobsOut:
+    """The transfer jobs, newest first, and the actions a guard holds back (`waiting`). Every
+    job that is proposed, queued, running, cancelling or failed is listed, however old.
+    `limit` counts only the others: it gives the newest that are done or cancelled, and with
+    them a failed job that a newer job for the same operation, model and tier replaced."""
     proposal = jobq.current_proposal(session, cfg.policy.idle_days)
     blocked = proposal.blocked if proposal else []
     found = found_entries(session) if any(

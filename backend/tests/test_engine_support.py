@@ -22,6 +22,7 @@ from test_ready import MTP, _add, _files, _inventory, _link, draft_pair, env  # 
 from test_tags import _removed, removal_env  # noqa: F401
 
 from modelharbor.app import create_app
+from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, EngineEvidence, Tier
 from modelharbor.config import Settings
 from modelharbor.db import new_session
@@ -257,6 +258,73 @@ def test_only_what_the_user_set_is_suggested(env):  # noqa: F811
     assert set(found["suggested_engines"]) <= set(found["engines"])
     _set(client, "m", compatible_engines=None)
     assert _inventory(sc)["m"]["suggested_engines"] == []
+
+
+def _apart(entry: dict) -> set[str]:
+    """The types an inventory entry says the user ruled out, which it names nowhere else."""
+    ruled_out = set(entry["incompatible_engines"])
+    assert not ruled_out & {*entry["engines"], *entry.get("suggested_engines", ())}
+    return ruled_out
+
+
+def test_the_front_door_is_told_which_types_do_not_work(env):  # noqa: F811
+    """A type that is only left out of `engines` looks like one nobody knows anything about
+    (issue 322). Only what the user set is told, also when it was seen loaded before."""
+    client, _, token, sc = env
+    _add("m", on=("ssd",))
+    assert _inventory(sc)["m"]["incompatible_engines"] == []
+    _mark(client, "m", "omlx")
+    found = _inventory(sc)["m"]
+    assert found["engines"] == [] and _apart(found) == {"omlx"}
+    _report(client, token, _loaded("splash", "hf/org/m"))
+    _mark(client, "m", "omlx", "splash", "mlx-serve")
+    found = _inventory(sc)["m"]
+    assert found["engines"] == [] and _apart(found) == {"omlx", "splash", "mlx-serve"}
+    _set(client, "m", incompatible_engines=["splash"], compatible_engines=["omlx"])  # Works
+    found = _inventory(sc)["m"]
+    assert found["suggested_engines"] == ["omlx"] and _apart(found) == {"splash"}
+    _mark(client, "m")                                                               # Automatic
+    found = _inventory(sc)["m"]
+    assert found["engines"] == ["omlx", "splash"] and _apart(found) == set()
+
+
+def test_a_draft_is_told_apart_from_the_model_it_drafts_for(env, draft_pair):  # noqa: F811
+    client, _, _, sc = env
+    _link(draft_pair[0], _add("other-draft"))
+    _mark(client, "target", "mlx-serve")
+    _mark(client, "matching-draft", "omlx")
+    found = _inventory(sc)["target"]
+    assert _apart(found) == {"mlx-serve"}
+    assert {d["alias"]: _apart(d) for d in found["drafts"]} == {
+        "matching-draft": {"omlx"}, "other-draft": set()}
+    assert all("suggested_engines" not in d for d in found["drafts"])
+
+
+def test_a_bundled_draft_has_the_types_of_its_model(env):  # noqa: F811
+    client, _, _, sc = env
+    build = _add("build", on=("ssd",))
+    _files(build, "mlx-8bit/config.json", "mlx-8bit/model.safetensors", *MTP,
+           folder="hf/build")      # within oMLX's reach
+    found = _inventory(sc)["build"]
+    assert [_apart(e) for e in (found, *found["drafts"])] == [set(), set()]
+    _mark(client, "build", "mlx-serve", "omlx")
+    found = _inventory(sc)["build"]
+    assert [_apart(e) for e in (found, *found["drafts"])] == [{"mlx-serve", "omlx"}] * 2
+
+
+def test_a_newer_revision_is_told_with_the_types_it_inherits(env):  # noqa: F811
+    client, _, _, sc = env
+    old = _add("m")
+    _mark(client, "m", "omlx")
+    with new_session() as session:
+        art = supersede(session, session.get(Artifact, old))
+        art.revision = "b" * 40
+        art.files.append(ArtifactFile(path="model.safetensors", size=1, sha256="b" * 64))
+        tier = session.scalars(select(Tier).where(Tier.name == "flash")).one()
+        session.add(Copy(artifact=art, tier=tier, path="hf/org/m", state=CopyState.verified))
+        session.commit()
+    found = _inventory(sc)["m"]
+    assert found["revision"] == f"m@{'b' * 40}" and _apart(found) == {"omlx"}
 
 
 def test_a_type_is_never_set_both_ways(client):

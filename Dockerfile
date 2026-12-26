@@ -1,5 +1,6 @@
 # ModelHarbor service and host agent in one image (docs/architecture.md, "Deployment").
-# Build: docker build -t modelharbor .   Run: see README.md, "Run with Docker".
+# Build: docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor .
+# Run: see README.md, "Run with Docker".
 # No secret is passed at build time or baked in: secrets come from the environment at run time.
 
 # CI can pull the same Docker Official Images from another registry.
@@ -21,10 +22,14 @@ ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
 WORKDIR /src/backend
 COPY backend/ ./
 COPY --from=ui /src/frontend/dist /src/frontend/dist
+# The commit this image is built from, which it then reports. The build context has no .git to
+# read it from; left out, the image says that its commit is not known.
+ARG COMMIT=""
 RUN uv venv /opt/modelharbor \
  && uv export --frozen --no-dev --extra postgres --no-emit-project --no-hashes -o /tmp/req.txt \
  && uv pip install --python /opt/modelharbor/bin/python -r /tmp/req.txt \
- && MODELHARBOR_REQUIRE_UI=1 uv build --wheel --out-dir /tmp/wheel \
+ && MODELHARBOR_REQUIRE_UI=1 MODELHARBOR_BUILD_COMMIT="$COMMIT" \
+    uv build --wheel --out-dir /tmp/wheel \
  && uv pip install --python /opt/modelharbor/bin/python --no-deps /tmp/wheel/*.whl
 
 # 3. The runtime: no build tools, no source tree.

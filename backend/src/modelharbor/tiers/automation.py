@@ -2,6 +2,8 @@
 
 The user owns these. A rule set to "auto" is the user's approval for that rule's actions; a
 rule set to "propose" leaves proposed jobs that wait for approval; "off" is not evaluated.
+The update rule set to "auto" still only proposes the update of an embedding model
+(tiers/apply_update.py).
 """
 
 from __future__ import annotations

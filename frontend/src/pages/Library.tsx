@@ -20,9 +20,12 @@ import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
+import { partialArchive } from "../archiveCopy";
+import { checkedMessage } from "../checkNow";
 import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
+import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
@@ -50,7 +53,7 @@ const changedFiles = (files: string[]) =>
 const interval = (hours: number) =>
   hours === 0 ? "only when asked" : hours % 24 === 0 ? `every ${hours / 24 === 1 ? "day" : `${hours / 24} days`}` : `every ${hours} h`;
 
-// What the update rule is doing about an artifact's update, when the rule is automatic: its job,
+// What the update rule is doing about an update it applies by itself (`appliesItself`): its job,
 // a guard it waits on, or nothing yet (it is queued at the next worker pass).
 function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: string } {
   const job = (jobs?.jobs ?? []).find(
@@ -121,7 +124,6 @@ export default function Library({ visible, feed, onAddress }: {
   const [checking, setChecking] = useState<number | "all" | null>(null);
   const [updating, setUpdating] = useState<number | null>(null);
   const [heldUpdate, setHeldUpdate] = useState<{ artifact: Artifact; refusal: HeldRefusal } | null>(null);
-  const autoUpdates = updateMode === "auto";
 
   // Column sort; null keeps the catalog's own order.
   // The filters and the sort live in the URL (`#library?format=gguf&sort=size`), so a view can
@@ -240,21 +242,7 @@ export default function Library({ visible, feed, onAddress }: {
     setNote(null);
     setChecking(a ? a.id : "all");
     try {
-      const checked = await api.checkUpdates(a ? a.id : undefined);
-      const found = checked.filter((x) => x.update?.state === "available" || x.update?.state === "held" || x.update?.state === "retired");
-      const failed = checked.filter((x) => x.update?.state === "error");
-      setNote(
-        a
-          ? found.length
-            ? `${a.label}: an update is on the source.`
-            : failed.length
-              ? `${a.label}: not checked: ${failed[0].update?.error ?? "the source did not answer"}.`
-              : `${a.label}: no update.`
-          : `Checked ${checked.length} model${checked.length === 1 ? "" : "s"}: ` +
-              `${found.length} with an update` +
-              (failed.length ? `, ${failed.length} not checked (${failed.map((x) => x.label).join(", ")})` : "") +
-              ".",
-      );
+      setNote(checkedMessage(await api.checkUpdates(a ? a.id : undefined), a));
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
     }
@@ -313,7 +301,7 @@ export default function Library({ visible, feed, onAddress }: {
         </span>
       );
     if (u.state !== "available") return null;
-    if (autoUpdates) {
+    if (appliesItself(a, updateMode)) {
       const now = autoUpdate(a, jobs);
       return (
         <span
@@ -325,14 +313,18 @@ export default function Library({ visible, feed, onAddress }: {
       );
     }
     return (
-      <span className="badge cap" title={`Commit ${short(u.latest_revision)} changes this variant.${files}`}>
+      <span
+        className="badge cap"
+        title={[`Commit ${short(u.latest_revision)} changes this variant.${files}`, asksFirstText(a, updateMode), updateWarning(a)]
+          .filter(Boolean).join(" ")}
+      >
         update
       </span>
     );
   }
   const offersUpdate = (a: Artifact) =>
     checkable(a) &&
-    (a.update?.state === "retired" || (a.update?.state === "available" && !autoUpdates));
+    (a.update?.state === "retired" || (a.update?.state === "available" && !appliesItself(a, updateMode)));
 
   async function importRegistry() {
     setNote("Importing…");
@@ -354,9 +346,10 @@ export default function Library({ visible, feed, onAddress }: {
 
   function details(a: Artifact) {
     const card = modelCardHref(a);
+    const noArchive = partialArchive(a, tiers);
     return (
       <div className="model-detail">
-        <h3>{a.label}</h3>
+        <h2>{a.label}</h2>
         <div className="small muted">{a.repo} {a.revision && <code>@{a.revision.slice(0, 8)}</code>}</div>
         {card && (
           <a className="small" href={card} title="Read the model card in Discover, at this model's commit and variant">
@@ -377,9 +370,10 @@ export default function Library({ visible, feed, onAddress }: {
         {a.not_offered && (
           <p className="small warn-text">Not offered to the front door: {a.not_offered}.</p>
         )}
+        {noArchive && <p className="small warn-text">{noArchive}</p>}
         {(a.choose_projector?.length ?? 0) > 1 && <ProjectorChoice key={`projector-${a.id}`} artifact={a} onChosen={load} />}
         <RevisionHistory key={a.id} artifact={a} />
-        <h4>Copies</h4>
+        <h3>Copies</h3>
         <div className="tier-cell">
           {a.superseded || a.removed ? null : a.follows.length > 0 ? (
             <span
@@ -491,7 +485,7 @@ export default function Library({ visible, feed, onAddress }: {
           tier each, hottest first: green verified, amber outline transferring, amber partial, red missing, hollow no copy;
           the outlined one is the assigned tier.
         </details>
-        <h4>Model details</h4>
+        <h3>Model details</h3>
         <dl className="row-facts">
           <div className="phone-fact">
             <dt>Format</dt>
@@ -524,7 +518,7 @@ export default function Library({ visible, feed, onAddress }: {
         </dl>
         <EngineSupport key={`engines-${a.id}`} artifact={a}
           onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
-        <h4>Note</h4>
+        <h3>Note</h3>
         {openNote === a.id ? (
           <NoteEditor
             artifact={a}
@@ -544,14 +538,15 @@ export default function Library({ visible, feed, onAddress }: {
         )}
         {(!a.superseded || a.tags.length > 0) && (
           <>
-            <h4>Tags</h4>
+            <h3>Tags</h3>
             <TagEditor artifact={a} inUse={tagsInUse(rows ?? [])} onFilter={filterByTag}
               onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
           </>
         )}
         {checkable(a) && (
           <div className="update-detail small">
-            <strong>Update</strong> <UpdateText a={a} auto={autoUpdates} jobs={jobs} />{" "}
+            <strong>Update</strong> <UpdateText a={a} mode={updateMode} jobs={jobs} />{" "}
+            {offersUpdate(a) && updateWarning(a) && <span className="warn-text">{updateWarning(a)}</span>}{" "}
             {offersUpdate(a) && (
               <button className="primary" disabled={updating !== null} onClick={() => applyUpdate(a)}>
                 {updating === a.id ? "Updating…" : "Update"}
@@ -574,7 +569,7 @@ export default function Library({ visible, feed, onAddress }: {
   return (
     <div className="page library-page">
       <div className="row toolbar">
-        <h2>Library</h2>
+        <h1>Library</h1>
         <span className="muted">{shown.length}</span>
         <span className="spacer" />
         {removedCount > 0 && (
@@ -808,7 +803,7 @@ export default function Library({ visible, feed, onAddress }: {
 }
 
 // The detail row's update line (docs/model-browser.md, "Updates in the Library").
-function UpdateText({ a, auto, jobs }: { a: Artifact; auto: boolean; jobs: Jobs | null }) {
+function UpdateText({ a, mode, jobs }: { a: Artifact; mode: Mode | null; jobs: Jobs | null }) {
   const u = a.update;
   if (!u) return <span className="muted">Not checked yet.</span>;
   const checked = u.checked_at ? ` Checked ${since(u.checked_at)}.` : "";
@@ -839,13 +834,13 @@ function UpdateText({ a, auto, jobs }: { a: Artifact; auto: boolean; jobs: Jobs 
         </span>
       );
     case "available": {
-      const now = auto ? autoUpdate(a, jobs) : null;
+      const now = appliesItself(a, mode) ? autoUpdate(a, jobs) : null;
       return (
         <span>
           Commit <span className="mono">{short(u.latest_revision)}</span> changes this variant.{files}{" "}
           {now
             ? `The update rule applies it automatically: ${now.label}. ${now.reason}.`
-            : "Update downloads it, then the new revision replaces the older one on every other tier that holds it, each waiting while the model is in use."}
+            : `${asksFirstText(a, mode)} Update downloads it, then the new revision replaces the older one on every other tier that holds it, each waiting while the model is in use.`}
           <span className="muted">{checked}</span>
         </span>
       );

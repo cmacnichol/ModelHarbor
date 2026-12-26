@@ -43,7 +43,8 @@ export default function DownloadPanel({
   const artifactId = useRef<number | null>(null);
   const lastState = useRef<string | null>(null); // the job state last seen, to notice it finishing
 
-  // Find this artifact's newest download job, so a download started earlier shows here too.
+  // Find this artifact's newest listed download job, so a download started earlier shows here
+  // too. A finished one leaves the list in time; an older one that failed on another tier stays.
   async function refreshJob() {
     if (artifactId.current === null) return;
     const all = await api.jobs();

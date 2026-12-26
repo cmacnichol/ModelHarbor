@@ -217,6 +217,16 @@ export interface UpdateState {
   files: string[]; // the files that changed
   checked_at: string | null;
   error: string | null; // the source's reason, with state "error"
+  // With the update rule on automatic, this update still waits for the user; absent from an older service.
+  asks_first?: boolean;
+}
+
+// What an update check asked for did (Check now, or a model page being opened).
+export interface UpdateCheck {
+  checked: Artifact[];
+  rate_limited: boolean; // the source refused a request for too many: the check stopped there
+  not_reached: Artifact[]; // left as they were because of that
+  retry_after: number | null; // seconds the source asked to wait, when it said so
 }
 
 export interface UpdateStatus {
@@ -596,6 +606,13 @@ export interface MonitoredEngine {
   // What its agent can read or do, by its last answer; null: not reported. A name in neither list is not known.
   capabilities: { version: number; supported: Capability[]; unsupported: Capability[] } | null;
   configured: boolean; // its agent lists it now
+  // A front door's workloads as it last named them; null for another engine, absent from an older
+  // service. `entries` null: it never reported any. An alias may be one no artifact has.
+  workloads?: {
+    reported: string | null; // when it gave them: its last answer, which `status` says is current or not
+    age_s: number | null;
+    entries: { name: string; alias: string; draft: string | null }[] | null;
+  } | null;
   models: {
     model: string;
     artifact_id: number | null;
@@ -650,14 +667,20 @@ export interface AgentTierReport {
   error: string | null; // a failed check, as shown ("Write failed: …")
 }
 
-export interface HostAgent {
+// Which build something runs (GET /api/agents, GET /api/health; docs/host-agent.md, "Versions").
+export interface Build {
+  version: string | null;
+  commit: string | null; // the 40-character commit it was built from
+  commit_note: string | null; // why that is not known or not all; both null: it did not say
+}
+
+export interface HostAgent extends Build {
   id: number;
   name: string;
   status: AgentStatus;
   last_ping: string | null;
   changed: string | null; // when it last became active or inactive
   doing: string | null;
-  version: string | null;
   protocol: number | null;
   needs_upgrade: boolean;
   os: string | null;
@@ -668,7 +691,7 @@ export interface HostAgent {
 }
 
 export interface Agents {
-  local: {
+  local: Build & { // the service's own build
     active: boolean;
     last_pass: string | null;
     works: string[];
@@ -702,9 +725,8 @@ export interface AgentInstall {
     files: { label: string; url: string }[] }[];
 }
 
-export interface Health {
+export interface Health extends Build {
   ok: boolean;
-  version: string;
   llm_enabled: boolean;
   agents: { active: number; inactive: number; never_connected: number };
 }
@@ -866,6 +888,7 @@ export const api = {
     req<{ tag: string; models: number }>("/api/catalog/tags/rename", post({ tag, to })),
   deleteTag: (tag: string) =>
     req<{ tag: null; models: number }>(`/api/catalog/tags?tag=${encodeURIComponent(tag)}`, { method: "DELETE" }),
+  // Every job that is not over, however old; the limit counts only the finished ones.
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
   transferStats: (days: number) => req<TransferStats>(`/api/jobs/stats?days=${days}`),
   downloadOptions: (repo: string, quantization: string | null) =>
@@ -875,11 +898,12 @@ export const api = {
     ),
   startDownload: (body: DownloadRequest) =>
     req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
-  // The update check: every artifact, or one; answers the artifacts checked.
+  // The update check: every artifact, or one; answers the artifacts checked, and those a rate
+  // limit kept it from.
   checkUpdates: (artifactId?: number) =>
-    req<Artifact[]>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
+    req<UpdateCheck>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
   // The update check of the current artifacts from these repositories (a model page's).
-  checkUpdatesFor: (repos: string[]) => req<Artifact[]>("/api/catalog/updates/check", post({ repos })),
+  checkUpdatesFor: (repos: string[]) => req<UpdateCheck>("/api/catalog/updates/check", post({ repos })),
   updateStatus: () => req<UpdateStatus>("/api/catalog/updates/status"),
   // Update: approves that one update now (a held artifact is refused with `detail.held`).
   applyUpdate: (id: number) =>

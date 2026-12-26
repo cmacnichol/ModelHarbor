@@ -26,6 +26,7 @@ from pathlib import Path
 
 import httpx
 
+from modelharbor import buildinfo
 from modelharbor.agent import executor, runner
 from modelharbor.agent.client import (
     HEADER_TOKEN,
@@ -461,6 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="agent.yml (default: MODELHARBOR_AGENT_CONFIG or the "
                                     "system location)")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--version", action="version", version=f"%(prog)s {buildinfo.THIS.text()}",
+                   help="print the version and the commit it was built from")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check", help="check the config, the service and each tier: reach, read "
                                  "and write (a probe file is created and deleted)")

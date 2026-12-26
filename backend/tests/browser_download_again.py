@@ -1,10 +1,5 @@
-"""Optional browser regression for Download again (#195, #104).
+"""Browser regression for Download again (#195, #104). How to run: README, "Browser checks".
 
-Build frontend/dist first (npm ci && npm run build in frontend). From backend:
-    uv run --with playwright playwright install chromium
-    uv run --with playwright pytest -q tests/browser_download_again.py
-
-Set BROWSER_CHANNEL=msedge to use an installed Edge instead of installing Chromium.
 All browser requests go to TestClient. Only the test worker writes fake model bytes.
 """
 
