@@ -1,0 +1,62 @@
+name: Publish the release image
+# Pushing a version tag, which only the owner does (docs/releasing.md), builds the image from that
+# commit and publishes it as ghcr.io/<owner>/<repository>:<version>. There is no `latest`: a new
+# version changes the database when it starts, so an upgrade is a step somebody takes, after a
+# backup.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  actions: read # was CI green on this commit?
+  packages: write
+
+concurrency:
+  group: release-image-${{ github.ref }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # to see that the commit is on main
+          persist-credentials: false
+      - name: The tag fits the version, and CI passed on the commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(bash .github/scripts/check-release-tag.sh "$GITHUB_REF_NAME")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:$version" >> "$GITHUB_OUTPUT"
+      - name: Pull base images
+        id: base
+        run: |
+          mapfile -t images < <(sed -n 's|^FROM [$]{OFFICIAL_IMAGES}/\([^ ]*\).*|\1|p' Dockerfile | sort -u)
+          registry=$(bash .github/scripts/pull-official-images.sh "${images[@]}")
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+      - name: Build
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+          OFFICIAL_IMAGES: ${{ steps.base.outputs.registry }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          docker build --build-arg OFFICIAL_IMAGES --build-arg COMMIT="$commit" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.revision="$commit" \
+            --label org.opencontainers.image.licenses=MIT \
+            -t "$IMAGE" .
+          test "$(docker run --rm "$IMAGE" modelharbor --version)" = "modelharbor $VERSION (commit $commit)"
+      - name: Publish
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          echo "Published \`$(docker inspect -f '{{index .RepoDigests 0}}' "$IMAGE")\` as \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"

@@ -41,6 +41,8 @@ A browser reaches the service on behalf of every page you open, so two more chec
 - **Host names.** The service answers only to names it knows: `localhost`, the loopback addresses, and those in `allowed_hosts` in `harbor.yml` (or `MODELHARBOR_ALLOWED_HOSTS`, comma-separated). List every name and address that browsers, host agents, other clients and the reverse proxy use for it, without scheme or port. While the list is empty, a service that listens on the network, or has `MODELHARBOR_BEHIND_SSO_PROXY=true`, answers to every name and warns at each start. A service on `127.0.0.1` behind a reverse proxy on the same machine needs the list (or the proxy setting).
 - **Other pages.** A browser may change something only from ModelHarbor's own page. A reverse proxy should pass on the original `Host`, port included. When it does not and the UI is opened over plain http, put the UI's address in `allowed_origins` (or `MODELHARBOR_ALLOWED_ORIGINS`), for example `http://harbor.example.lan:8080`. Programs that send no `Origin`, such as host agents, the MCP server and `curl`, are not affected.
 
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
 ### Installed package
 
 `uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. Its first log line names the locations it checked and the file it read, or says it uses the defaults. `modelharbor --version` says which version and commit it was built from ([architecture](docs/architecture.md#version-and-commit)). A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
@@ -113,3 +115,8 @@ The database is SQLite by default. To use PostgreSQL instead, install the `postg
 | [docs/tiering.md](docs/tiering.md) | Policies, triggers, guards |
 | [CHANGELOG.md](CHANGELOG.md) | What each release contains |
 | [docs/releasing.md](docs/releasing.md) | Release checklist, and which agents work with which service |
+| [SECURITY.md](SECURITY.md) | How to report a security problem |
+
+## Licence
+
+[MIT](LICENSE)
