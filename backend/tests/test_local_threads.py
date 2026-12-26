@@ -469,6 +469,11 @@ def test_a_cancelled_job_ends_itself_and_keeps_its_staging_until_then(running, m
     _until(lambda: running.worker.last_pass > first + dt.timedelta(seconds=0.5), "passes")
     assert running.job(job)["state"] == "cancelling"
     assert len(list(staging.iterdir())) == 1
+    # Still assigned to slow, the next pass would queue the copy again, which the last check
+    # below could then see.
+    art = running.job(job)["artifact_id"]
+    r = running.client.patch(f"/api/catalog/artifacts/{art}", json={"assigned_tier_id": None})
+    assert r.status_code == 200, r.text
     running.share.answer()
     _until(lambda: running.job(job)["state"] == "cancelled", "the cancel")
     _until(lambda: not staging.exists() or not list(staging.iterdir()), "its staging")
