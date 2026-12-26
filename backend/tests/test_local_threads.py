@@ -240,22 +240,26 @@ def test_a_running_scan_that_hangs_stays_running(world, monkeypatch):
     world.share.stop(world.roots["flash"])
     # The scan starts before the first look knows better.
     monkeypatch.setattr(world.worker._looked, "wait", lambda _t: True)
-    monkeypatch.setattr(world.worker.agent, "_look", _late(world))
+    monkeypatch.setattr(world.worker.agent, "check_access", _late(world))
     world.worker.start()
     assert world.share.working.wait(10)
     _until(lambda: world.reached().get("flash") is False, "flash not reached")
+    # Each tier's result is saved by itself, so the others may follow a moment later.
+    _until(lambda: len(world.reached()) == len(LOCAL), "the first checks")
     assert world.scan_row(1)["state"] == "running"
     assert {n: r for n, r in world.reached().items() if n != "flash"} == {
         "slow": True, "cold": True}
 
 
 def _late(world):
-    real = world.worker.agent._look
+    """The checks, held back until the scan hangs. Not each look: all looks share one deadline,
+    and a scan slow to start would have every tier miss it."""
+    real = world.worker.agent.check_access
 
-    def look(*args):
-        world.share.working.wait(5)
-        return real(*args)
-    return look
+    def check_access(*args, **kwargs):
+        world.share.working.wait(10)
+        return real(*args, **kwargs)
+    return check_access
 
 
 def test_a_tier_without_work_turns_not_reached(running):
@@ -469,6 +473,11 @@ def test_a_cancelled_job_ends_itself_and_keeps_its_staging_until_then(running, m
     _until(lambda: running.worker.last_pass > first + dt.timedelta(seconds=0.5), "passes")
     assert running.job(job)["state"] == "cancelling"
     assert len(list(staging.iterdir())) == 1
+    # Still assigned to slow, the next pass would queue the copy again, which the last check
+    # below could then see.
+    art = running.job(job)["artifact_id"]
+    r = running.client.patch(f"/api/catalog/artifacts/{art}", json={"assigned_tier_id": None})
+    assert r.status_code == 200, r.text
     running.share.answer()
     _until(lambda: running.job(job)["state"] == "cancelled", "the cancel")
     _until(lambda: not staging.exists() or not list(staging.iterdir()), "its staging")

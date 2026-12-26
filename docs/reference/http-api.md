@@ -4,7 +4,7 @@
 
 `ModelHarbor` 0.1.0. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
-Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [settings](#settings), [sources](#sources), [tiers](#tiers).
+Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
 ## agent
 
@@ -503,7 +503,7 @@ Answers: `201` [UpdateAppliedOut](#updateappliedout) (application/json).
 
 Access: open (a read).
 
-Use of one model by hour of day and by day over 30 days. Counts only: nothing about what was asked is recorded (docs/host-agent.md, step 11).
+Use of one model by hour of day and by day over 30 days, without the requests of ModelKnots' tests. Counts only: nothing about what was asked is recorded (docs/host-agent.md, step 11).
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -816,6 +816,20 @@ Access: open (a read).
 The service's own health. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
 
 Answers: `200` dict[str, any] (application/json).
+
+## results
+
+### `GET /api/results`
+
+Access: open (a read).
+
+The latest result of each measured model from these repositories, with links into ModelKnots. Without a ModelKnots, or when it cannot be read, there are none.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `repo` | query | list[string] | yes |  |
+
+Answers: `200` [ResultsOut](#resultsout) (application/json).
 
 ## settings
 
@@ -1837,6 +1851,44 @@ What a move request from each kind of requester does.
 | `front_door` | "off" \| "propose" \| "auto" | no | `"auto"` |
 | `mcp` | "off" \| "propose" \| "auto" | no | `"propose"` |
 
+### Result
+
+The latest test of one model with one preset, one prompt and one answer length. What ModelKnots could not measure is unset.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `source_repository` | string \| null | yes |  |
+| `quantization` | string \| null | yes |  |
+| `revision` | string \| null | yes |  |
+| `provider` | string | yes |  |
+| `model` | string | yes |  |
+| `preset` | string | yes |  |
+| `engine` | string | yes |  |
+| `engine_version` | string \| null | yes |  |
+| `prompt` | string | yes |  |
+| `prompt_tokens` | integer \| null | yes |  |
+| `output_tokens` | integer | yes |  |
+| `samples` | string \| null | yes |  |
+| `samples_used` | integer \| null | yes |  |
+| `prompt_tokens_per_s` | number \| null | yes |  |
+| `generation_tokens_per_s` | number \| null | yes |  |
+| `time_to_first_token_s` | number \| null | yes |  |
+| `load_s` | number \| null | yes |  |
+| `load_from_memory` | boolean \| null | yes |  |
+| `end_to_end_s` | number \| null | yes |  |
+| `end_to_end_is_incomplete` | boolean \| null | yes |  |
+| `started` | string | yes |  |
+| `url` | string | yes |  |
+| `series_url` | string | yes |  |
+
+### ResultsOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `url` | string \| null | yes |  |
+| `problem` | string \| null | no |  |
+| `results` | list[[Result](#result)] | no | `[]` |
+
 ### RevisionOut
 
 | Field | Type | Required | Default |
@@ -2155,6 +2207,7 @@ The last update check (docs/tiering.md, "Updates").
 | `by_day` | list[dict[str, any]] | yes |  |
 | `estimated` | boolean | yes |  |
 | `seconds_loaded` | integer | yes |  |
+| `tests` | integer | yes |  |
 
 ### VariantInfo
 

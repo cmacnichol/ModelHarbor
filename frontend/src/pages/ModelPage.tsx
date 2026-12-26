@@ -7,6 +7,7 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
 import { cardHeadings } from "../cardHeadings";
+import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
@@ -509,6 +510,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               </div>
             ))}
           </section>
+          <MeasuredSpeed repos={detail.repos} library={library ?? []} />
         </aside>
       </div>
     </div>
@@ -569,6 +571,7 @@ function UsageDetails({ id }: { id: number }) {
           <p className="small muted">
             {usage.estimated ? "Estimated counts: some engines report no request counter. " : ""}
             Loaded {hours(usage.seconds_loaded)} in total.
+            {usage.tests > 0 && ` Requests of ModelKnots' tests, not counted: ${usage.tests}.`}
           </p>
           <Bars
             title="Requests by hour of day (UTC), last 30 days"

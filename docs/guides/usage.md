@@ -11,6 +11,7 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 - Search, model families, the model page and the fit badge: [model-browser.md](../model-browser.md) ("Model families", "Model detail page", "Fit badge").
 - **Download** writes the registry entry, locks the commit and queues a download job to the tier you choose. The click is the approval for that one download: [model-browser.md](../model-browser.md), "Download". A held model offers **Add as a new alias** instead: [tiering.md](../tiering.md), "Held revisions".
 - The fit badge reads the memory budget set on the Settings page.
+- **Measured speed** shows the latest results of [ModelKnots](https://github.com/cmacnichol/ModelKnots) for the model, with links to them. The box is there when `harbor.yml` has the address of one ([config reference](../reference/config.md)). Its tests are left out of the usage counts: [host-agent.md](../host-agent.md), step 11.
 
 ## Library
 

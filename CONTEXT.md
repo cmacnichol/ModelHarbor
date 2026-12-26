@@ -229,6 +229,10 @@ _Avoid_: "pinned" for this (pinned is a storage policy: the copy stays on the se
 The service on the inference host that receives model requests, picks the engine, has the model made ready, loads it and forwards the request. It owns the workloads and decides which loaded models leave memory. A separate project from ModelHarbor, which it can ask which models exist and to make an artifact ready.
 _Avoid_: "gateway" for this (the LLM gateway routes between the front door and cloud providers), "proxy"
 
+**ModelKnots**:
+The app that measures how fast the models are and keeps the results. A separate project from ModelHarbor, which only reads from it. A request of its tests is not a use of the model.
+_Avoid_: "benchmark" for a model's use, or for ModelHarbor's own records (it has none)
+
 **LLM gateway**:
 The OpenAI-compatible router clients use to reach the engines and any cloud providers (for example Manifest or LiteLLM). Example: `http://gateway.example.lan:4000/v1`. ModelHarbor's own LLM calls go through it as an ordinary client.
 

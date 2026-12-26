@@ -48,6 +48,7 @@ This will be 1.0, the first release. It is meant for one person running local mo
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash and Basalt have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
 - [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
+- With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 
 ### Use it from other programs
 
