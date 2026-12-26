@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { downloadAgainHref, modelCardHref, noModelAt, parseModelAt, pickVariant } from "./modelLink.ts";
+import { downloadAgainHref, isRecordedAs, modelCardHref, noModelAt, parseModelAt, pickVariant } from "./modelLink.ts";
 
 const OLD = "a".repeat(40);
 const NEW = "b".repeat(40);
@@ -49,6 +49,17 @@ test("no variant is picked at another commit, of another format, or when none is
   assert.equal(pickVariant([variant({ revision: OLD, format: "mlx" })], "o/m-GGUF", at), undefined);
   assert.equal(pickVariant([variant({ revision: OLD, repo: "o/other" })], "o/m-GGUF", at), undefined);
   assert.equal(pickVariant([variant({ revision: OLD })], "o/m-GGUF", noModelAt()), undefined);
+});
+
+test("a variant the library records with another format label is picked by either label", () => {
+  const v = variant({ id: "o/m#default", repo: "o/m", format: "safetensors", quantization: "4bit", library_format: "mlx" });
+  const at = (format: string) => ({ ...noModelAt(), format, quantization: "4bit" });
+  assert.equal(pickVariant([v], "o/m", at("mlx"))?.id, "o/m#default");
+  assert.equal(pickVariant([v], "o/m", at("safetensors"))?.id, "o/m#default");
+  assert.equal(pickVariant([v], "o/m", at("gguf")), undefined);
+  assert.equal(pickVariant([v], "o/m", { ...at("mlx"), quantization: "8bit" }), undefined);
+  // The service names no other label, or is an older one that does not know the field.
+  for (const library_format of [null, undefined]) assert.equal(isRecordedAs({ format: "safetensors", library_format }, "mlx"), false);
 });
 
 test("a whole-repo variant matches on a missing quantization", () => {

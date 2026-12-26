@@ -12,7 +12,7 @@ import datetime as dt
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from test_apply_updates import NEW, OLD, REV2, _check, _download, _set
 from test_changing_files import TOKEN
 from test_host_agent import _tier_id
@@ -22,9 +22,11 @@ from modelharbor.agent import executor
 from modelharbor.agent.client import ServiceClient
 from modelharbor.agent.listener import ReadyListener
 from modelharbor.catalog.models import (
+    Agent,
     Artifact,
     ArtifactFile,
     Copy,
+    CopyState,
     Dependency,
     DependencyKind,
     EngineProfile,
@@ -33,6 +35,7 @@ from modelharbor.catalog.models import (
     MoveRequest,
     Tier,
     TransferJob,
+    UsageHour,
     utcnow,
 )
 from modelharbor.config import GB
@@ -169,6 +172,172 @@ def _real_file(world, artifact: int) -> None:  # noqa: F811
         art = session.get(Artifact, artifact)
         art.files.append(ArtifactFile(path="big-Q4.gguf", size=1, sha256="c" * 64))
         session.commit()
+
+
+# ------------------------------------------------------------------ a copy a rule proposed (351)
+def _off_ssd(world, artifact: int) -> None:  # noqa: F811
+    """No copy on ssd, so that a promotion is what makes it ready."""
+    with new_session() as session:
+        for copy in session.get(Artifact, artifact).copies:
+            if copy.tier.name == "ssd":
+                session.delete(copy)
+        session.commit()
+
+
+def _proposed(world, artifact: int) -> int:  # noqa: F811
+    """The `demand` rule, which only proposes, wants `artifact` on ssd."""
+    _set(world.client, demand="propose", demand_uses=1)
+    with new_session() as session:
+        session.add(UsageHour(artifact_id=artifact, agent="ai-01", engine="llama",
+                              requests=5, hour=utcnow().replace(minute=0, second=0, microsecond=0)))
+        session.commit()
+    world.worker.tick()
+    (job,) = _ssd_jobs(artifact)
+    assert (job.op, job.state, job.rule) == ("copy", JobState.proposed, "demand")
+    return job.id
+
+
+def _ssd_jobs(*artifacts: int) -> list[TransferJob]:
+    with new_session() as session:
+        return list(session.scalars(select(TransferJob).join(Tier, TransferJob.tier_id == Tier.id)
+                                    .where(TransferJob.artifact_id.in_(artifacts),
+                                           Tier.name == "ssd").order_by(TransferJob.id)))
+
+
+def test_a_copy_a_rule_only_proposed_is_approved_by_the_front_doors_request(
+        world, ask):  # noqa: F811
+    """The next worker pass queues the proposed job, so nobody has to approve it."""
+    art = world.installed("flash", "archive")
+    job = _proposed(world, art)
+    assert [ask()[0] for _ in range(2)] == [202, 202]
+    with new_session() as session:
+        (move,) = session.scalars(select(MoveRequest)).all()
+        assert (move.source, move.state) == ("front_door", "approved")
+        move = move.id
+    assert world.client.get(f"/api/moves/{move}").json()["phase"] == "queued"
+    world.run(2)
+    assert ask()[0] == 200 and world.weights() == OLD
+    assert [(j.id, j.state) for j in _ssd_jobs(art)] == [(job, JobState.done)]   # copied once
+
+
+def test_a_proposed_copy_stays_a_refusal_when_the_front_door_may_not_approve(
+        host, ask):  # noqa: F811
+    art = host.installed("flash", "archive")
+    job = _proposed(host, art)
+    _set(host.client, requests={"front_door": "propose"})
+    for _ in range(2):
+        assert "waits for the user's approval" in ask.refused()
+        host.run()
+    assert [(j.id, j.state) for j in _ssd_jobs(art)] == [(job, JobState.proposed)]
+    _set(host.client, requests={"front_door": "off"})
+    with new_session() as session:
+        session.execute(delete(MoveRequest))
+        session.commit()
+    assert "turned off" in ask.refused()
+
+
+def test_a_proposed_copy_that_has_no_room_is_refused_with_that_reason(host, ask):  # noqa: F811
+    art = host.installed("flash", "archive")
+    _proposed(host, art)
+    _budget(host, "ssd", len(OLD) - 4)
+    assert "not enough room on ssd" in ask.refused()
+
+
+def test_a_proposed_download_still_needs_the_user(host, ask):  # noqa: F811
+    """A request brings copies that exist. A download is approved by the user alone."""
+    art = host.installed("flash", "archive")
+    with new_session() as session:
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        session.add(TransferJob(op="download", artifact_id=art, tier=ssd, rule="download-request",
+                                reason="asked for", state=JobState.proposed))
+        session.commit()
+    assert "waits for the user's approval" in ask.refused()
+
+
+# ------------------------------------------------------------------ another open transfer (351)
+def _archiving(artifact: int, running: bool = True) -> None:
+    """The host agent copies `artifact` to the archive tier, or has done so."""
+    with new_session() as session:
+        copy = session.scalars(select(Copy).join(Tier).where(
+            Copy.artifact_id == artifact, Tier.name == "archive")).one()
+        if running:
+            copy.state = CopyState.transferring
+            session.add(TransferJob(op="copy", artifact_id=artifact, tier=copy.tier,
+                                    rule="download", reason="test", claim_id="c1",
+                                    state=JobState.running,
+                                    agent_id=session.scalars(select(Agent.id)).one(),
+                                    lease_until=utcnow() + dt.timedelta(minutes=10)))
+        else:
+            copy.state = CopyState.verified
+            session.scalars(select(TransferJob).where(
+                TransferJob.claim_id == "c1")).one().state = JobState.done
+        session.commit()
+
+
+@pytest.fixture
+def pair(host):  # noqa: F811
+    """`big`, which needs `m` in a given way, neither of them on ssd."""
+    def make(kind: str) -> tuple[int, int]:
+        art = host.installed("flash", "archive")
+        big = _other(host, "big", needs=art, kind=DependencyKind(kind))
+        _real_file(host, big)
+        _off_ssd(host, big)
+        return big, art
+    return make
+
+
+@pytest.mark.parametrize("kind", ["projector", "draft"])
+def test_a_request_is_held_while_a_part_has_another_transfer(host, ask, pair, kind):  # noqa: F811
+    """After a download its archive copy runs first. It ends by itself, and the request is then
+    carried on without another one."""
+    big, art = pair(kind)
+    draft = "m" if kind == "draft" else None
+    _archiving(art)
+    for _ in range(2):
+        status, answer = ask("big", draft)
+        assert (status, answer["state"]) == (202, "preparing"), answer
+        host.worker.tick()
+        assert _ssd_jobs(art, big) == []       # nothing is copied beside the open transfer
+    _archiving(art, running=False)
+    host.worker.tick()
+    assert {(j.artifact_id, j.state) for j in _ssd_jobs(art, big)} == {
+        (art, JobState.queued), (big, JobState.queued)}
+    with new_session() as session:
+        assert len(session.scalars(select(MoveRequest)).all()) == 1
+
+
+@pytest.mark.parametrize("busy", ["m", "big"])
+def test_a_request_is_held_when_the_transfer_starts_after_the_copy_was_queued(
+        host, ask, pair, busy):  # noqa: F811
+    """The queued copy then has no source for a while, which nobody has to do anything about."""
+    big, art = pair("draft")
+    assert ask("big", "m")[0] == 202
+    host.worker.tick()
+    assert [j.state for j in _ssd_jobs(art, big)] == [JobState.queued] * 2
+    one = art if busy == "m" else big
+    _archiving(one)
+    for _ in range(2):
+        host.worker.tick()
+        assert ask("big", "m")[0] == 202
+    _archiving(one, running=False)
+    assert ask("big", "m")[0] == 202           # also before the next pass finds the source again
+    host.worker.tick()
+    open_ = [j for j in _ssd_jobs(art, big) if j.state == JobState.queued]
+    assert sorted(j.artifact_id for j in open_) == sorted([art, big])
+    assert all(j.source_tier_id is not None for j in open_)
+
+
+def test_a_wait_for_a_transfer_does_not_hide_a_part_that_cannot_come(
+        host, ask, pair):  # noqa: F811
+    """The draft's transfer ends by itself, and the projector has no copy to be made from."""
+    big, art = pair("draft")
+    eyes = _other(host, "eyes")
+    with new_session() as session:
+        session.execute(delete(Copy).where(Copy.artifact_id == eyes))
+        session.add(Dependency(artifact_id=big, requires_id=eyes, kind=DependencyKind.projector))
+        session.commit()
+    _archiving(art)
+    assert "dependency eyes cannot be promoted" in ask.refused("big", "m")
 
 
 # ------------------------------------------------------------------ what stays a refusal

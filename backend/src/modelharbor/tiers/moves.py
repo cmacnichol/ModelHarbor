@@ -34,6 +34,8 @@ from modelharbor.catalog.models import (
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers.policy import (
     OCCUPYING,
+    Action,
+    Blocked,
     Move,
     MoveStatus,
     blocked_step,
@@ -456,12 +458,20 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
     the policy engine says of the action (blocked, or wanted and queued at the next worker
     pass). A failed job stays the step's state: the user retries it, nothing else does. A job
     only the in-use guard holds passes by itself, unless the policy engine blocks the action
-    too, or what keeps the model in use does not end without somebody (engines.needs_user)."""
+    too, or what keeps the model in use does not end without somebody (engines.needs_user).
+    Where the next worker pass will change the job, the policy engine's answer counts, not the
+    job as it was left (`_outdated`)."""
     from modelharbor.tiers import dispatch, engines
 
-    block = next((blocked_step(b.reason) for b in proposal.blocked
-                  if b.alias == label and b.tier == tier.name and b.op in ops), None)
+    def planned(plans: Sequence[Action | Blocked]) -> Action | Blocked | None:
+        return next((p for p in plans
+                     if p.alias == label and p.tier == tier.name and p.op in ops), None)
+
+    blocked, action = planned(proposal.blocked), planned(proposal.actions)
+    block = blocked_step(blocked) if blocked is not None else None
     job = next((j for j in reversed(jobs) if j.tier_id == tier.id and j.op in ops), None)
+    if job is not None and _outdated(job, blocked or action):
+        job = None
     if job is not None and job.state not in (JobState.done, JobState.cancelled):
         queued = job.state == JobState.queued
         who, no_runner = dispatch.runner(job, settings, now) if queued else (None, None)
@@ -478,7 +488,21 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
     if block is not None:
         return block
-    if any(a.alias == label and a.tier == tier.name and a.op in ops
-           for a in proposal.actions):
+    if action is not None:
         return MoveStatus("queued", "waiting: the next worker pass queues its job")
     return MoveStatus("queued", None)
+
+
+def _outdated(job: TransferJob, plan: Action | Blocked | None) -> bool:
+    """Whether the state of `job`, one step of an approved move, no longer says what the step
+    waits for (issue 351):
+
+    - A rule proposed it, and the move approves the same action: the next worker pass queues
+      it, or withdraws it for now. A download is only ever approved by the user.
+    - It has no source for now: `plan` says whether one is coming."""
+    from modelharbor.tiers.jobs import USER_OPS
+
+    if job.state == JobState.proposed:
+        return job.op not in USER_OPS and (plan is None or plan.rule in auto.APPROVED_RULES)
+    return (job.state == JobState.queued and job.op == "copy" and job.source_tier is None
+            and plan is not None and plan.op == "copy")
