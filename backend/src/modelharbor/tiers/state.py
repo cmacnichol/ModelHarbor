@@ -187,6 +187,11 @@ def _pending_copies(session: Session) -> dict[int, set[str]]:
     return pending
 
 
+def _on(a: Artifact, state: CopyState) -> set[str]:
+    """The tiers where the artifact's copy is in `state`."""
+    return {c.tier.name for c in a.copies if c.state == state}
+
+
 def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list[ArtifactView]:
     """`loaded_ids` are artifacts engines report as loaded (agents, phase 1)."""
     rows = session.scalars(
@@ -206,12 +211,15 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     itself = {i for i, reasons in direct.items() if any(r.kind != "dependency" for r in reasons)}
     pending = _pending_copies(session)
     # Where an older revision of each alias has a verified copy: what a copy of the current
-    # artifact there replaces in place (jobs.replaced_copies; rule 12).
+    # artifact there replaces in place (jobs.replaced_copies; rule 12). A copy that stopped
+    # while it replaced the files left both revisions partial there (dispatch._spoil), and
+    # that replacement is still to be finished.
     older: dict[tuple[str, str], set[str]] = {}
+    spoiled: dict[tuple[str, str], set[str]] = {}
     for a in rows:
         if a.superseded:
-            older.setdefault((a.alias, a.repo), set()).update(
-                c.tier.name for c in a.copies if c.state == CopyState.verified)
+            for state, held in ((CopyState.verified, older), (CopyState.partial, spoiled)):
+                held.setdefault((a.alias, a.repo), set()).update(_on(a, state))
     return [
         ArtifactView(
             alias=a.label,
@@ -238,7 +246,9 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             and all(f.sha256 for f in a.files),
             update_approved=bool(a.update_approved) and not a.superseded,
             pending_copies=pending.get(a.id, set()),
-            older_on=sorted(older.get((a.alias, a.repo), ())) if not a.superseded else [],
+            older_on=[] if a.superseded else sorted(
+                older.get((a.alias, a.repo), set())
+                | spoiled.get((a.alias, a.repo), set()) & _on(a, CopyState.partial)),
             extras={c.tier.name: sum(f["size"] for f in c.extra_files)
                     for c in a.copies if c.extra_files},
         )

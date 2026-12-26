@@ -28,6 +28,7 @@ from modelharbor.api import (
 )
 from modelharbor.api import settings as settings_api
 from modelharbor.api.auth import admin_rule
+from modelharbor.api.origin import OriginCheck, answers_any_host
 from modelharbor.config import REPO_ROOT, Settings, config_source, get_settings
 from modelharbor.db import init_db, new_session
 from modelharbor.listen import ListenRefused, is_loopback
@@ -72,8 +73,15 @@ def check_listen(host: str, settings: Settings) -> None:
         "way to reach this port. To listen on this machine only, use --host 127.0.0.1.")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def default_host() -> str:
+    return os.environ.get("MODELHARBOR_HOST") or "127.0.0.1"
+
+
+def create_app(settings: Settings | None = None, listen: str | None = None) -> FastAPI:
+    """`listen`: the address the server will listen on (default MODELHARBOR_HOST, else
+    loopback), which decides what an empty `allowed_hosts` means."""
     settings = settings or get_settings()
+    listen = listen or default_host()
     init_db(settings.database_url)
     # Config only seeds an empty database; afterwards tiers are managed in the UI.
     with new_session() as session:
@@ -92,6 +100,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # except a short, listed set (api/auth.py).
     app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(admin_rule)])
+    # Before the admin rule, and for the built UI too: known host names, no other page's changes.
+    app.add_middleware(OriginCheck, settings=settings, listen=listen)
+    if answers_any_host(settings, listen):
+        log.warning(
+            "this service is reached over the network and answers to every host name, so a web "
+            "page can reach it through a browser here by giving its own name this address (DNS "
+            "rebinding). Set allowed_hosts in harbor.yml, or MODELHARBOR_ALLOWED_HOSTS, to the "
+            "names and addresses that browsers, host agents, other clients and the reverse "
+            "proxy use for it; any other is then refused")
     # An agent below the minimum protocol is refused on every agent route but hello and ping.
     app.add_exception_handler(agent.ProtocolRefused, agent.refused_response)
     app.state.settings = settings
@@ -132,7 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 def build_parser() -> argparse.ArgumentParser:
     """The command's grammar (also read by scripts/gen_reference.py for docs/reference)."""
     p = argparse.ArgumentParser(prog="modelharbor", description="Run the ModelHarbor API")
-    p.add_argument("--host", default=os.environ.get("MODELHARBOR_HOST") or "127.0.0.1",
+    p.add_argument("--host", default=default_host(),
                    help="listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any "
                         "non-loopback address needs MODELHARBOR_ADMIN_TOKEN or "
                         "MODELHARBOR_BEHIND_SSO_PROXY")
@@ -159,10 +176,11 @@ def main() -> None:
     log.info(config_source())
     check_listen(a.host, get_settings())
     if a.reload:
+        os.environ["MODELHARBOR_HOST"] = a.host   # the reloaded process calls create_app()
         uvicorn.run("modelharbor.app:create_app", factory=True, host=a.host, port=a.port,
                     reload=True, log_config=log_config)
     else:
-        uvicorn.run(create_app(), host=a.host, port=a.port, log_config=log_config)
+        uvicorn.run(create_app(listen=a.host), host=a.host, port=a.port, log_config=log_config)
 
 
 if __name__ == "__main__":

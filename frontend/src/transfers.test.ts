@@ -26,6 +26,19 @@ test("only proposals and pending move requests count toward approvals", () => {
   assert.equal(approvals.moves[0].state, "pending");
 });
 
+test("old jobs and requests that wait keep their place and count behind newer finished ones", () => {
+  // As the service lists them (GET /api/jobs, GET /api/moves): newest first, the waiting ones last.
+  const finished = Array.from({ length: 30 }, (_, i) => ({ id: 100 - i, state: i % 2 ? "done" : "cancelled" }));
+  const jobs = [...finished, { id: 5, state: "proposed" }, { id: 4, state: "failed" }, { id: 3, state: "queued" }, { id: 2, state: "proposed" }] as never;
+  const closed = Array.from({ length: 30 }, (_, i) => ({ id: 100 - i, state: "done", phase: "done" }));
+  const moves = [...closed, { id: 1, state: "pending", phase: "pending" }] as never;
+  const { active, approvals, groups } = groupTransfers(jobs, moves, []);
+  assert.equal(approvals.count, 3); // the badge
+  assert.deepEqual(approvals.jobs.map((j) => j.id), [5, 2]);
+  assert.deepEqual(active.jobs.map((j) => j.id), [3]);
+  assert.deepEqual(groups.find((g) => g.label === "Failed")?.jobs.map((j) => j.id), [4]);
+});
+
 test("approved moves follow their phase instead of always counting as active", () => {
   const moves = ["queued", "running", "blocked", "waiting_agent", "waiting_room", "failed", "done"]
     .map((phase) => ({ state: "approved", phase })) as never;

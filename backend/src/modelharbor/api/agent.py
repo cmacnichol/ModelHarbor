@@ -829,7 +829,9 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))
         if (done := ready()) is not None:
             return done
-        if st.phase in {"pending", "blocked", "failed", "cancelled", "done"}:
+        # A block that passes by itself is a wait: the front door unloaded the model, and the
+        # guard rests on the last report until the next one (issue 334).
+        if st.phase in {"pending", "blocked", "failed", "cancelled", "done"} and not st.passes:
             return JSONResponse({"state": "refused", "reason": st.reason
                                  or "the required copies are not verified"}, status_code=409)
         return preparing({a.id for a in moves.missing_on(session, art, tier, members)})

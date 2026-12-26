@@ -257,7 +257,9 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
       <TransferStats
         ended={(feed.jobs?.jobs ?? []).filter((j) => j.finished).map((j) => `${j.id}:${j.finished}`).join()}
       />
-      <p className="muted small">Showing recent jobs and open move requests from the latest 30 of each, plus current waits.</p>
+      <p className="muted small">
+        Showing every open or failed job, the latest 30 finished ones, every open move request and current waits.
+      </p>
     </div>
   );
 }

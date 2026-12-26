@@ -11,6 +11,11 @@ A proposed update is a `download` job with rule `update` on the current artifact
 the commit (`TransferJob.revision`). It moves no alias until the user approves it; approving
 it re-points the job to the new artifact and queues it. Dismissed, it keeps that commit quiet
 for `dismiss_days`; failed, that commit is not raised again while its job exists.
+
+Set to automatic, the rule still only proposes the update of an embedding model, and of a
+model whose type the source could not settle (`asks_first`), with a warning that indexes may
+have to be rebuilt (`_proposal_reason`). An empty type is read from the source before the
+rule decides.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog import limits, updates
-from modelharbor.catalog.artifact_type import SourceType
+from modelharbor.catalog.artifact_type import SourceType, asks_first
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -48,6 +53,10 @@ log = logging.getLogger("modelharbor.updates")
 # downloads to the archive tier).
 APPLICABLE = ("available", "retired")
 
+# What the proposed update of an embedding model warns of. ModelHarbor tracks no indexes.
+REBUILD = ("indexes built with the older revision may have to be rebuilt, even when the "
+           "vector size is the same")
+
 
 class UpdateError(Exception):
     """The update cannot be applied now. `status` is the HTTP status that fits; `detail` the
@@ -56,6 +65,15 @@ class UpdateError(Exception):
     def __init__(self, status: int, detail: Any):
         super().__init__(detail if isinstance(detail, str) else detail.get("message", ""))
         self.status, self.detail = status, detail
+
+
+class AsksFirst(Exception):
+    """The update rule may not apply this update: the source just read says that it is an
+    embedding model, or settles no type. `kind` is that read. Nothing is written."""
+
+    def __init__(self, kind: SourceType):
+        super().__init__("the update waits for the user's approval")
+        self.kind = kind
 
 
 def _short(commit: str | None) -> str:
@@ -101,15 +119,8 @@ def _open_download(session: Session, alias: str) -> TransferJob | None:
         TransferJob.state.in_(OPEN_JOB_STATES))).first()
 
 
-def apply(session: Session, source: Source, art: Artifact, reason: str,
-          job: TransferJob | None = None, *,
-          by_user: bool = False) -> tuple[Artifact, TransferJob]:
-    """Apply the artifact's recorded update now: supersede it at the update's commit and
-    queue the download. `by_user`: the user clicked Update or approved the proposal, so the
-    front door may be asked to unload the older revision (tiers/release.py). With `job`, a
-    proposed update of this artifact: it is re-pointed to the new artifact and queued.
-    Flushes; the caller commits, or rolls back on UpdateError or SourceError (raised before
-    anything is written, but for an entry the source refuses)."""
+def _may_apply(session: Session, art: Artifact) -> tuple[str, Tier]:
+    """The commit the update goes to and the tier it lands on, or UpdateError."""
     commit = check(session, art)
     tier = landing_tier(session, art)
     if tier is None:
@@ -117,11 +128,24 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     busy = _open_download(session, art.alias)
     if busy is not None:
         raise UpdateError(409, f"{art.alias} is already downloading to {busy.tier.name}")
+    return commit, tier
+
+
+def apply(session: Session, source: Source, art: Artifact, reason: str,
+          job: TransferJob | None = None, *,
+          by_user: bool = False) -> tuple[Artifact, TransferJob]:
+    """Apply the artifact's recorded update now: supersede it at the update's commit and
+    queue the download. `by_user`: the user clicked Update or approved the proposal, so the
+    front door may be asked to unload the older revision (tiers/release.py); without it, the
+    update rule applies it, and AsksFirst is raised for a model it may only propose. With
+    `job`, a proposed update of this artifact: it is re-pointed to the new artifact and
+    queued. Flushes; the caller commits, or rolls back on UpdateError, AsksFirst or
+    SourceError (raised before anything is written, but for an entry the source refuses)."""
+    commit, tier = _may_apply(session, art)
     detail = updates.repo_detail(source, art.repo, commit)
     v = updates.variant_for(art, detail.variants)
     if v is None:
-        raise UpdateError(409, f"{art.repo} has no {art.format} {art.quantization or 'default'}"
-                               f" variant at {_short(commit)}")
+        raise UpdateError(409, updates.no_variant(art, detail, _short(commit)))
     revision = v.revision or detail.revision or commit
     try:   # the projector the artifact has, never the repository's default in its place
         v = updates.own_projectors(art, v)
@@ -130,9 +154,18 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     # An imported entry's include filter carries over: the update locks and downloads only
     # the files the artifact had selected, not every file of the variant.
     v = updates.filtered_variant(art, v)
-    checked_at = art.update_checked_at
     kind = SourceType(source, detail)
     kind.ask(art)
+    # The last source read. They can take long, and what the user did meanwhile counts
+    # (issue 349): the rows are read again and everything is checked once more.
+    session.expire_all()
+    now_at, tier = _may_apply(session, art)
+    if (now_at != commit or not by_user and not _wanted(art)
+            or job is not None and job.state != JobState.proposed):
+        raise UpdateError(409, f"{art.label} changed while the source was read")
+    checked_at = art.update_checked_at
+    if not by_user and asks_first(kind.of(art)):
+        raise AsksFirst(kind)
     # The source may label the artifact's variant differently now (another variant took its
     # label): the entry is still found under the label it has, and takes the new one.
     label = v.quantization
@@ -226,23 +259,100 @@ def _withdraw(job: TransferJob, why: str, now: dt.datetime) -> None:
     job.state, job.finished, job.detail = JobState.cancelled, now, why
 
 
+def _proposal_reason(art: Artifact, commit: str, automatic: bool) -> str:
+    """What a proposed update says, with the warning for an embedding model. `automatic`:
+    the rule is, and an empty type is the reason it asks: the source did not settle it."""
+    files = len(art.update_files or [])
+    text = (f"Update to {_short(commit)}: {files} file{'' if files == 1 else 's'} changed on "
+            "the source")
+    if art.model_type == "embedding":
+        text += f". Embedding model: {REBUILD}"
+    elif automatic and art.model_type is None:
+        text += (". The source did not settle the model type, so the update rule asks first. "
+                 f"For an embedding model, {REBUILD}")
+    return limits.cut(text, TransferJob.reason)
+
+
+def _propose(session: Session, art: Artifact, commit: str, pending: TransferJob | None,
+             automatic: bool) -> TransferJob | None:
+    """Leave the update as a proposal, and commit. One that already waits stays as it is but
+    for its reason, which the model type or the rule's mode may have changed. Returns a new
+    proposal only; none without a tier to download to."""
+    reason = _proposal_reason(art, commit, automatic)
+    if pending is not None:
+        if pending.reason != reason:
+            pending.reason = reason
+            session.commit()
+        return None
+    tier = landing_tier(session, art)
+    if tier is None:
+        return None
+    job = TransferJob(op=jobq.DOWNLOAD, artifact=art, tier=tier, rule=UPDATE, revision=commit,
+                      state=JobState.proposed, bytes_total=art.total_bytes or 0, reason=reason)
+    session.add(job)
+    session.commit()
+    return job
+
+
+def _record_type(session: Session, kind: SourceType | None, art: Artifact, commit: str,
+                 pending: TransferJob | None) -> bool:
+    """Record the type a source read gave (`kind`; None: it failed), and commit. The user may
+    have acted during the read, so the rows are read again first: False, with nothing
+    recorded, when the update or its proposal is not the rule's any more."""
+    if kind is not None:
+        kind.ask(art)   # a source read, if any is left: before the rows are read again
+    session.refresh(art)
+    if pending is not None:
+        session.refresh(pending)
+        if pending.state != JobState.proposed:
+            return False
+    if not _wanted(art) or art.update_revision != commit:
+        return False
+    if kind is not None:
+        kind.record(art)
+        session.commit()
+    return True
+
+
+def _read_type(session: Session, source: Source, art: Artifact, commit: str,
+               pending: TransferJob | None) -> bool:
+    """Ask the source for the type of an artifact without one, at the update's commit, and
+    record it. It stays empty when the source cannot be read or settles nothing. Returns
+    what `_record_type` does; raises SourceRateLimited, having recorded nothing."""
+    session.commit()   # no transaction stays open while the source is read
+    kind = None
+    try:
+        with no_waiting():
+            kind = SourceType(source, updates.repo_detail(source, art.repo, commit))
+    except SourceRateLimited:
+        raise
+    except SourceError as e:
+        log.info("the model type of %s was not read: %s", art.label, e)
+    return _record_type(session, kind, art, commit, pending)
+
+
 def run(session: Session, source: Source, now: dt.datetime | None = None,
         clock: dt.datetime | None = None, read_source: bool = True) -> list[TransferJob]:
     """Rule 11 on a worker pass. For each current artifact with an update available (not
     held, retired or removed): automatic (inside the housekeeping window when one is set)
-    applies it; propose leaves a proposed update job. Proposed jobs nobody wants any more
-    (the rule switched off, the update gone or moved on) are withdrawn. `clock` is the
-    local time for the window (tests); `now` the UTC time. Commits. Returns the jobs it
-    queued or proposed.
+    applies it; propose leaves a proposed update job, and so does automatic for a model that
+    `asks_first`, at any time. Proposed jobs nobody wants any more (the rule switched off,
+    the update gone or moved on) are withdrawn. `clock` is the local time for the window
+    (tests); `now` the UTC time. Commits. Returns the jobs it queued or proposed.
 
-    Applying reads the source, without waiting out a rate limit (issue 155). With
-    `read_source` False (the source is resting after a 429) applications wait for a later
-    pass; proposals, which read nothing, are still made. A 429 while applying rolls that
-    application back, records nothing, and raises `SourceRateLimited` after committing what
-    was done, so the worker rests the source and the update is applied after the rest."""
+    With the rule on automatic, an empty model type is read from the source before anything
+    is decided, once: a proposal that says the source did not settle it waits for the user,
+    or for the update check to record a type.
+
+    Applying, and that read, do not wait out a rate limit (issue 155). With `read_source`
+    False (the source is resting after a 429) both wait for a later pass; proposals, which
+    read nothing, are still made. A 429 rolls the application back, records nothing, and
+    raises `SourceRateLimited` after committing what was done, so the worker rests the
+    source and the update is decided or applied after the rest."""
     now = now or utcnow()
     settings = auto.load(session)
     mode = settings.update
+    automatic = mode == "auto"
     for job in session.scalars(select(TransferJob).where(
             TransferJob.rule == UPDATE, TransferJob.state == JobState.proposed)):
         art = job.artifact
@@ -269,22 +379,21 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
             continue
         if _open_download(session, art.alias) is not None:
             continue   # another download of the alias is open: one at a time
-        decision = settings.decide(UPDATE, clock)
-        if decision == "hold" or (decision == "propose" and pending is not None):
+        if automatic and art.model_type is None and (
+                pending is None
+                or pending.reason != _proposal_reason(art, commit, automatic)):
+            if not read_source:
+                continue   # asked on a pass after the source's rest
+            if not _read_type(session, source, art, commit, pending):
+                continue
+        decision = "propose" if automatic and asks_first(art.model_type) \
+            else settings.decide(UPDATE, clock)
+        if decision == "hold":
             continue
         if decision == "propose":
-            tier = landing_tier(session, art)
-            if tier is None:
-                continue
-            files = len(art.update_files or [])
-            job = TransferJob(
-                op=jobq.DOWNLOAD, artifact=art, tier=tier, rule=UPDATE, revision=commit,
-                state=JobState.proposed, bytes_total=art.total_bytes or 0,
-                reason=f"Update to {_short(commit)}: {files} file"
-                       f"{'' if files == 1 else 's'} changed on the source")
-            session.add(job)
-            session.commit()
-            out.append(job)
+            proposed = _propose(session, art, commit, pending, automatic)
+            if proposed is not None:
+                out.append(proposed)
             continue
         if not read_source:
             continue   # applied on a pass after the source's rest
@@ -296,6 +405,13 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
         except SourceRateLimited:
             session.rollback()
             raise
+        except AsksFirst as e:   # the source gives another type now than the one recorded
+            session.rollback()
+            if _record_type(session, e.kind, art, commit, pending):
+                proposed = _propose(session, art, commit, pending, automatic)
+                if proposed is not None:
+                    out.append(proposed)
+            continue
         except (UpdateError, SourceError) as e:
             session.rollback()
             log.warning("update of %s to %s not applied: %s", art.label, _short(commit), e)

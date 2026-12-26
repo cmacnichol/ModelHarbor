@@ -122,6 +122,8 @@ def request_move(body: MoveIn, request: Request, session: SessionDep,
 
 @router.get("/moves", response_model=list[MoveOut])
 def list_moves(session: SessionDep, cfg: SettingsDep, limit: int = 30) -> list[MoveOut]:
+    """The move requests, newest first: every pending or approved one, however old, and the
+    newest `limit` that are done or cancelled."""
     rows = moves.list_moves(session, limit)
     proposal = _proposal(session, cfg, rows)
     return [_move_out(session, cfg, r, proposal) for r in rows]

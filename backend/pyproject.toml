@@ -29,6 +29,9 @@ dev = [
     "ruff>=0.8",
     "psycopg[binary]>=3.2",
 ]
+# Only for the browser checks (tests/browser_*.py). Not a default group, so a plain `uv sync` or
+# `uv run pytest` needs no browser, and a group is never part of the package.
+browser = ["playwright>=1.50"]
 
 [build-system]
 requires = ["hatchling"]

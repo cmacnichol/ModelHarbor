@@ -11,6 +11,7 @@ import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
+import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -83,7 +84,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
         // "Update check"); the page's own read changes nothing, so it asks for it.
         api
           .checkUpdatesFor(d.repos)
-          .then((checked) => checked.length > 0 && loadLibrary(d.repos))
+          .then((out) => out.checked.length > 0 && loadLibrary(d.repos))
           .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
@@ -477,9 +478,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   >
                     A newer revision is on the source.
                     {a.update.state === "available" &&
-                      (updateMode === "auto"
+                      (appliesItself(a, updateMode)
                         ? ` The update rule applies it automatically: it downloads the newer commit, then replaces ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`
-                        : ` Update in the Library, or Download this variant, applies it: the new files replace ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`)}
+                        : ` Update in the Library, or Download this variant, applies it: the new files replace ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead. ${asksFirstText(a, updateMode)} ${updateWarning(a)}`)}
                     {a.update.state === "held" &&
                       ` Held at ${(a.revision ?? "").slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
                     {a.update.state === "retired" &&

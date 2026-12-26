@@ -202,7 +202,7 @@ def test_a_readme_edit_is_not_an_update(env):
     assert art.revision == REV   # the lock keeps its commit
     assert _update(client, "m") | {"checked_at": None} == {
         "state": "current", "latest_revision": REV2, "files": [], "checked_at": None,
-        "error": None}
+        "error": None, "asks_first": False}
 
 
 def test_a_changed_tokenizer_is_an_update(env):
@@ -420,14 +420,14 @@ def test_check_now_and_status(env):
     hub.commit(MLX, REV2, tokenizer__json=(70, None, _blob(39)))
     r = client.post("/api/catalog/updates/check")
     assert r.status_code == 200
-    rows = {x["alias"]: x["update"] for x in r.json()}
+    rows = {x["alias"]: x["update"] for x in r.json()["checked"]}
     assert set(rows) == {"m", "q4"}
     assert rows["m"]["state"] == "available" and rows["q4"]["state"] == "current"
     status = client.get("/api/catalog/updates/status").json()
     assert status["last_check_at"] is not None and status["check_hours"] == 24
     hub.calls.clear()
     one = client.post("/api/catalog/updates/check", json={"artifact_id": a})
-    assert [x["alias"] for x in one.json()] == ["m"]
+    assert [x["alias"] for x in one.json()["checked"]] == ["m"]
     assert hub.calls == [("repo_detail", MLX, None)]
     assert client.post("/api/catalog/updates/check",
                        json={"artifact_id": 9999}).status_code == 404
@@ -440,7 +440,7 @@ def test_check_now_needs_the_admin_token(env, monkeypatch):
     assert client.post("/api/catalog/updates/check").status_code == 401
     assert client.get("/api/catalog/updates/status").status_code == 200
     r = client.post("/api/catalog/updates/check", headers={"X-Admin-Token": TOKEN})
-    assert r.status_code == 200 and len(r.json()) == 1
+    assert r.status_code == 200 and len(r.json()["checked"]) == 1
 
 
 def test_the_model_page_is_a_read_and_asks_for_its_check(env):
@@ -452,7 +452,7 @@ def test_the_model_page_is_a_read_and_asks_for_its_check(env):
     assert _update(client, "m") == before   # opening the page changes nothing
     hub.calls.clear()
     r = client.post("/api/catalog/updates/check", json={"repos": [MLX, "other/repo"]})
-    assert [x["alias"] for x in r.json()] == ["m"]
+    assert [x["alias"] for x in r.json()["checked"]] == ["m"]
     assert hub.calls == [("repo_detail", MLX, None)]
     assert _update(client, "m")["state"] == "available"
 

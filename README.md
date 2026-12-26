@@ -32,11 +32,30 @@ Open http://localhost:5173. The API listens on http://localhost:8765 (`/docs` fo
 
 Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when set, every API call that changes something needs it, and the UI asks for it once; [plan](docs/plan.md), "Known gaps", "Access control"), `MODELHARBOR_LLM_API_KEY` (LLM gateway), `MODELHARBOR_CONFIG` (config path), `MODELHARBOR_HOME` (the folder holding `config/harbor.yml` and the SQLite database under `data/`), `MODELHARBOR_DATABASE_URL` (a database URL that overrides `database_url`), `PGPASSWORD` (the PostgreSQL password), `MODELHARBOR_HOST` and `MODELHARBOR_PORT` (listen address and port, also `--host` and `--port`), `MODELHARBOR_LOG_LEVEL` (`debug`, `info`, `warning`, `error` or `critical`; the level of ModelHarbor's own log lines on stderr, default `info`, also `--log-level`; uvicorn's lines keep their own level). Every variable the package reads: [docs/reference/environment.md](docs/reference/environment.md); the `harbor.yml` keys: [docs/reference/config.md](docs/reference/config.md).
 
+### Security
+
 The service listens on `127.0.0.1` by default. It refuses to start on any other address unless `MODELHARBOR_ADMIN_TOKEN` is set (the UI then asks for it) or `MODELHARBOR_BEHIND_SSO_PROXY=true` says a reverse proxy with single sign-on is the only way to reach it; with the proxy setting and no token every route is open to whoever reaches the port.
+
+A browser reaches the service on behalf of every page you open, so two more checks apply, with or without a token. Both answer `403` and name the setting:
+
+- **Host names.** The service answers only to names it knows: `localhost`, the loopback addresses, and those in `allowed_hosts` in `harbor.yml` (or `MODELHARBOR_ALLOWED_HOSTS`, comma-separated). List every name and address that browsers, host agents, other clients and the reverse proxy use for it, without scheme or port. While the list is empty, a service that listens on the network, or has `MODELHARBOR_BEHIND_SSO_PROXY=true`, answers to every name and warns at each start. A service on `127.0.0.1` behind a reverse proxy on the same machine needs the list (or the proxy setting).
+- **Other pages.** A browser may change something only from ModelHarbor's own page. A reverse proxy should pass on the original `Host`, port included. When it does not and the UI is opened over plain http, put the UI's address in `allowed_origins` (or `MODELHARBOR_ALLOWED_ORIGINS`), for example `http://harbor.example.lan:8080`. Programs that send no `Origin`, such as host agents, the MCP server and `curl`, are not affected.
 
 ### Installed package
 
 `uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. Its first log line names the locations it checked and the file it read, or says it uses the defaults. A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
+
+### Browser checks
+
+`backend/tests/browser_*.py` open the built UI in a headless Chromium and reach no outside service. `uv run pytest` leaves them out; CI runs every file with that name. Build the UI first:
+
+```powershell
+cd frontend; npm ci; npm run build
+cd backend; uv run --group browser playwright install --only-shell chromium   # once per Playwright version
+cd backend; uv run --group browser pytest -q -o "python_files=browser_*.py"   # or the path of one file
+```
+
+`BROWSER_CHANNEL=msedge` in the environment uses an installed Edge, and then the second line is not needed.
 
 ## Install and configure an agent
 
@@ -74,7 +93,7 @@ docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
   modelharbor
 ```
 
-- The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN` or `MODELHARBOR_BEHIND_SSO_PROXY=true` (see above). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
+- The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN` or `MODELHARBOR_BEHIND_SSO_PROXY=true`. Set `MODELHARBOR_ALLOWED_HOSTS` when it is reached by a name or address of the machine ([Security](#security)). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
 - `/var/lib/modelharbor` holds `config/harbor.yml` (optional) and the SQLite database (`data/modelharbor.db`). Mount each local tier root under `/tiers`, enter its container path in `local_roots` and select **Local agent** under **File work by** on the Tiers page.
 - It runs as user `10001:10001`. To match the owner of mounted folders, run it as another user with `--user <uid>:<gid>` (compose and Swarm: `user:`); the data and tier mount points are writable by any user id, and a bind-mounted folder must be writable by the one you choose.
 - `docker run --rm modelharbor modelharbor-agent --help` runs the host agent instead. The health check calls `GET /api/health`.

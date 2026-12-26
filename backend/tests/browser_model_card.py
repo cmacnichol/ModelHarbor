@@ -1,4 +1,4 @@
-"""The Library's Model card link in a real browser (#283). Run as for browser_download_again.py."""
+"""The Library's Model card link in a real browser (#283). How to run: README, "Browser checks"."""
 
 import re
 from collections.abc import Iterator

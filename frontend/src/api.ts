@@ -217,6 +217,16 @@ export interface UpdateState {
   files: string[]; // the files that changed
   checked_at: string | null;
   error: string | null; // the source's reason, with state "error"
+  // With the update rule on automatic, this update still waits for the user; absent from an older service.
+  asks_first?: boolean;
+}
+
+// What an update check asked for did (Check now, or a model page being opened).
+export interface UpdateCheck {
+  checked: Artifact[];
+  rate_limited: boolean; // the source refused a request for too many: the check stopped there
+  not_reached: Artifact[]; // left as they were because of that
+  retry_after: number | null; // seconds the source asked to wait, when it said so
 }
 
 export interface UpdateStatus {
@@ -866,6 +876,7 @@ export const api = {
     req<{ tag: string; models: number }>("/api/catalog/tags/rename", post({ tag, to })),
   deleteTag: (tag: string) =>
     req<{ tag: null; models: number }>(`/api/catalog/tags?tag=${encodeURIComponent(tag)}`, { method: "DELETE" }),
+  // Every job that is not over, however old; the limit counts only the finished ones.
   jobs: () => req<Jobs>("/api/jobs?limit=30"),
   transferStats: (days: number) => req<TransferStats>(`/api/jobs/stats?days=${days}`),
   downloadOptions: (repo: string, quantization: string | null) =>
@@ -875,11 +886,12 @@ export const api = {
     ),
   startDownload: (body: DownloadRequest) =>
     req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
-  // The update check: every artifact, or one; answers the artifacts checked.
+  // The update check: every artifact, or one; answers the artifacts checked, and those a rate
+  // limit kept it from.
   checkUpdates: (artifactId?: number) =>
-    req<Artifact[]>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
+    req<UpdateCheck>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
   // The update check of the current artifacts from these repositories (a model page's).
-  checkUpdatesFor: (repos: string[]) => req<Artifact[]>("/api/catalog/updates/check", post({ repos })),
+  checkUpdatesFor: (repos: string[]) => req<UpdateCheck>("/api/catalog/updates/check", post({ repos })),
   updateStatus: () => req<UpdateStatus>("/api/catalog/updates/status"),
   // Update: approves that one update now (a held artifact is refused with `detail.held`).
   applyUpdate: (id: number) =>

@@ -319,7 +319,9 @@ def api_page() -> str:
            "serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with "
            "`MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or "
            "a bearer token) except the listed open ones; `/api/agent/` routes take an agent "
-           "token ([plan](../plan.md), \"Known gaps\", \"Access control\").\n\n"]
+           "token ([plan](../plan.md), \"Known gaps\", \"Access control\"). Every route answers "
+           "`403` to a host name the service does not know, and every route that is not a read "
+           "to a page of another origin ([README](../../README.md#security)).\n\n"]
     out.append("Routes: " + ", ".join(f"[{t}](#{_anchor(t)})" for t in sorted(groups)) + ".\n")
     for tag in sorted(groups):
         out.append(f"\n## {tag}\n")

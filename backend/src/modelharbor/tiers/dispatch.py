@@ -629,12 +629,13 @@ def _ok_to_hand_out(session: Session, job: TransferJob, now: dt.datetime) -> str
 def hand_out_wait(session: Session, job: TransferJob,
                   now: dt.datetime) -> tuple[JobWait, str] | None:
     """Why a queued job is not handed out now and what kind of wait that is
-    (policy.JobWait), or None. The move state reads the kind (moves.status)."""
+    (policy.JobWait), or None. The move state reads the kind (moves.status). The in-use guard
+    is said last: any other one lasts until somebody acts."""
     if job.op == "copy" and job.source_tier is None:
         return "guard", job.detail or "waiting: no verified source"
     if job.not_before is not None and job.not_before > now:
         return "turn", job.detail or "waiting after a release"
-    if w := jobq.wait(session, job):
+    if (w := jobq.wait(session, job)) and w[0] != "in_use":
         return w
     for t in [job.tier] + ([job.source_tier] if job.source_tier else []):
         row = _copy_row(session, job.artifact_id, t.id)
@@ -651,7 +652,7 @@ def hand_out_wait(session: Session, job: TransferJob,
         for old in jobq.replaced_copies(session, art, job.tier):
             if problem := copy_filename_problem(old):
                 return "guard", f"waiting: older revision contains an {problem}"
-    return None
+    return w
 
 
 def wire_op(job: TransferJob) -> str:

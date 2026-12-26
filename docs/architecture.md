@@ -40,7 +40,7 @@ flowchart LR
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
 | `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, workloads, jobs, transfer statistics and the source; request a move or a download; report usage); over HTTP, its client token check | 4 |
-| `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp` | 2 |
+| `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp`; reading `Host` and `Origin` values | 2 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads, and propose requested ones | 0, 2, 4 |
@@ -68,7 +68,7 @@ A value saved on the Settings page is kept in the database and overrides the fil
 
 The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
-The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control").
+The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
 
 ### The old workload table
 
@@ -89,6 +89,7 @@ The assistant's LLM calls go to one OpenAI-compatible provider, normally the LLM
 
 - The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`) and an optional `HF_TOKEN` for gated repos. Both come from the environment, populated from a secret manager.
 - Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). An optional admin token (`MODELHARBOR_ADMIN_TOKEN`) guards every route that is not a read, by one rule in `api/auth.py`; [plan.md](plan.md), "Known gaps", "Access control", owns what it covers and its exceptions.
+- Every request passes `api/origin.py` first, the built UI's and the agents' included. It refuses a `Host` the service does not know (against DNS rebinding), and any request that is not a read when a browser says another origin sent it: `Sec-Fetch-Site` when the browser sends it, else `Origin` compared by scheme, name and port with the request's own address, where `https` may stand for the `http` the service sees behind a proxy that ends TLS. `Origin: null` is another origin. No answer carries a CORS header, so a page of an allowed origin that is not the UI still cannot send JSON or read an answer. The settings: [README](../README.md#security).
 - In production the UI sits behind a reverse proxy with SSO.
 - The assistant receives public model cards and catalog names, and the user's notes and tags on Library models unless Settings turns either off; it never receives secrets.
 - The repository is public: environment details stay in gitignored local files (AGENTS.md, "Local context").

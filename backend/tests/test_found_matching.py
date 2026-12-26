@@ -8,10 +8,11 @@ import httpx2
 import pytest
 from databases import database_url
 from fastapi.testclient import TestClient
+from source_stand_in import PROXIES
 from sqlalchemy import select
 from test_hubnet import V4, Net
 
-from modelharbor.agent import local, scan
+from modelharbor.agent import hubnet, local, scan
 from modelharbor.agent.hubnet import FamilyFallback
 from modelharbor.agent.local import Worker
 from modelharbor.app import create_app
@@ -232,25 +233,40 @@ def test_the_rest_has_a_default_and_a_ceiling(settings, monkeypatch, given, rest
 
 
 # ---------------------------------------------------------------- the Hub client's 429
-def _limited_client():
+def _limited_client(monkeypatch, proxied: bool):
+    """The client `huggingface_hub` gets, on the direct route or a proxy's (issue 314)."""
     calls: list[str] = []
 
     def handler(request):
         calls.append(request.url.path)
         return httpx2.Response(429, headers={"Retry-After": "30"}, text="slow down")
 
-    t = FamilyFallback(httpx2.MockTransport(handler), httpx2.MockTransport(handler),
-                       resolve=Net([V4]).resolve, connect=Net([V4]).connect)
-    return httpx2.Client(transport=t), calls
+    for name in PROXIES:
+        monkeypatch.delenv(name, raising=False)
+    if proxied:
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test:3128")
+    client = hubnet.client()
+    if proxied:
+        client._mounts = {k: httpx2.MockTransport(handler) for k in client._mounts}
+    else:
+        client._transport = FamilyFallback(
+            httpx2.MockTransport(handler), httpx2.MockTransport(handler),
+            resolve=Net([V4]).resolve, connect=Net([V4]).connect)
+    return client, calls
 
 
-def test_inside_no_waiting_a_429_from_the_hub_raises_at_once():
-    client, calls = _limited_client()
+ROUTES = pytest.mark.parametrize("proxied", [False, True], ids=["direct", "proxy"])
+
+
+@ROUTES
+def test_inside_no_waiting_a_429_from_the_hub_raises_at_once(monkeypatch, proxied):
+    client, calls = _limited_client(monkeypatch, proxied)
     with no_waiting(), pytest.raises(SourceRateLimited) as e:
         client.get("https://hub.example.test/api/models")
     assert e.value.retry_after == 30 and calls == ["/api/models"]
 
 
-def test_outside_no_waiting_a_429_is_left_to_the_hub_client():
-    client, _ = _limited_client()
+@ROUTES
+def test_outside_no_waiting_a_429_is_left_to_the_hub_client(monkeypatch, proxied):
+    client, _ = _limited_client(monkeypatch, proxied)
     assert client.get("https://hub.example.test/api/models").status_code == 429

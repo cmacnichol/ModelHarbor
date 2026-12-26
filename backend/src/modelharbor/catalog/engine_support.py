@@ -74,6 +74,13 @@ def suggested(artifact: Artifact) -> list[str]:
             if s.works and s.state is not State.incompatible]
 
 
+def incompatible(artifact: Artifact) -> list[str]:
+    """The types the user set to Does not work, and nothing worked out here. Told to the front
+    door on their own: a type that is only missing from `hint` may be one nothing is known of,
+    which it is free to try."""
+    return [s.type for s in support(artifact) if s.state is State.incompatible]
+
+
 def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
     """Whether `path`, as an engine named it, is this artifact's own model in its copy's
     `folder` (both relative to the tier root). More than the in-use guard asks for: another

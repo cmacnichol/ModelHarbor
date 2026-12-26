@@ -78,11 +78,14 @@ class Model:
             drafts.append(part.entry() | {
                 "engines": bundled_engines(self.artifact) if part.artifact is self.artifact
                 else engine_types(part.artifact),
+                # Its own: they decide whether it may run on the engine its model gets.
+                "incompatible_engines": engine_support.incompatible(part.artifact),
                 "on_serving_tier": path is not None,
                 **({"file": path["draft"]} if path is not None else {})})
         return self.required["model"].entry() | {
             "format": self.artifact.format, "engines": engine_types(self.artifact),
             "suggested_engines": engine_support.suggested(self.artifact),
+            "incompatible_engines": engine_support.incompatible(self.artifact),
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
             "dependencies": [part.entry() | {"role": role}
