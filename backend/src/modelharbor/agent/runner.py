@@ -14,8 +14,9 @@ import secrets
 import shutil
 import threading
 import time
-from concurrent.futures import Future, wait
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -27,6 +28,7 @@ from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
 from modelharbor.agent.mounts import mount_info
+from modelharbor.agent.probes import TIMED_OUT, Probes
 from modelharbor.agent.scan import pages, scan_tier
 from modelharbor.agent.spec import (
     ACCESS_INTERVAL_S,
@@ -235,10 +237,12 @@ def write_probe(root: Path, name: str) -> None:
 
 
 def check_access(root: Path, probe: str, read_only: bool = False,
-                 write: bool = True, *, deadline: float | None = None) -> dict:
+                 write: bool = True, *, deadline: float | None = None,
+                 held: Callable[[], bool] | None = None) -> dict:
     """Run the read check and, unless the tier is read-only for this agent or `write` is
     off (a dry run, which changes no file), the write check on a tier root that is there.
-    True, False with the operating system's reason, or None when not checked."""
+    True, False with the operating system's reason, or None when not checked. `held`, asked
+    last: work began on the tier, so nothing is written and the answer has no `write`."""
     out: dict = {"read": None, "read_why": None, "write": None, "write_why": None}
     try:
         read_root(root)
@@ -248,9 +252,11 @@ def check_access(root: Path, probe: str, read_only: bool = False,
     if read_only:
         out["write_why"] = "read-only for this agent"
     elif deadline is not None and time.monotonic() >= deadline:
-        out["write_why"] = "not checked: tier access check timed out"
+        out["write_why"] = f"not checked: {TIMED_OUT}"
     elif not write:
         out["write_why"] = "not checked: a dry run writes no file"
+    elif held is not None and held():
+        del out["write"], out["write_why"]
     else:
         try:
             write_probe(root, probe)
@@ -258,6 +264,24 @@ def check_access(root: Path, probe: str, read_only: bool = False,
         except OSError as e:
             out["write"], out["write_why"] = False, _reason(e)
     return out
+
+
+def observe(path: Path, info: dict, due: bool, held: Callable[[], bool],
+            changed: Callable[[dict], bool], full: Callable[[], dict], deadline: float) -> None:
+    """One look at a model folder that is there, for either agent: list it and read its
+    marker, then run the `full` check when it is due or the look `changed` what was last
+    said. A look writes no file. The full check does, so it is left out while a job or scan
+    runs on the tier (`held`, issue 303). `info` comes with the last write result and gets
+    what is seen."""
+    # Cached stat and marker reads can outlive an outage. Test the directory even if its
+    # marker and mount look unchanged.
+    try:
+        read_root(path)
+        info.update(read=True, read_why=None)
+    except OSError as e:
+        info.update(read=False, read_why=_reason(e))
+    if not held() and time.monotonic() < deadline and (due or changed(info)):
+        info.update(full())
 
 
 class AgentReport:
@@ -348,7 +372,7 @@ class Agent:
         self._checked: dict[str, float] = {}
         self._reports: dict[str, dict] = {}
         self.probe_timeout_s = 10.0
-        self._probing: dict[str, Future[dict]] = {}
+        self._probes = Probes()
         self._access_lock = threading.Lock()
         self.access_wake = threading.Event()   # a job ended: full checks held back may be due
         # Tiers the user set read-only for this agent on the Tiers page (issue 32), as the
@@ -441,37 +465,23 @@ class Agent:
         return time.monotonic() - self._answered
 
     # ------------------------------------------------------------ access checks
-    def _probe(self, name: str, folder: str | None, due: bool, held: bool,
-               deadline: float, result: Future[dict]) -> None:
+    def _look(self, name: str, folder: str | None, due: bool, held: bool,
+              deadline: float) -> dict:
         """Produce one self-contained observation. Only the caller updates shared state.
         `held`: a job or scan runs on the tier, so nothing is written to it."""
-        try:
-            tier = self.cfg.tiers[name]
-            loc = locate(name, tier, folder)
-            info = _tier_info(name, tier, loc)
-            if not loc.present or loc.path is None:
-                info.update(read=None, read_why=f"not checked: {loc.why}",
-                            write=None, write_why=None)
-            else:
-                info.update(self.access.get(name, {}))
-                if not due:
-                    # Cached stat and marker reads can outlive an outage. Test the
-                    # directory even if its marker and mount look unchanged.
-                    try:
-                        read_root(loc.path)
-                        info.update(read=True, read_why=None)
-                    except OSError as e:
-                        info.update(read=False, read_why=_reason(e))
-                if not held and time.monotonic() < deadline and (
-                        due or reach_key(info) != self._sent.get(name)):
-                    info.update(check_access(loc.path, probe_name(self.cfg.name),
-                                             self.read_only(name), write=self.execute,
-                                             deadline=deadline))
-            if time.monotonic() >= deadline:
-                raise TimeoutError("tier access check timed out")
-            result.set_result(info)
-        except Exception as exc:
-            result.set_exception(exc)
+        tier = self.cfg.tiers[name]
+        loc = locate(name, tier, folder)
+        info = _tier_info(name, tier, loc)
+        path = loc.path
+        if not loc.present or path is None:
+            info.update(read=None, read_why=f"not checked: {loc.why}",
+                        write=None, write_why=None)
+            return info
+        info.update(self.access.get(name, {}))
+        observe(path, info, due, lambda: held, lambda i: reach_key(i) != self._sent.get(name),
+                lambda: check_access(path, probe_name(self.cfg.name), self.read_only(name),
+                                     write=self.execute, deadline=deadline), deadline)
+        return info
 
     def run_checks(self, force: bool = False, names: list[str] | None = None,
                    *, look: bool = False) -> list[str]:
@@ -487,11 +497,10 @@ class Agent:
         if scan:
             busy.add(scan["tier"])
         now = time.monotonic()
-        deadline = now + self.probe_timeout_s
         ran = []
         with self._access_lock:
             pending: dict[str, bool] = {}
-            started: list[Future[dict]] = []
+            looks: dict[str, Callable[[float], dict]] = {}
             for name in self.cfg.tiers:
                 if names is not None and name not in names:
                     continue
@@ -501,28 +510,17 @@ class Agent:
                 if not due and not look:
                     continue
                 pending[name] = due
-                if name in self._probing and not self._probing[name].done():
-                    continue
-                future = self._probing[name] = Future()
-                started.append(future)
-                threading.Thread(target=self._probe, daemon=True, name=f"probe-{name}",
-                                 args=(name, self.folders.get(name), due, name in busy,
-                                       deadline, future)).start()
-
-            # Never accept an old probe that happens to finish during this pass.
-            done, _ = wait(started, timeout=max(0, deadline - time.monotonic()))
+                looks[name] = partial(self._look, name, self.folders.get(name), due,
+                                      name in busy)
+            seen = self._probes.run(looks, self.probe_timeout_s)
             for name, due in pending.items():
-                future = self._probing[name]
-                try:
-                    if future not in done:
-                        raise TimeoutError("tier access check timed out")
-                    info = future.result()
-                except OSError as e:
+                info = seen[name]
+                if isinstance(info, OSError):
                     tier = self.cfg.tiers[name]
                     folder = self.folders.get(name)
                     path = model_folder(tier.root, folder) if folder is not None else None
                     info = _tier_info(name, tier, Located(tier.root, folder, path, False,
-                                                          _reason(e)))
+                                                          _reason(info)))
                 if due or reach_key(info) != self._sent.get(name):
                     ran.append(name)
                     if name in busy:

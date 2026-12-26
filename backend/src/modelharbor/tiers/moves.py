@@ -414,15 +414,17 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
     job = next((j for j in reversed(jobs) if j.tier_id == tier.id and j.op in ops), None)
     if job is not None and job.state not in (JobState.done, JobState.cancelled):
         queued = job.state == JobState.queued
+        who, no_runner = dispatch.runner(job, settings, now) if queued else (None, None)
         wait = dispatch.hand_out_wait(session, job, now) if queued else None
         if wait is not None and wait[0] == "in_use":
             if block is not None and block.phase == "blocked":
                 return block
             if engines.needs_user(session, job, settings.agents.engine_interval_s, now):
                 wait = "guard", wait[1]
+        elif wait is None and (busy := dispatch.local_turn(session, who)) is not None:
+            wait = "turn", busy
         return job_step(
-            job.state.value, wait,
-            dispatch.runner(job, settings, now)[1] if queued else None,
+            job.state.value, wait, no_runner,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
     if block is not None:
         return block

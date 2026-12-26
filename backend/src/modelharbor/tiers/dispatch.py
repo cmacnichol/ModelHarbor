@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session, object_session
 
+from modelharbor.agent.probes import TIMED_OUT
 from modelharbor.agent.scan import Found
 from modelharbor.agent.spec import (
     IMPORT,
@@ -235,8 +236,21 @@ def local_lack(tier: Tier, need: str, settings: Settings) -> str | None:
     if f is not None and f[0] == NO_ROOT:
         return f[1]
     if f is not None and f[0] != "read-only":
-        return f"cannot {need} {tier.name} ({failure_text(tier.local_access, need)})"
+        return not_reached(tier) or (
+            f"cannot {need} {tier.name} ({failure_text(tier.local_access, need)})")
     return _said(f, tier, need)
+
+
+def not_reached(tier: Tier) -> str | None:
+    """That the local agent does not reach a tier it works, with why: its folder or marker
+    went away (issue 117), or its share did not answer in time (issue 311). None when it does,
+    and when the operating system refused the read, which is shown as a failed check."""
+    info = tier.local_access or {}
+    if info.get("reached") is not False or (
+            info.get("read") is False and info.get("read_why") != TIMED_OUT):
+        return None
+    why = info.get("why")
+    return f"does not reach {tier.name}" + (f" ({why})" if why else "")
 
 
 def access_error(tier: Tier, settings: Settings) -> str | None:
@@ -249,12 +263,9 @@ def access_error(tier: Tier, settings: Settings) -> str | None:
     if local_may(tier, settings):
         if roots.local_root(tier, settings) is None:
             return f"the local agent {roots.no_root_text(tier)}"
-        text = check_error(tier.local_access, access.read_only(tier, None))
-        if text is None and (tier.local_access or {}).get("reached") is False:
-            # Its folder or marker went away (issue 117): jobs there are released until
-            # it is back, and the local agent looks again every REACH_RECHECK_S.
-            why = (tier.local_access or {}).get("why")
-            text = f"does not reach {tier.name}" + (f" ({why})" if why else "")
+        # Jobs there wait or are released until it is back, and the local agent looks again
+        # every REACH_RECHECK_S.
+        text = not_reached(tier) or check_error(tier.local_access, access.read_only(tier, None))
         return f"local agent: {text}" if text else None
     return None
 
@@ -416,6 +427,36 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
     notes.extend(f"no agent works on {t.name}, so {ways_out(t)}" for t in nobody)
     head = f"waiting: no agent reads {source.name} and writes {tier.name}"
     return head + (": " + "; ".join(notes) if notes else "")
+
+
+def local_turn(session: Session, who: Runner | None) -> str | None:
+    """Why work of the local agent has not started: it runs one job or scan at a time, so
+    one that hangs holds up the others, on healthy tiers too (issue 311). None when `who` is
+    a host agent, or the local agent runs nothing."""
+    if who is None or not who.local:
+        return None
+    job = session.scalars(select(TransferJob).where(
+        TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_(None))).first()
+    scan = None if job is not None else session.scalars(select(Scan).where(
+        Scan.state == ScanState.running.value, Scan.agent_id.is_(None))).first()
+    if job is not None:
+        tiers = [job.tier, *([job.source_tier] if job.source_tier else [])]
+        what = f"job {job.id} ({job.op} of {job.artifact.label}, {job.tier.name})"
+    elif scan is not None:
+        tiers, what = [scan.tier], f"the scan of {scan.tier.name}"
+    else:
+        return None
+    down = [t.name for t in tiers if (t.local_access or {}).get("reached") is False]
+    return (f"waiting: the local agent runs one job or scan at a time, and {what} is running"
+            + (f"; it does not reach {', '.join(down)}" if down else ""))
+
+
+def agent_wait(job: TransferJob, settings: Settings) -> str | None:
+    """Why no agent is at a queued job, for the user: none can run it, or the one that is to
+    run it is the local agent and is busy."""
+    who, why = runner(job, settings)
+    session = object_session(job)
+    return why or (local_turn(session, who) if session is not None else None)
 
 
 def has_runner(job: TransferJob, settings: Settings) -> bool:
@@ -713,8 +754,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
                                      action.source_tier != job.source_tier.name):
                 continue  # recheck the route and guards on the next pass
             if action is None:
-                job.state, job.finished = JobState.cancelled, now
-                job.detail = "no longer needed, or blocked by a guard"
+                jobq.change_open(session, job, state=JobState.cancelled, finished=now,
+                                 detail="no longer needed, or blocked by a guard")
                 session.commit()
                 continue
         claim_id = secrets.token_hex(4)
@@ -731,7 +772,9 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
                     # Retry and release keep the first claim time, even if unknown on old jobs.
                     started=case((TransferJob.attempts == 0, now), else_=TransferJob.started),
                     finished=None, attempts=TransferJob.attempts + 1, bytes_done=0,
-                    detail=None, wait_reason=None, not_before=None, untouched=None,
+                    detail=None, wait_reason=None, not_before=None,
+                    # The local agent records every first change (LocalReport.confirm).
+                    untouched=True if agent is None else None,
                     staging=staging if job.op in ("copy", jobq.DOWNLOAD) else None)
             .execution_options(synchronize_session=False))
         session.commit()
@@ -747,7 +790,8 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
             job.detail = limits.cut(str(e), TransferJob.detail)
             session.commit()
             continue
-        job.untouched = True if asks and spec.guard_serving else None
+        if agent is not None:
+            job.untouched = True if asks and spec.guard_serving else None
         if not job.untouched:   # nothing more is asked before it changes files
             views.take_back(session, job)
         session.commit()
@@ -869,12 +913,28 @@ def progress(session: Session, job: TransferJob, claim_id: str, settings: Settin
     return job.state == JobState.cancelling
 
 
+def begin_changes(session: Session, job: TransferJob, claim_id: str) -> bool:
+    """Record that a claim is about to change files in a model folder, before it changes the
+    first one: from now on nobody knows how they are until its result is applied. One
+    conditional UPDATE, so never for a claim that has ended or was cancelled; False then."""
+    got = session.execute(
+        update(TransferJob)
+        .where(TransferJob.id == job.id, TransferJob.claim_id == claim_id,
+               TransferJob.state == JobState.running)
+        .values(untouched=False).execution_options(synchronize_session=False))
+    if got.rowcount == 1:
+        views.take_back(session, job)
+    session.commit()
+    session.refresh(job)
+    return got.rowcount == 1
+
+
 def go_ahead(session: Session, job: TransferJob, claim_id: str,
              reports: list[dict], released: list[str] | None = None,
              ) -> tuple[str | None, list[str]]:
     """The agent's last question before it changes files on the serving tier: why it must
-    not, by the engines it just read (engines.fresh_guard), or None. None is recorded with
-    one conditional UPDATE, so it is never given for a claim that has ended.
+    not, by the engines it just read (engines.fresh_guard), or None. None is recorded
+    (`begin_changes`), so it is never given for a claim that has ended.
 
     With a front door the first answer is a reason and the aliases it has to release. The
     agent asks it, reads the engines again and asks here again, naming them in `released`.
@@ -897,16 +957,7 @@ def go_ahead(session: Session, job: TransferJob, claim_id: str,
         return reason, []
     if missing := sorted(set(aliases) - set(released or ())):
         return f"the front door has not released {', '.join(missing)} yet", aliases
-    got = session.execute(
-        update(TransferJob)
-        .where(TransferJob.id == job.id, TransferJob.claim_id == claim_id,
-               TransferJob.state == JobState.running)
-        .values(untouched=False).execution_options(synchronize_session=False))
-    if got.rowcount == 1:
-        views.take_back(session, job)
-    session.commit()
-    session.refresh(job)
-    if got.rowcount != 1:
+    if not begin_changes(session, job, claim_id):
         return "the job was cancelled, or its claim has ended", []
     return None, []
 

@@ -76,7 +76,7 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         started=job.started, finished=job.finished,
         agent=job.agent.name if job.agent else (
             "local" if job.claim_id and job.state.value != "queued" else None),
-        waits_for=dispatch.runner(job, cfg)[1] if job.state.value == "queued" else None,
+        waits_for=dispatch.agent_wait(job, cfg) if job.state.value == "queued" else None,
     )
 
 

@@ -90,7 +90,8 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Re-checks tier assignments on a timer and, when the local agent is enabled, runs
-        # this machine's transfer jobs. File work happens on this thread, never in a request.
+        # this machine's transfer jobs. File work happens on a thread of its own, never in a
+        # request.
         app.state.worker = Worker(settings, source=app.state.hf)
         app.state.worker.start()
         yield

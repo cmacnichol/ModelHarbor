@@ -104,7 +104,7 @@ def local_usage(path: str | None, now: dt.datetime) -> Space:
             reading = _local_reads.get(path)
             if reading is None:
                 thread = threading.Thread(target=_read_volume, args=(path,), daemon=True,
-                                          name="modelharbor-drive-space")
+                                          name=f"drive-space-{path}")
                 thread.start()
                 reading = _local_reads[path] = (thread, time.monotonic() + LOCAL_WAIT_S)
     if reading is not None:
