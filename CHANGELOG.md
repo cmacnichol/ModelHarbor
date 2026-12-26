@@ -70,7 +70,7 @@ This will be 1.0, the first release. It is meant for one person running local mo
 - Hugging Face is the only source, and gated repositories are untested.
 - An update downloads every file of the model again, unchanged ones included.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
-- On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux, that check is still to be repeated after its fixes.
+- On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.
 - The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The Basalt adapter was not tested with a running Basalt.
 - The image is built and started in CI. It has not been run on a container cluster.
 
