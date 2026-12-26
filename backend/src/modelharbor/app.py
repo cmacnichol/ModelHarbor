@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from modelharbor import __version__
+from modelharbor import __version__, buildinfo
 from modelharbor.agent.local import Worker
 from modelharbor.api import (
     agent,
@@ -127,7 +127,9 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
             rows = [a for a in session.query(Agent).all() if not a.revoked]
             active = sum(1 for a in rows if connected(a, settings))
             never = sum(1 for a in rows if a.last_ping is None)
-        return {"ok": True, "version": __version__, "llm_enabled": settings.llm.enabled,
+        build = buildinfo.THIS
+        return {"ok": True, "version": build.version, "commit": build.commit,
+                "commit_note": build.commit_note, "llm_enabled": settings.llm.enabled,
                 "agents": {"active": active, "inactive": len(rows) - active - never,
                            "never_connected": never},
                 # Rows referring to missing rows at the last start (logged one by one).
@@ -159,6 +161,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"level of ModelHarbor's own log lines (env {LEVEL_ENV}; default "
                         "info); uvicorn's lines keep their own level")
     p.add_argument("--reload", action="store_true")
+    p.add_argument("--version", action="version", version=f"%(prog)s {buildinfo.THIS.text()}",
+                   help="print the version and the commit it was built from")
     return p
 
 

@@ -8,7 +8,7 @@ The `--help` of each command the package installs. Environment variables: [envir
 
 ```text
 usage: modelharbor [-h] [--host HOST] [--port PORT]
-                   [--log-level {debug,info,warning,error,critical}] [--reload]
+                   [--log-level {debug,info,warning,error,critical}] [--reload] [--version]
 
 Run the ModelHarbor API
 
@@ -21,13 +21,14 @@ options:
                         level of ModelHarbor's own log lines (env MODELHARBOR_LOG_LEVEL; default
                         info); uvicorn's lines keep their own level
   --reload
+  --version             print the version and the commit it was built from
 ```
 
 ## modelharbor-mcp
 
 ```text
 usage: modelharbor-mcp [-h] [--url URL] [--transport {stdio,streamable-http}] [--host HOST]
-                       [--port PORT]
+                       [--port PORT] [--version]
 
 ModelHarbor MCP server
 
@@ -38,6 +39,7 @@ options:
   --host HOST           for streamable-http (default 127.0.0.1); any non-loopback address needs
                         MODELHARBOR_MCP_TOKEN
   --port PORT           for streamable-http
+  --version             print the version and the commit it was built from
 
 Over streamable-http, MODELHARBOR_MCP_TOKEN (environment only) is the bearer token every client
 request must carry; without it only a loopback --host is allowed. Over stdio it is not used.
@@ -47,7 +49,7 @@ MODELHARBOR_ADMIN_TOKEN, when set, is sent to the service.
 ## modelharbor-agent
 
 ```text
-usage: modelharbor-agent [-h] [--config CONFIG] [-v] {check,init-tier,run,ready} ...
+usage: modelharbor-agent [-h] [--config CONFIG] [-v] [--version] {check,init-tier,run,ready} ...
 
 Run approved ModelHarbor transfer jobs here
 
@@ -63,6 +65,7 @@ options:
   -h, --help            show this help message and exit
   --config CONFIG       agent.yml (default: MODELHARBOR_AGENT_CONFIG or the system location)
   -v, --verbose
+  --version             print the version and the commit it was built from
 ```
 
 ### modelharbor-agent check

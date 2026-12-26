@@ -37,7 +37,7 @@ export default function TransferStats({ ended }: { ended: string }) {
   const shown = stats?.days === days ? stats : null; // never one period's figures under another
   return (
     <details className="found-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary><h3>Statistics</h3></summary>
+      <summary><h2>Statistics</h2></summary>
       <p>
         <label>
           Period{" "}

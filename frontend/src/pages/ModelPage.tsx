@@ -6,6 +6,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
+import { cardHeadings } from "../cardHeadings";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
@@ -164,6 +165,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     return (
       <div className="model-page">
         {back}
+        <h1 className="visually-hidden">{repo}</h1>
         <div className="error">{error}</div>
         {at.revision && (
           <p className="small">
@@ -177,6 +179,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     return (
       <div className="model-page">
         {back}
+        <h1 className="visually-hidden">{repo}</h1>
         <div className="muted">Loading {repo}…</div>
       </div>
     );
@@ -254,7 +257,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
         <div className="model-main">
           <section>
             <div className="row section-head">
-              <h3>Download options</h3>
+              <h2>Download options</h2>
               <button
                 disabled={busy !== null}
                 onClick={() =>
@@ -401,7 +404,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
 
           <section ref={cardSection}>
             <div className="row section-head">
-              <h3>Model card</h3>
+              <h2>Model card</h2>
               <button
                 disabled={busy !== null || !card}
                 onClick={() => run("summarize", () => api.summarize(repo), setSummary)}
@@ -422,7 +425,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 <div className="muted">Loading card…</div>
               ) : card ? (
                 // Cards are untrusted: their HTML is rendered only after sanitizing.
-                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
+                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize, cardHeadings]}>
                   {stripFrontMatter(card)}
                 </Markdown>
               ) : (
@@ -434,7 +437,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
 
         <aside className="model-side">
           <section className="side-box">
-            <h4>Details</h4>
+            <h2 className="label">Details</h2>
             <dl className="facts">
               {facts
                 .filter(([, v]) => v)
@@ -447,7 +450,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
             </dl>
           </section>
           <section className="side-box">
-            <h4>In your library</h4>
+            <h2 className="label">In your library</h2>
             {library?.length === 0 && <p className="muted small">Not in the catalog yet.</p>}
             {library?.map((a) => (
               <div key={a.label} className="lib-entry">
@@ -628,7 +631,7 @@ function Bars({
 function List({ title, items }: { title: string; items: string[] }) {
   return (
     <div>
-      <h4>{title}</h4>
+      <h3>{title}</h3>
       <ul>
         {items.map((i) => (
           <li key={i}>{i}</li>

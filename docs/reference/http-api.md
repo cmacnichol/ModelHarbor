@@ -999,6 +999,8 @@ Answers: `200` [TierOut](#tierout) (application/json).
 | `changed` | string \| null | yes |  |
 | `doing` | string \| null | yes |  |
 | `version` | string \| null | yes |  |
+| `commit` | string \| null | yes |  |
+| `commit_note` | string \| null | yes |  |
 | `protocol` | integer \| null | yes |  |
 | `needs_upgrade` | boolean | yes |  |
 | `os` | string \| null | yes |  |
@@ -1351,6 +1353,8 @@ After an import failed on a hash mismatch: the search for the commit the files c
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `version` | string \| null | no |  |
+| `commit` | string \| null | no |  |
+| `commit_note` | string \| null | no |  |
 | `protocol` | integer | no | `1` |
 | `ops` | list[string] | no |  |
 | `os` | string \| null | no |  |
@@ -1507,6 +1511,9 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
+| `version` | string | yes |  |
+| `commit` | string \| null | yes |  |
+| `commit_note` | string \| null | yes |  |
 | `active` | boolean | yes |  |
 | `last_pass` | string \| null | yes |  |
 | `works` | list[string] | yes |  |

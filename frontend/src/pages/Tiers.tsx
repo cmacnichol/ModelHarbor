@@ -364,7 +364,7 @@ function workLabel(t: Tier): string {
   return t.local_agent ? "Local agent" : "Nobody (file work waits)";
 }
 
-export default function Tiers() {
+export default function Tiers({ onTiers }: { onTiers: (tiers: Tier[]) => void }) {
   const [tiers, setTiers] = useState<Tier[]>([]);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("schedule");
   const [aliases, setAliases] = useState("");
@@ -387,6 +387,7 @@ export default function Tiers() {
       const list = await api.tiers();
       if (request !== latest.current) return;
       setTiers(list);
+      onTiers(list);
       setLoadError(null);
     } catch (e) {
       if (request === latest.current) setLoadError(e instanceof Error ? e.message : String(e));
@@ -504,7 +505,7 @@ export default function Tiers() {
   return (
     <div className="page">
       <div className="row page-head">
-        <h2>Storage tiers</h2>
+        <h1>Storage tiers</h1>
         <button onClick={() => setEditing("new")} disabled={editing !== null || tiers.length >= 10}>
           Add tier
         </button>
@@ -625,7 +626,7 @@ export default function Tiers() {
         })}
       </div>
 
-      <h3>Evaluate a trigger</h3>
+      <h2>Evaluate a trigger</h2>
       <p className="muted small">
         Dry run: the policy engine shows what it would promote and demote now, with guards applied. The
         result changes nothing and queues no job. Transfers an automation rule proposes wait for your
@@ -652,7 +653,7 @@ export default function Tiers() {
 
       {proposal && (
         <div className="proposal">
-          <h4>Actions ({proposal.actions.length})</h4>
+          <h3>Actions ({proposal.actions.length})</h3>
           {proposal.actions.length === 0 && <p className="muted">Nothing to do.</p>}
           <ul>
             {proposal.actions.map((a, i) => (
@@ -666,7 +667,7 @@ export default function Tiers() {
           </ul>
           {proposal.blocked.length > 0 && (
             <>
-              <h4>Blocked ({proposal.blocked.length})</h4>
+              <h3>Blocked ({proposal.blocked.length})</h3>
               <ul>
                 {proposal.blocked.map((b, i) => (
                   <li key={i}>
@@ -679,7 +680,7 @@ export default function Tiers() {
           )}
           {proposal.warnings.length > 0 && (
             <>
-              <h4>Warnings</h4>
+              <h3>Warnings</h3>
               <ul>
                 {proposal.warnings.map((w) => (
                   <li key={w}>{w}</li>

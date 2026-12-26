@@ -81,6 +81,10 @@ class AccessIn(BaseModel):
 
 class HelloIn(BaseModel):
     version: str | None = None
+    # The commit its build was made from, and why that is not known or not all there is to
+    # say. An agent from before issue 344 sends neither.
+    commit: str | None = None
+    commit_note: str | None = None
     protocol: int = 1
     # An agent that lists no ops runs what protocol 2 had: never a scan or an import.
     ops: list[str] = Field(default_factory=lambda: list(OPS_V2))
@@ -246,6 +250,8 @@ def hello(body: HelloIn, agent: AnyAgentDep, session: SessionDep, cfg: SettingsD
     # Display text, cut to the column sizes: PostgreSQL refuses a longer value, where
     # SQLite kept it (catalog/limits.py).
     agent.version, agent.protocol = limits.cut(body.version, Agent.version) or None, body.protocol
+    agent.commit = limits.cut(body.commit, Agent.commit) or None
+    agent.commit_note = limits.cut(body.commit_note, Agent.commit_note) or None
     agent.os = limits.cut(body.os, Agent.os) or None
     agent.last_hello = agent.last_ping = now
     agent.ping_state = "idle"

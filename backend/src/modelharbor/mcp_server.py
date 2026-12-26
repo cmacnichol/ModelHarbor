@@ -46,6 +46,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from modelharbor import buildinfo
 from modelharbor.agent.client import explain
 from modelharbor.listen import ListenRefused, is_loopback
 
@@ -186,7 +187,8 @@ def _figure_notes(g: dict) -> list[str]:
 
 def build(client: httpx.Client) -> MCPServer:
     """The server, talking to ModelHarbor through `client` (whose base_url is the service)."""
-    server = MCPServer("modelharbor", instructions=INSTRUCTIONS)
+    server = MCPServer("modelharbor", instructions=INSTRUCTIONS,
+                       version=buildinfo.THIS.semver())
     service = Service(client)
 
     def said(a: dict, allowed: dict) -> dict:
@@ -587,6 +589,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"for streamable-http (default 127.0.0.1); any non-loopback address "
                         f"needs {MCP_TOKEN_ENV}")
     p.add_argument("--port", type=int, default=8766, help="for streamable-http")
+    p.add_argument("--version", action="version", version=f"%(prog)s {buildinfo.THIS.text()}",
+                   help="print the version and the commit it was built from")
     return p
 
 

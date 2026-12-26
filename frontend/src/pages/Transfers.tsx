@@ -55,7 +55,7 @@ export function TransferPreview({ feed }: { feed: TransferFeed }) {
       {feed.error && <p role="alert">{feed.error}</p>}
       {feed.groups.filter((g) => g.count > 0).map((group) => (
         <section key={group.label}>
-          <h3>{group.label} · {group.count}</h3>
+          <h2>{group.label} · {group.count}</h2>
           <ul className="jobs">
             {group.moves.map((m) => (
               <li key={m.id}><strong>{m.artifact}</strong> → {m.tier} · {MOVE_PHASE_LABEL[m.phase]}</li>
@@ -128,7 +128,7 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
   return (
     <div className="page transfer-page">
       <div className="row toolbar">
-        <h2>Transfers</h2>
+        <h1>Transfers</h1>
         <a href={libraryHref}>← Back to Library</a>
       </div>
       <div className="view-tabs">
@@ -144,10 +144,10 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
       {feed.jobs && !visible.some((g) => g.count) && <p>No transfers in this view.</p>}
       {visible.filter((g) => g.count).map((group) => (
         <section key={group.label}>
-          <h3>{group.label} · {group.count}</h3>
+          <h2>{group.label} · {group.count}</h2>
           {group.moves.length > 0 && (
             <>
-              <h4>Move requests</h4>
+              <h3>Move requests</h3>
               <ul className="jobs">
                 {group.moves.map((m) => (
                   <li key={m.id}>

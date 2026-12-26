@@ -43,7 +43,7 @@ A browser reaches the service on behalf of every page you open, so two more chec
 
 ### Installed package
 
-`uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. Its first log line names the locations it checked and the file it read, or says it uses the defaults. A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
+`uv build --wheel` in `backend/` puts the built UI into the wheel when `npm run build` has run in `frontend/` first (a build hook, `backend/hatch_build.py`; built files are never committed). Installed with `uv tool install <wheel>` or `pip install <wheel>`, `modelharbor` serves the UI and reads `MODELHARBOR_CONFIG`, else `<home>/config/harbor.yml`, where home is `MODELHARBOR_HOME` or `~/.modelharbor`; with no config file it starts with the defaults and you add tiers on the Tiers page. Its first log line names the locations it checked and the file it read, or says it uses the defaults. `modelharbor --version` says which version and commit it was built from ([architecture](docs/architecture.md#version-and-commit)). A relative SQLite path lands under the same home folder. In a checkout, home is the repository root.
 
 ### Browser checks
 
@@ -84,7 +84,7 @@ Use the [macOS](deploy/agent/macos/README.md), [Windows](deploy/agent/windows/RE
 One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
 
 ```sh
-docker build -t modelharbor .
+docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor .
 # The admin token comes from your environment or an env file you keep out of Git.
 docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
   -e MODELHARBOR_ADMIN_TOKEN \
@@ -111,3 +111,5 @@ The database is SQLite by default. To use PostgreSQL instead, install the `postg
 | [docs/architecture.md](docs/architecture.md) | Components and data flow |
 | [docs/model-browser.md](docs/model-browser.md) | Discover screen spec |
 | [docs/tiering.md](docs/tiering.md) | Policies, triggers, guards |
+| [CHANGELOG.md](CHANGELOG.md) | What each release contains |
+| [docs/releasing.md](docs/releasing.md) | Release checklist, and which agents work with which service |

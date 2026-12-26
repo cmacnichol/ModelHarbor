@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import shutil
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -22,8 +23,14 @@ from modelharbor.agent.spec import ACCESS_INTERVAL_S
 STALE_AFTER_S = 3 * ACCESS_INTERVAL_S
 # The local agent's reading is reused for this long, so a page load does not hit a share each time.
 LOCAL_CACHE_S = 30.0
+# A request waits this long for a reading. A share that is gone can hang whoever looks at it, and
+# every page asks for the tiers, so the reading runs on a thread of its own (issue 336).
+LOCAL_WAIT_S = 1.0
 
+_local_lock = threading.Lock()
 _local_cache: dict[str, tuple[float, tuple[int, int] | None]] = {}
+# The one reading under way for a folder, and until when a request waits for it.
+_local_reads: dict[str, tuple[threading.Thread, float]] = {}
 
 
 @dataclass(frozen=True)
@@ -69,25 +76,47 @@ def from_report(info: dict | None, now: dt.datetime) -> Space:
                  reported=reported, stale=free is not None and is_stale(reported, now))
 
 
+def _read_volume(path: str) -> None:
+    usage: tuple[int, int] | None = None
+    try:
+        if Path(path).is_dir():
+            u = shutil.disk_usage(path)
+            usage = (u.free, u.total)
+    except OSError:
+        pass
+    finally:
+        with _local_lock:
+            _local_cache[path] = (time.monotonic(), usage)
+            _local_reads.pop(path, None)
+
+
 def local_usage(path: str | None, now: dt.datetime) -> Space:
     """The local agent's reading of the volume holding `path` (a tier's local model folder).
-    Nothing when the folder is not there or cannot be read."""
+    Nothing when the folder is not there or cannot be read. While it does not answer, the last
+    reading with its own time, which gets old like a host agent's report; no second reading is
+    started beside one that hangs."""
     if not path:
         return Space()
-    key, tick = path, time.monotonic()
-    hit = _local_cache.get(key)
-    if hit is None or tick - hit[0] > LOCAL_CACHE_S:
-        usage: tuple[int, int] | None = None
-        try:
-            if Path(path).is_dir():
-                u = shutil.disk_usage(path)
-                usage = (u.free, u.total)
-        except OSError:
-            usage = None
-        _local_cache[key] = hit = (tick, usage)
-    if hit[1] is None:
+    reading = None
+    with _local_lock:
+        hit = _local_cache.get(path)
+        if hit is None or time.monotonic() - hit[0] > LOCAL_CACHE_S:
+            reading = _local_reads.get(path)
+            if reading is None:
+                thread = threading.Thread(target=_read_volume, args=(path,), daemon=True,
+                                          name="modelharbor-drive-space")
+                thread.start()
+                reading = _local_reads[path] = (thread, time.monotonic() + LOCAL_WAIT_S)
+    if reading is not None:
+        thread, until = reading
+        thread.join(max(0.0, until - time.monotonic()))
+        hit = _local_cache.get(path)
+    if hit is None or hit[1] is None:
         return Space()
-    return Space(free=hit[1][0], total=hit[1][1], reported=now)
+    age = time.monotonic() - hit[0]
+    reported = now if age <= LOCAL_CACHE_S else now - dt.timedelta(seconds=age)
+    return Space(free=hit[1][0], total=hit[1][1], reported=reported,
+                 stale=is_stale(reported, now))
 
 
 def summary(spaces: Iterable[Space]) -> Space:

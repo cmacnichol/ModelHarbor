@@ -443,20 +443,22 @@ class _Planner:
             return False
         high = self._limit(tier, "high_water")
         if high is not None:
+            # A partial copy there is counted already, and the new copy replaces its files.
+            need = 0 if alias in self.present[tier] else a.bytes
             keep = {alias, *deps, *keep_loaded} | {x for x, t in self.adding if t == tier}
             if self.may_evict:
                 # Relief the tier needs anyway is plain pressure and does not wait for this
                 # promotion; only the further removals are made for it.
                 self.make_room(tier, high, keep, "pressure")
-                fits = self.make_room(tier, high - a.bytes, keep, "pressure", enables=alias)
+                fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
             else:
-                fits = self._usage(tier) + a.bytes <= high
+                fits = self._usage(tier) + need <= high
             if not fits:
                 self._block("copy", alias, tier, rule,
                             f"not enough room on {tier} below the high-water mark; "
                             + self._no_room(tier, keep))
                 if tier == self.hot:
-                    self.wanted_room += a.bytes
+                    self.wanted_room += need
                 return False
         # The hottest verified colder copy an agent copies from to this tier: with several
         # ready tiers, the hottest one that holds a copy, unless no configured agent reads it
@@ -529,7 +531,7 @@ class _Planner:
             if alias in chosen or not self._promotable(alias):
                 # A promotion that cannot happen says why without making any room.
                 self.promote(alias, self.hot, "demand", "requested")
-            elif alias not in self.present[self.hot]:
+            elif alias not in self.present[self.hot] or self._lacks_copy(alias, self.hot):
                 # It waits, and nothing is taken off for it (no `wanted_room`): until it is
                 # used again, or what is ahead of it leaves.
                 ahead = [x for x in ranked[:i] if x in chosen]
@@ -564,7 +566,7 @@ class _Planner:
             a = self.arts[x]
             if a.removed or a.superseded:
                 return False
-            if x in self.present[self.hot]:
+            if x in self.present[self.hot] and not self._lacks_copy(x, self.hot):
                 continue
             if self._transferring(x) or not self._verified_colder(x, self.hot):
                 return False
@@ -640,13 +642,17 @@ class _Planner:
                 self.take_off(a.alias, "idle", why)
 
     def rule_home(self) -> None:
-        """An artifact assigned to a ready tier gets a verified copy there; once it has one,
-        its copies on hotter tiers go. Colder copies stay."""
+        """An artifact assigned to a ready tier gets a verified copy there, also when a copy
+        stopped part way left it `partial` (issue 350); once it has one, its copies on hotter
+        tiers go. Colder copies stay."""
         for a in sorted(self.arts.values(), key=lambda a: a.alias):
             if a.policy != "nas-only" or a.home not in self.tier or a.superseded:
                 continue
             state = self._state(a.alias, a.home)
-            if state in (None, "missing"):
+            if (state == "partial" and a.home not in a.pending_copies
+                    and "verified" not in a.copies.values()):
+                continue   # a download that failed: its own Retry finishes it, not a copy
+            if self._lacks_copy(a.alias, a.home):
                 self._copy_to(a, a.home, "assigned", f"assigned to {a.home}")
             elif state == "verified":
                 level = self.tier[a.home].level

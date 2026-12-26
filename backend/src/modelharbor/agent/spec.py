@@ -47,6 +47,9 @@ from modelharbor.agent.transfer import FileSpec
 # `/api/agent/views/report`. No new version: a service that does not know the op drops it and
 # has no such routes, so the agent makes none, and an agent that does not list it is given
 # none, nor a job that changes a build that has one.
+# An agent's hello may carry `commit`, the commit its build was made from, and `commit_note`,
+# why that is not known or not all (buildinfo.py, issue 344). No new version: an agent that
+# sends neither shows as not saying, and a service that does not know them ignores them.
 PROTOCOL = 5
 MIN_PROTOCOL = 5
 SCAN, IMPORT, VIEWS = "scan", "import", "views"

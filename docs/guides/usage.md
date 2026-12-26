@@ -44,7 +44,7 @@ The storage tiers, hottest first: add, rename, re-level or remove a tier, set it
 
 ## Agents
 
-The local agent and every host agent: their state, tiers, access and engines, and an **Install an agent** panel.
+The local agent and every host agent: their state, version and commit, tiers, access and engines, and an **Install an agent** panel.
 
 - The page itself: [host-agent.md](../host-agent.md), "Agents page".
 - Installing and running an agent on macOS, Windows or Linux: [deploy/agent/README.md](../../deploy/agent/README.md). Its command line: [`modelharbor-agent`](../reference/cli.md#modelharbor-agent).

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from modelharbor import __version__
+from modelharbor import __version__, buildinfo
 from modelharbor.agent import engines as engine_io
 from modelharbor.agent import executor, views
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
@@ -617,7 +617,10 @@ class Agent:
         with self._report_lock:
             self.fetch_tiers()
             self.run_checks(force=True)
-            body = {"version": __version__, "protocol": PROTOCOL, "ops": list(OPS),
+            build = buildinfo.THIS
+            body = {"version": __version__, "commit": build.commit,
+                    "commit_note": build.commit_note,
+                    "protocol": PROTOCOL, "ops": list(OPS),
                     "os": f"{platform.system()} {platform.release()}",
                     "tiers": self._reports.copy(),
                     "running": [self.job.job] if self.job else [],

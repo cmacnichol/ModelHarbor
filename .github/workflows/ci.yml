@@ -147,7 +147,9 @@ jobs:
           registry=$(bash .github/scripts/pull-official-images.sh "${images[@]}")
           echo "registry=$registry" >> "$GITHUB_OUTPUT"
       - name: Build
-        run: docker build --build-arg OFFICIAL_IMAGES=${{ steps.base.outputs.registry }} -t modelharbor:ci .
+        run: >-
+          docker build --build-arg OFFICIAL_IMAGES=${{ steps.base.outputs.registry }}
+          --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:ci .
       - name: Refuses to start on all interfaces without the token or the proxy setting
         run: |
           set +e
@@ -172,7 +174,8 @@ jobs:
           done
           docker logs mh-ci
           test "$status" = healthy
-          curl -fsS http://127.0.0.1:18765/api/health
+          curl -fsS http://127.0.0.1:18765/api/health | tee health.json
+          grep -q "$(git rev-parse HEAD)" health.json
           curl -fsS http://127.0.0.1:18765/ | grep -qi '<div id="root"'
           docker exec mh-ci test -f /var/lib/modelharbor/data/modelharbor.db
           docker run --rm modelharbor:ci modelharbor-agent --help > /dev/null

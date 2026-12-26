@@ -606,6 +606,13 @@ export interface MonitoredEngine {
   // What its agent can read or do, by its last answer; null: not reported. A name in neither list is not known.
   capabilities: { version: number; supported: Capability[]; unsupported: Capability[] } | null;
   configured: boolean; // its agent lists it now
+  // A front door's workloads as it last named them; null for another engine, absent from an older
+  // service. `entries` null: it never reported any. An alias may be one no artifact has.
+  workloads?: {
+    reported: string | null; // when it gave them: its last answer, which `status` says is current or not
+    age_s: number | null;
+    entries: { name: string; alias: string; draft: string | null }[] | null;
+  } | null;
   models: {
     model: string;
     artifact_id: number | null;
@@ -660,14 +667,20 @@ export interface AgentTierReport {
   error: string | null; // a failed check, as shown ("Write failed: …")
 }
 
-export interface HostAgent {
+// Which build something runs (GET /api/agents, GET /api/health; docs/host-agent.md, "Versions").
+export interface Build {
+  version: string | null;
+  commit: string | null; // the 40-character commit it was built from
+  commit_note: string | null; // why that is not known or not all; both null: it did not say
+}
+
+export interface HostAgent extends Build {
   id: number;
   name: string;
   status: AgentStatus;
   last_ping: string | null;
   changed: string | null; // when it last became active or inactive
   doing: string | null;
-  version: string | null;
   protocol: number | null;
   needs_upgrade: boolean;
   os: string | null;
@@ -678,7 +691,7 @@ export interface HostAgent {
 }
 
 export interface Agents {
-  local: {
+  local: Build & { // the service's own build
     active: boolean;
     last_pass: string | null;
     works: string[];
@@ -712,9 +725,8 @@ export interface AgentInstall {
     files: { label: string; url: string }[] }[];
 }
 
-export interface Health {
+export interface Health extends Build {
   ok: boolean;
-  version: string;
   llm_enabled: boolean;
   agents: { active: number; inactive: number; never_connected: number };
 }

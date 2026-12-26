@@ -53,6 +53,6 @@ Every mutating command is dry-run unless given `--execute` (`-Execute` for the W
 
 ## Upgrading
 
-Upgrade the service and its agents together: the service refuses an agent below protocol 5. On each host, `uv tool upgrade modelharbor` (as the OS page shows), then restart the service. The Agents page flags an agent that needs an upgrade.
+Upgrade the service and its agents together: the service refuses an agent below protocol 5. On each host, `uv tool upgrade modelharbor` (as the OS page shows), then restart the service. The Agents page flags an agent that needs an upgrade, and shows the version and commit the restarted agent runs; `modelharbor-agent --version` says it for the installed command. `uv tool upgrade` can print "Nothing to upgrade" although it installed a newer commit of the same version, so go by the commit. Which agents work with which service: [docs/releasing.md](../../docs/releasing.md#which-agents-work-with-which-service).
 
 From an agent before protocol 5: each tier's value in `agent.yml` becomes its root, so remove the trailing tier folder (`/opt/ai/models` becomes `/opt/ai`). Until then the agent reports the tier not present and says so. Then run `check`.

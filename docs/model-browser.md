@@ -184,6 +184,7 @@ The Library narrows its table with the text box (alias, repository, note or a ta
 | Filter | Matches |
 |---|---|
 | Format, Quantization | the artifact's format or quantization (the choices come from the library itself) |
+| Model type | the artifact's [model type](#model-type) (the choices are the types in use). *Unknown* finds the models without one |
 | On tier | a tier that holds a **verified** copy |
 | Storage policy | pinned, nas-only, archived or cached |
 | Tags | a tag the artifact carries, ignoring case (the choices are the tags in use). Clicking a tag on a row or in the inspector filters by that tag alone |

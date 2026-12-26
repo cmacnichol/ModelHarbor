@@ -325,6 +325,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     more (the assignment changed, a rule was switched off, or a guard now blocks them)."""
     out = Reconciled()
     moves.settle(session)
+    out.cancelled += _withdraw_failed_of_removed(session)
     session.flush()
     actions, proposal = wanted(session, idle_days)
     if proposal is None:
@@ -391,6 +392,31 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         (out.queued if decision == "queue" else out.proposed).append(job)
     session.commit()
     return out
+
+
+def _withdraw_failed_of_removed(session: Session) -> list[TransferJob]:
+    """Cancel the failed jobs of models removed from the library: nothing but a removal runs
+    for one (`_not_removed`), so none of them can be retried. A failed removal stays, for the
+    user's Retry finishes it. On every pass, so jobs an older version left go as well.
+
+    No copy record changes here: what a job left on its tier goes with the removal of that
+    copy, and what a download fetched, kept for a Retry, goes on the cleanup list. The reason
+    it failed is kept behind "cancelled; ", as for a claim that ran out while cancelling, so a
+    late result is still taken (dispatch.apply) and files it placed get a copy record."""
+    from modelharbor.tiers import dispatch
+
+    why = "; the model was removed from the library"
+    room = limits.size(TransferJob.detail) - len(why)
+    jobs = list(session.scalars(
+        select(TransferJob).join(Artifact, TransferJob.artifact_id == Artifact.id).where(
+            TransferJob.state == JobState.failed, TransferJob.op != "remove",
+            Artifact.removed_at.is_not(None))))
+    for job in jobs:
+        if job.op == DOWNLOAD:
+            dispatch._cleanup(session, job.tier_id, job.staging)
+        job.state, job.finished = JobState.cancelled, utcnow()
+        job.detail = "; ".join(filter(None, ("cancelled", job.detail)))[:room] + why
+    return jobs
 
 
 def queue_import(session: Session, artifact: Artifact, tier: Tier, found: FoundModel,

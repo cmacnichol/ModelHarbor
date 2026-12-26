@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from modelharbor import buildinfo
 from modelharbor.api import deps
 from modelharbor.api.auth import token_sha256
 from modelharbor.catalog import limits
@@ -81,6 +82,8 @@ class AgentOut(BaseModel):
     changed: str | None    # when it last became active or inactive
     doing: str | None      # what its last ping said
     version: str | None
+    commit: str | None     # the commit its build was made from
+    commit_note: str | None  # why that is not known or not all; both None: it did not say
     protocol: int | None
     needs_upgrade: bool
     os: str | None
@@ -91,6 +94,9 @@ class AgentOut(BaseModel):
 
 
 class LocalOut(BaseModel):
+    version: str            # the service's own build: the local agent is part of it
+    commit: str | None
+    commit_note: str | None
     active: bool
     last_pass: str | None
     works: list[str]        # tiers it works as their agent
@@ -192,7 +198,8 @@ def agent_out(session: Session, agent: Agent, cfg: Settings) -> AgentOut:
     return AgentOut(
         id=agent.id, name=agent.name, status=status_of(agent, cfg),
         last_ping=_iso(agent.last_ping), changed=_iso(agent.changed), doing=doing,
-        version=agent.version, protocol=agent.protocol,
+        version=agent.version, commit=agent.commit, commit_note=agent.commit_note,
+        protocol=agent.protocol,
         needs_upgrade=dispatch.too_old(agent, cfg),
         os=agent.os,
         tiers=[_report(name, info, name in set_here)
@@ -283,15 +290,13 @@ class InstallOut(BaseModel):
 @router.get("/install", response_model=InstallOut)
 def install(request: Request, cfg: SettingsDep) -> InstallOut:
     """Links and the install command for a host agent. Read-only, like the list."""
-    from modelharbor import __version__
-
     repo = cfg.agents.repo_url.rstrip("/")
     tag = (cfg.agents.release_tag or "").strip() or None
     ref = tag or DEFAULT_BRANCH
     blob = f"{repo}/blob/{ref}/deploy/agent"
     service = str(request.base_url).rstrip("/")
     return InstallOut(
-        version=__version__, ref=ref, ref_is_tag=tag is not None, service=service,
+        version=buildinfo.THIS.version, ref=ref, ref_is_tag=tag is not None, service=service,
         https=_https(service),
         uv_source=f"git+{repo}@{ref}#subdirectory=backend",
         common=f"{blob}/README.md", example=f"{blob}/agent.example.yml",
@@ -312,7 +317,9 @@ def agents(request: Request, session: SessionDep, cfg: SettingsDep) -> AgentsOut
     worker = getattr(request.app.state, "worker", None)
     last = getattr(worker, "last_pass", None)
     tiers = list_tiers(session)
+    build = buildinfo.THIS
     local = LocalOut(
+        version=build.version, commit=build.commit, commit_note=build.commit_note,
         active=worker is not None and last is not None,
         last_pass=_iso(last),
         works=[t.name for t in tiers if t.local_agent and t.agent_id is None],

@@ -60,7 +60,7 @@ class TierAgentOut(BaseModel):
     mount: bool | None = None
     mount_source: str | None = None
     # The free and total bytes of the volume it has the tier on, as it last reported them (the
-    # local agent: read now); `space_free` None: it reports none. Old: three scheduled
+    # local agent: its last reading); `space_free` None: it reports none. Old: three scheduled
     # reports missed (issue 137).
     space_free: int | None = None
     space_total: int | None = None

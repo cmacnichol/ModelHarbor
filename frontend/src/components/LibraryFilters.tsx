@@ -1,10 +1,11 @@
 // The Library's structured filters (issue 142): format, quantization, the tiers holding a
-// verified copy, storage policy, engine types, tags, size and state flags, with a removable chip per choice. The
-// rules live in ../libraryFilter.ts; this only draws them.
+// verified copy, storage policy, engine types, model type, tags, size and state flags, with a removable
+// chip per choice. The rules live in ../libraryFilter.ts; this only draws them.
 import { useState } from "react";
 import type { Artifact, Tier } from "../api";
 import {
-  FLAGS, activeCount, chips, distinct, emptyFilters, followTag, hasTag, tagsInUse, toggleTag, type Filters, type Flag,
+  FLAGS, activeCount, chips, distinct, emptyFilters, followTag, hasTag, tagsInUse, toggleTag, typeName, typesInUse,
+  type Filters, type Flag,
 } from "../libraryFilter";
 import { worksWith } from "../engineChoice";
 import TagManager from "./TagManager";
@@ -22,8 +23,8 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
-function Checks({ values, chosen, onToggle, label }: {
-  values: string[]; chosen: string[]; onToggle: (v: string) => void; label?: (v: string) => string;
+function Checks<T extends string>({ values, chosen, onToggle, label }: {
+  values: T[]; chosen: T[]; onToggle: (v: T) => void; label?: (v: T) => string;
 }) {
   if (values.length === 0) return <span className="small muted">none in the library</span>;
   return (
@@ -70,6 +71,10 @@ export default function LibraryFilters({ rows, tiers, filters, onChange, onTagsC
           <Group title="Format">
             <Checks values={distinct(rows.map((a) => a.format))} chosen={filters.formats}
                     onToggle={(v) => onChange({ ...filters, formats: toggle(filters.formats, v) })} />
+          </Group>
+          <Group title="Model type">
+            <Checks values={typesInUse(rows)} chosen={filters.types} label={typeName}
+                    onToggle={(v) => onChange({ ...filters, types: toggle(filters.types, v) })} />
           </Group>
           <Group title="Quantization">
             <Checks values={distinct(rows.map((a) => a.quantization))} chosen={filters.quants}

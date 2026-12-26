@@ -40,6 +40,7 @@ flowchart LR
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
 | `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, workloads, jobs, transfer statistics and the source; request a move or a download; report usage); over HTTP, its client token check | 4 |
+| `buildinfo.py` | The version and commit this build reports ("Version and commit") | 4 |
 | `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp`; reading `Host` and `Origin` values | 2 |
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
@@ -69,6 +70,20 @@ A value saved on the Settings page is kept in the database and overrides the fil
 The `Dockerfile` builds one image with all three commands, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
+
+### Version and commit
+
+The version has one source, `version` in `backend/pyproject.toml`; `modelharbor.__version__` reads it from the installed package. The UI's own package has none: the UI shows what the service answers.
+
+A build also knows the commit it was made from. The wheel build hook asks Git, and writes the commit and whether `backend/` or `frontend/` had uncommitted changes into the wheel (`modelharbor/_build.json`, read by `buildinfo.py`). A build without Git, such as the image's, takes the commit from `MODELHARBOR_BUILD_COMMIT` (the Dockerfile's build argument `COMMIT`): all 40 characters, or the build fails. Otherwise the commit is reported as not known, with the reason:
+
+| Says | When |
+|---|---|
+| run from a checkout, not a build | `uv run` and other editable installs: the files may differ from the commit Git names, so none is claimed |
+| the build did not record it | A wheel or image built without Git and without the variable. `uv build` without `--wheel` is one: it builds the wheel from a source archive |
+| with uncommitted changes (beside a commit) | The checkout had changes that are not in that commit |
+
+It is shown by `--version` of the three commands, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`0.1.0+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
 
 ### The old workload table
 

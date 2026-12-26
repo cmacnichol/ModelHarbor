@@ -349,7 +349,7 @@ export default function Library({ visible, feed, onAddress }: {
     const noArchive = partialArchive(a, tiers);
     return (
       <div className="model-detail">
-        <h3>{a.label}</h3>
+        <h2>{a.label}</h2>
         <div className="small muted">{a.repo} {a.revision && <code>@{a.revision.slice(0, 8)}</code>}</div>
         {card && (
           <a className="small" href={card} title="Read the model card in Discover, at this model's commit and variant">
@@ -373,7 +373,7 @@ export default function Library({ visible, feed, onAddress }: {
         {noArchive && <p className="small warn-text">{noArchive}</p>}
         {(a.choose_projector?.length ?? 0) > 1 && <ProjectorChoice key={`projector-${a.id}`} artifact={a} onChosen={load} />}
         <RevisionHistory key={a.id} artifact={a} />
-        <h4>Copies</h4>
+        <h3>Copies</h3>
         <div className="tier-cell">
           {a.superseded || a.removed ? null : a.follows.length > 0 ? (
             <span
@@ -485,7 +485,7 @@ export default function Library({ visible, feed, onAddress }: {
           tier each, hottest first: green verified, amber outline transferring, amber partial, red missing, hollow no copy;
           the outlined one is the assigned tier.
         </details>
-        <h4>Model details</h4>
+        <h3>Model details</h3>
         <dl className="row-facts">
           <div className="phone-fact">
             <dt>Format</dt>
@@ -518,7 +518,7 @@ export default function Library({ visible, feed, onAddress }: {
         </dl>
         <EngineSupport key={`engines-${a.id}`} artifact={a}
           onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
-        <h4>Note</h4>
+        <h3>Note</h3>
         {openNote === a.id ? (
           <NoteEditor
             artifact={a}
@@ -538,7 +538,7 @@ export default function Library({ visible, feed, onAddress }: {
         )}
         {(!a.superseded || a.tags.length > 0) && (
           <>
-            <h4>Tags</h4>
+            <h3>Tags</h3>
             <TagEditor artifact={a} inUse={tagsInUse(rows ?? [])} onFilter={filterByTag}
               onSaved={(saved) => setRows((old) => old && old.map((x) => (x.id === saved.id ? saved : x)))} />
           </>
@@ -569,7 +569,7 @@ export default function Library({ visible, feed, onAddress }: {
   return (
     <div className="page library-page">
       <div className="row toolbar">
-        <h2>Library</h2>
+        <h1>Library</h1>
         <span className="muted">{shown.length}</span>
         <span className="spacer" />
         {removedCount > 0 && (

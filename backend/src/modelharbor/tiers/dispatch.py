@@ -1021,7 +1021,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         if row is not None and row.state != CopyState.verified and job.op != jobq.TRIM:
             if result.touched:
                 row.state = CopyState.partial
-            else:
+            elif not artifact.removed:   # a removed model's record goes with its removal job
                 session.delete(row)
         _cleanup(session, tier.id, job.staging)
         job.state, job.finished = JobState.cancelled, now

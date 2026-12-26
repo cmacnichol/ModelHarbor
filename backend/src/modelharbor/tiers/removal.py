@@ -155,10 +155,18 @@ def plan(session: Session, art: Artifact, cfg: Settings) -> Plan:
                                   "model first")
             else:
                 p.refusals.append(f"{who} is in use: {_in_use_text(r)}")
-        for job in session.scalars(select(TransferJob).where(TransferJob.artifact_id == g.id)):
+        jobs = session.scalars(select(TransferJob).where(
+            TransferJob.artifact_id == g.id).order_by(TransferJob.id)).all()
+        newest = {(job.op, job.tier_id): job for job in jobs}
+        for job in jobs:
             if job.state in CLAIMED_JOB_STATES:
                 p.refusals.append(f"{_a(job.op)} of {who} on {job.tier.name} is running: wait "
                                   "for it to finish, or cancel it")
+            elif (job.op == "download" and job.state == JobState.failed
+                    and newest[job.op, job.tier_id] is not job):
+                # A newer download to the tier stands for it, also in the list of jobs, where
+                # the user may not find this one to cancel it. The removal withdraws it.
+                continue
             elif job.op in USER_OPS and job.state in (JobState.queued, JobState.failed):
                 # The user's own click approved it, and it holds a copy record: the user
                 # cancels it, rather than a removal doing so behind their back.
