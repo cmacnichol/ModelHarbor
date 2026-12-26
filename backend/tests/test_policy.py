@@ -2,9 +2,13 @@
 
 import datetime as dt
 
+import pytest
+
 from modelharbor.tiers.policy import (
     TRANSFERRING,
     ArtifactView,
+    Blocked,
+    DependencyWait,
     Move,
     MoveStatus,
     TierSpec,
@@ -798,15 +802,19 @@ def test_a_step_only_the_in_use_guard_blocks_never_hides_one_that_needs_somebody
     assert held == MoveStatus("blocked", text, passes=True)
     for wait in (("guard", text), ("room", text), ("turn", text), None):
         assert not job_step("queued", wait, None, None, "r").passes
-    for step in (blocked_step(text), MoveStatus("failed", "x"), MoveStatus("pending", "x")):
+    guarded = blocked_step(Blocked("copy", "m", "mac-ssd", "request", text))
+    for step in (guarded, MoveStatus("failed", "x"), MoveStatus("pending", "x")):
         assert move_status([held, step]) == step == move_status([step, held])
     for step in (MoveStatus("running"), MoveStatus("waiting_room"), MoveStatus("queued")):
         assert move_status([step, held]) == held
 
 
 def test_only_queued_removals_make_a_wait_for_room():
-    assert blocked_step(TRANSFERRING).phase == "queued"   # an open transfer ends it
-    assert blocked_step("not enough room on mac-ssd").phase == "blocked"
+    def phase(reason):
+        return blocked_step(Blocked("copy", "m", "mac-ssd", "request", reason)).phase
+
+    assert phase(TRANSFERRING) == "queued"   # an open transfer ends it
+    assert phase("not enough room on mac-ssd") == "blocked"
     guard = ("guard", "waiting: the older revision on mac-ssd is in use")
     room = ("room", "waiting: making room on mac-ssd")
     assert job_step("queued", guard, "no agent", None, "r") == MoveStatus("blocked", guard[1])
@@ -817,6 +825,36 @@ def test_only_queued_removals_make_a_wait_for_room():
     assert job_step("proposed", None, None, None, "download instead").phase == "pending"
     assert job_step("running", None, None, "copying", "r", 3, 4).progress == 0.75
     assert job_step("running", None, None, None, "r", 3, 0).progress is None
+
+
+# ------------------------------------------------------------------ a dependency's transfer (351)
+@pytest.mark.parametrize("order", [["draft", "eyes"], ["eyes", "draft"]])
+def test_a_model_waits_for_another_transfer_of_a_dependency(order):
+    """The wait is a kind of its own, and nobody has to act: the model and that dependency
+    are not planned until the transfer has ended."""
+    def parts(archive):
+        return [art("m", 10, deps=order), art("eyes", 1),
+                art("draft", 1, copies={"nas-flash": "verified", "nas-archive": archive})]
+    move = Trigger("automation", moves=(Move("m", "mac-ssd"),))
+    p = evaluate(TIERS, parts("transferring"), move, NOW)
+    wait = next(b for b in p.blocked if b.alias == "m")
+    assert isinstance(wait, DependencyWait) and "transfer of draft" in wait.reason
+    assert blocked_step(wait) == MoveStatus("queued", wait.reason)
+    assert not {("copy", "m", "mac-ssd"), ("copy", "draft", "mac-ssd")} & set(ops(p))
+    p = evaluate(TIERS, parts("verified"), move, NOW)
+    assert not p.blocked and len(ops(p)) == 3
+
+
+def test_a_dependencys_transfer_hides_nothing_that_needs_somebody():
+    busy = {"nas-flash": "verified", "nas-archive": "transferring"}
+    move = Trigger("automation", moves=(Move("m", "mac-ssd"),))
+    for m, eyes, why in (
+            ({"nas-flash": "verified"}, {}, "dependency eyes cannot be promoted"),
+            ({}, {"nas-flash": "verified"}, "no verified source copy on a colder tier")):
+        for order in (["draft", "eyes"], ["eyes", "draft"]):
+            p = evaluate(TIERS, [art("m", 10, copies=m, deps=order), art("draft", 1, copies=busy),
+                                 art("eyes", 1, copies=eyes)], move, NOW)
+            assert blocked(p)[("copy", "m", "mac-ssd")] == why, (order, why)
 
 
 # ------------------------------------------------------------------ rule 12: update copies

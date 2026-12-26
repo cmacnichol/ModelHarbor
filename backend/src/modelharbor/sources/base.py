@@ -102,6 +102,9 @@ class VariantInfo(BaseModel):
     # The engines the repository says it is for (sources/engine_hint.py), by the registry's
     # names; empty: it names none, and a new entry starts with the format's default.
     engines: list[str] = []
+    # The format this variant's entry in the library is recorded with, when that is not
+    # `format` (catalog/updates.library_format). Set by the API, never by a source.
+    library_format: str | None = None
 
     def with_projector(self, path: str) -> VariantInfo:
         """This variant with the projector at `path` in place of the chosen one. KeyError

@@ -8,10 +8,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
+from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep
+from modelharbor.catalog import updates
 from modelharbor.config import Settings
+from modelharbor.db import get_session
 from modelharbor.sources.base import (
     FormatFilter,
     ModelDetail,
@@ -29,6 +32,7 @@ router = APIRouter(prefix="/api/sources/hf", tags=["sources"])
 
 SourceDep = Annotated[Source, Depends(deps.hf_source)]
 SettingsDep = Annotated[Settings, Depends(deps.settings)]
+SessionDep = Annotated[Session, Depends(get_session)]
 
 
 def source_http_error(e: SourceError) -> HTTPException:
@@ -69,9 +73,14 @@ def search(
 
 
 @router.get("/models/{repo:path}", response_model=ModelDetail)
-def detail(repo: str, src: SourceDep, hw: HardwareDep, revision: str | None = None) -> ModelDetail:
+def detail(repo: str, src: SourceDep, hw: HardwareDep, session: SessionDep,
+           revision: str | None = None) -> ModelDetail:
     with reading_source():
-        return fill_model_type(src, src.detail(repo, revision, hw.memory_budget_gb))
+        found = fill_model_type(src, src.detail(repo, revision, hw.memory_budget_gb))
+    variants = [v.model_copy(update={
+        "library_format": updates.library_format(session, v, found.variants)})
+        for v in found.variants]
+    return found.model_copy(update={"variants": variants})
 
 
 @router.get("/card/{repo:path}", response_class=PlainTextResponse)

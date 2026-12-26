@@ -2229,6 +2229,7 @@ The last update check (docs/tiering.md, "Updates").
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
 | `engines` | list[string] | no | `[]` |
+| `library_format` | string \| null | no |  |
 
 ### ViewsClaimIn
 
