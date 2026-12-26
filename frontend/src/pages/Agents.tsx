@@ -9,11 +9,13 @@ import {
   type AgentInstall,
   type Agents,
   type AgentTierReport,
+  type Build,
   type Engine,
   type HostAgent,
 } from "../api";
 
 import { guessOs, installCommand, refNote } from "../agentInstall";
+import { commitText } from "../buildText";
 
 const MIN_TOKEN = 24;
 
@@ -99,6 +101,17 @@ function Engines({ engines }: { engines: Engine[] }) {
   );
 }
 
+// The version, and the commit it was built from (the whole of it in the title).
+function BuildCell({ b, children }: { b: Build; children?: React.ReactNode }) {
+  return (
+    <dd title={b.commit ?? undefined}>
+      {b.version ?? "—"}
+      {b.version !== null && <span className="muted"> · {commitText(b)}</span>}
+      {children}
+    </dd>
+  );
+}
+
 function CopyBlock({ label, text }: { label: string; text: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -163,7 +176,7 @@ function InstallPanel() {
 function CreatedBox({ created, onDone }: { created: AgentCreated; onDone: () => void }) {
   return (
     <section className="side-box created">
-      <h3>Token for {created.agent.name}</h3>
+      <h2>Token for {created.agent.name}</h2>
       <p className="warn-text small">
         This token is shown once. Copy it now: the service keeps only its hash and cannot show it again.
       </p>
@@ -261,7 +274,7 @@ function AgentCard({
     <section className="side-box agent">
       <div className="row page-head">
         <span>
-          <strong>{a.name}</strong> <StatusBadge status={a.status} />
+          <h2 className="name">{a.name}</h2> <StatusBadge status={a.status} />
           {a.needs_upgrade && (
             <span className="badge warn" title="Its protocol is older than this service accepts for jobs">
               needs upgrade
@@ -288,10 +301,9 @@ function AgentCard({
         </div>
         <div>
           <dt>Version</dt>
-          <dd>
-            {a.version ?? "—"}
+          <BuildCell b={a}>
             {a.protocol !== null && <span className="muted"> · protocol {a.protocol}</span>}
-          </dd>
+          </BuildCell>
         </div>
         <div>
           <dt>OS</dt>
@@ -302,7 +314,7 @@ function AgentCard({
           <dd>{a.chosen_by.join(", ") || <span className="muted">no tier chose it</span>}</dd>
         </div>
       </dl>
-      <h4>Tiers it reports</h4>
+      <h3>Tiers it reports</h3>
       {a.tiers.length === 0 ? (
         <p className="small muted">None reported yet.</p>
       ) : (
@@ -343,11 +355,11 @@ function AgentCard({
           </tbody>
         </table>
       )}
-      <h4>Engines</h4>
+      <h3>Engines</h3>
       <Engines engines={a.engines} />
       {editing && (
         <div className="replace">
-          <h4>Replace token</h4>
+          <h3>Replace token</h3>
           <p className="small warn-text">The old token stops working at once; a job it is running stops.</p>
           <TokenForm
             withName={false}
@@ -402,13 +414,13 @@ export default function AgentsPage() {
     act(() => api.removeAgent(a.id));
   }
 
-  if (!data) return <div className="page muted">{error ?? "Loading…"}</div>;
+  if (!data) return <div className="page"><h1>Agents</h1><p className="muted">{error ?? "Loading…"}</p></div>;
   const local = data.local;
 
   return (
     <div className="page agents">
       <div className="row page-head">
-        <h2>Agents</h2>
+        <h1>Agents</h1>
         <button onClick={() => setAdding(true)} disabled={adding || created !== null}>Add agent</button>
       </div>
       <p className="muted small">
@@ -423,7 +435,7 @@ export default function AgentsPage() {
 
       {adding && (
         <section className="side-box">
-          <h3>Add agent</h3>
+          <h2>Add agent</h2>
           <TokenForm
             withName
             submitLabel="Add agent"
@@ -441,7 +453,7 @@ export default function AgentsPage() {
       <section className="side-box agent">
         <div className="row page-head">
           <span>
-            <strong>Local agent</strong>{" "}
+            <h2 className="name">Local agent</h2>{" "}
             <span className={`badge agent-${local.active ? "active" : "inactive"}`}>
               {local.active ? "active" : "inactive"}
             </span>
@@ -456,6 +468,10 @@ export default function AgentsPage() {
             <dd title={local.last_pass ?? undefined}>{local.last_pass ? since(local.last_pass) : "none yet"}</dd>
           </div>
           <div>
+            <dt>Version of this service</dt>
+            <BuildCell b={local} />
+          </div>
+          <div>
             <dt>Does the file work of</dt>
             <dd>{local.works.join(", ") || <span className="muted">no tier</span>}</dd>
           </div>
@@ -466,7 +482,7 @@ export default function AgentsPage() {
         </dl>
         {local.tiers.length > 0 && (
           <>
-            <h4>Access to its tiers</h4>
+            <h3>Access to its tiers</h3>
             <table className="agent-tiers">
               <thead>
                 <tr>
@@ -487,7 +503,7 @@ export default function AgentsPage() {
             </table>
           </>
         )}
-        <h4>Engines on this machine</h4>
+        <h3>Engines on this machine</h3>
         <Engines engines={local.engines} />
       </section>
 

@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
-from sqlalchemy import func, inspect, select, text, update
+from sqlalchemy import and_, func, inspect, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
@@ -138,10 +139,10 @@ def blocked(session: Session, job: TransferJob) -> str | None:
 
 def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     """`blocked` with what kind of wait it is (policy.JobWait): "room" only while removals
-    on the tier are queued or running, which is what the job then waits for; "guard" when
-    nothing queued clears it."""
+    on the tier are queued or running, which is what the job then waits for; "in_use" when
+    the in-use guard holds it and no other guard does; "guard" when nothing queued clears it."""
     from modelharbor.tiers import dispatch, engines
-    from modelharbor.tiers.state import in_use_ids, in_use_reasons, unknown_load
+    from modelharbor.tiers.state import unknown_load
 
     serving = job.tier.role == TierRole.serving
     removes = job.op in ("remove", TRIM)
@@ -155,40 +156,53 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
         return "guard", f"waiting: {why}"   # the fresh read would release the job
     if removes:
         return None  # the planner checks the remaining removal guards at claim time
-    busy = in_use_ids(session) if replaced else set()
-    held = {c.artifact_id for c in replaced} & busy
-    if held and release.by_user(job) and held <= release.front_door_only(session):
-        # On the serving tier the front door is asked for it just before the files change
-        # (issue 267). No engine reads any other tier, so nothing is unloaded for those.
-        if serving and (why := release.refusal(session, job.artifact.alias)):
-            return "guard", f"waiting: {why}"
-    elif held:
-        return "guard", (f"waiting: the older revision on {job.tier.name} is in use, and "
-                         f"this {job.op} replaces it in place")
-    uses = in_use_reasons(session) if serving and shared else {}
-    for c in shared:
-        if any(r.kind == "loaded" for r in uses.get(c.artifact_id, ())):
-            return "guard", (f"waiting: {c.artifact.label} is loaded, and this {job.op} "
-                             "replaces a file it shares")
+    why = _in_use(session, job, replaced, shared if serving else [])
+    in_use: tuple[JobWait, str] | None = ("in_use", f"waiting: {why}") if why else None
     if job.op == IMPORT:
-        return None
+        return in_use
     making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
         TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
         TransferJob.artifact_id != job.artifact_id,
         TransferJob.state.in_(OPEN_JOB_STATES)))
     if job.op != DOWNLOAD:
         # A copy that needed room waits for the removals that make it.
-        return ("room", f"waiting: making room on {job.tier.name}") if making_room else None
+        return in_use or (
+            ("room", f"waiting: making room on {job.tier.name}") if making_room else None)
     room = _room(session, job.tier, excluding=job.artifact_id)
-    if room is None or job.bytes_total <= room[0]:
-        return None
+    if room is None or job.bytes_total <= room[0] or (in_use and making_room):
+        return in_use
     # A download does not wait for removals; it starts once there is room. Removals queued
-    # on the tier may make it, so it is a wait for room; with none, nothing queued will.
+    # on the tier may make it, so it is a wait for room; with none, nothing queued will, and
+    # that is said before the in-use guard, which ends by itself.
     kind: JobWait = "room" if making_room else "guard"
     if job.tier.role == TierRole.archive:
         return kind, archive_wait(job.tier.name, room, job.bytes_total)
     return kind, (f"waiting: {job.tier.name} has {size_text(max(room[0], 0))} free under "
                   f"its budget and this needs {size_text(job.bytes_total)}")
+
+
+def _in_use(session: Session, job: TransferJob, replaced: list[Copy],
+            shared: list[Copy]) -> str | None:
+    """Why the in-use guard holds a job that writes a copy, or None: an older revision it
+    replaces in place is in use, or a model that lists one of the files it writes is loaded."""
+    from modelharbor.tiers.state import in_use_ids, in_use_reasons
+
+    held = {c.artifact_id for c in replaced} & (in_use_ids(session) if replaced else set())
+    if held and release.by_user(job) and held <= release.front_door_only(session):
+        # On the serving tier the front door is asked for it just before the files change
+        # (issue 267). No engine reads any other tier, so nothing is unloaded for those.
+        if job.tier.role == TierRole.serving and (
+                why := release.refusal(session, job.artifact.alias)):
+            return why
+    elif held:
+        return (f"the older revision on {job.tier.name} is in use, and this {job.op} "
+                "replaces it in place")
+    uses = in_use_reasons(session) if shared else {}
+    for c in shared:
+        if any(r.kind == "loaded" for r in uses.get(c.artifact_id, ())):
+            return (f"{c.artifact.label} is loaded, and this {job.op} replaces a file it "
+                    "shares")
+    return None
 
 
 def _copy_row(session: Session, job: TransferJob) -> Copy | None:
@@ -296,9 +310,26 @@ def _snoozed(last: TransferJob | None, settings: auto.Automation, rule: str) -> 
     """The user dismissed or cancelled this rule's last job recently: leave it alone."""
     if last is None or rule in auto.APPROVED_RULES or last.state != JobState.cancelled:
         return False
-    if not (last.detail or "").endswith("by the user") or last.finished is None:
+    said = last.detail or ""
+    # "cancelled; ...": the user cancelled it, and its agent went silent before it stopped
+    # (dispatch.expire).
+    if not said.endswith("by the user") and not said.startswith("cancelled; "):
+        return False
+    if last.finished is None:
         return False
     return utcnow() - last.finished < dt.timedelta(days=settings.dismiss_days)
+
+
+def change_open(session: Session, job: TransferJob, **values) -> bool:
+    """Change a job nothing runs yet, unless its state changed since it was read: an agent
+    may have claimed it, or the user approved or cancelled it, in the same moment. One
+    conditional UPDATE, so a job that runs is never ended here. The job is read again."""
+    got = session.execute(
+        update(TransferJob)
+        .where(TransferJob.id == job.id, TransferJob.state == job.state)
+        .values(**values).execution_options(synchronize_session=False))
+    session.refresh(job)
+    return got.rowcount == 1
 
 
 def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
@@ -306,8 +337,16 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     wanted action that has none, and withdraw proposed and queued jobs nobody wants any
     more (the assignment changed, a rule was switched off, or a guard now blocks them)."""
     out = Reconciled()
+    # One at a time: a worker pass and a request in the same moment would each make a job for
+    # the same action. The write holds the row (on SQLite, the database) until the commit.
+    session.execute(update(Tier).where(Tier.role == TierRole.serving).values(id=Tier.id)
+                    .execution_options(synchronize_session=False))
     moves.settle(session)
+    out.cancelled += _withdraw_failed_of_removed(session)
     session.flush()
+    # Read before the actions, since an agent may end a job in between: that one then still
+    # counts as open here, and is not made a second time from copies read before it ended.
+    jobs = session.scalars(select(TransferJob).order_by(TransferJob.id)).all()
     actions, proposal = wanted(session, idle_days)
     if proposal is None:
         out.warnings.append("no serving tier: nothing is moved")
@@ -316,7 +355,6 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
     out.waiting, out.warnings = proposal.blocked, proposal.warnings
     settings = auto.load(session)
     arts, tiers = _ids(session)
-    jobs = session.scalars(select(TransferJob).order_by(TransferJob.id)).all()
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
 
     def decide(action: Action) -> str:
@@ -342,14 +380,15 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
             continue  # still wanted, but no verified source
         decision = decide(action) if action is not None else None
         if action is None or (action.enables is not None and decision == "hold"):
-            job.state, job.finished = JobState.cancelled, utcnow()
-            job.detail = ("no longer needed, or blocked by a guard" if action is None else
-                          f"the promotion of {action.enables} it made room for is not going ahead")
-            out.cancelled.append(job)
+            why = ("no longer needed, or blocked by a guard" if action is None else
+                   f"the promotion of {action.enables} it made room for is not going ahead")
+            if change_open(session, job, state=JobState.cancelled, finished=utcnow(),
+                           detail=limits.cut(why, TransferJob.detail)):
+                out.cancelled.append(job)
             continue
-        if job.state == JobState.proposed and decision == "queue":
-            job.state = JobState.queued  # the rule is now automatic, or the promotion approved
-            out.queued.append(job)
+        if job.state == JobState.proposed and decision == "queue" and change_open(
+                session, job, state=JobState.queued):
+            out.queued.append(job)   # the rule is now automatic, or the promotion approved
 
     # Promotions before the removals that make room for them, so those can follow them.
     for key, action in sorted(actions.items(), key=lambda kv: kv[1].enables is not None):
@@ -372,6 +411,36 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         latest[key] = job
         (out.queued if decision == "queue" else out.proposed).append(job)
     session.commit()
+    return out
+
+
+def _withdraw_failed_of_removed(session: Session) -> list[TransferJob]:
+    """Cancel the failed jobs of models removed from the library: nothing but a removal runs
+    for one (`_not_removed`), so none of them can be retried. A failed removal stays, for the
+    user's Retry finishes it. On every pass, so jobs an older version left go as well.
+
+    No copy record changes here: what a job left on its tier goes with the removal of that
+    copy, and what a download fetched, kept for a Retry, goes on the cleanup list. The reason
+    it failed is kept behind "cancelled; ", as for a claim that ran out while cancelling, so a
+    late result is still taken (dispatch.apply) and files it placed get a copy record."""
+    from modelharbor.tiers import dispatch
+
+    why = "; the model was removed from the library"
+    room = limits.size(TransferJob.detail) - len(why)
+    jobs = list(session.scalars(
+        select(TransferJob).join(Artifact, TransferJob.artifact_id == Artifact.id).where(
+            TransferJob.state == JobState.failed, TransferJob.op != "remove",
+            Artifact.removed_at.is_not(None))))
+    out = []
+    for job in jobs:
+        detail = "; ".join(filter(None, ("cancelled", job.detail)))[:room] + why
+        # A late result may end it in the same moment (dispatch.apply): that one stands.
+        if not change_open(session, job, state=JobState.cancelled, finished=utcnow(),
+                           detail=detail):
+            continue
+        if job.op == DOWNLOAD:
+            dispatch._cleanup(session, job.tier_id, job.staging)
+        out.append(job)
     return out
 
 
@@ -602,17 +671,31 @@ def _check_redownload(session: Session, job: TransferJob) -> None:
     if busy is not None:
         raise ValueError(f"{art.alias} is already downloading to {busy.tier.name}")
     row = _copy_row(session, job)
-    if row is not None and row.state != CopyState.missing:
+    # A partial copy is what the download is to replace, as a copy would have been.
+    if row is not None and row.state not in (CopyState.missing, CopyState.partial):
         raise ValueError(f"{job.tier.name} already has a copy of {art.label} ({row.state.value})")
 
 
 def list_jobs(session: Session, limit: int = 50) -> list[TransferJob]:
-    return list(session.scalars(
-        select(TransferJob)
-        .options(selectinload(TransferJob.artifact), selectinload(TransferJob.tier),
-                 selectinload(TransferJob.source_tier))
-        .order_by(TransferJob.id.desc()).limit(limit)
-    ))
+    """Newest first: every job that waits for an agent or for the user (proposed, queued,
+    running, cancelling or failed), however old, and the newest `limit` of the others, which
+    are done or cancelled. A failed job with a newer one for the same operation, artifact and
+    tier counts with those others: the newer one stands for the action now, as in `reconcile`,
+    so the old failure leaves the list as a finished job does.
+
+    The table only grows and the Transfers page polls, so only the jobs listed are loaded."""
+    query = select(TransferJob).options(
+        selectinload(TransferJob.artifact), selectinload(TransferJob.tier),
+        selectinload(TransferJob.source_tier))
+    latest = select(func.max(TransferJob.id)).group_by(
+        TransferJob.op, TransferJob.artifact_id, TransferJob.tier_id).correlate(None)
+    waiting = session.scalars(query.where(or_(
+        TransferJob.state.in_((*OPEN_JOB_STATES, JobState.proposed)),
+        and_(TransferJob.state == JobState.failed, TransferJob.id.in_(latest))))).all()
+    # By id, not by state: a job that ends between the two reads is listed once, not lost.
+    others = session.scalars(query.where(TransferJob.id.not_in([j.id for j in waiting]))
+                             .order_by(TransferJob.id.desc()).limit(limit)).all()
+    return sorted((*waiting, *others), key=lambda j: j.id, reverse=True)
 
 
 def cancel(session: Session, job: TransferJob) -> None:
@@ -706,27 +789,52 @@ def retry(session: Session, job: TransferJob, idle_days: int = 14) -> None:
 
 
 def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging",
-                     only_cancelling: bool = False) -> int:
-    """Jobs the local agent was running when the service stopped did not finish; mark
-    them failed. Host agents' jobs keep their lease (docs/host-agent.md)."""
-    from modelharbor.catalog.models import CLAIMED_JOB_STATES, StagingCleanup
+                     running: Collection[str] | None = None) -> int:
+    """End the jobs and scans the local agent had claimed and nothing runs any more: a job as
+    failed (one the user cancelled, as cancelled), a scan as failed. `running` is None at the
+    start of the service, when none of them runs; between its jobs the agent passes the
+    claims it still has in hand, and those are left alone (LocalAgent.settle). A copy record
+    a job had begun to change files of is unconfirmed, as after a lost host agent. Host
+    agents' jobs and scans keep their lease (docs/host-agent.md). Returns how many ended."""
+    from modelharbor.catalog.models import (
+        CLAIMED_JOB_STATES,
+        Scan,
+        ScanState,
+        StagingCleanup,
+    )
     from modelharbor.tiers import dispatch
 
-    stuck = session.scalars(select(TransferJob).where(
-        TransferJob.state.in_((JobState.cancelling,) if only_cancelling else CLAIMED_JOB_STATES),
-        TransferJob.agent_id.is_(None))).all()
-    for job in stuck:
-        cancelling = job.state == JobState.cancelling
-        job.state, job.finished = (JobState.cancelled if cancelling else JobState.failed,
-                                   utcnow())
-        job.detail = ("cancelled by the user" if cancelling else
-                      "interrupted: the service stopped while this job was running")
-        if job.op == IMPORT:
-            release_import(session, job, None if cancelling else job.detail)
-            drop_import_entry(session, job)
+    mine = running or ()
+    ended = 0
+    for job in session.scalars(select(TransferJob).where(
+            TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_(None))).all():
+        if job.claim_id in mine:
             continue
-        if job.untouched is False:   # it had begun to delete or replace files
+        cancelling = job.state == JobState.cancelling
+        # A conditional UPDATE, so a claim that ends or is cancelled meanwhile stays as it is.
+        got = session.execute(
+            update(TransferJob)
+            .where(TransferJob.id == job.id, TransferJob.state == job.state,
+                   TransferJob.claim_id == job.claim_id)
+            .values(state=JobState.cancelled if cancelling else JobState.failed,
+                    finished=utcnow(), detail=(
+                        "cancelled by the user" if cancelling else
+                        "interrupted: the service stopped while this job was running"
+                        if running is None else
+                        "interrupted: the local agent ended this job early, and how it ended "
+                        "could not be saved"))
+            .execution_options(synchronize_session=False))
+        if got.rowcount != 1:
+            continue
+        session.refresh(job)
+        ended += 1
+        begun = job.untouched is False   # to delete, replace or move files
+        if begun or job.op == "remove":
+            # A removal claimed by an older version did not record it, so its files may be gone.
             dispatch.unconfirm(session, job)
+        if job.op == IMPORT:
+            _end_import(session, job, begun, None if cancelling else job.detail)
+            continue
         row = _copy_row(session, job)
         if job.op == "copy" or (job.op == DOWNLOAD and cancelling):
             # A copy does not resume, nor does a cancelled download: its staging goes.
@@ -740,5 +848,35 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
             else:
                 session.delete(row)  # nothing was renamed into place: no copy exists
+    for scan in session.scalars(select(Scan).where(
+            Scan.state == ScanState.running.value, Scan.agent_id.is_(None))).all():
+        if scan.claim_id in mine:
+            continue
+        # It changed no file, so nothing is unconfirmed; the user scans again.
+        why = ("the service stopped while this scan was running" if running is None else
+               "the local agent ended this scan early, or its result could not be saved")
+        got = session.execute(
+            update(Scan)
+            .where(Scan.id == scan.id, Scan.state == ScanState.running.value,
+                   Scan.claim_id == scan.claim_id)
+            .values(state=ScanState.failed.value, finished=utcnow(),
+                    detail=f"interrupted: {why}; nothing was recorded: scan again")
+            .execution_options(synchronize_session=False))
+        session.refresh(scan)
+        ended += got.rowcount
     session.commit()
-    return len(stuck)
+    return ended
+
+
+def _end_import(session: Session, job: TransferJob, begun: bool, error: str | None) -> None:
+    """An import nothing runs any more. Once it had begun to move files, some may be in the
+    library folder: `dispatch.unconfirm` left its copy record there as partial."""
+    if begun:
+        found = session.scalars(select(FoundModel).where(
+            FoundModel.artifact_id == job.artifact_id, FoundModel.tier_id == job.tier_id,
+            FoundModel.state == FoundState.new.value)).first()
+        if found is not None:
+            found.import_error = limits.cut(error, FoundModel.import_error)
+    else:
+        release_import(session, job, error)
+    drop_import_entry(session, job)

@@ -711,6 +711,34 @@ def status(seen: dt.datetime | None, reachable: bool, now: dt.datetime,
     return "reachable" if reachable else "not reachable"
 
 
+def needs_user(session: Session, job: TransferJob, interval_s: float,
+               now: dt.datetime) -> bool:
+    """Whether something no coming report ends keeps a copy that `job` replaces in use, so that
+    somebody has to act: a load that a front door keeps resident, a load by the last report of
+    an engine that has gone quiet (`stale` above), or an engine profile written by hand."""
+    from modelharbor.tiers import dispatch
+    from modelharbor.tiers.state import InUse, with_dependencies
+
+    twice = reported_twice(session)
+    direct: dict[int, list[InUse]] = {}
+    for row in session.scalars(select(EngineState).where(
+            EngineState.loaded.is_(True), EngineState.artifact_id.is_not(None),
+            counted(EngineState.agent_id))):
+        # Its rows are written anew by each report in which the engine answered.
+        if (row.agent_id, row.engine, row.artifact_id) not in twice and (
+                row.resident or status(row.seen, True, now, interval_s) == "stale"):
+            direct.setdefault(row.artifact_id, []).append(
+                InUse("loaded", row.engine, drafts=not row.scoped))
+    for p in session.scalars(select(EngineProfile).where(
+            EngineProfile.active.is_(True), EngineProfile.agent_id.is_(None),
+            EngineProfile.artifact_id.is_not(None))):
+        direct.setdefault(p.artifact_id, []).append(InUse("profile", f"{p.engine}/{p.name}"))
+    if not direct:
+        return False
+    kept = with_dependencies(session, direct)
+    return any(c.artifact_id in kept for c in dispatch.changed_copies(session, job))
+
+
 def counted(agent_id: ColumnElement) -> ColumnElement[bool]:
     """Rows (EngineState, EngineProfile) whose reports count: the local agent's, hand-written
     ones, and those of every agent whose last hello was not refused for its protocol. A

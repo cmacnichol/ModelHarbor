@@ -1,5 +1,6 @@
 """The model type recorded with an artifact (issue 285; docs/model-browser.md, "Model type"):
-what writes it, what never clears it, and that nothing but the Library and MCP reads it."""
+what writes it, what never clears it, and what does not read it. The one decision that does,
+the update rule's, is in test_embedding_updates.py."""
 
 from __future__ import annotations
 
@@ -152,11 +153,11 @@ def test_the_update_rule_records_the_type(tmp_path):
     client, worker, hub, _ = _updates_env(tmp_path)
     _install(hub, ("flash",))
     hub.commit(REV2)
-    Typed(hub, "embedding")
+    Typed(hub, "reranker")
     _set(client, update="auto")
     worker.tick()
     assert _current(client)["revision"] == REV2
-    assert _stored()["m"] == "embedding"
+    assert _stored()["m"] == "reranker"
 
 
 def test_a_revision_made_current_again_keeps_its_own_type_or_takes_the_newer_ones(tmp_path):
@@ -315,7 +316,7 @@ def test_a_database_from_before_model_types_is_upgraded_at_startup(checks):  # n
             client.get("/api/catalog/artifacts").json()] == [("four", "unknown")]
     assert _stored("four") == {"four": None}
     Typed(hub, "embedding")
-    [checked] = client.post("/api/catalog/updates/check").json()
+    [checked] = client.post("/api/catalog/updates/check").json()["checked"]
     assert checked["model_type"] == "embedding" and _stored("four") == {"four": "embedding"}
 
 
@@ -333,7 +334,7 @@ def test_the_catalog_and_mcp_return_the_type(env):  # noqa: F811
 
 def test_the_type_changes_nothing_that_decides_about_copies_or_serving(env):  # noqa: F811
     """The same policy, proposal, removal preview, in-use state and front-door inventory,
-    whatever the type."""
+    whatever the type. (The update rule, outside the policy engine, does read it.)"""
     client, _, _, sc = env
     _set(client, archive="propose", idle="propose", demand="propose", pressure="propose")
     ids = [_add("m", on=("ssd", "flash")), _add("n", on=("flash",)), _add("o", on=("ssd",))]

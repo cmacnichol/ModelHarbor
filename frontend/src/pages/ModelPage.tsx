@@ -6,12 +6,14 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import DownloadPanel from "./DownloadPanel";
+import { cardHeadings } from "../cardHeadings";
 import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
+import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -84,7 +86,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
         // "Update check"); the page's own read changes nothing, so it asks for it.
         api
           .checkUpdatesFor(d.repos)
-          .then((checked) => checked.length > 0 && loadLibrary(d.repos))
+          .then((out) => out.checked.length > 0 && loadLibrary(d.repos))
           .catch(() => undefined);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
@@ -164,6 +166,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     return (
       <div className="model-page">
         {back}
+        <h1 className="visually-hidden">{repo}</h1>
         <div className="error">{error}</div>
         {at.revision && (
           <p className="small">
@@ -177,6 +180,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
     return (
       <div className="model-page">
         {back}
+        <h1 className="visually-hidden">{repo}</h1>
         <div className="muted">Loading {repo}…</div>
       </div>
     );
@@ -254,7 +258,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
         <div className="model-main">
           <section>
             <div className="row section-head">
-              <h3>Download options</h3>
+              <h2>Download options</h2>
               <button
                 disabled={busy !== null}
                 onClick={() =>
@@ -401,7 +405,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
 
           <section ref={cardSection}>
             <div className="row section-head">
-              <h3>Model card</h3>
+              <h2>Model card</h2>
               <button
                 disabled={busy !== null || !card}
                 onClick={() => run("summarize", () => api.summarize(repo), setSummary)}
@@ -422,7 +426,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 <div className="muted">Loading card…</div>
               ) : card ? (
                 // Cards are untrusted: their HTML is rendered only after sanitizing.
-                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize]}>
+                <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw, rehypeSanitize, cardHeadings]}>
                   {stripFrontMatter(card)}
                 </Markdown>
               ) : (
@@ -434,7 +438,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
 
         <aside className="model-side">
           <section className="side-box">
-            <h4>Details</h4>
+            <h2 className="label">Details</h2>
             <dl className="facts">
               {facts
                 .filter(([, v]) => v)
@@ -447,7 +451,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
             </dl>
           </section>
           <section className="side-box">
-            <h4>In your library</h4>
+            <h2 className="label">In your library</h2>
             {library?.length === 0 && <p className="muted small">Not in the catalog yet.</p>}
             {library?.map((a) => (
               <div key={a.label} className="lib-entry">
@@ -478,9 +482,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   >
                     A newer revision is on the source.
                     {a.update.state === "available" &&
-                      (updateMode === "auto"
+                      (appliesItself(a, updateMode)
                         ? ` The update rule applies it automatically: it downloads the newer commit, then replaces ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`
-                        : ` Update in the Library, or Download this variant, applies it: the new files replace ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead.`)}
+                        : ` Update in the Library, or Download this variant, applies it: the new files replace ${a.alias} in place on every tier that holds it, each waiting while the model is in use. Tick Hold revision in the Library to keep this revision instead. ${asksFirstText(a, updateMode)} ${updateWarning(a)}`)}
                     {a.update.state === "held" &&
                       ` Held at ${(a.revision ?? "").slice(0, 8)}: it is not updated in place. Untick Hold revision in the Library to update it, or download the newer commit as a new alias.`}
                     {a.update.state === "retired" &&
@@ -630,7 +634,7 @@ function Bars({
 function List({ title, items }: { title: string; items: string[] }) {
   return (
     <div>
-      <h4>{title}</h4>
+      <h3>{title}</h3>
       <ul>
         {items.map((i) => (
           <li key={i}>{i}</li>

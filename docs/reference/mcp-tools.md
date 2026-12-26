@@ -92,10 +92,12 @@ No parameters.
 
 ### list_jobs
 
-Recent transfer jobs, newest first: op (copy, remove, download, import), model,
-tier, state (proposed, queued, running, done, failed, cancelled), the rule or
-request behind it, why, and progress in bytes. `waiting` lists actions a guard
-holds back, with the reason. A proposed job waits for the user's approval.
+Transfer jobs, newest first: op (copy, remove, download, import), model, tier,
+state (proposed, queued, running, cancelling, done, failed, cancelled), the rule or
+request behind it, why, and progress in bytes. Every job that is not over is listed,
+however old, a failed one included; `limit` counts only those done or cancelled, and
+failed ones a newer job has replaced. `waiting` lists actions a guard holds back,
+with the reason. A proposed job waits for the user's approval.
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|
@@ -216,8 +218,8 @@ proposed request; list_jobs shows it.
 
 ### list_moves
 
-Show recent move requests and the transfer jobs carrying them out, with their
-states and any reason a job is waiting.
+Show every open move request and the recent closed ones, and the transfer jobs
+as list_jobs gives them, with their states and any reason a job is waiting.
 
 No parameters.
 

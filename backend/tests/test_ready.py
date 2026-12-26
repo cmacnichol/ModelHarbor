@@ -1219,12 +1219,15 @@ def test_inventory_lists_models_by_alias_with_every_matching_draft(env, draft_pa
         session.commit()
     assert _inventory(sc) == {"target": {
         "alias": "target", "revision": f"target@{REV}", "format": "mlx", "engines": ["omlx"],
-        "suggested_engines": [], "bytes": 2048, "on_serving_tier": False, "dependencies": [],
+        "suggested_engines": [], "incompatible_engines": [], "bytes": 2048,
+        "on_serving_tier": False, "dependencies": [],
         "drafts": [
             {"alias": "matching-draft", "revision": f"matching-draft@{REV}",
-             "engines": ["omlx"], "bytes": 2048, "on_serving_tier": False},
+             "engines": ["omlx"], "incompatible_engines": [], "bytes": 2048,
+             "on_serving_tier": False},
             {"alias": "other-draft", "revision": f"other-draft@{REV}", "engines": ["omlx"],
-             "bytes": 2048, "on_serving_tier": True, "file": "ssd/hf/org/other-draft"},
+             "incompatible_engines": [], "bytes": 2048, "on_serving_tier": True,
+             "file": "ssd/hf/org/other-draft"},
         ]}}
 
 
@@ -1462,7 +1465,8 @@ def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):
         listed = out["models"][0]
         assert (listed["bytes"], listed["files"]) == (2048, {"model": main})
         assert listed["drafts"] == [{"alias": "bundled", "revision": f"bundled@{REV}",
-                                     "engines": ["omlx"], "bytes": 100,
+                                     "engines": ["omlx"], "incompatible_engines": [],
+                                     "bytes": 100,
                                      "on_serving_tier": True, "file": mtp}]
 
         def prepare(body):

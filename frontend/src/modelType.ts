@@ -21,6 +21,9 @@ const LABEL: Record<ModelType, string> = {
   unknown: "Unknown type",
 };
 
+export const MODEL_TYPES = Object.keys(LABEL) as ModelType[]; // in the order lists show them
+export const isModelType = (type: string): type is ModelType => (MODEL_TYPES as string[]).includes(type);
+
 // What a Discover search can ask for: "any", or a type the source has tasks for.
 export type TypeFilter = "any" | Exclude<ModelType, "other" | "unknown">;
 export const TYPE_FILTERS: { value: TypeFilter; label: string }[] = [

@@ -10,7 +10,7 @@ import re
 from pathlib import PurePosixPath
 
 from sqlalchemy import null, select, update
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from modelharbor.agent.scan import Found
 from modelharbor.agent.views import is_view_path
@@ -47,11 +47,14 @@ def queue_scan(session: Session, tier: Tier) -> Scan:
 
 
 def scan_wait(scan: Scan, settings: Settings) -> str | None:
-    """Why an open scan has no agent to run it now, naming the agent it waits for, or None
-    (docs/host-agent.md, "Scans and imports")."""
-    from modelharbor.tiers.dispatch import scan_runner
+    """Why an open scan has no agent to run it now, naming the agent it waits for, or what
+    the local agent is busy with; None when it can start (docs/host-agent.md, "Scans and
+    imports")."""
+    from modelharbor.tiers.dispatch import local_turn, scan_runner
 
-    return scan_runner(scan, settings)[1]
+    who, why = scan_runner(scan, settings)
+    session = object_session(scan)
+    return why or (local_turn(session, who) if session is not None else None)
 
 
 def park_scans(session: Session, settings: Settings) -> None:
@@ -61,8 +64,13 @@ def park_scans(session: Session, settings: Settings) -> None:
     for scan in session.scalars(select(Scan).where(Scan.state.in_(
             (ScanState.queued.value, ScanState.waiting.value)))):
         why = scan_wait(scan, settings)
-        if why is not None:
-            scan.state, scan.detail = ScanState.waiting.value, limits.cut(why, Scan.detail)
+        if why is not None:   # unless an agent took it, or the user cancelled it, meanwhile
+            session.execute(
+                update(Scan)
+                .where(Scan.id == scan.id, Scan.state == scan.state)
+                .values(state=ScanState.waiting.value, detail=limits.cut(why, Scan.detail))
+                .execution_options(synchronize_session=False))
+            session.refresh(scan)
     session.commit()
 
 

@@ -6,12 +6,14 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.engine import make_url
+
+from modelharbor.listen import parse_host, parse_origin
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GB = 1_000_000_000
@@ -180,6 +182,53 @@ class Settings(BaseModel):
     # point); the model folder it opens is the root joined with the tier's folder. Overrides
     # the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths").
     local_roots: dict[str, str] = Field(default_factory=dict)
+    # The names and addresses this service is reached by, without scheme or port, as browsers,
+    # host agents, other clients and a reverse proxy send them in `Host`. A request under any
+    # other is refused (403); `localhost` and the loopback addresses are always known. Empty: a
+    # service listening on the network, or behind a single-sign-on proxy, answers to every name
+    # and warns at start; any other answers to the loopback names only.
+    # MODELHARBOR_ALLOWED_HOSTS (comma-separated) overrides it.
+    allowed_hosts: list[str] = Field(default_factory=list)
+    # Origins (scheme, name and port, such as `https://harbor.example.lan`) whose pages may
+    # change things, besides the service's own page. Needed when a reverse proxy does not pass
+    # on the original `Host`: then the address the UI is opened at.
+    # MODELHARBOR_ALLOWED_ORIGINS (comma-separated) overrides it.
+    allowed_origins: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _allowed_from_environment(cls, data: Any) -> Any:
+        """For an install without a harbor.yml, such as a container."""
+        if isinstance(data, dict):
+            for key, value in (("allowed_hosts", os.environ.get("MODELHARBOR_ALLOWED_HOSTS")),
+                               ("allowed_origins",
+                                os.environ.get("MODELHARBOR_ALLOWED_ORIGINS"))):
+                if value:
+                    data = data | {key: [v for v in map(str.strip, value.split(",")) if v]}
+        return data
+
+    # An entry that could never match would lock its user out without a word, so it is an error.
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _host_names(cls, value: list[str]) -> list[str]:
+        out = []
+        for entry in value:
+            host = parse_host(entry) or parse_host(f"[{entry}]")   # an IPv6 address
+            if host is None or host[1] is not None:
+                raise ValueError(f"allowed_hosts: {entry!r} is not a host name or address; "
+                                 "write it without scheme, port or path (harbor.example.lan)")
+            out.append(host[0])
+        return out
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _origins(cls, value: list[str]) -> list[str]:
+        out = [entry.removesuffix("/") for entry in value]
+        for entry in out:
+            if parse_origin(entry) is None:
+                raise ValueError(f"allowed_origins: {entry!r} is not an origin; write scheme, "
+                                 "name and port only (https://harbor.example.lan)")
+        return out
 
     # Secrets: environment only, never config files or CLI arguments.
     @property

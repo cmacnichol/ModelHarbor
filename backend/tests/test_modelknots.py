@@ -117,6 +117,16 @@ def test_a_test_does_not_make_a_model_wanted(env, knots):  # noqa: F811
     assert shown["requests_30d"] == 1 and shown["last_used"]
 
 
+def test_the_housekeeping_thread_leaves_tests_out_too(env, knots):  # noqa: F811
+    client, worker, _ = env
+    _set(client, demand="propose", demand_uses=1)
+    _add("m")
+    knots.test(requests=5)
+    _use("m", 5)
+    worker._housekeep()   # what the running service does; tick() is for tests
+    assert _jobs(client) == [] and _view(client)["requests_30d"] == 0
+
+
 def test_without_a_modelknots_every_request_counts(env):  # noqa: F811
     client, worker, _ = env
     _add("m")

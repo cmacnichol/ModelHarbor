@@ -17,6 +17,7 @@ from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.catalog import engine_support, limits, serving, updates
 from modelharbor.catalog import tags as tagging
+from modelharbor.catalog.artifact_type import asks_first
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import (
@@ -96,6 +97,9 @@ class UpdateOut(BaseModel):
     files: list[str]             # the paths that differ from the lock
     checked_at: str
     error: str | None = None     # the source's reason, with state "error"
+    # With the update rule on automatic, this update still waits for the user's approval: an
+    # embedding model, or a model type the source has not settled.
+    asks_first: bool = False
 
 
 class ArtifactOut(BaseModel):
@@ -156,7 +160,8 @@ def update_out(a: Artifact) -> UpdateOut | None:
         return None
     return UpdateOut(state=a.update_state, latest_revision=a.update_revision,
                      files=list(a.update_files or []),
-                     checked_at=a.update_checked_at.isoformat(), error=a.update_error)
+                     checked_at=a.update_checked_at.isoformat(), error=a.update_error,
+                     asks_first=asks_first(a.model_type))
 
 
 @dataclass
@@ -201,7 +206,8 @@ def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
                    cfg: Settings | None = None) -> dict[int, ArchiveOut]:
     """Each artifact's archive state: archived (its archive copy is verified), not archived
     yet (a copy is proposed, queued or running, or nothing plans one), or waiting with the
-    reason a guard gives. Empty with no archive tier."""
+    reason a guard gives. The detail says when the copy there is only partial, and when its
+    failed job waits for Retry. Empty with no archive tier."""
     archive = session.scalars(select(Tier).where(Tier.role == TierRole.archive)).first()
     if archive is None:
         return {}
@@ -242,17 +248,40 @@ def archive_states(session: Session, rows: list[Artifact], idle_days: int = 14,
         proposal = current_proposal(session, idle_days)
         why = {b.alias: b.reason for b in (proposal.blocked if proposal else [])
                if b.op == "copy" and b.tier == archive.name}
+        planned = {x.alias for x in (proposal.actions if proposal else [])
+                   if x.op == "copy" and x.tier == archive.name}
         rule = auto.load(session).archive
+        partial = {a.id for a in rest if any(
+            c.tier_id == archive.id and c.state == CopyState.partial for c in a.copies)}
+        failed = _failed_ops(session, archive, partial)
         for a in rest:
+            state: Literal["not archived yet", "waiting"] = "not archived yet"
+            detail = None
             if a.label in why:
-                out[a.id] = ArchiveOut(state="waiting", detail=why[a.label])
+                state, detail = "waiting", why[a.label]
+            elif failed.get(a.id) == "download" or (a.id in failed and a.label in planned):
+                # A failed copy no rule asks for any more would be withdrawn, not run.
+                detail = f"its {failed[a.id]} failed: Retry it in Transfers"
             elif not any(c.state == CopyState.verified for c in a.copies):
-                out[a.id] = ArchiveOut(state="not archived yet",
-                                       detail="no verified copy to archive yet")
-            else:
-                out[a.id] = ArchiveOut(state="not archived yet", detail=(
-                    "the archive rule is off" if rule == "off" else None))
+                detail = "no verified copy to archive yet"
+            elif rule == "off" and a.label not in planned:
+                detail = "the archive rule is off"
+            if a.id in partial:
+                detail = "; ".join(filter(None, (
+                    f"the copy on {archive.name} is partial and does not count", detail)))
+            out[a.id] = ArchiveOut(state=state, detail=detail)
     return out
+
+
+def _failed_ops(session: Session, tier: Tier, ids: set[int]) -> dict[int, str]:
+    """Of the artifacts in `ids`, those whose last copy or download to `tier` failed and so
+    waits for the user's Retry, with which of the two it was."""
+    if not ids:
+        return {}
+    last = {j.artifact_id: j for j in session.scalars(select(TransferJob).where(
+        TransferJob.tier_id == tier.id, TransferJob.op.in_(("copy", "download")),
+        TransferJob.artifact_id.in_(ids)).order_by(TransferJob.id))}
+    return {i: j.op for i, j in last.items() if j.state == JobState.failed}
 
 
 def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
@@ -668,18 +697,27 @@ class UpdateCheckIn(BaseModel):
     repos: list[str] | None = None
 
 
+class UpdateCheckOut(BaseModel):
+    checked: list[ArtifactOut]       # with the result just recorded, a source error included
+    rate_limited: bool = False       # the source refused a read for too many requests (429)
+    # Not looked at because of that: each keeps its previous result and stays due if it was.
+    not_reached: list[ArtifactOut] = []
+    retry_after: float | None = None  # seconds the source asked to wait, when it said so
+
+
 class UpdateStatusOut(BaseModel):
     last_check_at: str | None   # the most recent check of any artifact
     check_hours: float          # the update interval in effect; 0: only when asked
 
 
-@router.post("/updates/check", response_model=list[ArtifactOut])
+@router.post("/updates/check", response_model=UpdateCheckOut)
 def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.settings)],
                   src: Annotated[Source, Depends(deps.hf_source)],
-                  body: UpdateCheckIn | None = None) -> list[ArtifactOut]:
+                  body: UpdateCheckIn | None = None) -> UpdateCheckOut:
     """Check now (Check now in the Library): every current artifact with a source, or the
     one named. Reads the source and records what it found; queues nothing. Returns the
-    artifacts checked."""
+    artifacts checked. Stops at the source's first rate limit: the results before it are
+    kept, and the artifacts not reached are returned as they were."""
     if body is not None and body.artifact_id is not None:
         art = session.get(Artifact, body.artifact_id)
         if art is None:
@@ -695,20 +733,25 @@ def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.set
             q = q.where(Artifact.repo.in_(body.repos[:50]))
         rows = [a for a in session.scalars(q.order_by(Artifact.id))
                 if body is None or body.repos is None or updates.checkable(a)]
-    done = updates.check(session, src, rows, utcnow())   # commits per repository
-    if not done:
-        return []
-    ids = {a.id for a in done}
+    done = updates.check_now(session, src, rows, utcnow())   # commits per repository
+    if not done.artifacts and not done.not_reached:   # nothing to check
+        return UpdateCheckOut(checked=[])
+    ids, left = {a.id for a in done.artifacts}, set(done.not_reached)
     all_rows = session.scalars(
         select(Artifact)
         .options(selectinload(Artifact.copies), selectinload(Artifact.dependencies))
         .order_by(Artifact.alias, Artifact.id)).all()
     labels = {a.id: a.label for a in all_rows}
-    checked = [a for a in all_rows if a.id in ids]
+    shown = [a for a in all_rows if a.id in ids | left]
     users = dependents(session)
     usage = Usage.read(session, cfg)
-    archive = archive_states(session, checked, cfg.policy.idle_days, cfg)
-    return [_out(a, labels, users, usage, archive) for a in checked]
+    archive = archive_states(session, shown, cfg.policy.idle_days, cfg)
+    out = {a.id: _out(a, labels, users, usage, archive) for a in shown}
+    return UpdateCheckOut(
+        checked=[o for i, o in out.items() if i in ids],
+        not_reached=[o for i, o in out.items() if i in left],
+        rate_limited=done.limited is not None,
+        retry_after=done.limited.retry_after if done.limited is not None else None)
 
 
 @router.get("/updates/status", response_model=UpdateStatusOut)

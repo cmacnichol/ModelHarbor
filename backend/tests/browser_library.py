@@ -1,4 +1,4 @@
-"""Library acceptance in a real browser. Run as for browser_download_again.py."""
+"""Library acceptance in a real browser. How to run: README, "Browser checks"."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -303,7 +303,6 @@ def test_statistics_show_an_old_transfer_that_ends_behind_newer_jobs(library: Li
                               state=JobState.cancelled, rule="request", reason="newer",
                               finished=utcnow()) for _ in range(30))
         s.commit()
-    assert old not in [j["id"] for j in client.get("/api/jobs?limit=30").json()["jobs"]]
     page.goto("http://testserver/#transfers")
     page.get_by_text("Statistics", exact=True).click()
     expect(page.get_by_text("No transfer was done or failed in this period.")).to_be_visible()
@@ -311,7 +310,29 @@ def test_statistics_show_an_old_transfer_that_ends_behind_newer_jobs(library: Li
         job = s.get_one(TransferJob, old)
         job.state, job.finished = JobState.done, utcnow()
         s.commit()
+    assert old not in [j["id"] for j in client.get("/api/jobs?limit=30").json()["jobs"]]
     expect(page.get_by_role("row").filter(has_text="download")).to_be_visible(timeout=15000)
+
+
+def test_old_jobs_that_wait_stay_on_the_page_and_in_the_badge(library: Library) -> None:
+    page, client, _, _, _ = library
+    old = _start(client, alias="eight").json()["job"]["id"]
+    with new_session() as s:
+        job = s.get_one(TransferJob, old)
+        job.state, job.detail = JobState.failed, "the source went away"
+        same = {"artifact_id": job.artifact_id, "tier_id": job.tier_id, "rule": "request"}
+        s.add(TransferJob(op="copy", state=JobState.proposed, reason="asked long ago", **same))
+        s.flush()
+        s.add_all(TransferJob(op="remove", state=JobState.done, reason="newer",
+                              finished=utcnow(), **same) for _ in range(31))
+        s.commit()
+    page.goto("http://testserver/#transfers")
+    expect(page.get_by_label("1 need approval")).to_be_visible()
+    expect(page.get_by_role("button", name="Completed 30")).to_be_visible()
+    failed = page.get_by_role("listitem").filter(has_text="the source went away")
+    expect(failed.get_by_role("button", name="Retry")).to_be_visible()
+    asked = page.get_by_role("listitem").filter(has_text="asked long ago")
+    expect(asked.get_by_role("button", name="Approve")).to_be_visible()
 
 
 def test_library_model_type(library: Library) -> None:

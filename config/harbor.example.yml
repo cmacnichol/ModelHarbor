@@ -21,6 +21,19 @@
 # MODELHARBOR_DATABASE_URL in the environment overrides this value.
 database_url: sqlite:///data/modelharbor.db
 
+# Who may call the service, by what a browser sends (README, "Security"). In a container
+# without this file: MODELHARBOR_ALLOWED_HOSTS and MODELHARBOR_ALLOWED_ORIGINS, comma-separated,
+# which also override these.
+#
+# allowed_hosts: every name and address the service is reached by, without scheme or port, as
+# browsers, host agents, other clients and the reverse proxy use it. Any other is refused.
+# localhost and the loopback addresses are always known. Set it when the service listens on the
+# network or is behind a reverse proxy.
+allowed_hosts: []                # e.g. [harbor.example.lan, 192.0.2.10]
+# allowed_origins: the address the UI is opened at, only when a reverse proxy does not pass on
+# the original Host. Pages of every other origin can change nothing.
+allowed_origins: []              # e.g. ['https://harbor.example.lan']
+
 hardware:
   host: ai-01                    # inference host name
   memory_gb: 128

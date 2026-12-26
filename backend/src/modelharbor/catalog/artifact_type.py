@@ -3,8 +3,9 @@
 `Artifact.model_type` is empty until a source read settled it, and "unknown" once one did
 and found no type. In order: the task the repository names itself, else the type already
 recorded, else its base model's task. So a source that cannot be read, or names no task any
-more, never clears a type. For display and search only: nothing that decides about copies
-or serving reads it.
+more, never clears a type. For display and search, and for one decision about copies: with
+the update rule on automatic, an update `asks_first` for an embedding model (tiers/
+apply_update.py). Nothing else that decides about copies or serving reads it.
 """
 
 from __future__ import annotations
@@ -17,6 +18,14 @@ from modelharbor.sources.model_type import ModelType
 def known(art: Artifact | None) -> bool:
     """Whether the artifact has a type, "unknown" being none."""
     return art is not None and art.model_type not in (None, "unknown")
+
+
+def asks_first(kind: str | None) -> bool:
+    """Whether the update of a model of this type waits for the user with the update rule on
+    automatic too (docs/tiering.md, "Embedding models ask first"): an embedding model, and
+    one whose type no source read has settled. "unknown" is settled: the source was read and
+    names no type, so nothing says that this is an embedding model."""
+    return kind in (None, "embedding")
 
 
 def inherit(new: Artifact, old: Artifact) -> None:
@@ -42,12 +51,16 @@ class SourceType:
                 and not self._read:
             self._base, self._read = read_base_type(self._source, self._detail), True
 
-    def record(self, art: Artifact) -> None:
+    def of(self, art: Artifact) -> str | None:
+        """The type `record` leaves on `art`; None when nothing has settled it."""
         kind: ModelType | None = self._detail.summary.model_type
         if kind == "unknown":
             if known(art):
-                return
+                return art.model_type
             self.ask(art)
             kind = self._base
-        if kind is not None:   # None: the base could not be read, so nothing is settled
-            art.model_type = kind
+        # None: the base could not be read, so nothing is settled
+        return art.model_type if kind is None else kind
+
+    def record(self, art: Artifact) -> None:
+        art.model_type = self.of(art)

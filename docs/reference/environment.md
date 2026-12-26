@@ -12,12 +12,14 @@ Every environment variable the `modelharbor` package reads by name, and where. S
 | `MODELHARBOR_AGENT_CONFIG` | modelharbor/agent/config.py: default_config_path |
 | `MODELHARBOR_AGENT_TOKEN` | modelharbor/agent/config.py: load_secrets |
 | `MODELHARBOR_AGENT_TOKEN_FILE` | modelharbor/agent/config.py: load_secrets |
+| `MODELHARBOR_ALLOWED_HOSTS` | modelharbor/config.py: Settings._allowed_from_environment |
+| `MODELHARBOR_ALLOWED_ORIGINS` | modelharbor/config.py: Settings._allowed_from_environment |
 | `MODELHARBOR_BEHIND_SSO_PROXY` | modelharbor/config.py: Settings.behind_sso_proxy |
 | `MODELHARBOR_BERTH_TOKEN` | modelharbor/agent/cli.py: cmd_run |
 | `MODELHARBOR_CONFIG` | modelharbor/config.py: config_path<br>modelharbor/config.py: config_source |
 | `MODELHARBOR_DATABASE_URL` | modelharbor/config.py: load_settings |
 | `MODELHARBOR_HOME` | modelharbor/config.py: config_path<br>modelharbor/config.py: home_dir |
-| `MODELHARBOR_HOST` | modelharbor/app.py: build_parser |
+| `MODELHARBOR_HOST` | modelharbor/app.py: default_host |
 | `MODELHARBOR_LLM_API_KEY` | modelharbor/config.py: Settings.llm_api_key |
 | `MODELHARBOR_LOG_LEVEL` | modelharbor/logs.py: default_level |
 | `MODELHARBOR_MCP_TOKEN` | modelharbor/mcp_server.py: client_token |

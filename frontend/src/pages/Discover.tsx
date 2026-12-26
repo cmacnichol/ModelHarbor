@@ -120,6 +120,7 @@ export default function Discover({
       )}
       {/* Kept mounted while a model page is open, so the search and scroll position survive. */}
       <section className="results-pane" hidden={!!repo}>
+        <h1 className="visually-hidden">Discover</h1>
         <div className="searchbar">
           <input
             autoFocus={!repo}

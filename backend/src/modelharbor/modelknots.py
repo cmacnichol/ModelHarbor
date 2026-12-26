@@ -145,6 +145,7 @@ class Tests:
         if self._problem is not None:
             log.info("ModelKnots can be read again")
             self._problem = None
+        session.expire_all()  # other threads and requests wrote while it was asked
         for artifact, own in _by_artifact(session, tests):
             mark(session, artifact, own, now)
         session.commit()
