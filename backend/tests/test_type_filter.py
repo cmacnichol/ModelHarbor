@@ -82,7 +82,8 @@ def test_the_requests_of_a_type_are_its_tasks_times_the_formats():
                       "audio": 18}
     src = _source()
     src.search("m", ["any"], "downloads", 30, None, "image")
-    assert [c["filter"] for c in src.api.calls] == [[t] for t in TASKS["image"]]
+    # Sent side by side, so in any order.
+    assert sorted(c["filter"] for c in src.api.calls) == [[t] for t in sorted(TASKS["image"])]
 
 
 # ------------------------------------------------------------------ Any
