@@ -749,6 +749,7 @@ REFUSED_BELOW_5 = {
     ("POST", "/api/agent/access"): {"tiers": {}},
     ("GET", "/api/agent/tiers"): None,
     ("GET", "/api/agent/aliases"): None,
+    ("GET", "/api/agent/read-test"): None,
     ("GET", "/api/agent/jobs/next"): None,
     ("POST", "/api/agent/jobs/claim"): {},
     ("POST", "/api/agent/scans/claim"): None,
@@ -785,7 +786,8 @@ def test_an_agent_below_protocol_5_is_refused_on_every_route_but_hello_and_ping(
     for (method, path), body in REFUSED_BELOW_5.items():
         url = path.replace("{scan_id}", "1").replace("{job_id}", "1")
         r = client.request(method, url, json=body, headers=_auth(token),
-                           params={"artifact": "m", "name": "m"} if method == "GET" else None)
+                           params={"artifact": "m", "name": "m", "tier": "ssd"}
+                           if method == "GET" else None)
         assert r.status_code == 426, (method, path, r.status_code, r.text)
         assert r.json()["min_protocol"] == 5
         assert "speaks protocol 4; the service needs 5" in r.json()["detail"]

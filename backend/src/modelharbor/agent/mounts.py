@@ -38,6 +38,18 @@ def parse_proc_mounts(text: str) -> dict[str, str]:
     return out
 
 
+def parse_proc_types(text: str) -> dict[str, str]:
+    """/proc/self/mounts as mount point -> type of file system. A later line wins."""
+    rows = [line.split() for line in text.splitlines()]
+    return {_unescape(fields[1]): fields[2] for fields in rows if len(fields) >= 3}
+
+
+def parse_mount_types(text: str) -> dict[str, str]:
+    """The `mount` command's output (macOS) as mount point -> type of file system."""
+    found = [_MOUNT_LINE.match(line.strip()) for line in text.splitlines()]
+    return {m.group("point"): m.group("options").split(",")[0].strip() for m in found if m}
+
+
 def parse_mount_output(text: str) -> dict[str, str]:
     """The `mount` command's output (macOS) as mount point -> source."""
     out: dict[str, str] = {}
@@ -112,14 +124,41 @@ def _posix_table() -> dict[str, str]:
         return {}
 
 
+def _posix_types() -> dict[str, str]:
+    """Mount point -> type of file system on this machine, or {} when it cannot be read."""
+    try:
+        if sys.platform.startswith("linux"):
+            return parse_proc_types(Path("/proc/self/mounts").read_text(encoding="utf-8"))
+        out = subprocess.run(["mount"], capture_output=True, text=True, timeout=10,
+                             check=False)
+        return parse_mount_types(out.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return {}
+
+
+def _mount_of(path: str, table: dict[str, str]) -> str | None:
+    """The mount point in `table` that `path` is on."""
+    at = [p for p in table if p == "/" or path == p or path.startswith(p.rstrip("/") + "/")]
+    return max(at, key=len, default=None)
+
+
+def filesystem(folder: Path) -> str | None:
+    """The type of the file system a folder on Linux or macOS is on (`ext4`, `apfs`), or None
+    when that is not known."""
+    path = os.path.realpath(folder)
+    table = {} if os.name == "nt" else _posix_types()
+    point = _mount_of(path, table)
+    return None if point is None else table[point]
+
+
 # What is mounted from another host: `host:/export`, `//host/share`, `//user@host/share`.
 _REMOTE = re.compile(r"//[^/]|[^/\s]+:/")
 
 
 def remote_source(path: str, table: dict[str, str]) -> bool:
     """Whether the mount `path` is on, by the mount table alone, is a share of another host."""
-    at = [p for p in table if p == "/" or path == p or path.startswith(p.rstrip("/") + "/")]
-    return bool(at) and _REMOTE.match(table[max(at, key=len)]) is not None
+    point = _mount_of(path, table)
+    return point is not None and _REMOTE.match(table[point]) is not None
 
 
 def on_share(root: Path) -> bool:

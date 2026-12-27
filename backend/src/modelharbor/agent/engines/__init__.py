@@ -46,7 +46,9 @@ may hand a model to another engine without saying so reports None.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import threading
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -64,6 +66,8 @@ DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself"
 
 
 CAPABILITIES_VERSION = 1
+# One read at a time: a read that puts the counters back must not undo another one's.
+_READING = threading.Lock()
 
 
 @dataclass
@@ -171,12 +175,9 @@ def read(engine: Engine, roots: Mapping[str, Path], http: httpx.Client | None = 
         return {**base, "reachable": False, "error": f"no adapter for {engine.type}"}
     client = http or httpx.Client(timeout=5)
     try:
-        if counters:
+        from modelharbor.agent.engines.adapters import counters_unchanged
+        with _READING, contextlib.nullcontext() if counters else counters_unchanged():
             out = fn(engine, roots, client)
-        else:
-            from modelharbor.agent.engines.adapters import counters_unchanged
-            with counters_unchanged():
-                out = fn(engine, roots, client)
     except Exception as e:  # a broken adapter or engine reads as not reachable
         return {**base, "reachable": False, "error": f"{type(e).__name__}: {e}"[:200]}
     finally:

@@ -7,6 +7,8 @@ import pytest
 from databases import database_url, drop_test_databases
 from fastapi.testclient import TestClient
 
+from modelharbor.agent import runner
+from modelharbor.agent.local import LocalAgent
 from modelharbor.app import create_app
 from modelharbor.config import Settings, TierConfig
 from modelharbor.sources.base import (
@@ -17,6 +19,15 @@ from modelharbor.sources.base import (
     SourceUnavailable,
     VariantInfo,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_read_test(request, monkeypatch):
+    """An idle agent writes 4 GB to measure a drive: only test_read_speed.py lets it."""
+    if request.module.__name__ != "test_read_speed":
+        for agent in (runner.Agent, LocalAgent):
+            monkeypatch.setattr(agent, "measure_speed", lambda *args: None)
+
 
 # Repositories and a revision the fake source cannot read, and how it says so.
 MISSING_REPO, GATED_REPO, DOWN_REPO = "org/missing", "org/gated", "org/down"

@@ -700,6 +700,9 @@ export interface AgentTierReport {
   write_why: string | null;
   read_only: boolean; // set in the agent's agent.yml: expected, not an error
   read_only_set: boolean; // set read-only for it on the Tiers page: expected too
+  read_speed: number | null; // how fast its drive reads, in bytes per second
+  read_speed_at: string | null; // when the agent measured that
+  read_speed_why: string | null; // why it has not; null too when the agent does not say
   checked: string | null; // when the checks were received
   error: string | null; // a failed check, as shown ("Write failed: …")
 }

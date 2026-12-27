@@ -805,6 +805,26 @@ def peek(session: Session, settings: Settings, agent: Agent | None,
     return jobs[0] if jobs else None
 
 
+def read_test_hold(session: Session, settings: Settings, tier: Tier,
+                   agent: Agent | None) -> str | None:
+    """Why this agent (None: the local agent) is not to test how fast the tier's drive reads
+    now (issue 366): file work goes on there, or waits for the agent. A job or scan of the
+    agent begins only after its test, so a waiting one counts as begun."""
+    session.expire_all()
+    now = utcnow()
+    if tier_busy(session, tier.id):
+        return "a job runs on the tier"
+    if session.scalars(select(Scan.id).where(
+            Scan.tier_id == tier.id, Scan.state == ScanState.running.value)).first() is not None:
+        return "a scan runs on the tier"
+    ops = None if agent is None else tuple(agent.ops or OPS_V2)
+    if peek(session, settings, agent, ops) is not None:
+        return "a job waits for this agent"
+    if scan_candidates(session, settings, agent, now):
+        return "a scan waits for this agent"
+    return None
+
+
 class _Fail(Exception):
     pass
 

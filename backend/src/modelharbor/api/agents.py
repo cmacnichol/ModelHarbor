@@ -62,6 +62,9 @@ class TierReport(BaseModel):
     write_why: str | None = None
     read_only: bool = False        # set in the agent's agent.yml: expected, not an error
     read_only_set: bool = False    # set read-only for it on the Tiers page: expected too
+    read_speed: int | None = None  # how fast its drive reads, in bytes per second
+    read_speed_at: str | None = None   # when the agent measured that
+    read_speed_why: str | None = None  # why it has not; None too when the agent does not say
     checked: str | None = None     # when the service received the checks
     error: str | None = None       # a failed check, as shown ("Write failed: ...")
 
@@ -183,6 +186,9 @@ def _local_report(tier: Tier, cfg: Settings) -> TierReport:
                           info.get("read_why") if info.get("read") is None else None),
                       read=info.get("read"), read_why=info.get("read_why"),
                       write=info.get("write"), write_why=info.get("write_why"),
+                      read_speed=info.get("read_speed"),
+                      read_speed_at=info.get("read_speed_at"),
+                      read_speed_why=info.get("read_speed_why"),
                       checked=info.get("checked"), read_only_set=bool(tier.local_read_only),
                       error=dispatch.check_error(info, access.read_only(tier, None)))
 
