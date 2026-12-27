@@ -7,8 +7,10 @@ from __future__ import annotations
 import datetime as dt
 import errno
 import os
+import shutil
 import threading
 import time
+from concurrent import futures
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,29 @@ from modelharbor.agent import executor, mounts, runner, transfer
 from modelharbor.agent.spec import MARKER_FILE, JobSpec, Place
 from modelharbor.catalog.models import TransferJob, utcnow
 from modelharbor.db import new_session
+
+# How long one step may take on a busy machine. A test that passes never waits for it.
+SLOW_S = 30.0
+
+
+@pytest.fixture(autouse=True)
+def steady_space(monkeypatch):
+    """Free space stays what it was at the first look. The agent also sends a report when
+    1 GB comes or goes (test_space_recheck.py), and the tests of other workers share the
+    disk: they moved it by 0.8 GB during one of these tests."""
+    real, first = shutil.disk_usage, []
+
+    def disk_usage(path):
+        first.append(real(path))   # still raises for a folder that is not there
+        return first[0]
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+
+
+def _until(done, what: str) -> None:
+    deadline = time.monotonic() + SLOW_S
+    while not done():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
 
 
 def _counted(agent) -> list[dict]:
@@ -251,7 +276,7 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
     _markers(client, token, roots)
     agent = _host(client, token, roots)
     agent.hello()
-    agent.probe_timeout_s = 1.5   # long enough for the healthy tier on a busy machine
+    agent.probe_timeout_s = 1.5   # what the stalled share really costs the first pass
     original = os.scandir
     release = threading.Event()
     done = threading.Event()
@@ -260,7 +285,7 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
     def stalled(path):
         if path == roots["ssd"]:
             calls.append(path)
-            release.wait(20)
+            release.wait(3 * SLOW_S)
             done.set()
         return original(path)
 
@@ -276,18 +301,18 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
             assert not tiers["ssd"]["reached"] and "timed out" in tiers["ssd"]["why"]
             assert not tiers["flash"]["reached"]
             marker.write_bytes(kept)
-            assert agent.access_pass()
-            assert _reported(client)["flash"]["reached"]
-            assert len(calls) == 1  # never stack probes on a blocked share
+            # No look waits for the blocked share any more, so this is time for flash alone.
+            agent.probe_timeout_s = SLOW_S
+            _until(lambda: agent.access_pass() and _reported(client)["flash"]["reached"],
+                   "flash is reached")
+            _until(lambda: calls, "the share is listed")
+            assert len(calls) == 1 and not done.is_set()  # never stack probes on a blocked share
     finally:
         release.set()
-    assert done.wait(5)
+    assert done.wait(SLOW_S)
     # The old probe may still be unwinding. Only a new probe can restore reach.
-    deadline = time.monotonic() + 10
-    while not _reported(client)["ssd"]["reached"]:
-        assert time.monotonic() < deadline
-        agent.access_pass()
-        time.sleep(0.01)
+    _until(lambda: agent.access_pass() and _reported(client)["ssd"]["reached"],
+           "ssd is reached again")
 
 
 def test_directory_timeout_and_recovery_with_marker_still_visible(world, monkeypatch):  # noqa: F811
@@ -317,19 +342,34 @@ def test_directory_timeout_and_recovery_with_marker_still_visible(world, monkeyp
 # ------------------------------------------------------------------ issue 303, during a job
 class Stalled:
     """A share that stops answering: listing `root` blocks until `answer`, as a call on a
-    hung mount does. Counts the listings that blocked."""
+    hung mount does. Counts the listings that blocked.
 
-    def __init__(self, monkeypatch, root: Path):
+    The deadline of a look passes for the blocked listing alone, as soon as the other tiers
+    have answered: no test waits for it, and no slow disk makes a healthy tier miss it.
+    test_stalled_share_does_not_hide_other_tier_changes has a real deadline."""
+
+    def __init__(self, monkeypatch, agent, tier: str, root: Path):
         self.gone, self.back = threading.Event(), threading.Event()
+        self.listing = threading.Event()
         self.blocked = 0
         real = os.scandir
 
         def scandir(path="."):
             if self.gone.is_set() and Path(path) == root:
                 self.blocked += 1
-                self.back.wait(20)
+                self.listing.set()
+                self.back.wait(3 * SLOW_S)
             return real(path)
+
+        def wait(calls, timeout):
+            stuck = agent._probes._calls.get(tier)
+            if not self.gone.is_set() or stuck not in calls:
+                return futures.wait(calls, timeout)
+            assert self.listing.wait(SLOW_S)
+            futures.wait([c for c in calls if c is not stuck], timeout)
+            return futures.wait(calls, 0)
         monkeypatch.setattr(os, "scandir", scandir)
+        monkeypatch.setattr("modelharbor.agent.probes.wait", wait)
 
     def stop(self) -> None:
         self.back.clear()
@@ -349,7 +389,7 @@ def busy(world, monkeypatch):  # noqa: F811
     _markers(client, token, roots)
     agent = _host(client, token, roots)
     agent.hello()
-    agent.probe_timeout_s = 1.5   # long enough for the healthy tier on a busy machine
+    agent.probe_timeout_s = SLOW_S
     probes: list[str] = []
     real = runner.write_probe
 
@@ -357,7 +397,7 @@ def busy(world, monkeypatch):  # noqa: F811
         probes.append(Path(root).parent.name)
         real(root, name)
     monkeypatch.setattr(runner, "write_probe", write_probe)
-    share = Stalled(monkeypatch, roots["flash"])
+    share = Stalled(monkeypatch, agent, "flash", roots["flash"])
     yield client, agent, roots, _counted(agent), probes, share
     share.answer()
 
@@ -373,13 +413,6 @@ WORK = {
     "download to it": lambda a: setattr(a, "job", _job("download", "flash", None)),
     "scan of it": lambda a: setattr(a, "scan", {"scan": 1, "claim": "c", "tier": "flash"}),
 }
-
-
-def _until(done, what: str) -> None:
-    deadline = time.monotonic() + 5
-    while not done():
-        assert time.monotonic() < deadline, what
-        time.sleep(0.01)
 
 
 @pytest.mark.parametrize("start", WORK.values(), ids=WORK.keys())
@@ -480,7 +513,7 @@ def test_the_pages_show_the_stalled_share_while_its_copy_still_runs(busy, monkey
 
     def copy_one(*args):
         copying.set()
-        share.back.wait(20)
+        share.back.wait(3 * SLOW_S)
         return real(*args)
     monkeypatch.setattr(transfer, "_copy_one", copy_one)
     _assign(client, _artifact(roots), "ssd")
@@ -490,13 +523,13 @@ def test_the_pages_show_the_stalled_share_while_its_copy_still_runs(busy, monkey
     loop = threading.Thread(target=agent._access_loop)
     work.start()
     try:
-        assert copying.wait(5)
+        assert copying.wait(SLOW_S)
         loop.start()
         _until(lambda: not _reported(client)["flash"]["reached"], "the tier is not reached")
         assert _jobs(client) == [("copy", "ssd", "running", "ai-01")] and work.is_alive()
         assert share.blocked == 1
         share.answer()
-        work.join(10)
+        work.join(SLOW_S)
         assert not work.is_alive()
         _until(lambda: _reported(client)["flash"]["reached"], "the tier is reached again")
         assert _jobs(client) == [("copy", "ssd", "done", "ai-01")]
@@ -505,9 +538,9 @@ def test_the_pages_show_the_stalled_share_while_its_copy_still_runs(busy, monkey
         share.answer()
         agent.stop.set()
         agent.access_wake.set()
-        work.join(10)
+        work.join(SLOW_S)
         if loop.ident is not None:
-            loop.join(10)
+            loop.join(SLOW_S)
 
 
 def test_a_removed_marker_is_reported_after_a_look_with_no_job(world):  # noqa: F811
