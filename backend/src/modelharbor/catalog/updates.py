@@ -38,9 +38,9 @@ from modelharbor.sources.variants import (
     build_folder,
     has_weights,
     is_projector,
-    is_split_main,
     is_table,
     is_trunk,
+    split_files,
 )
 
 log = logging.getLogger("modelharbor.updates")
@@ -227,13 +227,13 @@ def _fitting(art: Artifact, mine: Sequence[VariantInfo]) -> list[VariantInfo]:
         if trunks:
             return [v for v in mine if trunks <= {f.path for f in v.files}]
         mine = [v for v in mine if not any(is_trunk(f.path) for f in v.files)]
-        # A split build is followed by its main file in the same way: its label passes to
-        # a complete build added later, its main file cannot.
-        mains = {p for p in include if is_split_main(p)}
+        # A split build is followed by its main files in the same way: its label passes to
+        # a complete build added later, its main files cannot.
+        mains = split_files(include)
         if mains:
             return [w for v in mine if mains <= {f.path for f in v.files}
                     and (w := own_table(art, v)) is not None]
-        mine = [v for v in mine if not any(is_split_main(f.path) for f in v.files)]
+        mine = [v for v in mine if not split_files(f.path for f in v.files)]
     if folder and art.format != "gguf":
         builds = [v for v in mine if v.key != "default"]
         if builds:
@@ -256,7 +256,7 @@ def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
     if not v.tables:
         # Offered no table now, but locked with one: its table is gone from the source.
         lost = any(is_table(p) for p in include if not _GLOB & set(p)) \
-            and any(is_split_main(f.path) for f in v.files)
+            and split_files(f.path for f in v.files)
         return None if lost else v
     mine = [t.path for t in v.tables
             if any(fnmatch.fnmatchcase(t.path, p) if _GLOB & set(p) else t.path == p

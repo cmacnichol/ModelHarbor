@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from alembic import command
 from databases import database_url, forget_version, on_postgresql
 from fastapi.testclient import TestClient
 from schema_shape import differences, shape
@@ -130,6 +131,60 @@ ADD_COLOUR = ('with op.batch_alter_table("artifact") as batch:',
               '    batch.add_column(sa.Column("colour", sa.String(9), nullable=False,'
               ' server_default="blue"))',
               '    batch.create_check_constraint("ck_colour", "length(colour) > 0")')
+
+
+# ------------------------------------------------------------------ what a migration changes
+def test_0002_gives_entries_the_whole_label_of_their_files(tmp_path):
+    """Issue 376: a label the parser cut is the whole one now, unless the entry's files do not
+    all carry it."""
+    engine = _engine(tmp_path)
+    with schema.exclusive(engine, foreign_keys=False) as conn:
+        command.upgrade(schema.config(conn), "0001")
+    mmproj = "mmproj-m-F16.gguf"
+    entries = {   # alias: (source, stored label, files, label after)
+        "p": ("huggingface", "Q4_K", ["m-Q4_K_P.gguf", mmproj], "Q4_K_P"),
+        "xxs": ("huggingface", "Q3_K", ["m-q3_k_xxs-00001-of-00002.gguf"], "Q3_K_XXS"),
+        "table": ("huggingface", "Q3_K",
+                  ["m-Q3_K_XXS-main.gguf", "engram/m-engram-BF16.gguf"], "Q3_K_XXS"),
+        "plain": ("huggingface", "Q4_K", ["m.Q4_K.gguf"], "Q4_K"),
+        "medium": ("huggingface", "Q4_K_M", ["m-Q4_K_M.gguf"], "Q4_K_M"),
+        "merged": ("huggingface", "Q3_K", ["m-Q3_K.gguf", "m-Q3_K_XXS.gguf"], "Q3_K"),
+        "local": ("local", "Q4_K", ["m-Q4_K_P.gguf"], "Q4_K"),
+        "empty": ("huggingface", "Q4_K", [], "Q4_K"),
+    }
+    meta = MetaData()
+    meta.reflect(engine)
+    artifact, files, tier, found = (meta.tables[t] for t in (
+        "artifact", "artifact_file", "tier", "found_model"))
+
+    def row(table, **values):
+        return {c.name: _value(c, 1) for c in table.columns
+                if not c.nullable and c.name != "id"} | values
+
+    with engine.begin() as conn:
+        for n, (alias, (source, label, paths, _)) in enumerate(entries.items(), 1):
+            conn.execute(artifact.insert().values(row(
+                artifact, id=n, alias=alias, source=source, format="gguf", quantization=label)))
+            for path in paths:
+                conn.execute(files.insert().values(row(files, artifact_id=n, path=path)))
+        conn.execute(tier.insert().values(row(tier, id=1)))
+        for path, key, name in (("a", "Q4_K", "m-Q4_K_P.gguf"), ("b", "Q4_K", "m-Q4_K.gguf"),
+                                ("c", "Q4_K", "m-Q4_K_P.gguf"), ("c", "Q4_K_P", "m-Q4_K_P.gguf"),
+                                ("d", "Q4_K", "m-Q4_K_P-main.gguf")):
+            conn.execute(found.insert().values(row(
+                found, tier_id=1, path=path, key=key, quantization=key, format="gguf",
+                files=[{"path": name, "size": 1}, {"path": "m-ngram-Q8_0.gguf", "size": 1}],
+                extras=[], state="ignored")))
+    schema.upgrade(engine)
+    with engine.connect() as conn:
+        assert dict(conn.execute(text("SELECT alias, quantization FROM artifact")).all()) == {
+            alias: after for alias, (*_, after) in entries.items()}
+        assert conn.execute(text("SELECT path, key, quantization, state FROM found_model "
+                                 "ORDER BY path, key")).all() == [
+            ("a", "Q4_K_P", "Q4_K_P", "ignored"), ("b", "Q4_K", "Q4_K", "ignored"),
+            ("c", "Q4_K", "Q4_K", "ignored"), ("c", "Q4_K_P", "Q4_K_P", "ignored"),
+            ("d", "Q4_K_P", "Q4_K_P", "ignored")]
+    engine.dispose()
 
 
 # ------------------------------------------------------------------ models and migrations
