@@ -10,7 +10,7 @@ import pytest
 from databases import on_postgresql
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
@@ -35,6 +35,28 @@ def test_the_suite_runs_on_the_database_it_was_asked_for(client):
     db = client.get("/api/health").json()["database"]
     assert db == {"dialect": "postgresql" if on_postgresql() else "sqlite",
                   "foreign_key_violations": 0}
+
+
+def test_the_service_is_live_while_its_database_is_away(settings, monkeypatch):
+    """What the image's health check asks. An orchestrator restarts a container that fails it,
+    which would end the running jobs and not bring the database back. Requests that wait for the
+    database can hold every worker thread, so the answer needs none."""
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+
+    def away():
+        raise OperationalError("SELECT 1", {}, Exception("the server is gone"))
+
+    monkeypatch.setattr("modelharbor.app.new_session", away)
+    assert client.get("/api/health").status_code == 500
+
+    async def no_thread(*_, **__):
+        raise RuntimeError("every worker thread waits for the database")
+
+    monkeypatch.setattr("fastapi.routing.run_in_threadpool", no_thread)
+    monkeypatch.setattr("fastapi.dependencies.utils.run_in_threadpool", no_thread)
+    assert client.get("/api/tiers").status_code == 500
+    r = client.get("/api/live")
+    assert (r.status_code, r.json()) == (200, {"ok": True})
 
 
 def test_a_row_that_refers_to_a_missing_row_is_refused(client):

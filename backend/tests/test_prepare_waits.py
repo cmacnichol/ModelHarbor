@@ -1,4 +1,5 @@
-"""Which waits prepare answers with `202 preparing`, and which are refusals (issue 334).
+"""Which waits prepare answers with `202 preparing`, and which are refusals (issue 334), which of
+them only an unload ends, and that a model stays in the inventory through its update (issue 368).
 
 An update waits while the older revision is loaded. The front door unloads it, and a client asks
 for the model again before the next engine report: the wait ends by itself, so the request is to be
@@ -33,6 +34,8 @@ from modelharbor.catalog.models import (
     EngineState,
     JobState,
     MoveRequest,
+    Scan,
+    ScanState,
     Tier,
     TransferJob,
     UsageHour,
@@ -64,6 +67,19 @@ class Asking:
                        timeout=30, headers={"Authorization": f"Bearer {TOKEN}"},
                        json={"alias": alias, "draft": draft, "request_id": "t"})
         return r.status_code, r.json()
+
+    def listed(self) -> dict[str, dict]:
+        """The inventory, by alias."""
+        r = httpx.get(f"http://127.0.0.1:{self.listener.port}/v1/inventory", trust_env=False,
+                      timeout=30, headers={"Authorization": f"Bearer {TOKEN}"})
+        assert r.status_code == 200, r.text
+        return {m["alias"]: m for m in r.json()["models"]}
+
+    def unload(self, *args) -> bool:
+        """Whether a request that is held waits for an unload alone."""
+        status, answer = self(*args)
+        assert (status, answer["state"]) == (202, "preparing"), answer
+        return answer["waits_for_unload"]
 
     def refused(self, *args) -> str:
         status, answer = self(*args)
@@ -100,7 +116,8 @@ def test_a_request_is_held_while_an_update_waits_for_the_older_revision(world, a
     _waiting(world)
     world.berth.loads.clear()
     size = sum(len(data) for data in world.hub.commits[REV2].values())
-    held = {"state": "preparing", "done_bytes": 0, "total_bytes": size, "retry_after_s": 5}
+    held = {"state": "preparing", "done_bytes": 0, "total_bytes": size, "retry_after_s": 5,
+            "waits_for_unload": True}
     assert [ask() for _ in range(3)] == [(202, held)] * 3     # nothing has been reported yet
     assert world.weights() == OLD
     with new_session() as session:   # asking again makes neither requests nor jobs
@@ -482,3 +499,197 @@ def test_a_quiet_engine_is_waited_for_a_while(host, ask):  # noqa: F811
         row.seen = utcnow() - dt.timedelta(seconds=3.5 * host.settings.agents.engine_interval_s)
         session.commit()
     assert "is in use" in ask.refused()
+
+
+# ------------------------------------------------------------------ listed through an update (368)
+def _coming(ask, alias: str = "m") -> tuple[str, bool, bool]:
+    """The listed revision, whether it is on the serving tier, and whether it has files."""
+    model = ask.listed()[alias]
+    return model["revision"], model["on_serving_tier"], "files" in model
+
+
+@pytest.mark.parametrize("tiers", [("ssd", "flash", "archive"), ("ssd",), ("flash",)])
+def test_a_model_stays_listed_and_is_held_through_its_update(world, ask, tiers):  # noqa: F811
+    """From the click until the files are there, also while no copy of the newer revision is
+    verified, and while the download replaces the only copy of the older one."""
+    art = world.installed(*tiers)
+    assert _coming(ask)[0] == R1
+    seen = []
+    world.hub.on_fetch = lambda: seen.append((_coming(ask), ask()[0]))
+    world.update(art)
+    assert (_coming(ask), ask()[0]) == ((R2, False, False), 202)      # nothing has run yet
+    world.run(3)
+    assert seen and set(seen) == {((R2, False, False), 202)}          # while it downloads
+    assert ask()[0] == 200 and _coming(ask) == (R2, True, True)
+
+
+def test_an_update_that_failed_is_listed_and_refused_with_the_reason(host, ask):  # noqa: F811
+    """Somebody has to retry the download, so a request is not held. The older revision's files
+    may be half replaced by then: it had a verified copy, and has none."""
+    art = host.installed("flash")
+
+    def full() -> None:
+        raise OSError("disk full")
+
+    host.hub.on_fetch = full
+    host.update(art)
+    host.run(1)
+    with new_session() as session:
+        (job,) = session.scalars(select(TransferJob).where(TransferJob.op == "download"))
+        assert job.state == JobState.failed
+        session.scalars(select(Copy).where(Copy.artifact_id == art)).one().state = \
+            CopyState.partial
+        session.commit()
+        job = job.id
+    assert _coming(ask) == (R2, False, False)
+    reason = ask.refused()
+    assert reason.startswith("its download to flash failed: ") and "disk full" in reason
+
+    host.hub.on_fetch = None
+    assert host.client.post(f"/api/jobs/{job}/retry").status_code == 200
+    assert ask()[0] == 202
+    host.run(3)
+    assert ask()[0] == 200 and host.weights() == NEW
+
+
+def test_a_model_that_was_never_here_is_not_listed(host, ask):  # noqa: F811
+    """Its first download runs."""
+    seen = []
+    host.hub.on_fetch = lambda: seen.append(ask.listed())
+    r = _download(host.client, tier_id=_tier_id(host.client, "flash"))
+    assert r.status_code == 201, r.text
+    assert ask.listed() == {}
+    host.run(1)
+    assert seen and all(models == {} for models in seen)
+    assert set(ask.listed()) == {r.json()["artifact"]["alias"]}
+
+
+@pytest.mark.parametrize("action", ["retire", "remove"])
+def test_a_model_the_user_retired_or_removed_during_its_update_is_not_listed(
+        host, ask, action):  # noqa: F811
+    art = host.installed("ssd", "flash")
+    new = host.update(art)
+    assert set(ask.listed()) == {"m"}
+    with new_session() as session:
+        if action == "retire":
+            session.get(Artifact, new).assigned_tier = session.scalars(
+                select(Tier).where(Tier.name == "archive")).one()
+        else:
+            session.get(Artifact, new).removed_at = utcnow()
+        session.commit()
+    assert ask.listed() == {}
+    assert ask()[0] == 409
+
+
+def test_a_draft_stays_listed_through_its_update(host, ask):  # noqa: F811
+    art = host.installed("ssd", "flash")
+    big = _other(host, "big", needs=art, kind=DependencyKind.draft)
+    _real_file(host, big)
+    host.update(art)
+    (draft,) = ask.listed()["big"]["drafts"]
+    assert (draft["revision"], draft["on_serving_tier"], "file" in draft) == (R2, False, False)
+    assert ask.unload("big", "m") is False
+    host.run(3)
+    (draft,) = ask.listed()["big"]["drafts"]
+    assert draft["revision"] == R2 and "file" in draft
+
+
+# ------------------------------------------------------------------ what only an unload ends (368)
+def test_a_load_that_goes_on_is_said_to_be_all_that_is_waited_for(world, ask):  # noqa: F811
+    """Two workloads use `m` with other load settings. The first keeps the older revision
+    loaded, so nothing but its unload ends the wait of the second."""
+    _waiting(world)
+    for _ in range(3):
+        assert ask.unload() is True
+        world.run()
+    world.berth.loads.clear()      # the front door unloads it, because it was told
+    world.run(2)
+    assert ask()[0] == 200 and world.weights() == NEW
+
+
+def _agent_gone(world) -> None:  # noqa: F811
+    with new_session() as session:
+        for agent in session.scalars(select(Agent)):
+            agent.last_ping, agent.active = utcnow() - dt.timedelta(hours=1), False
+        session.commit()
+
+
+def _agent_busy(world) -> None:  # noqa: F811
+    """The host agent copies another model, and it runs one job at a time."""
+    _archiving(_other(world, "else"))
+
+
+def _agent_scans(world) -> None:  # noqa: F811
+    with new_session() as session:
+        session.add(Scan(tier=session.scalars(select(Tier).where(Tier.name == "flash")).one(),
+                         state=ScanState.running.value, claim_id="s1",
+                         agent_id=session.scalars(select(Agent.id)).one(),
+                         lease_until=utcnow() + dt.timedelta(minutes=10)))
+        session.commit()
+
+
+def _resting(world) -> None:  # noqa: F811
+    """The agent gave the job back, and it is not handed out again yet."""
+    with new_session() as session:
+        session.get(TransferJob, world.ssd_job()["id"]).not_before = \
+            utcnow() + dt.timedelta(minutes=5)
+        session.commit()
+
+
+@pytest.mark.parametrize("also", [_agent_gone, _agent_busy, _agent_scans, _resting])
+def test_a_model_is_not_to_be_unloaded_for_a_copy_that_could_not_run(
+        host, ask, also):  # noqa: F811
+    """The older revision is loaded, and the copy would not start without it either. The request
+    is held as before."""
+    _waiting(host)
+    assert ask.unload() is True
+    also(host)
+    assert ask.unload() is False
+
+
+@pytest.mark.parametrize("part", ["queued", "running", "in use"])
+@pytest.mark.parametrize("kind", ["projector", "draft"])
+def test_every_missing_part_has_to_wait_for_the_unload_alone(host, ask, kind, part):  # noqa: F811
+    """`m` waits for its older revision, and so does the answer as a whole: the state of the move
+    hides that another part is being copied, which needs no unload."""
+    art = host.installed("ssd", "archive")
+    big = _other(host, "big", needs=art, kind=DependencyKind(kind))
+    _real_file(host, big)
+    if part != "in use":
+        _off_ssd(host, big)
+    host.berth.load()
+    host.watch()
+    host.hub.commit(REV2)
+    _check(host.client)
+    _set(host.client, update="auto")
+    host.run(3)
+    assert "is in use" in host.ssd_job()["detail"]
+    draft = "m" if kind == "draft" else None
+    first = ask.unload("big", draft)
+    if part == "in use":
+        assert first is True
+        return
+    host.worker.tick()
+    (job,) = _ssd_jobs(big)
+    assert job.state == JobState.queued
+    if part == "running":
+        with new_session() as session:
+            row = session.get(TransferJob, job.id)
+            row.state, row.claim_id = JobState.running, "c1"
+            row.agent_id = session.scalars(select(Agent.id)).one()
+            row.lease_until = utcnow() + dt.timedelta(minutes=10)
+            session.commit()
+    assert [first, ask.unload("big", draft)] == [False, False]
+    if draft:      # `big` alone waits for no unload at all
+        assert ask.unload("big") is False
+
+
+def test_files_a_job_is_changing_need_no_unload(host, ask):  # noqa: F811
+    """The job has begun: it ends by itself, with the model unloaded already."""
+    art = host.installed()
+    host.update(art)
+    seen = []
+    host.berth.after_release = lambda alias: seen.append(ask.unload())
+    host.run(3)
+    assert seen and not any(seen)
+    assert ask()[0] == 200 and host.weights() == NEW

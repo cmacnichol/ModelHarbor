@@ -91,9 +91,10 @@ def is_open(method: str, path: str) -> bool:
             or path.startswith(AGENT_PREFIX))
 
 
-def admin_rule(request: Request) -> None:
+async def admin_rule(request: Request) -> None:
     """The one access rule, a dependency of the whole app: with an admin token set, every
-    route that is not a read and not an exception needs it."""
+    route that is not a read and not an exception needs it. It reads headers only, so it is
+    async: a plain function would take a worker thread, which `GET /api/live` must not need."""
     if not is_open(request.method, route_path(request)):
         require_admin(request)
 

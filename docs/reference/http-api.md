@@ -825,7 +825,15 @@ Answers: `200` [JobOut](#jobout) (application/json).
 
 Access: open (a read).
 
-The service's own health. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
+The service's own health, its database included: without that it fails. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
+
+Answers: `200` dict[str, any] (application/json).
+
+### `GET /api/live`
+
+Access: open (a read).
+
+The service is running and answers: what a container health check asks. It says nothing of the database, because a restart does not bring that back. It uses no worker thread either, since requests that wait for the database can hold them all.
 
 Answers: `200` dict[str, any] (application/json).
 
