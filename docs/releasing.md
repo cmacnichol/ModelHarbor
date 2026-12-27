@@ -71,7 +71,9 @@ Check 14.6, a share that goes away during a job, is never run against a macOS ho
 Pushing the tag starts `.github/workflows/release-image.yml`. It stops when the tag does not fit the version in `pyproject.toml`, the commit is not on `main`, or CI has not passed on it. Otherwise it builds the image from the commit and publishes `ghcr.io/cmacnichol/modelharbor:<X.Y.Z>`, for amd64 only. There is no `latest`: a new version changes the database when it starts, so an upgrade needs a backup first.
 
 - [ ] The workflow passed, and its summary names the image and its digest
-- [ ] First release only: GitHub creates the package as private. Make it public under the package's **Package settings**, **Change visibility**. GitHub does not let a public package become private again
+- [ ] `docker pull ghcr.io/cmacnichol/modelharbor:<X.Y.Z>` works without a sign-in: the package is public. GitHub created it so with the first tag, and does not let a public package become private again
+
+When the step **Publish** fails with `denied` after every layer was pushed, re-run the failed job before looking further. That happened on the first upload, which also creates the package, and the re-run published the same image.
 
 ### 6. Wheel and image
 
