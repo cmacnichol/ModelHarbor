@@ -88,6 +88,20 @@ cd backend; uv run --group browser playwright install --with-deps --only-shell c
 
 Use the [macOS](deploy/agent/macos/README.md), [Windows](deploy/agent/windows/README.md) or [Linux](deploy/agent/linux/README.md) instructions for account permissions, mounts, file locations and unattended startup.
 
+### Mac: keep models out of Time Machine snapshots
+
+Model files are large and change often. On a Mac that uses Time Machine, keep them on an APFS volume of their own and exclude that volume from Time Machine.
+
+- **Why:** Time Machine takes local snapshots of the volumes it backs up, and they can hold model files for up to 24 hours after you remove or demote them. The disk then stays fuller than ModelHarbor's totals suggest, and copies that need the room have to wait.
+- **A folder exclusion is not enough.** It keeps the folder out of the backup, but the files are still captured in the volume's snapshots.
+- **Engine caches** that write to disk fill snapshots in the same way, so consider putting them on that volume too.
+
+To see whether snapshots exist:
+
+```sh
+tmutil listlocalsnapshots /System/Volumes/Data
+```
+
 ## Run with Docker
 
 One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
