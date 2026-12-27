@@ -16,6 +16,7 @@ import {
 
 import { guessOs, installCommand, refNote } from "../agentInstall";
 import { commitText } from "../buildText";
+import { readSpeed } from "../readSpeed";
 
 const MIN_TOKEN = 24;
 
@@ -83,6 +84,12 @@ function Access({ t }: { t: AgentTierReport }) {
       )}
     </span>
   );
+}
+
+// How fast the tier's drive reads. The agent measures it by itself, once, when nothing else uses the host.
+function ReadSpeed({ t }: { t: AgentTierReport }) {
+  const { text, about } = readSpeed(t);
+  return <span className={t.read_speed === null ? "muted" : undefined} title={about}>{text}</span>;
 }
 
 function Engines({ engines }: { engines: Engine[] }) {
@@ -327,6 +334,7 @@ function AgentCard({
               <th>Reached</th>
               <th>Access</th>
               <th className="num">Free</th>
+              <th className="num">Read speed</th>
             </tr>
           </thead>
           <tbody>
@@ -350,6 +358,7 @@ function AgentCard({
                   {gb(t.free)}
                   {t.total !== null && <span className="muted"> of {gb(t.total)}</span>}
                 </td>
+                <td className="num small"><ReadSpeed t={t} /></td>
               </tr>
             ))}
           </tbody>
@@ -489,6 +498,7 @@ export default function AgentsPage() {
                   <th>Tier</th>
                   <th>Root and model folder on this machine</th>
                   <th>Access</th>
+                  <th className="num">Read speed</th>
                 </tr>
               </thead>
               <tbody>
@@ -497,6 +507,7 @@ export default function AgentsPage() {
                     <td>{t.tier}</td>
                     <WhereCell t={t} />
                     <td className="small"><Access t={t} /></td>
+                    <td className="num small"><ReadSpeed t={t} /></td>
                   </tr>
                 ))}
               </tbody>

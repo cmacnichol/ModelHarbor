@@ -23,7 +23,7 @@ import httpx
 
 from modelharbor import __version__, buildinfo
 from modelharbor.agent import engines as engine_io
-from modelharbor.agent import executor, views
+from modelharbor.agent import executor, read_speed, views
 from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
@@ -167,6 +167,10 @@ def reach_key(info: dict) -> tuple:
     enough (SPACE_CHANGE_BYTES)."""
     return (info.get("present"), info.get("marker"), info.get("storage"), info.get("why"),
             info.get("folder"), info.get("read"), info.get("write"))
+
+
+def _speed_key(info: dict) -> tuple:
+    return info.get("read_speed"), info.get("read_speed_at"), info.get("read_speed_why")
 
 
 def reached(info: dict, marker_id: str | None) -> bool:
@@ -396,6 +400,12 @@ class Agent:
         self._views_last = 0.0
         self._views_root: Path | None = None
         self._views_known = True
+        # Read speed (issue 366): why a tier has none and when to try again, and False once
+        # the service answered that it does not know it.
+        self._speed_why: dict[str, str] = {}
+        self._speed_next: dict[str, float] = {}
+        self._speed_known = True
+        self._sent_speed: dict[str, tuple] = {}
         self._report_lock = threading.RLock()
 
     def read_only(self, name: str) -> bool:
@@ -481,6 +491,7 @@ class Agent:
         observe(path, info, due, lambda: held, lambda i: reach_key(i) != self._sent.get(name),
                 lambda: check_access(path, probe_name(self.cfg.name), self.read_only(name),
                                      write=self.execute, deadline=deadline), deadline)
+        info.update(self._speed_of(name, path))
         return info
 
     def run_checks(self, force: bool = False, names: list[str] | None = None,
@@ -542,6 +553,7 @@ class Agent:
         self._resend = False
         self._sent = {name: reach_key(info) for name, info in report.items()}
         self._sent_free = {name: info.get("free") for name, info in report.items()}
+        self._sent_speed = {name: _speed_key(info) for name, info in report.items()}
         self._down = {name for name, info in report.items()
                       if not reached(info, self.markers.get(name))}
 
@@ -553,6 +565,11 @@ class Agent:
             if free != sent and (free is None or sent is None or abs(free - sent) >= least):
                 return True
         return False
+
+    def _speed_moved(self) -> bool:
+        """What is said of a tier's read speed is not what the service last took."""
+        return any(_speed_key(info) != self._sent_speed.get(name)
+                   for name, info in self._reports.items())
 
     def report_access(self) -> bool:
         """Send a scheduled report only if full checks are due."""
@@ -568,7 +585,8 @@ class Agent:
                        least: int = SPACE_CHANGE_BYTES) -> bool:
         with self._report_lock:
             checked = self.run_checks(names=names, look=look)
-            if not checked and not self._resend and not self._space_moved(least):
+            if not (checked or self._resend or self._space_moved(least)
+                    or self._speed_moved()):
                 return False
             report = self._reports.copy()
             # A lost answer does not tell us whether the service took the report.
@@ -633,7 +651,8 @@ class Agent:
         self.lease_s = float(out.get("lease_s", self.lease_s))
         self.engine_s = float(out.get("engine_interval_s", self.engine_s))
         self.need_hello.clear()
-        self._views_due = self._views_known = True   # the service may be a newer one now
+        # The service may be a newer one now.
+        self._views_due = self._views_known = self._speed_known = True
         if "folders" in out and self.learn_folders(out["folders"]):
             self.need_hello.set()   # the folders changed since GET tiers: report again
         self.do_cleanup(out.get("cleanup") or [])
@@ -858,6 +877,77 @@ class Agent:
         self._views_root = loc.path
         return views.run_pass(loc.path, claimed, started, self.stop), True
 
+    # ------------------------------------------------------------ read speed
+    def _speed_of(self, name: str, folder: Path) -> dict:
+        """What a tier report says of how fast the tier's drive reads (issue 366)."""
+        if found := read_speed.known(folder, self.cfg.name):
+            return found
+        if not self.execute:
+            return read_speed.none("not measured: a dry run writes no file")
+        if self.read_only(name):
+            return read_speed.none("not measured: read-only for this agent")
+        return read_speed.none(self._speed_why.get(name, read_speed.NOT_YET))
+
+    def measure_speed(self) -> None:
+        """With nothing else to do: measure one tier's drive that has no figure. A job or scan
+        that comes meanwhile waits until the test has given way. A tier that had to wait or
+        failed is tried again later."""
+        now = time.monotonic()
+        for name in self.cfg.tiers:
+            info = self._reports.get(name) or {}
+            if not self._speed_known or info.get("read_speed") or self.read_only(name) \
+                    or now < self._speed_next.get(name, 0.0) \
+                    or not reached(info, self.markers.get(name)):
+                continue
+            loc = self.locate(name)
+            if loc is None or not loc.present or loc.path is None:
+                continue
+            why, wait_s = self._try_speed(name, loc.path)
+            if not self._speed_known:
+                return
+            if why:
+                self._speed_why[name] = why
+            self._speed_next[name] = time.monotonic() + wait_s
+            self.recheck([name])   # the figure, or why there is none
+            return
+
+    def _try_speed(self, name: str, folder: Path) -> tuple[str | None, float]:
+        """Why there is no figure (None: there is one now), and how long until the next try."""
+        said: dict = {}
+
+        def hold() -> str | None:
+            if self.stop.is_set():
+                return "this agent is stopping"
+            try:
+                said.update(self.client.read_test(name))
+            except Unreachable:
+                return "the service does not answer"
+            except Refused as e:
+                self._speed_known = self._speed_known and e.status not in (404, 405)
+                return "the service refused it"
+            self.answered()
+            return said.get("hold") or read_speed.engines_hold(engine_io.read_all(
+                self.cfg.engines, self.model_folders(), counters=False))
+
+        try:
+            if why := read_speed.cannot(folder):
+                raise read_speed.NotMeasured(why)
+            read_speed.clear(folder, self.cfg.name)
+            if why := hold():
+                raise read_speed.Held(why)
+            if why := read_speed.no_room(folder, float(said.get("high_water") or 0)):
+                raise read_speed.NotMeasured(why)
+            read_speed.measure(folder, self.cfg.name, hold)
+            return None, read_speed.RETRY_FAILED_S
+        except read_speed.Held as e:
+            return f"not measured yet: {e}", read_speed.RETRY_HELD_S
+        except read_speed.NotMeasured as e:
+            return f"not measured: {e}", read_speed.RETRY_FAILED_S
+        except Exception as e:   # whatever it was, the agent's work goes on
+            log.warning("the read speed of %s was not measured", name, exc_info=True)
+            why = _reason(e) if isinstance(e, OSError) else type(e).__name__
+            return f"not measured: {why}", read_speed.RETRY_FAILED_S
+
     # ------------------------------------------------------------ scans
     def run_scan(self, desc: dict) -> str:
         """Run one scan the service gave this agent: check the tier marker, list the tier
@@ -988,6 +1078,7 @@ class Agent:
         self.cleaned = []
         self.answered()
         if not out:
+            self.measure_speed()
             return False
         self.do_cleanup(out.get("cleanup") or [])
         self.run_job(JobSpec.from_dict(out["spec"]))

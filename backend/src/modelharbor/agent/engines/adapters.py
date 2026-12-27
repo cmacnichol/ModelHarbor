@@ -749,7 +749,8 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     asked: dict[str, Any] = {}     # only the loads this state lists
     models: dict[tuple[str, str], dict] = {}
     backends: dict[tuple[str, str], list[str]] = {}   # a shared dependency may be in several
-    for load in (*_berth_list(state, "loaded"), *_berth_list(state, "loading")):
+    loading = _berth_list(state, "loading")
+    for load in (*_berth_list(state, "loaded"), *loading):
         load_id, at = _berth_text(load, "id"), load.get("last_request_at")
         _berth_list(load, "names")      # may be empty: the load still holds its files
         known = (before or {}).get(load_id)
@@ -769,6 +770,8 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                 "model": alias, "alias": alias, "revision": revision, "loaded": True,
                 "requests": None, "busy": busy, "resident": resident,
                 "backend": ", ".join(runs) or None}
+            if load in loading:
+                models[alias, revision]["loading"] = True
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
     return {"models": list(models.values()), "workloads": workloads,

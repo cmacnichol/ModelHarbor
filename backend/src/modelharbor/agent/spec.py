@@ -50,6 +50,9 @@ from modelharbor.agent.transfer import FileSpec
 # An agent's hello may carry `commit`, the commit its build was made from, and `commit_note`,
 # why that is not known or not all (buildinfo.py, issue 344). No new version: an agent that
 # sends neither shows as not saying, and a service that does not know them ignores them.
+# A tier report may carry `read_speed`, `read_speed_at` and `read_speed_why` (read_speed.py,
+# issue 366). No new version: an agent that sends none has not measured, and a service that
+# does not know them has no `GET /api/agent/read-test` either, so the agent measures nothing.
 PROTOCOL = 5
 MIN_PROTOCOL = 5
 SCAN, IMPORT, VIEWS = "scan", "import", "views"

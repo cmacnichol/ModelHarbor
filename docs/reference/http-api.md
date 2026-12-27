@@ -118,6 +118,18 @@ Body (application/json): [PingIn](#pingin)
 
 Answers: `200` dict[str, any] (application/json).
 
+### `GET /api/agent/read-test`
+
+Access: agent token.
+
+Read-only: `hold`, why the agent is not to test now how fast the tier's drive reads (file work goes on there or waits for this agent), or null; and `high_water`, the share of the drive the test file must not fill it above (issue 366). The agent asks before the test and while it runs.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `tier` | query | string | yes |  |
+
+Answers: `200` dict[str, any] (application/json).
+
 ### `GET /api/agent/ready`
 
 Access: agent token.
@@ -2091,6 +2103,9 @@ One row of a tier's agent list: an agent that has the tier in its agent.yml, the
 | `write_why` | string \| null | no |  |
 | `read_only` | boolean | no | `false` |
 | `read_only_set` | boolean | no | `false` |
+| `read_speed` | integer \| null | no |  |
+| `read_speed_at` | string \| null | no |  |
+| `read_speed_why` | string \| null | no |  |
 | `checked` | string \| null | no |  |
 | `error` | string \| null | no |  |
 
@@ -2294,6 +2309,9 @@ A front door's workloads as it last reported them. They are from its last answer
 | `write` | boolean \| null | no |  |
 | `write_why` | string \| null | no |  |
 | `read_only` | boolean | no | `false` |
+| `read_speed` | integer \| null | no |  |
+| `read_speed_at` | string \| null | no |  |
+| `read_speed_why` | string \| null | no |  |
 
 ### modelharbor__api__agents__EngineOut
 

@@ -175,6 +175,10 @@ class ServiceClient:
     def ping(self, body: dict) -> dict:
         return self._call("POST", "/api/agent/ping", body)[1]
 
+    def read_test(self, tier: str) -> dict:
+        """Whether a read test of the tier has to wait, and how full its drive may get."""
+        return self._call("GET", "/api/agent/read-test", params={"tier": tier})[1]
+
     def next_job(self) -> dict | None:
         return self._call("GET", "/api/agent/jobs/next")[1]
 

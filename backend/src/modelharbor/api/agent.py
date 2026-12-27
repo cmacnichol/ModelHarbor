@@ -73,6 +73,11 @@ class TierIn(BaseModel):
     write: bool | None = None
     write_why: str | None = None
     read_only: bool = False
+    # How fast the tier's drive reads, in bytes per second, and when the agent measured it, or
+    # why it has not (issue 366). An agent from before it sends none of them.
+    read_speed: int | None = None
+    read_speed_at: str | None = None
+    read_speed_why: str | None = None
 
 
 class AccessIn(BaseModel):
@@ -232,6 +237,9 @@ def _record_tiers(session: Session, agent: Agent, given: dict[str, TierIn],
                         "read": info.read, "read_why": info.read_why,
                         "write": info.write, "write_why": info.write_why,
                         "read_only": info.read_only,
+                        "read_speed": info.read_speed,
+                        "read_speed_at": (info.read_speed_at or "")[:40] or None,
+                        "read_speed_why": (info.read_speed_why or "")[:300] or None,
                         "reported": now.isoformat(),   # when the free space was read (issue 137)
                         "checked": now.isoformat() if checked else None}
     agent.tiers = report
@@ -344,6 +352,19 @@ def tier_info(agent: AgentDep, session: SessionDep, names: str = "") -> dict:
                           "read_only": tier_access.set_read_only(tier, agent),
                           "serving": tier.role == TierRole.serving}
     return {"agent": agent.name, "tiers": out}
+
+
+@router.get("/read-test")
+def read_test(tier: str, agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
+    """Read-only: `hold`, why the agent is not to test now how fast the tier's drive reads
+    (file work goes on there or waits for this agent), or null; and `high_water`, the share of
+    the drive the test file must not fill it above (issue 366). The agent asks before the test
+    and while it runs."""
+    row = session.scalar(select(Tier).where(Tier.name == tier))
+    if row is None:
+        return {"hold": "the service has no tier of that name", "high_water": 0.0}
+    return {"hold": dispatch.read_test_hold(session, cfg, row, agent),
+            "high_water": row.high_water}
 
 
 @router.post("/views/claim", response_model=None)

@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from modelharbor import modelknots
-from modelharbor.agent import executor, views
+from modelharbor.agent import executor, read_speed, views
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.probes import Probes
 from modelharbor.agent.scan import scan_tier
@@ -210,6 +210,9 @@ class LocalAgent:
         self.probe_timeout_s = 10.0
         self._probes = Probes()
         self._checks = threading.Lock()   # one round of looks at a time
+        # Read speed (issue 366): why a tier has none, and when to try again.
+        self._speed_why: dict[str, str] = {}
+        self._speed_next: dict[str, float] = {}
 
     def request_move(self, session: Session, artifact: str | int, tier: str | int,
                      assign: bool = False, note: str | None = None) -> MoveRequest:
@@ -390,6 +393,9 @@ class LocalAgent:
         runner.observe(tier.root, info, due, held, changed, full, deadline)
         info["reached"], info["why"] = self._reach(tier, info)
         info["storage"] = executor.read_storage(tier.root)
+        info.update(read_speed.known(tier.root, dispatch.LOCAL) or read_speed.none(
+            "not measured: read-only for this agent" if tier.read_only
+            else self._speed_why.get(tier.name, read_speed.NOT_YET)))
         return info, whole
 
     @staticmethod
@@ -610,6 +616,60 @@ class LocalAgent:
             .execution_options(synchronize_session="fetch"))
         session.commit()
 
+    # ---------------------------------------------------------------- read speed
+    def measure_speed(self, session: Session) -> None:
+        """What a host agent does with nothing else to do (runner.measure_speed), for the
+        tiers this agent works: measure one drive that has no figure."""
+        now = time.monotonic()
+        for tier in session.scalars(select(Tier).where(Tier.local_agent.is_(True))).all():
+            info = tier.local_access or {}
+            root = roots.local_folder(tier, self.settings)
+            if (root is None or not info.get("reached") or info.get("read_speed")
+                    or tier.marker_written is None or now < self._speed_next.get(tier.name, 0.0)
+                    or not dispatch.local_can(tier, dispatch.WRITE, self.settings)):
+                continue
+            name = tier.name
+            why, wait_s = self._try_speed(session, tier, root)
+            self._speed_next[name] = time.monotonic() + wait_s
+            if why is None or why != self._speed_why.get(name):
+                self._speed_why[name] = why or read_speed.NOT_YET
+                self.check_access(session, force=True, names=[name])   # keep it on the tier
+            return
+
+    def _try_speed(self, session: Session, tier: Tier,
+                   root: Path) -> tuple[str | None, float]:
+        """Why there is no figure (None: there is one now), and how long until the next try."""
+        from modelharbor.agent import engines as engine_io
+
+        engines = [e.model_dump() for e in self.settings.engines]
+        folders = self.model_folders(session, [tier.name])
+
+        def hold() -> str | None:
+            if self.stop.is_set():
+                return "the service is stopping"
+            why = dispatch.read_test_hold(session, self.settings, tier, None)
+            session.commit()   # nothing is held open while the drive is read
+            return why or read_speed.engines_hold(
+                engine_io.read_all(engines, folders, counters=False))
+
+        try:
+            if why := read_speed.cannot(root):
+                raise read_speed.NotMeasured(why)
+            read_speed.clear(root, dispatch.LOCAL)
+            if why := read_speed.no_room(root, tier.high_water):
+                raise read_speed.NotMeasured(why)
+            read_speed.measure(root, dispatch.LOCAL, hold)
+            return None, read_speed.RETRY_FAILED_S
+        except read_speed.Held as e:
+            return f"not measured yet: {e}", read_speed.RETRY_HELD_S
+        except read_speed.NotMeasured as e:
+            return f"not measured: {e}", read_speed.RETRY_FAILED_S
+        except Exception as e:   # whatever it was, the next try is not at the next pass
+            session.rollback()
+            log.warning("the read speed of a tier was not measured", exc_info=True)
+            why = (e.strerror if isinstance(e, OSError) else None) or type(e).__name__
+            return f"not measured: {why}", read_speed.RETRY_FAILED_S
+
     # ---------------------------------------------------------------- views
     def tend_views(self, session: Session, force: bool = False) -> None:
         """What a host agent does for the views of the tier it writes (runner.tend_views),
@@ -795,6 +855,7 @@ class Worker:
             if settled:
                 # A finished copy may unblock a removal.
                 self._run_jobs(session, partial(self._reconcile, session))
+                self.agent.measure_speed(session)
 
     # ------------------------------------------------------------ the three threads
     def _loop(self, work: Callable[[], None], wake: threading.Event, every_s: float) -> None:
@@ -829,6 +890,8 @@ class Worker:
             if self.agent.run_scans(session):
                 self._work_ended()   # match the new found models
             self._run_jobs(session, self._work_ended)
+            if not self.agent.unsaved:
+                self.agent.measure_speed(session)
 
     def _check_tiers(self) -> None:
         try:
