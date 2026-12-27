@@ -26,8 +26,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -37,7 +37,7 @@ jobs:
       - name: Lint
         run: uv run ruff check
       - name: Test
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto
       # docs/reference/ is generated from the code (issue 141): regenerate it and fail on any
       # difference, or on a page holding anything that is not a placeholder. On every OS, so
       # the output is the same on each.
@@ -47,6 +47,7 @@ jobs:
   # The same suite against PostgreSQL (docs/adr/0002), at the major version the homelab
   # deployment uses. The container lives only for this job; its password is a throwaway. A step
   # starts it, not `services:`, because a service image has no second registry to fall back to.
+  # It never waits for the disk: nothing in it has to survive a crash.
   backend-postgres:
     name: backend (ubuntu-latest, PostgreSQL 18)
     runs-on: ubuntu-latest
@@ -56,14 +57,15 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Start PostgreSQL
         working-directory: .
         run: |
           registry=$(bash .github/scripts/pull-official-images.sh postgres:18)
           docker run -d --name mh-ci-postgres -p 127.0.0.1:5432:5432 \
             -e POSTGRES_USER=modelharbor -e POSTGRES_PASSWORD=ci-throwaway \
-            -e POSTGRES_DB=modelharbor_test "$registry/postgres:18"
+            -e POSTGRES_DB=modelharbor_test "$registry/postgres:18" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # Over TCP: while the image sets up its database it answers on the socket only.
           for _ in $(seq 1 30); do
             docker exec mh-ci-postgres pg_isready -h 127.0.0.1 -U modelharbor -d modelharbor_test && exit 0
@@ -71,7 +73,7 @@ jobs:
           done
           docker logs mh-ci-postgres
           exit 1
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -79,7 +81,7 @@ jobs:
       - name: Install
         run: uv sync --locked
       - name: Test
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto
 
   frontend:
     runs-on: ubuntu-latest
@@ -87,8 +89,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -106,8 +108,8 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -117,7 +119,7 @@ jobs:
         run: |
           npm ci
           npm run build
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -139,7 +141,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Pulling is a step of its own so that only a failed pull is tried again: the build runs
       # once, and any error in it fails the job.
       - name: Pull base images

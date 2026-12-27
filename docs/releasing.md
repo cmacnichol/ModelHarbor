@@ -42,7 +42,7 @@ Then install the candidate by sections 7 and 8, and do the platform checks of se
 ### 2. Tests
 
 - [ ] CI passed on the commit to release: backend on macOS and Linux, the suite on PostgreSQL, the frontend, the browser checks, and the image, which is built and started
-- [ ] The backend tests passed on a Windows machine on the same commit (`uv run pytest`): CI does not run them on Windows for now
+- [ ] The backend tests passed on a Windows machine on the same commit (`uv run pytest -n auto`): CI does not run them on Windows for now
 
 ### 3. Platform checks
 
