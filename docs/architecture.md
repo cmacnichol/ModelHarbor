@@ -85,7 +85,7 @@ A build also knows the commit it was made from. The wheel build hook asks Git, a
 | the build did not record it | A wheel or image built without Git and without the variable. `uv build` without `--wheel` is one: it builds the wheel from a source archive |
 | with uncommitted changes (beside a commit) | The checkout had changes that are not in that commit |
 
-It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`0.1.0+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
+It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`<version>+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
 
 ### The old workload table
 

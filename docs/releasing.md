@@ -6,7 +6,7 @@ What a build says about itself (version, commit, `--version`) is described in [a
 
 ## Which agents work with which service
 
-The protocol number decides, not the version. The Agents page shows the version, commit and protocol of each host agent. Every build before the first release says 0.1.0, so among those only the commit tells two builds apart.
+The protocol number decides, not the version. The Agents page shows the version, commit and protocol of each host agent. Builds from before 1.0.0rc1 say 0.1.0, and builds of `main` between two tags say the version set last, so among those only the commit tells two builds apart.
 
 | Agent | With this service |
 |---|---|
@@ -19,6 +19,17 @@ The protocol number decides, not the version. The Agents page shows the version,
 - The local agent is part of the service and always has its version.
 
 A test compares these numbers with the code (`PROTOCOL` and `MIN_PROTOCOL` in `backend/src/modelharbor/agent/spec.py`). When the protocol changes, update this table and say in the changelog that agents have to be upgraded.
+
+## Release candidate
+
+A candidate, version `X.Y.ZrcN` such as `1.0.0rc1`, is tagged before the release when the image is needed to try it, as for the first deployment ([#346](https://github.com/cmacnichol/ModelHarbor/issues/346)). It needs only part of this checklist:
+
+- [ ] Section 2, the tests
+- [ ] Section 4, with the candidate's version. **Unreleased** stays as it is in the changelog
+- [ ] Section 5, the tag
+- [ ] Section 6, when the wheel is needed too, as for host agents and a service outside a container
+
+Then install the candidate by sections 7 and 8, and do the platform checks of section 3 with it. A published tag is never moved: a fix that has to be tried gets the next candidate. The release is a version and a tag of its own and goes through the whole checklist, because the version is part of the commit.
 
 ## Before the release
 
