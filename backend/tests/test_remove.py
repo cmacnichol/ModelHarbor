@@ -13,6 +13,7 @@ import itertools
 import json
 
 import pytest
+from databases import forget_version
 from fastapi.testclient import TestClient
 from front_door import FrontDoor
 from sqlalchemy import inspect, select, text
@@ -1191,6 +1192,7 @@ def test_an_existing_database_gains_the_column_and_nothing_is_removed(env):
     settings = client.app.state.settings
     with new_session() as session:   # as a version before Remove model left it
         session.execute(text("ALTER TABLE artifact DROP COLUMN removed_at"))
+        forget_version(session)
         session.commit()
     client = TestClient(create_app(settings))   # the service starts again
     with new_session() as session:

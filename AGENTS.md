@@ -55,5 +55,6 @@ cd frontend; npm ci; npm run dev                                            # UI
 
 - Python 3.12+, typed, `ruff` clean. The policy engine stays pure (no I/O) so it is fully unit-tested.
 - Before reporting a change as done: `uv run pytest` and `uv run ruff check` for the backend; `npm test` and `npm run build` (includes `tsc`) for the frontend.
+- A change to a table in `catalog/models.py` needs a migration ([architecture](docs/architecture.md#schema-version)); a test fails without one.
 - LF line endings (`.gitattributes`); check files written on Windows.
 - Docs: one fact, one place. Update the owner of a fact rather than repeating it.

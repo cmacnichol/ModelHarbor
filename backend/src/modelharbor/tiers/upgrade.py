@@ -1,4 +1,5 @@
-"""One-time changes to a database written by an older version. No file is touched.
+"""One-time changes to the values an older version wrote. No file is touched. What tables and
+columns there are is the migrations' (modelharbor/schema.py), and so is any new change of values.
 
 Run at every start; each change finds nothing to do once it has been made.
 """
@@ -9,7 +10,6 @@ import logging
 import uuid
 
 from sqlalchemy import select, update
-from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Artifact, Copy, Setting, Tier, TransferJob
@@ -19,29 +19,6 @@ from modelharbor.tiers import roots
 from modelharbor.tiers.paths import is_absolute, relative_under, split_root
 
 log = logging.getLogger("modelharbor.upgrade")
-
-
-def add_enum_values(engine: Engine) -> None:
-    """PostgreSQL keeps an enum's values in its type: add the ones a newer version
-    declares (the job state `cancelling`). SQLite stores enums as text and needs nothing."""
-    if engine.dialect.name != "postgresql":
-        return
-    from sqlalchemy import Enum as SAEnum
-    from sqlalchemy import text
-
-    from modelharbor.db import Base
-
-    seen: set[str] = set()
-    for table in Base.metadata.sorted_tables:
-        for column in table.columns:
-            kind = column.type
-            if not isinstance(kind, SAEnum) or not kind.name or kind.name in seen:
-                continue
-            seen.add(kind.name)
-            with engine.begin() as conn:
-                for value in kind.enums:
-                    conn.execute(text(
-                        f"ALTER TYPE {kind.name} ADD VALUE IF NOT EXISTS '{value}'"))
 
 
 def marker_ids(session: Session) -> int:

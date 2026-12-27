@@ -9,7 +9,7 @@ import json
 import textwrap
 
 import pytest
-from databases import database_url
+from databases import database_url, forget_version
 from sqlalchemy import text
 from test_downloads import (
     CONFIG,
@@ -557,6 +557,7 @@ def test_an_existing_database_gets_the_columns_and_keeps_its_folders(tmp_path):
     with new_session() as session:   # as a version before Hold revision left it
         session.execute(text("ALTER TABLE artifact DROP COLUMN held"))
         session.execute(text("ALTER TABLE artifact DROP COLUMN folder"))
+        forget_version(session)
         session.commit()
     from fastapi.testclient import TestClient
 

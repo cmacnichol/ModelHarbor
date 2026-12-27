@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from databases import forget_version
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -87,11 +88,12 @@ def test_the_tier_folder_upgrade_lines_reach_the_output(settings, capfd):
         session.commit()
         session.execute(text("ALTER TABLE tier DROP COLUMN folder"))
         session.execute(text("ALTER TABLE tier DROP COLUMN local_root"))
+        forget_version(session)
         session.commit()
     capfd.readouterr()
     TestClient(create_app(settings))
     err = capfd.readouterr().err
-    assert "modelharbor.db: added column" in err
+    assert "modelharbor.db: column tier.folder added" in err
     assert "tier cold:" in err
 
 

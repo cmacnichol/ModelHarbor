@@ -31,7 +31,7 @@ from modelharbor.api import settings as settings_api
 from modelharbor.api.auth import admin_rule
 from modelharbor.api.origin import OriginCheck, answers_any_host
 from modelharbor.config import REPO_ROOT, Settings, config_source, get_settings
-from modelharbor.db import init_db, new_session
+from modelharbor.db import init_db, new_session, starting
 from modelharbor.listen import ListenRefused, is_loopback
 from modelharbor.llm.client import LLMClient
 from modelharbor.logs import LEVEL_ENV, LEVELS, configure_logging, default_level
@@ -85,7 +85,7 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
     listen = listen or default_host()
     init_db(settings.database_url)
     # Config only seeds an empty database; afterwards tiers are managed in the UI.
-    with new_session() as session:
+    with starting() as session:
         seed_from_config(session, settings)
 
     @asynccontextmanager

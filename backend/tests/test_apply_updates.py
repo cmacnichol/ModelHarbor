@@ -11,7 +11,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
-from databases import database_url
+from databases import database_url, forget_version
 from fastapi.testclient import TestClient
 from front_door import FrontDoor, load_elsewhere, unload_elsewhere
 from sqlalchemy import select
@@ -790,6 +790,7 @@ def test_an_older_database_gets_the_job_revision_column(env, tmp_path):
     client, _, _, _ = env
     with new_session() as session:
         session.execute(text("ALTER TABLE transfer_job DROP COLUMN revision"))
+        forget_version(session)
         session.commit()
     TestClient(create_app(client.app.state.settings))
     with new_session() as session:

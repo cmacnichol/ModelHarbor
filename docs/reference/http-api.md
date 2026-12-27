@@ -253,7 +253,7 @@ Answers: `200` [InstallOut](#installout) (application/json).
 
 Access: admin token, when one is set.
 
-Only when no tier chooses it and it runs no job or scan. Every other row that names it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its reports made, its engines' last status, and the tiers' read-only settings for it). Checked here as well: a foreign key added to an existing database is not enforced (db.add_missing_columns).
+Only when no tier chooses it and it runs no job or scan. Every other row that names it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its reports made, its engines' last status, and the tiers' read-only settings for it). Checked here, not left to the foreign keys, so that the answer says what is in the way.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
