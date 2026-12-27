@@ -17,7 +17,7 @@ _GGUF_QUANT = re.compile(
     r"(?<![A-Za-z0-9])("
     r"IQ[1-4]_(?:XXS|XS|S|M|NL)|IQ[1-4]|"
     r"Q4_0_(?:4_4|4_8|8_8)|"
-    r"Q[2-8]_K_(?:XL|L|M|S)|Q[2-8]_K|Q[2-8]_[01]|Q[2-8]|"
+    r"Q[2-8]_K_(?:XXS|XXL|XS|XL|L|M|S|P)|Q[2-8]_K|Q[2-8]_[01]|Q[2-8]|"
     r"TQ[12]_0|MXFP4|BF16|F16|F32|FP16|FP8|"
     r"\d{1,2}(?:\.\d{1,2})?BPW"   # bits per weight in place of a token: 4.5bpw, 2.75bpw
     r")(?![A-Za-z0-9])",
@@ -28,6 +28,7 @@ _MLX_QUANT = re.compile(
     re.IGNORECASE,
 )
 _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+_PART = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp")
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".npz", ".pt", ".pth", ".onnx")
 
@@ -186,10 +187,34 @@ def is_split_main(path: str) -> bool:
     return _MAIN.search(_SHARD.sub(".gguf", path.rsplit("/", 1)[-1])) is not None
 
 
-def _split_key(path: str, quant: str) -> str:
-    """The key a file's variant is collected under: a split build's main never shares one
-    with a complete build or a table of the same quantization."""
-    return quant + MAIN_SUFFIX if is_split_main(path) else quant
+def lacking_last_part(paths: Iterable[str]) -> set[str]:
+    """The files of every numbered set (``Model-Q4_K_S-00001-of-00002.gguf``) that lacks its
+    last part and no other: where the companion table goes that a repository keeps once for
+    all its builds (issue 376). A set that lacks another part is only incomplete."""
+    sets: dict[tuple[str, int], dict[int, str]] = {}
+    for path in paths:
+        if m := _PART.match(path):
+            sets.setdefault((m[1], int(m[3])), {})[int(m[2])] = path
+    return {path for (_, count), parts in sets.items()
+            if count > 1 and set(parts) == set(range(1, count)) for path in parts.values()}
+
+
+def split_files(paths: Iterable[str]) -> set[str]:
+    """Of one build's files, those that make it a split build: its ``-main`` file, or its
+    numbered set without the last part. Empty for a complete build."""
+    paths = list(paths)
+    return {p for p in paths if is_split_main(p)} or lacking_last_part(paths)
+
+
+_DRAFT = re.compile(r"^(?:mtp|dflash\d*)[-_.]", re.IGNORECASE)
+
+
+def is_draft(path: str) -> bool:
+    """A speculative-decoding draft beside a model: a GGUF whose name starts with ``mtp-`` or
+    ``dflash-`` (issue 376). A model that has its draft built in (``Model-MTP-Q4_K_M.gguf``)
+    is none."""
+    name = path.rsplit("/", 1)[-1]
+    return name.lower().endswith(".gguf") and _DRAFT.match(name) is not None
 
 
 def _offer_tables(by_key: dict[str, Variant], tables: list[RepoFile]) -> list[Variant]:
@@ -199,7 +224,7 @@ def _offer_tables(by_key: dict[str, Variant], tables: list[RepoFile]) -> list[Va
     complete build is offered none, so a repository without a split build lists no table."""
     out = []
     for key, v in by_key.items():
-        if v.files and is_split_main(v.files[0].path):
+        if key.endswith(MAIN_SUFFIX):
             plain = key[:-len(MAIN_SUFFIX)]
             if plain not in by_key:
                 v.key = v.quantization = plain
@@ -235,7 +260,9 @@ def group_variants(
 ) -> list[Variant]:
     """Split a repo into variants. GGUF → one per quantization, and one per Strata build
     (`strata_builds`); a companion table is never one, and a split build's main file is one
-    of its own, offered the repository's tables (`_offer_tables`). Others → one whole-repo
+    of its own, offered the repository's tables (`_offer_tables`). In a repository that has
+    tables, a numbered set without its last part is a split build too. A draft is no variant
+    in a repository that also holds a model (`is_draft`). Others → one whole-repo
     variant, or one per place when weights sit in more than one (`_by_place`)."""
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
@@ -250,12 +277,18 @@ def group_variants(
     projectors = projector_order(
         f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path))
     tables = [f for f in visible if is_table(f.path) and not is_projector(f.path)]
+    models = [f for f in visible if f.path.lower().endswith(".gguf")
+              and not is_projector(f.path) and not is_table(f.path)]
+    models = [f for f in models if not is_draft(f.path)] or models
+    split = {f.path for f in models if is_split_main(f.path)}
+    if tables:
+        split |= lacking_last_part(f.path for f in models)
     by_quant: dict[str, Variant] = {}
-    for f in visible:
-        if not f.path.lower().endswith(".gguf") or is_projector(f.path) or is_table(f.path) \
-                or is_strata_part(f.path):
+    for f in models:
+        if is_strata_part(f.path):
             continue
-        q = _split_key(f.path, gguf_quant(f.path) or "unknown")
+        # A split build never shares a key with a complete one of the same quantization.
+        q = (gguf_quant(f.path) or "unknown") + (MAIN_SUFFIX if f.path in split else "")
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
     mlx = _mixed_mlx(repo, visible, tags)

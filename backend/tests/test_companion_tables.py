@@ -30,6 +30,9 @@ from modelharbor.tiers import automation as auto_settings
 
 REPO = "org/m-Split-GGUF"
 PLAIN = "org/m-GGUF"
+NUMBERED = "org/m-RCO-GGUF"   # part 2 of 2 is the table, kept once for every build (issue 376)
+PART1, PART2 = "m-IQ2_S-00001-of-00002.gguf", "m-IQ2_S-00002-of-00002.gguf"
+N_Q8, N_BF16 = "ngram/m-ngram-Q8_0.gguf", "ngram/m-ngram-BF16.gguf"
 REV, REV2 = "a" * 40, "b" * 40
 MAIN, T_Q8, T_BF16 = "m-Q8_0-main.gguf", "engram/m-engram-Q8_0.gguf", "engram/m-engram-BF16.gguf"
 TOKEN = "not-a-real-admin-token"
@@ -54,6 +57,8 @@ class Hub:
         self.repos: dict[str, dict[str, dict[str, bytes]]] = {
             REPO: {REV: _split()},
             PLAIN: {REV: {"m-Q8_0.gguf": b"c" * 4000, "m-ngram-Q8_0.gguf": b"n" * 900}},
+            NUMBERED: {REV: {PART1: b"1" * 1500, "m-Q3_K-00001-of-00002.gguf": b"3" * 1700,
+                             N_Q8: b"n" * 900, N_BF16: b"N" * 1600}},
         }
         self.fetched: list[str] = []
 
@@ -411,3 +416,50 @@ def test_import_never_chooses_between_tables_or_without_one(env):
     r = client.post(f"/api/found/{f['id']}/import", json={"alias": "found", "table": T_Q8})
     assert r.status_code == 201, r.text
     assert _lock(client, "found") == sorted([MAIN, T_Q8, "mmproj-m-F16.gguf"])
+
+
+# ------------------------------------------------------------------ numbered sets (issue 376)
+def _numbered(env, table: str = N_BF16):
+    client, worker, hub, root = env
+    r = client.post("/api/downloads", json={"repo": NUMBERED, "variant": "IQ2_S",
+                                            "table": table, "alias": "rco"})
+    assert r.status_code == 201, r.text
+    worker.tick()
+    return client, worker, hub, root
+
+
+def test_a_set_that_lacks_its_last_part_downloads_with_the_table_chosen(env):
+    client = env[0]
+    r = client.post("/api/downloads", json={"repo": NUMBERED, "variant": "IQ2_S"})
+    assert r.status_code == 422 and N_Q8 in r.json()["detail"]
+    _, _, hub, root = _numbered(env)
+    assert _lock(client, "rco") == sorted([PART1, N_BF16])
+    assert sorted(hub.fetched) == sorted([PART1, N_BF16])
+    folder = root / "flash" / "hf" / "org" / "m-RCO-GGUF"
+    assert (folder / PART1).is_file() and (folder / N_BF16).is_file()
+
+
+def test_the_update_check_follows_a_numbered_set_and_its_table(env):
+    _, _, hub, _ = _numbered(env)
+    assert _check(hub, "rco").update_state == "current"
+    hub.commit(NUMBERED, REV2, **{N_Q8: b"x" * 900, "m-Q3_K-00001-of-00002.gguf": b"y" * 1700})
+    assert _check(hub, "rco").update_state == "current"
+    hub.commit(NUMBERED, "c" * 40, **{PART1: b"2" * 1500})
+    art = _check(hub, "rco")
+    assert (art.update_state, art.update_files) == ("available", [PART1])
+    hub.commit(NUMBERED, "d" * 40, **{N_BF16: None})
+    assert _check(hub, "rco").update_state == "error"   # never another table
+
+
+def test_a_numbered_set_completed_upstream_is_an_update_to_the_complete_build(env):
+    _, _, hub, _ = _numbered(env)
+    hub.commit(NUMBERED, REV2, **{PART2: b"2" * 900})
+    art = _check(hub, "rco")
+    assert art.update_state == "available" and PART2 in art.update_files
+
+
+def test_a_scan_finds_a_numbered_set_with_the_tables_beside_it():
+    base = "hf/org/m-RCO-GGUF"
+    found = scan.recognise([(f"{base}/{PART1}", 1500), (f"{base}/{N_BF16}", 1600)])
+    assert [(f.key, sorted(x.path for x in f.files)) for f in found] == [
+        ("IQ2_S", sorted([PART1, N_BF16]))]

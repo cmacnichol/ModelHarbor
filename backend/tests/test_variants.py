@@ -5,8 +5,10 @@ from modelharbor.sources.variants import (
     folder_quant,
     gguf_quant,
     group_variants,
+    is_draft,
     is_split_main,
     is_table,
+    lacking_last_part,
     least_bytes,
     mlx_quant,
 )
@@ -395,3 +397,77 @@ def test_a_split_build_beside_a_complete_one_of_its_quantization_keeps_its_own_n
 def test_a_split_build_in_a_repo_without_tables_offers_none():
     v, = group_variants("org/m-GGUF", [RepoFile("m-Q8_0-main.gguf", 500)])
     assert (v.key, v.tables, v.suggested_table) == ("Q8_0", [], None)
+
+
+# ------------------------------------------------------------------ Qwen4 layouts (issue 376)
+def test_the_longer_k_labels_are_quantizations_of_their_own():
+    for q in ("Q4_K_P", "Q3_K_XXS", "Q3_K_XS", "Q3_K_XXL", "Q3_K_XL", "Q4_K_M", "Q4_K"):
+        assert gguf_quant(f"Model-35B-{q}.gguf") == q
+        assert gguf_quant(f"Model-35B-{q}-00001-of-00002.gguf") == q
+    assert gguf_quant("Model-Q4_K_Plus.gguf") == "Q4_K"
+    files = [RepoFile("m-Q4_K.gguf", 4), RepoFile("m-Q4_K_P.gguf", 5)]
+    assert [(v.key, len(v.files)) for v in group_variants("org/m-GGUF", files)] == [
+        ("Q4_K", 1), ("Q4_K_P", 1)]
+
+
+def test_only_a_set_without_its_last_part_and_no_other_lacks_the_last_part():
+    def part(n: int, of: int, q: str = "Q8_0") -> str:
+        return f"{q}/m-{q}-{n:05}-of-{of:05}.gguf"
+    assert lacking_last_part([part(1, 2)]) == {part(1, 2)}
+    assert lacking_last_part([part(1, 3), part(2, 3)]) == {part(1, 3), part(2, 3)}
+    for complete_or_broken in ([part(1, 1)], [part(1, 2), part(2, 2)], [part(1, 3)],
+                               [part(2, 3), part(3, 3)], [part(2, 2)], ["m-Q8_0.gguf"], []):
+        assert lacking_last_part(complete_or_broken) == set()
+    # Each set is judged by itself.
+    assert lacking_last_part([part(1, 2), part(1, 2, "Q4_0"), part(2, 2, "Q4_0")]) == {part(1, 2)}
+
+
+def _numbered_repo() -> list[RepoFile]:
+    """Every build is part 1 of 2; part 2 is the table, kept once for all of them."""
+    builds = [("IQ2_S", 13.4), ("Q3_K_XXS", 14.5), ("Q3_K", 16.6), ("Q4_K_S", 20.9)]
+    return ([RepoFile(f"Model-35B-RCO-{q}-00001-of-00002.gguf", _gb(s)) for q, s in builds]
+            + [RepoFile("ngram/Model-35B-ngram-BF16.gguf", _gb(40.96)),
+               RepoFile("ngram/Model-35B-ngram-Q8_0.gguf", _gb(21.76)),
+               RepoFile("mmproj-Model-35B-BF16.gguf", _gb(0.9))])
+
+
+def test_a_numbered_set_whose_last_part_is_the_shared_table_is_a_split_build():
+    variants = group_variants("org/Model-35B-RCO-GGUF", _numbered_repo())
+    assert [v.key for v in variants] == ["IQ2_S", "Q3_K_XXS", "Q3_K", "Q4_K_S"]
+    for v in variants:
+        assert v.quantization == v.key and len(v.files) == 1
+        assert [t.path for t in v.tables] == ["ngram/Model-35B-ngram-Q8_0.gguf",
+                                              "ngram/Model-35B-ngram-BF16.gguf"]
+        assert v.suggested_table.path == "ngram/Model-35B-ngram-Q8_0.gguf"
+        assert not any("ngram" in p for p in v.include)
+
+
+def test_a_complete_numbered_set_beside_tables_takes_none():
+    files = [RepoFile("Q8_0/m-Q8_0-00001-of-00002.gguf", 38), RepoFile("m-ngram-Q8_0.gguf", 21),
+             RepoFile("Q8_0/m-Q8_0-00002-of-00002.gguf", 21)]
+    v, = group_variants("org/m-GGUF", files)
+    assert (v.key, len(v.files), v.tables) == ("Q8_0", 2, [])
+
+
+def test_an_unfinished_numbered_set_in_a_repo_without_tables_is_no_split_build():
+    v, = group_variants("org/m-GGUF", [RepoFile("m-Q8_0-00001-of-00002.gguf", 38)])
+    assert (v.key, v.tables) == ("Q8_0", [])
+
+
+def test_a_draft_is_named_by_its_first_word():
+    assert is_draft("MTP/mtp-Model-Q8_0.gguf") and is_draft("dflash-Model-Q4_K_M.gguf")
+    assert is_draft("DFlash2-Model-Q8_0.gguf")
+    assert not is_draft("Model-MTP-Q4_K_M.gguf") and not is_draft("MTP/Model-Q8_0.gguf")
+    assert not is_draft("mtpish-Q8_0.gguf") and not is_draft("mtp-Model.safetensors")
+
+
+def test_drafts_beside_a_model_are_neither_variants_nor_part_of_one():
+    drafts = [RepoFile(f"MTP/{n}.gguf", 2) for n in
+              ("mtp-m-Q4_K", "mtp-m-Q8_0", "dflash-m-Q8_0")]
+    model = [RepoFile("Q8_0/m-Q8_0-00001-of-00002.gguf", 38),
+             RepoFile("Q8_0/m-Q8_0-00002-of-00002.gguf", 21)]
+    v, = group_variants("org/m-GGUF", drafts + model)
+    assert v.key == "Q8_0" and v.files == model
+    # A repository of drafts only is the place to get one.
+    alone = group_variants("org/m-MTP-GGUF", drafts[:2])
+    assert sorted(x.key for x in alone) == ["Q4_K", "Q8_0"]
