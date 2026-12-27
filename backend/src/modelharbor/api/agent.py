@@ -776,7 +776,7 @@ def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
     for art in session.scalars(select(Artifact).where(
             Artifact.superseded_by_id.is_(None)).order_by(Artifact.alias)):
         if (art.id in excluded or not serving.available(art, tier)
-                or not serving.has_copy(art)):
+                or not serving.listed(art)):
             continue
         try:
             models.append(serving.describe(art, tier).inventory(session, tier, changing))
@@ -830,7 +830,7 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
                 "state": "ready", "tier": tier.name, "files": files,
                 "revisions": {k: p.artifact.exact_revision for k, p in parts.items()}})
 
-        def preparing(missing: set[int]) -> Response:
+        def preparing(missing: set[int], unload: bool = False) -> Response:
             needed = moves.request_members(session, art, members)
             total = sum(a.total_bytes or 0 for a in needed)
             copied = sum(a.total_bytes or 0 for a in needed if a.id not in missing)
@@ -838,8 +838,11 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
                 TransferJob.artifact_id.in_(missing), TransferJob.tier_id == tier.id,
                 TransferJob.op.in_(("copy", "download")),
                 TransferJob.state == JobState.running)))
+            # `waits_for_unload` makes the front door unload an idle model that answers, so it
+            # is said only when nothing else is in the way (issue 368).
             return JSONResponse({"state": "preparing", "done_bytes": min(copied, total),
-                                 "total_bytes": total, "retry_after_s": 5}, status_code=202)
+                                 "total_bytes": total, "retry_after_s": 5,
+                                 "waits_for_unload": unload}, status_code=202)
 
         if (done := ready()) is not None:
             return done
@@ -861,7 +864,8 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if st.phase in {"pending", "blocked", "failed", "cancelled", "done"} and not st.passes:
             return JSONResponse({"state": "refused", "reason": st.reason
                                  or "the required copies are not verified"}, status_code=409)
-        return preparing({a.id for a in moves.missing_on(session, art, tier, members)})
+        return preparing({a.id for a in moves.missing_on(session, art, tier, members)},
+                         st.unload)
     except moves.MoveError as error:
         return JSONResponse({"state": "refused", "reason": str(error)}, status_code=409)
     except HTTPException as error:

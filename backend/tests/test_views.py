@@ -726,6 +726,24 @@ def test_a_removal_takes_the_view_first_and_offers_nothing(host, monkeypatch):
     assert _ask(agent)[0] == 409 and _offer(agent) == {}
 
 
+def test_a_build_stays_listed_while_its_update_has_no_copy_yet(host):
+    """oMLX reaches the build only by its view. That of the older revision is still there, and
+    the newer one gets its own once its files are (issue 368)."""
+    _, agent, _, roots = host
+    old = _catalog(roots, ("ssd",), BUILD)
+    agent.once()
+    assert _offer(agent)["m"]["on_serving_tier"] is True
+    new = _catalog(roots, (), NEW, alias="new", revision="b" * 40)
+    with new_session() as session:
+        session.get(Artifact, old).superseded_by_id = new
+        session.flush()
+        session.get(Artifact, new).alias = "m"
+        session.commit()
+    model = _offer(agent)["m"]
+    assert (model["revision"], model["on_serving_tier"]) == ("m@" + "b" * 40, False)
+    assert "files" not in model
+
+
 def test_an_update_takes_the_view_and_makes_it_again_under_its_name(host, monkeypatch):
     client, agent, settings, roots = host
     old = _catalog(roots, ("ssd",), BUILD)

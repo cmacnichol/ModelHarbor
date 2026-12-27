@@ -50,6 +50,8 @@ ENV PATH=/opt/modelharbor/bin:$PATH \
 VOLUME ["/var/lib/modelharbor"]
 EXPOSE 8765
 USER 10001:10001
+# Not /api/health, which fails while the database is away: an orchestrator would then restart the
+# service, end its jobs and not bring the database back.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('MODELHARBOR_PORT', '8765'), timeout=4)"]
+  CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/live' % os.environ.get('MODELHARBOR_PORT', '8765'), timeout=4)"]
 CMD ["modelharbor"]

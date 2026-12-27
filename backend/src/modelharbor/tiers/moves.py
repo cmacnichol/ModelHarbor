@@ -38,6 +38,7 @@ from modelharbor.tiers.policy import (
     Blocked,
     Move,
     MoveStatus,
+    SourceWait,
     blocked_step,
     job_step,
     leaving_dependencies,
@@ -459,6 +460,8 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
     pass). A failed job stays the step's state: the user retries it, nothing else does. A job
     only the in-use guard holds passes by itself, unless the policy engine blocks the action
     too, or what keeps the model in use does not end without somebody (engines.needs_user).
+    It is `unload` when its agent could also start it now: that one is idle, and nobody else
+    holds its folders or tiers.
     Where the next worker pass will change the job, the policy engine's answer counts, not the
     job as it was left (`_outdated`)."""
     from modelharbor.tiers import dispatch, engines
@@ -483,14 +486,30 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
                 wait = "guard", wait[1]
         elif wait is None and (busy := dispatch.local_turn(session, who)) is not None:
             wait = "turn", busy
-        return job_step(
+        step = job_step(
             job.state.value, wait, no_runner,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
+        return replace(step, unload=step.passes and block is None and who is not None
+                       and dispatch.running(session, who) is None
+                       and not dispatch.on_hold(job, dispatch.held_folders(session)))
     if block is not None:
+        if isinstance(blocked, SourceWait) and (why := _failed_download(jobs)) is not None:
+            return replace(block, reason=why)
         return block
     if action is not None:
         return MoveStatus("queued", "waiting: the next worker pass queues its job")
     return MoveStatus("queued", None)
+
+
+def _failed_download(jobs: list[TransferJob]) -> str | None:
+    """Why an artifact has no copy to make another from, when that is because its latest
+    download failed: nothing but a retry of that one brings it (issue 368)."""
+    job = next((j for j in reversed(jobs) if j.op == "download"), None)
+    if job is None or job.state != JobState.failed or any(
+            c.state == CopyState.verified for c in job.artifact.copies):
+        return None
+    return (f"its download to {job.tier.name} failed: {job.detail or 'no reason given'}; "
+            "the user retries it")
 
 
 def _outdated(job: TransferJob, plan: Action | Blocked | None) -> bool:

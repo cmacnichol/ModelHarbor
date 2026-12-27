@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.spec import VIEWS_ROOT
@@ -72,7 +72,7 @@ class Model:
         found = None if self.unavailable else files(session, tier, self.required, changing)
         drafts = []
         for part in self.drafts:
-            if not has_copy(part.artifact):
+            if not listed(part.artifact):
                 continue
             path = files(session, tier, {"draft": part}, changing)
             drafts.append(part.entry() | {
@@ -133,6 +133,23 @@ def files(session: Session, tier: Tier, parts: dict[str, Part],
 
 def has_copy(artifact: Artifact) -> bool:
     return any(c.state == CopyState.verified for c in artifact.copies)
+
+
+def listed(artifact: Artifact) -> bool:
+    """Whether inventory lists the artifact, as far as its copies go: it has a verified one, or
+    it is an update of a model that was here, so an older revision of its alias has or had one.
+    Such a model comes by itself, and the front door holds a request only for a model that is
+    listed (issue 368). A first download is not listed before its copy is verified."""
+    if has_copy(artifact):
+        return True
+    session = object_session(artifact)
+    return session is not None and session.scalar(select(Copy.id).join(
+        Artifact, Copy.artifact_id == Artifact.id).where(
+            Artifact.alias == artifact.alias, Artifact.id != artifact.id,
+            Artifact.superseded_by_id.is_not(None),
+            # An update that began to replace the files leaves the older copy `partial`.
+            or_(Copy.state == CopyState.verified, Copy.verified_at.is_not(None)),
+        ).limit(1)) is not None
 
 
 def engine_types(artifact: Artifact) -> list[str]:

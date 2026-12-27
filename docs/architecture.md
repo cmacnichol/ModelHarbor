@@ -72,6 +72,8 @@ A value saved on the Settings page is kept in the database and overrides the fil
 
 The `Dockerfile` builds one image with every command, the `postgres` extra and no build tools. It listens on all interfaces, keeps home (config and the SQLite database) on the volume `/var/lib/modelharbor`, takes each tier its local agent works as a further volume (the volume's mount path is the tier's root, named in `local_roots` in `harbor.yml`; the tier's folder is under it), and runs as a non-root user whose id `--user` or compose's `user:` can change. The same image runs standalone (SQLite) and behind the reverse proxy with an external PostgreSQL ([ADR 0002](adr/0002-sqlite-default-postgres-in-the-homelab.md)).
 
+**Health check.** The image's `HEALTHCHECK` asks `GET /api/live`, which says that the service runs and answers, and nothing else. `GET /api/health` is for people and monitoring: it reads the database and fails while that is away. An orchestrator must not use it to decide on a restart, because a restart ends the running jobs and does not bring the database back. A service that starts while its database is away does stop with an error, and is then started again.
+
 The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
 
 ### Version and commit

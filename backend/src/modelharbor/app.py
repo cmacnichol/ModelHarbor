@@ -117,10 +117,18 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)
 
+    @app.get("/api/live")
+    async def live() -> dict:
+        """The service is running and answers: what a container health check asks. It says
+        nothing of the database, because a restart does not bring that back. It uses no worker
+        thread either, since requests that wait for the database can hold them all."""
+        return {"ok": True}
+
     @app.get("/api/health")
     def health() -> dict:
-        """The service's own health. It never depends on an agent: an inactive agent does
-        not make the service unhealthy (docs/host-agent.md, "Health ping")."""
+        """The service's own health, its database included: without that it fails. It never
+        depends on an agent: an inactive agent does not make the service unhealthy
+        (docs/host-agent.md, "Health ping")."""
         from modelharbor import db
         from modelharbor.catalog.models import Agent
         from modelharbor.tiers.dispatch import connected

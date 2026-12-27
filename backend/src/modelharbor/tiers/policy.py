@@ -10,7 +10,7 @@ import datetime as dt
 import math
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 # "download" only as rule `redownload`'s proposal, in place of a copy no agent can make.
@@ -1191,6 +1191,10 @@ class MoveStatus:
     # Blocked by the in-use guard alone, which a coming engine report ends: nobody has to act,
     # so the front door is told to wait (issue 334).
     passes: bool = False
+    # Nothing else is in the way of the step, and for a whole move of any of its steps: it
+    # would go on now if the model were unloaded (issue 368). `passes` says less: an agent
+    # may be missing too, and a move shows the step that passes before one that is running.
+    unload: bool = False
 
 
 # A move is shown by the step of it that most needs attention, in this order: a failure or
@@ -1203,12 +1207,13 @@ ATTENTION: tuple[MovePhase, ...] = ("failed", "blocked", "pending", "waiting_age
 def move_status(steps: list[MoveStatus]) -> MoveStatus:
     """One approved move from its steps (the copy to its tier, then the removals of hotter
     copies): the step that most needs attention. No step left: it closes at the next
-    worker pass."""
+    worker pass. An unload is all it waits for only when that holds for every step."""
     def rank(step: MoveStatus) -> float:
         return ATTENTION.index("pending") + 0.5 if step.passes else ATTENTION.index(step.phase)
 
-    return min(steps, key=rank, default=MoveStatus(
+    shown = min(steps, key=rank, default=MoveStatus(
         "queued", "in place: the request closes at the next worker pass"))
+    return replace(shown, unload=bool(steps) and all(s.unload for s in steps))
 
 
 def blocked_step(b: Blocked) -> MoveStatus:

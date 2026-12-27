@@ -4,7 +4,7 @@ What each release of ModelHarbor contains, for the people who use it. Terms are 
 
 ## Unreleased
 
-This will be 1.0.0, the first release. Version 1.0.0rc1 is a candidate for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+This will be 1.0.0, the first release. Versions 1.0.0rc1 and 1.0.0rc2 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
 
 ### Find and download models
 
@@ -47,7 +47,7 @@ This will be 1.0.0, the first release. Version 1.0.0rc1 is a candidate for it, t
 ### See what the engines use
 
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash and Basalt have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
-- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 
@@ -59,7 +59,7 @@ This will be 1.0.0, the first release. Version 1.0.0rc1 is a candidate for it, t
 
 ### Install and run it
 
-- One Python package with the service, the agent and the MCP server, and a Dockerfile for one image with all three. SQLite by default, PostgreSQL as an option.
+- One Python package with the service, the agent and the MCP server, and a Dockerfile for one image with all three. SQLite by default, PostgreSQL as an option. The image's health check does not fail while the database is away, so an orchestrator does not restart the service for it.
 - An upgrade brings the database up to date at the first start, or changes nothing and says why. A database that a newer version has used is refused instead of misread. Upgrades from every earlier build are covered except the first two of 2026-12-10.
 - A [guide](docs/guides/backup.md) to back up and restore the database and to go back to an earlier build, and a command that copies an SQLite database to PostgreSQL.
 - The service listens on the local machine only by default, and refuses any other address unless an admin token is set or a reverse proxy with single sign-on is declared. It answers only to host names you list in `allowed_hosts`, and refuses changes that another website sends through your browser ([README](README.md#security)). Each agent has its own token, which you can replace or revoke.

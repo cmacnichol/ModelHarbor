@@ -217,7 +217,7 @@ def test_the_exceptions_work_without_the_token(client, admin):
     r = client.post("/api/tiers/evaluate", json={"kind": "schedule"})
     assert r.status_code == 200 and "actions" in r.json()
     # Reads stay open.
-    for path in ("/api/health", "/api/tiers", "/api/catalog/artifacts", "/api/jobs",
+    for path in ("/api/live", "/api/health", "/api/tiers", "/api/catalog/artifacts", "/api/jobs",
                  "/api/settings", "/api/automation", "/api/moves", "/api/agents"):
         assert client.get(path).status_code == 200, path
 

@@ -429,23 +429,28 @@ def _copy_wait(tier: Tier, source: Tier, settings: Settings,
     return head + (": " + "; ".join(notes) if notes else "")
 
 
+def running(session: Session, who: Runner) -> TransferJob | Scan | None:
+    """The job or scan `who` has claimed: an agent runs one at a time, the local one too."""
+    return session.scalars(select(TransferJob).where(
+        TransferJob.state.in_(CLAIMED_JOB_STATES),
+        TransferJob.agent_id == who.agent_id)).first() or session.scalars(select(Scan).where(
+            Scan.state == ScanState.running.value, Scan.agent_id == who.agent_id)).first()
+
+
 def local_turn(session: Session, who: Runner | None) -> str | None:
     """Why work of the local agent has not started: it runs one job or scan at a time, so
     one that hangs holds up the others, on healthy tiers too (issue 311). None when `who` is
     a host agent, or the local agent runs nothing."""
     if who is None or not who.local:
         return None
-    job = session.scalars(select(TransferJob).where(
-        TransferJob.state.in_(CLAIMED_JOB_STATES), TransferJob.agent_id.is_(None))).first()
-    scan = None if job is not None else session.scalars(select(Scan).where(
-        Scan.state == ScanState.running.value, Scan.agent_id.is_(None))).first()
-    if job is not None:
-        tiers = [job.tier, *([job.source_tier] if job.source_tier else [])]
-        what = f"job {job.id} ({job.op} of {job.artifact.label}, {job.tier.name})"
-    elif scan is not None:
-        tiers, what = [scan.tier], f"the scan of {scan.tier.name}"
-    else:
+    work = running(session, who)
+    if work is None:
         return None
+    if isinstance(work, Scan):
+        tiers, what = [work.tier], f"the scan of {work.tier.name}"
+    else:
+        tiers = [work.tier, *([work.source_tier] if work.source_tier else [])]
+        what = f"job {work.id} ({work.op} of {work.artifact.label}, {work.tier.name})"
     down = [t.name for t in tiers if (t.local_access or {}).get("reached") is False]
     return (f"waiting: the local agent runs one job or scan at a time, and {what} is running"
             + (f"; it does not reach {', '.join(down)}" if down else ""))
@@ -660,6 +665,13 @@ def held_folders(session: Session) -> tuple[set[tuple[int, str]], set[int]]:
     return held, scanning | views.held(session)
 
 
+def on_hold(job: TransferJob, holds: tuple[set[tuple[int, str]], set[int]]) -> bool:
+    """Whether what others do (`held_folders`) keeps a queued job from being handed out."""
+    folders, tiers = holds
+    return job.tier_id in tiers or job.source_tier_id in tiers or any(
+        f in folders for f in job_folders(job))
+
+
 # ------------------------------------------------------------------ claim
 def _ok_to_hand_out(session: Session, job: TransferJob, now: dt.datetime) -> str | None:
     """Why a queued job is not handed out now, or None. Updates the shown wait reason."""
@@ -706,7 +718,7 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
                ops: tuple[str, ...] | None, now: dt.datetime) -> list[TransferJob]:
     """Queued jobs this agent (None: the local agent) is to run, oldest first, skipping
     jobs in back-off, blocked jobs and jobs whose folders are held."""
-    held, scanning = held_folders(session)
+    holds = held_folders(session)
     out = []
     plan = None
     for job in session.scalars(select(TransferJob).where(
@@ -730,8 +742,7 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
             job.detail = reason
         if reason:
             continue
-        if any(f in held for f in job_folders(job)) or job.tier_id in scanning or (
-                job.source_tier_id in scanning):
+        if on_hold(job, holds):
             continue
         out.append(job)
     session.commit()

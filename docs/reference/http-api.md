@@ -2,7 +2,7 @@
 
 # HTTP API
 
-`ModelHarbor` 1.0.0rc1. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
+`ModelHarbor` 1.0.0rc2. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
 Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
@@ -825,7 +825,15 @@ Answers: `200` [JobOut](#jobout) (application/json).
 
 Access: open (a read).
 
-The service's own health. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
+The service's own health, its database included: without that it fails. It never depends on an agent: an inactive agent does not make the service unhealthy (docs/host-agent.md, "Health ping").
+
+Answers: `200` dict[str, any] (application/json).
+
+### `GET /api/live`
+
+Access: open (a read).
+
+The service is running and answers: what a container health check asks. It says nothing of the database, because a restart does not bring that back. It uses no worker thread either, since requests that wait for the database can hold them all.
 
 Answers: `200` dict[str, any] (application/json).
 
