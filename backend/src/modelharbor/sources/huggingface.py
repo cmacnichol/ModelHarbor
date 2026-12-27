@@ -449,10 +449,10 @@ class HuggingFaceSource:
             for s in (info.siblings or [])
         ]
         tags = list(info.tags or [])
-        variants = [_variant_info(v, memory_budget_gb).model_copy(
-                        update={"engines": engines_for(repo, v.format, tags)})
-                    for v in group_variants(repo, files, tags)]
         summary = _summary(info)
+        variants = [_variant_info(v, memory_budget_gb).model_copy(update={
+                        "engines": engines_for(repo, v.format, tags, summary.model_type)})
+                    for v in group_variants(repo, files, tags)]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}

@@ -91,9 +91,12 @@ def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
         models = [f for f in files if f.lower().endswith(".gguf")
                   and not is_projector(f) and not is_companion_table(f)]
     else:   # the model's folder, or a file directly in it
-        build = PurePosixPath(build_folder(files) or "")
+        name = build_folder(files)
+        build = PurePosixPath(name or "")
         inside = [f for f in files if PurePosixPath(f).parent == build]
-        models = [str(build), *inside] if inside else []
+        # An image model may have its parts in several folders and no file beside them.
+        whole = inside or (name is None and files)
+        models = [str(build), *inside] if whole else []
     return asked in {str(root / m.lower()) for m in models}
 
 
