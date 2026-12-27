@@ -20,7 +20,7 @@ See step 10 of the [host agent specification](../host-agent.md) for the endpoint
 | `type` | What the entry needs besides `name`, `type` and `url` |
 |---|---|
 | `berth` | The front door. `url` is its hook address and `key_env` names the token both sides share. Add it only once Berth runs: until it answers, nothing on the serving tier is removed or replaced ([front door hooks](../host-agent.md#front-door-hooks)) |
-| `llama-server` | Nothing for one model started with `-m`; the same type covers router mode |
+| `llama-server` | Nothing for one model started with `-m`; the same type covers router mode. `key_env` when started with `--api-key`. Start it with `--metrics`, or its use is not counted: [host-agent.md](../host-agent.md), step 10 |
 | `llama-swap` | `key_env` when llama-swap asks for a key (see the [monitoring key permissions](../host-agent.md) for the two status endpoints and the operator grant); `config`, its config file, when its status does not carry each model's `cmd`. Starting models through `ready`: [llama-swap](llama-swap.md) |
 | `lm-studio` | `models`, mapping LM Studio's model ids to tier-relative folders, for a model whose path it does not give: [host-agent.md](../host-agent.md), "LM Studio on macOS" |
 | `omlx` | `key_env` for its main key; `models` as for LM Studio when an id is not enough: [host-agent.md](../host-agent.md), "oMLX on macOS". Behind Berth, `front_door` is required, or ModelHarbor goes on refreshing it and can unload what Berth is using: [oMLX behind Berth](../host-agent.md#omlx-behind-berth) |
