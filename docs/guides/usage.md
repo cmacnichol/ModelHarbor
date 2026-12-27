@@ -2,7 +2,7 @@
 
 The UI has six pages, linked in the navigation bar. Each section below says what the page is for and where its rules are written down. The same actions are open to scripts through the [HTTP API](../reference/http-api.md), and the reads and requests to MCP clients through the [MCP tools](../reference/mcp-tools.md).
 
-When the service has an admin token, the UI asks for it the first time an action needs it ([plan](../plan.md), "Known gaps", "Access control").
+Where the service [signs people in](../../README.md#sign-in), **Sign in** is at the end of the navigation bar, and until then you can look but not change anything. Otherwise, when the service has an admin token, the UI asks for it the first time an action needs it ([plan](../plan.md), "Known gaps", "Access control").
 
 ## Discover
 

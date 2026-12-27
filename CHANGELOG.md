@@ -63,12 +63,13 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1 and 1.0.0rc2 are candid
 - An upgrade brings the database up to date at the first start, or changes nothing and says why. A database that a newer version has used is refused instead of misread. Upgrades from every earlier build are covered except the first two of 2026-12-10.
 - A [guide](docs/guides/backup.md) to back up and restore the database and to go back to an earlier build, and a command that copies an SQLite database to PostgreSQL.
 - The service listens on the local machine only by default, and refuses any other address unless an admin token is set or a reverse proxy with single sign-on is declared. It answers only to host names you list in `allowed_hosts`, and refuses changes that another website sends through your browser ([README](README.md#security)). Each agent has its own token, which you can replace or revoke.
+- People can sign in with an OpenID Connect provider, such as Authentik, instead of typing the admin token. Members of one group you name may change things; programs keep using the token ([README](README.md#sign-in)).
 - The service, the agent and the MCP server say which version and commit they were built from: with `--version`, in `GET /api/health` and on the Agents page.
 
 ### Known limits
 
 - One inference host and one serving tier.
-- No user accounts. Without an admin token, whoever reaches the service can use all of it. Reads stay open even with one.
+- No user accounts or roles. With neither an admin token nor sign-in, whoever reaches the service can use all of it. Reads stay open even with them.
 - Hugging Face is the only source, and gated repositories are untested.
 - An update downloads every file of the model again, unchanged ones included.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.

@@ -1,6 +1,6 @@
 # Separate permissions and an audit log for operations
 
-ModelHarbor has one admin token. It does not split permissions for engine refreshes, release requests or agent tokens, and it keeps no history of who used them.
+ModelHarbor has one admin token, and one group whose members may sign in instead ([ADR 0008](../docs/adr/0008-the-service-signs-people-in.md)). It does not split permissions for engine refreshes, release requests or agent tokens, and it keeps no history of who used them.
 
 ## Why this is out of scope
 

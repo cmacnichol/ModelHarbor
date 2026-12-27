@@ -2,9 +2,9 @@
 
 # HTTP API
 
-`ModelHarbor` 1.0.0rc2. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or a bearer token) except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
+`ModelHarbor` 1.0.0rc2. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
-Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
+Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [auth](#auth), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
 ## agent
 
@@ -247,7 +247,7 @@ Answers: `200` [AgentsOut](#agentsout) (application/json).
 
 ### `POST /api/agents`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [AgentIn](#agentin)
 
@@ -263,7 +263,7 @@ Answers: `200` [InstallOut](#installout) (application/json).
 
 ### `DELETE /api/agents/{agent_id}`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Only when no tier chooses it and it runs no job or scan. Every other row that names it is cleared (finished jobs and scans) or deleted (its engine states, the profiles its reports made, its engines' last status, and the tiers' read-only settings for it). Checked here, not left to the foreign keys, so that the answer says what is in the way.
 
@@ -275,7 +275,7 @@ Answers: `204` no body.
 
 ### `POST /api/agents/{agent_id}/revoke`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -285,7 +285,7 @@ Answers: `200` [AgentOut](#agentout) (application/json).
 
 ### `POST /api/agents/{agent_id}/token`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 The old token stops working at once. A job the agent is running can no longer be confirmed, so the agent stops it and its lease runs out.
 
@@ -301,7 +301,7 @@ Answers: `200` [Created](#created) (application/json).
 
 ### `POST /api/assistant/explain`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [ExplainIn](#explainin)
 
@@ -309,7 +309,7 @@ Answers: `200` dict[str, any] (application/json).
 
 ### `POST /api/assistant/recommend`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [RepoIn](#repoin)
 
@@ -317,7 +317,7 @@ Answers: `200` dict[str, any] (application/json).
 
 ### `POST /api/assistant/search`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [SearchIn](#searchin)
 
@@ -325,11 +325,55 @@ Answers: `200` dict[str, any] (application/json).
 
 ### `POST /api/assistant/summarize`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [RepoIn](#repoin)
 
 Answers: `200` dict[str, any] (application/json).
+
+## auth
+
+### `GET /api/auth/callback`
+
+Access: open (a read).
+
+Where the sign-in provider sends the browser back to. Only the browser that started the sign-in can finish it.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `code` | query | string | no | `""` |
+| `state` | query | string | no | `""` |
+| `error` | query | string | no | `""` |
+
+Answers: `302` no body.
+
+### `GET /api/auth/login`
+
+Access: open (a read).
+
+Sends the browser to the sign-in provider. `next` is the page to come back to: the part of the UI's address after `#`.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `next` | query | string | no | `""` |
+
+Answers: `302` no body.
+
+### `POST /api/auth/logout`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Ends the session in this browser. The provider's own session goes on.
+
+Answers: `204` no body.
+
+### `GET /api/auth/session`
+
+Access: open (a read).
+
+Whether the browser can sign in, and who is signed in.
+
+Answers: `200` [SessionOut](#sessionout) (application/json).
 
 ## automation
 
@@ -341,7 +385,7 @@ Answers: `200` [AutomationOut](#automationout) (application/json).
 
 ### `PUT /api/automation`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Saving a rule as "auto" is the user's approval for that rule's actions.
 
@@ -363,7 +407,7 @@ Answers: `200` list[[MoveOut](#moveout)] (application/json).
 
 ### `POST /api/moves`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Ask for an artifact to be moved to a tier. Depending on the mode the user gave this kind of requester, the request is approved at once or waits as `pending`.
 
@@ -385,7 +429,7 @@ Answers: `200` [MoveOut](#moveout) (application/json).
 
 ### `POST /api/moves/{move_id}/approve`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -395,7 +439,7 @@ Answers: `200` [MoveOut](#moveout) (application/json).
 
 ### `POST /api/moves/{move_id}/cancel`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -405,7 +449,7 @@ Answers: `200` [MoveOut](#moveout) (application/json).
 
 ### `POST /api/usage`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Report one successful inference use of an artifact (from an agent, the LLM gateway, a script or an MCP client). It sets "last used", which the idle and demand rules read. A report from an MCP client is refused unless the user turned those on in Settings.
 
@@ -423,7 +467,7 @@ Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
 
 ### `PATCH /api/catalog/artifacts/{artifact_id}`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Assign an artifact to a tier (or to automatic placement), set protected, or write the user's note, tags or engine types. The assignment is the approval for moving this artifact: the transfers it needs are queued at once and run in the background when no guard (such as in use) blocks them. A note and a tag are only text: writing one changes no assignment and queues nothing. Setting or clearing the hold (Hold revision) changes nothing else either. The engine types set here change only what the front door is told.
 
@@ -461,7 +505,7 @@ Answers: `200` [ProjectorChoiceOut](#projectorchoiceout) (application/json).
 
 ### `POST /api/catalog/artifacts/{artifact_id}/projector`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 The user confirmed which vision projector an artifact locked with several keeps. The lock lists that one from now on, and the click approves removing the others' files from every copy, the archive copy included; agents delete them. Nothing is deleted here, and nothing is downloaded.
 
@@ -487,7 +531,7 @@ Answers: `200` [RemovalOut](#removalout) (application/json).
 
 ### `POST /api/catalog/artifacts/{artifact_id}/remove`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Remove model: the user confirmed deleting every copy of this artifact, the archive copy included. The artifact (and the dependencies that go with it) is marked removed, which approves the removal jobs; agents delete the files. Nothing is deleted here. Needs the admin token when one is set, like every route that is not a read.
 
@@ -501,7 +545,7 @@ Answers: `200` [RemovalOut](#removalout) (application/json).
 
 ### `POST /api/catalog/artifacts/{artifact_id}/update`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Update (in the Library): approve the artifact's recorded update now. The alias moves to the update's commit, as a Download of it would, and the download is queued to the hottest ready tier holding the older revision (else the default download tier; a retired artifact: the archive tier). The same click approves the copies that replace the older revision on every other tier (rule 12) and the archive copy (rule 9). A held artifact is refused with `detail.held`, as Download refuses it.
 
@@ -537,7 +581,7 @@ Answers: `200` list[[ArtifactOut](#artifactout)] (application/json).
 
 ### `POST /api/catalog/import/registry`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Read the provisioning repo's registry + lock. Writes only ModelHarbor's database.
 
@@ -557,7 +601,7 @@ Answers: `200` dict[str, list[[LookupOut](#lookupout)]] (application/json).
 
 ### `DELETE /api/catalog/tags`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Take a tag off every model that carries it. Deletes no model, copy or note.
 
@@ -569,7 +613,7 @@ Answers: `200` [TagChangeOut](#tagchangeout) (application/json).
 
 ### `POST /api/catalog/tags/rename`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Rename a tag on every model that carries it. The name of another tag merges the two. The one way, with deleting it, that a superseded artifact's tags change.
 
@@ -579,7 +623,7 @@ Answers: `200` [TagChangeOut](#tagchangeout) (application/json).
 
 ### `POST /api/catalog/updates/check`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Check now (Check now in the Library): every current artifact with a source, or the one named. Reads the source and records what it found; queues nothing. Returns the artifacts checked. Stops at the source's first rate limit: the results before it are kept, and the artifacts not reached are returned as they were.
 
@@ -599,7 +643,7 @@ Answers: `200` [UpdateStatusOut](#updatestatusout) (application/json).
 
 ### `POST /api/downloads`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [DownloadIn](#downloadin)
 
@@ -618,7 +662,7 @@ Answers: `200` [OptionsOut](#optionsout) (application/json).
 
 ### `POST /api/downloads/requests`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Ask for a download (docs/tiering.md, "Move requests"). It writes the registry entry and its lock, as a Download click does (metadata calls only), and leaves a *proposed* download job that waits for the user's approval; nothing is fetched and no copy is marked until the user approves it. Refused when the variant is in the registry at another commit (an update is the user's to apply) or was removed from the library (only the user downloads it again).
 
@@ -638,7 +682,7 @@ Answers: `200` [EnginesOut](#enginesout) (application/json).
 
 ### `POST /api/engines/refresh`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Approve a single immediate oMLX reload, which unloads every loaded model. Refused (`409`) for an engine behind a front door, which refreshes it itself.
 
@@ -661,7 +705,7 @@ Answers: `200` list[[FoundOut](#foundout)] (application/json).
 
 ### `POST /api/found/import`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Import several found models, each with its current match. The choices apply to the artifacts this adds; one already in the registry keeps its assignment and flags. One that cannot be imported does not stop the rest.
 
@@ -671,7 +715,7 @@ Answers: `200` list[[BulkItem](#bulkitem)] (application/json).
 
 ### `POST /api/found/{found_id}/hash-check`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Search again for the commit whose files have the hashes a failed import kept (after the source could not be read, say). The worker makes the metadata calls, not this request.
 
@@ -683,7 +727,7 @@ Answers: `200` [FoundOut](#foundout) (application/json).
 
 ### `POST /api/found/{found_id}/ignore`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -693,7 +737,7 @@ Answers: `200` [FoundOut](#foundout) (application/json).
 
 ### `POST /api/found/{found_id}/import`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Add a found model to the registry and queue its import: an agent hashes the files where they are and then moves them into the library layout. The click approves that.
 
@@ -707,7 +751,7 @@ Answers: `201` [ImportOut](#importout) (application/json).
 
 ### `POST /api/found/{found_id}/match`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Run matching again, or name the repository (and variant, commit) by hand.
 
@@ -721,7 +765,7 @@ Answers: `200` [FoundOut](#foundout) (application/json).
 
 ### `POST /api/found/{found_id}/restore`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -741,7 +785,7 @@ Answers: `200` list[[ScanOut](#scanout)] (application/json).
 
 ### `POST /api/scans`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Ask for one tier, or every tier, to be scanned. The request reads no file: the tier's agent runs the scan, and without one the scan waits and says for which agent.
 
@@ -751,7 +795,7 @@ Answers: `201` list[[ScanOut](#scanout)] (application/json).
 
 ### `POST /api/scans/{scan_id}/cancel`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Cancel a scan that has not finished. A running one stops and records nothing.
 
@@ -789,7 +833,7 @@ Answers: `200` [TransferStats](#transferstats) (application/json).
 
 ### `POST /api/jobs/{job_id}/approve`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Approve a job an automation rule proposed. Dismiss one with /cancel. A proposed update (rule `update`) reads the variant at its commit from the source and moves the alias, as a click on Update does; the job then downloads the new artifact.
 
@@ -801,7 +845,7 @@ Answers: `200` [JobOut](#jobout) (application/json).
 
 ### `POST /api/jobs/{job_id}/cancel`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -811,7 +855,7 @@ Answers: `200` [JobOut](#jobout) (application/json).
 
 ### `POST /api/jobs/{job_id}/retry`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -861,7 +905,7 @@ Answers: `200` [SettingsOut](#settingsout) (application/json).
 
 ### `PUT /api/settings/hardware`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [HardwareIn](#hardwarein)
 
@@ -869,7 +913,7 @@ Answers: `200` [Hardware](#hardware) (application/json).
 
 ### `DELETE /api/settings/hardware`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Forget the saved values and go back to the config default.
 
@@ -877,7 +921,7 @@ Answers: `200` [Hardware](#hardware) (application/json).
 
 ### `PUT /api/settings/llm`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [ProviderValues](#providervalues)
 
@@ -885,7 +929,7 @@ Answers: `200` [LLMProviderOut](#llmproviderout) (application/json).
 
 ### `DELETE /api/settings/llm`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Forget the saved values and go back to harbor.yml's.
 
@@ -893,7 +937,7 @@ Answers: `200` [LLMProviderOut](#llmproviderout) (application/json).
 
 ### `POST /api/settings/llm/test`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 `GET /models` on the provider in force (saved values over harbor.yml). It passes when the call succeeds and the configured model or workload name is listed.
 
@@ -901,7 +945,7 @@ Answers: `200` [ProviderTest](#providertest) (application/json).
 
 ### `PUT /api/settings/mcp-assistant`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [McpAssistant](#mcpassistant)
 
@@ -956,7 +1000,7 @@ Answers: `200` list[[TierOut](#tierout)] (application/json).
 
 ### `POST /api/tiers`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Body (application/json): [modelharbor__api__tiers__TierIn](#modelharbor__api__tiers__tierin)
 
@@ -972,7 +1016,7 @@ Answers: `200` dict[str, any] (application/json).
 
 ### `PATCH /api/tiers/{tier_id}`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -984,7 +1028,7 @@ Answers: `200` [TierOut](#tierout) (application/json).
 
 ### `DELETE /api/tiers/{tier_id}`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -997,7 +1041,7 @@ Answers: `204` no body.
 
 ### `POST /api/tiers/{tier_id}/marker`
 
-Access: admin token, when one is set.
+Access: admin token or a signed-in browser, when either is set up.
 
 Write the tier marker in a tier the local agent works (the Write marker button). The same checks as `modelharbor-agent init-tier`: the folder must hold one of the tier's verified copies, or the tier must have none (docs/host-agent.md, "Tier marker").
 
@@ -1956,6 +2000,13 @@ The latest test of one model with one preset, one prompt and one answer length. 
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `text` | string | yes |  |
+
+### SessionOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `available` | boolean | yes |  |
+| `name` | string \| null | no |  |
 
 ### SettingsOut
 

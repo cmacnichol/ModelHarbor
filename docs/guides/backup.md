@@ -12,7 +12,7 @@ The commands work as written in PowerShell and in bash. They start in the servic
 | The service's configuration | `config/harbor.yml`, if you have one: a plain file to copy. It holds no password (the service refuses one there), but it names your hosts and paths |
 | Each host agent's configuration | `agent.yml` on that host ([locations](../../deploy/agent/README.md#steps-on-every-os)) |
 
-**Secrets stay out of the backup.** They live in the environment, so keep them in your secret manager: `MODELHARBOR_ADMIN_TOKEN`, `MODELHARBOR_LLM_API_KEY`, `MODELHARBOR_MCP_TOKEN`, `HF_TOKEN`, `PGPASSWORD`, a `MODELHARBOR_DATABASE_URL` that holds a password, and each agent's `agent.env`. A lost agent token needs no backup: **Agents → Replace token** makes a new one.
+**Secrets stay out of the backup.** They live in the environment, so keep them in your secret manager: `MODELHARBOR_ADMIN_TOKEN`, `MODELHARBOR_OIDC_CLIENT_SECRET`, `MODELHARBOR_LLM_API_KEY`, `MODELHARBOR_MCP_TOKEN`, `HF_TOKEN`, `PGPASSWORD`, a `MODELHARBOR_DATABASE_URL` that holds a password, and each agent's `agent.env`. A lost agent token needs no backup: **Agents → Replace token** makes a new one.
 
 **Not in the backup, and not needed**: download staging, the views folder, the tier markers (written again with **Write marker** or `init-tier`), caches and logs.
 

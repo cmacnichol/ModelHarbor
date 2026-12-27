@@ -28,6 +28,7 @@ from modelharbor.api import (
     tiers,
 )
 from modelharbor.api import settings as settings_api
+from modelharbor.api import signin as signin_api
 from modelharbor.api.auth import admin_rule
 from modelharbor.api.origin import OriginCheck, answers_any_host
 from modelharbor.config import REPO_ROOT, Settings, config_source, get_settings
@@ -35,6 +36,7 @@ from modelharbor.db import init_db, new_session, starting
 from modelharbor.listen import ListenRefused, is_loopback
 from modelharbor.llm.client import LLMClient
 from modelharbor.logs import LEVEL_ENV, LEVELS, configure_logging, default_level
+from modelharbor.oidc import SignIn
 from modelharbor.sources.huggingface import HuggingFaceSource
 from modelharbor.tiers.store import seed_from_config
 
@@ -54,12 +56,17 @@ def ui_dir() -> Path | None:
 
 def check_listen(host: str, settings: Settings) -> None:
     """The access-control rule (docs/plan.md, "Access control"): a loopback address needs
-    nothing; any other address needs the admin token, or the explicit setting that a reverse
-    proxy with single sign-on is the only way in. Raises ListenRefused naming both ways out."""
+    nothing; any other address needs the admin token, sign-in (`oidc`), or the explicit setting
+    that a reverse proxy with single sign-on is the only way in. Raises ListenRefused naming the
+    ways out."""
     if is_loopback(host):
         return
     if settings.admin_token:
         log.info("listening on %s; the admin token guards the routes that require it", host)
+        return
+    if settings.oidc:
+        log.info("listening on %s; a change needs a sign-in. No admin token is set, so programs "
+                 "other than host agents can only read", host)
         return
     if settings.behind_sso_proxy:
         log.warning(
@@ -69,9 +76,19 @@ def check_listen(host: str, settings: Settings) -> None:
         return
     raise ListenRefused(
         f"modelharbor: refusing to listen on {host}, which is not a loopback address, without "
-        "an admin token. Either set MODELHARBOR_ADMIN_TOKEN (the UI then asks for it), or set "
+        "an admin token. Either set MODELHARBOR_ADMIN_TOKEN (the UI then asks for it), or "
+        "configure sign-in (`oidc` in harbor.yml), or set "
         "MODELHARBOR_BEHIND_SSO_PROXY=true when a reverse proxy with single sign-on is the only "
         "way to reach this port. To listen on this machine only, use --host 127.0.0.1.")
+
+
+def make_signin(settings: Settings) -> SignIn | None:
+    if settings.oidc is None:
+        return None
+    if not settings.oidc_client_secret:
+        raise SystemExit("modelharbor: harbor.yml configures sign-in (`oidc`), but "
+                         "MODELHARBOR_OIDC_CLIENT_SECRET is not set.")
+    return SignIn(settings.oidc, settings.oidc_client_secret)
 
 
 def default_host() -> str:
@@ -83,6 +100,7 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
     loopback), which decides what an empty `allowed_hosts` means."""
     settings = settings or get_settings()
     listen = listen or default_host()
+    signin = make_signin(settings)      # before the database is touched
     init_db(settings.database_url)
     # Config only seeds an empty database; afterwards tiers are managed in the UI.
     with starting() as session:
@@ -98,8 +116,8 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
         yield
         app.state.worker.stop()
 
-    # The admin rule on every route: with an admin token set, everything but a read needs it,
-    # except a short, listed set (api/auth.py).
+    # The admin rule on every route: with an admin token set or sign-in configured, everything
+    # but a read needs one, except a short, listed set (api/auth.py).
     app = FastAPI(title="ModelHarbor", version=__version__, lifespan=lifespan,
                   dependencies=[Depends(admin_rule)])
     # Before the admin rule, and for the built UI too: known host names, no other page's changes.
@@ -114,6 +132,7 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
     # An agent below the minimum protocol is refused on every agent route but hello and ping.
     app.add_exception_handler(agent.ProtocolRefused, agent.refused_response)
     app.state.settings = settings
+    app.state.signin = signin
     app.state.hf = HuggingFaceSource(settings.sources.huggingface.endpoint, settings.hf_token)
     app.state.llm = LLMClient(settings.llm, settings.llm_api_key)
 
@@ -147,7 +166,7 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
 
     for r in (sources.router, catalog.router, tiers.router, jobs.router, assistant.router,
               settings_api.router, downloads.router, automation.router, found.router,
-              agents.router, agent.router, engines.router, results.router):
+              agents.router, agent.router, engines.router, results.router, signin_api.router):
         app.include_router(r)
 
     dist = ui_dir()
@@ -163,8 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="modelharbor", description="Run the ModelHarbor API")
     p.add_argument("--host", default=default_host(),
                    help="listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any "
-                        "non-loopback address needs MODELHARBOR_ADMIN_TOKEN or "
-                        "MODELHARBOR_BEHIND_SSO_PROXY")
+                        "non-loopback address needs MODELHARBOR_ADMIN_TOKEN, `oidc` in "
+                        "harbor.yml or MODELHARBOR_BEHIND_SSO_PROXY")
     p.add_argument("--port", type=int, default=int(os.environ.get("MODELHARBOR_PORT") or 8765),
                    help="listen port (env MODELHARBOR_PORT; default 8765)")
     p.add_argument("--log-level", choices=LEVELS,

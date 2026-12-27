@@ -24,6 +24,7 @@ Every environment variable the `modelharbor` package reads by name, and where. S
 | `MODELHARBOR_LOG_LEVEL` | modelharbor/logs.py: default_level |
 | `MODELHARBOR_MCP_TOKEN` | modelharbor/mcp_server.py: client_token |
 | `MODELHARBOR_MODELKNOTS_TOKEN` | modelharbor/config.py: Settings.modelknots_token |
+| `MODELHARBOR_OIDC_CLIENT_SECRET` | modelharbor/config.py: Settings.oidc_client_secret |
 | `MODELHARBOR_PORT` | modelharbor/app.py: build_parser |
 | `MODELHARBOR_URL` | modelharbor/mcp_server.py: build_parser |
 | `PROGRAMDATA` | modelharbor/agent/config.py: default_config_path |
