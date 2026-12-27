@@ -1,6 +1,6 @@
 [project]
 name = "modelharbor"
-version = "0.1.0"
+version = "1.0.0rc1"
 description = "Model browser, catalog and storage-tier manager for local LLMs"
 requires-python = ">=3.12"
 dependencies = [

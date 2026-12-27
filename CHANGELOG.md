@@ -4,7 +4,7 @@ What each release of ModelHarbor contains, for the people who use it. Terms are 
 
 ## Unreleased
 
-This will be 1.0, the first release. It is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+This will be 1.0.0, the first release. Version 1.0.0rc1 is a candidate for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
 
 ### Find and download models
 

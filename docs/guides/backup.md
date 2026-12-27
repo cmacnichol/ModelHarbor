@@ -180,7 +180,7 @@ If the upgrade of the database itself fails, the new build does not start, says 
 
 1. Stop the service and the host agents.
 2. Install the earlier build.
-   - Package: `uv tool install "<folder>/modelharbor-0.1.0-py3-none-any.whl[postgres]"`. It replaces the installed build.
+   - Package: `uv tool install "<folder>/modelharbor-<version>-py3-none-any.whl[postgres]"`. It replaces the installed build.
    - Checkout: `git checkout <commit>`, then `uv sync --locked` in `backend/` (with `--extra postgres` for PostgreSQL), and `npm ci` and `npm run build` in `frontend/` if this checkout serves the UI.
    - Docker: `docker rm` the stopped container, and `docker create` one from the earlier image with the options you gave `docker run`. The volume stays.
 3. Restore the backup from before the upgrade: "Restore", from step 2 on. Everything written since the upgrade is lost, so do its checks as well.
