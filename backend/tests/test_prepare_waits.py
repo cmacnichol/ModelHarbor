@@ -636,7 +636,48 @@ def _resting(world) -> None:  # noqa: F811
         session.commit()
 
 
-@pytest.mark.parametrize("also", [_agent_gone, _agent_busy, _agent_scans, _resting])
+def _another(world) -> int:  # noqa: F811
+    """Another host's agent, which does not run the copy."""
+    return world.client.post("/api/agents", json={"name": "nas-01"}).json()["agent"]["id"]
+
+
+def _another_scans(tier: str):
+    def also(world) -> None:  # noqa: F811
+        """The copy's own agent is idle, but a scan holds the whole tier for everybody."""
+        other = _another(world)
+        with new_session() as session:
+            session.add(Scan(
+                tier=session.scalars(select(Tier).where(Tier.name == tier)).one(),
+                state=ScanState.running.value, claim_id="s1", agent_id=other,
+                lease_until=utcnow() + dt.timedelta(minutes=10)))
+            session.commit()
+    also.__name__ = f"_another_scans_{tier}"
+    return also
+
+
+def _views_are_made(world) -> None:  # noqa: F811
+    with new_session() as session:
+        session.scalars(select(Tier).where(Tier.name == "ssd")).one().views_until = \
+            utcnow() + dt.timedelta(minutes=5)
+        session.commit()
+
+
+def _another_uses_the_folder(world) -> None:  # noqa: F811
+    """Another agent copies the older revision out of the folder that the copy writes."""
+    other = _another(world)
+    with new_session() as session:
+        old = _older(session)
+        tiers = {t.name: t for t in session.scalars(select(Tier))}
+        session.add(TransferJob(
+            artifact=old, tier=tiers["archive"], source_tier=tiers["ssd"], op="copy",
+            rule="archive", reason="test", state=JobState.running, claim_id="c2", agent_id=other,
+            lease_until=utcnow() + dt.timedelta(minutes=10)))
+        session.commit()
+
+
+@pytest.mark.parametrize("also", [
+    _agent_gone, _agent_busy, _agent_scans, _resting, _another_scans("ssd"),
+    _another_scans("flash"), _views_are_made, _another_uses_the_folder])
 def test_a_model_is_not_to_be_unloaded_for_a_copy_that_could_not_run(
         host, ask, also):  # noqa: F811
     """The older revision is loaded, and the copy would not start without it either. The request

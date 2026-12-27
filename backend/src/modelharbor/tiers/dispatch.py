@@ -665,6 +665,13 @@ def held_folders(session: Session) -> tuple[set[tuple[int, str]], set[int]]:
     return held, scanning | views.held(session)
 
 
+def on_hold(job: TransferJob, holds: tuple[set[tuple[int, str]], set[int]]) -> bool:
+    """Whether what others do (`held_folders`) keeps a queued job from being handed out."""
+    folders, tiers = holds
+    return job.tier_id in tiers or job.source_tier_id in tiers or any(
+        f in folders for f in job_folders(job))
+
+
 # ------------------------------------------------------------------ claim
 def _ok_to_hand_out(session: Session, job: TransferJob, now: dt.datetime) -> str | None:
     """Why a queued job is not handed out now, or None. Updates the shown wait reason."""
@@ -711,7 +718,7 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
                ops: tuple[str, ...] | None, now: dt.datetime) -> list[TransferJob]:
     """Queued jobs this agent (None: the local agent) is to run, oldest first, skipping
     jobs in back-off, blocked jobs and jobs whose folders are held."""
-    held, scanning = held_folders(session)
+    holds = held_folders(session)
     out = []
     plan = None
     for job in session.scalars(select(TransferJob).where(
@@ -735,8 +742,7 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
             job.detail = reason
         if reason:
             continue
-        if any(f in held for f in job_folders(job)) or job.tier_id in scanning or (
-                job.source_tier_id in scanning):
+        if on_hold(job, holds):
             continue
         out.append(job)
     session.commit()

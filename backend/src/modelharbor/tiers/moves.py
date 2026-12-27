@@ -460,7 +460,8 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
     pass). A failed job stays the step's state: the user retries it, nothing else does. A job
     only the in-use guard holds passes by itself, unless the policy engine blocks the action
     too, or what keeps the model in use does not end without somebody (engines.needs_user).
-    It is `unload` when its agent could also start it now.
+    It is `unload` when its agent could also start it now: that one is idle, and nobody else
+    holds its folders or tiers.
     Where the next worker pass will change the job, the policy engine's answer counts, not the
     job as it was left (`_outdated`)."""
     from modelharbor.tiers import dispatch, engines
@@ -489,7 +490,8 @@ def _step(session: Session, label: str, tier: Tier, ops: tuple[str, ...],
             job.state.value, wait, no_runner,
             job.detail, job.reason, job.bytes_done or 0, job.bytes_total or 0)
         return replace(step, unload=step.passes and block is None and who is not None
-                       and dispatch.running(session, who) is None)
+                       and dispatch.running(session, who) is None
+                       and not dispatch.on_hold(job, dispatch.held_folders(session)))
     if block is not None:
         if isinstance(blocked, SourceWait) and (why := _failed_download(jobs)) is not None:
             return replace(block, reason=why)
