@@ -1,11 +1,16 @@
 """Shared fixtures: a fake source, a throwaway database and provisioning repo."""
 
 import json
+import sqlite3
 import textwrap
+from contextlib import contextmanager
 
 import pytest
+from anyio.from_thread import start_blocking_portal
 from databases import database_url, drop_test_databases
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from modelharbor.agent import runner
 from modelharbor.agent.local import LocalAgent
@@ -74,6 +79,36 @@ class FakeSource:
     def card(self, repo, revision):
         _read(repo, revision)
         return "# card"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_event_loop():
+    """One event loop answers the requests of every client that is not used as a context manager.
+
+    Starlette starts a loop on a thread of its own for each request. That doubles the time of a
+    request, and on Windows each loop connects two loopback sockets: with several workers doing
+    that at once, `socket.socketpair` has been seen to wait forever."""
+    own_loop = TestClient._portal_factory
+
+    @contextmanager
+    def shared(client):
+        if client.portal is None:
+            yield portal
+        else:
+            with own_loop(client) as entered:
+                yield entered
+
+    with start_blocking_portal() as portal, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TestClient, "_portal_factory", shared)
+        yield
+
+
+@event.listens_for(Engine, "connect")
+def _no_disk_flush(dbapi_conn, _record):
+    """SQLite does not wait for the disk at each commit: a test's database need not outlive a
+    power cut. What a commit means to other connections is the same."""
+    if isinstance(dbapi_conn, sqlite3.Connection):
+        dbapi_conn.execute("PRAGMA synchronous = OFF")
 
 
 @pytest.fixture(autouse=True)

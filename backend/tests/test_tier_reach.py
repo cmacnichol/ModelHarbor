@@ -251,7 +251,7 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
     _markers(client, token, roots)
     agent = _host(client, token, roots)
     agent.hello()
-    agent.probe_timeout_s = 0.2
+    agent.probe_timeout_s = 1.5   # long enough for the healthy tier on a busy machine
     original = os.scandir
     release = threading.Event()
     done = threading.Event()
@@ -260,7 +260,7 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
     def stalled(path):
         if path == roots["ssd"]:
             calls.append(path)
-            release.wait(2)
+            release.wait(20)
             done.set()
         return original(path)
 
@@ -281,10 +281,8 @@ def test_stalled_share_does_not_hide_other_tier_changes(world, monkeypatch):  # 
             assert len(calls) == 1  # never stack probes on a blocked share
     finally:
         release.set()
-    assert done.wait(2)
-    # The old probe may still be unwinding. Only a new probe can restore reach. A report
-    # can also be about flash, which misses the short deadline on a busy machine.
-    agent.probe_timeout_s = 2
+    assert done.wait(5)
+    # The old probe may still be unwinding. Only a new probe can restore reach.
     deadline = time.monotonic() + 10
     while not _reported(client)["ssd"]["reached"]:
         assert time.monotonic() < deadline
