@@ -21,6 +21,8 @@ log = logging.getLogger("modelharbor.db")
 _LABEL = re.compile(r"(?<![A-Za-z0-9])(Q[2-8]_K(?:_(?:XXS|XXL|XS|XL|L|M|S|P))?)(?![A-Za-z0-9])",
                     re.IGNORECASE)
 _ADDED = re.compile(r"Q[2-8]_K_(?:XXS|XXL|XS|P)")
+# A companion table has a label of its own, which is not the build's.
+_TABLE = re.compile(r"(?<![A-Za-z0-9])e?ngram(?![A-Za-z0-9])", re.IGNORECASE)
 
 artifact = sa.table("artifact", *map(sa.column, ("id", "alias", "source", "format",
                                                  "quantization")))
@@ -31,11 +33,12 @@ found = sa.table("found_model", *map(sa.column, ("id", "tier_id", "path", "key",
 
 
 def _label(paths: list[str], stored: str) -> str | None:
-    """The longer label all model files in `paths` carry, or None."""
+    """The longer label all model files in `paths` carry, or None. Projectors and companion
+    tables are no model files."""
     labels = set()
     for path in paths:
         name = path.rsplit("/", 1)[-1].lower()
-        if not name.endswith(".gguf") or "mmproj" in name:
+        if not name.endswith(".gguf") or "mmproj" in name or _TABLE.search(name):
             continue
         tokens = _LABEL.findall(path)
         labels.add(tokens[-1].upper() if tokens else None)
