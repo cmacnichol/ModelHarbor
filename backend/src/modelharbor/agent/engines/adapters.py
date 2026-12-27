@@ -94,6 +94,13 @@ def _delta(engine: Engine, model: str, requests: int | None, tokens_in: int | No
             diff(tokens_in, prev[1]), diff(tokens_out, prev[2]))
 
 
+def _from_zero(engine: Engine, model: str) -> None:
+    """The model has no process: the next one's token counts start at zero, so all of them
+    are new use."""
+    with _LOCK:
+        _LAST.setdefault(engine.name, {})[model] = (None, 0, 0)
+
+
 def _keep(new: int | None, old: int | None) -> int | None:
     return old if new is None else new
 
@@ -107,8 +114,9 @@ def _get(http: httpx.Client, url: str, headers: Mapping[str, str] | None = None,
     return r.json()
 
 
-def _get_text(http: httpx.Client, url: str) -> str:
-    r = http.get(url)
+def _get_text(http: httpx.Client, url: str, headers: Mapping[str, str] | None = None,
+              params: Mapping[str, str] | None = None) -> str:
+    r = http.get(url, headers=dict(headers or {}), params=params)
     r.raise_for_status()
     return r.text
 
@@ -283,9 +291,13 @@ def _slot_busy(slot: Mapping[str, Any]) -> bool:
     return bool(state) and state not in ("idle", 0, "0")  # older builds: 0 idle, 1 busy
 
 
-def _llama_metrics(engine: Engine, http: httpx.Client) -> dict | None:
+def _llama_metrics(engine: Engine, http: httpx.Client, headers: Mapping[str, str],
+                   model: str | None = None) -> dict | None:
+    """The metrics, of one model behind a router when `model` is given. The router is told
+    not to load it: it may have been unloaded since it was listed."""
+    params = None if model is None else {"model": model, "autoload": "false"}
     try:
-        return _prometheus(_get_text(http, f"{engine.url}/metrics"))
+        return _prometheus(_get_text(http, f"{engine.url}/metrics", headers, params))
     except httpx.HTTPError as e:
         if isinstance(e, httpx.HTTPStatusError):
             return None  # started without --metrics
@@ -294,10 +306,16 @@ def _llama_metrics(engine: Engine, http: httpx.Client) -> dict | None:
 
 @adapter("llama-server")
 def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
-    """llama.cpp's llama-server. From the docs; unverified against a live engine.
+    """llama.cpp's llama-server. From its docs and source; unverified against a live engine.
+
+    Every call carries the key named by `key_env` as a bearer token (--api-key).
 
     Router mode is told apart by GET /models listing entries with a `status`
-    ({"data": [{"id", "path"?, "status": {"value": "loaded" | "loading" | "unloaded"}}]}).
+    ({"data": [{"id", "status": {"value": "loaded" | "loading" | "unloaded" | ..., "args":
+    [...]}}]}). It answers GET /metrics only for a named model, so each loaded one is asked,
+    and busy comes from there alone: GET /slots counts as work to llama.cpp, so it would
+    keep an idle model from going to sleep.
+
     Otherwise one model: GET /props gives `model_path` (and `model_alias`), GET /slots
     a list of slots with `is_processing` (older: `state` 0/1); /slots answering 501 (turned
     off) leaves busy to the `requests_processing` metric. GET /metrics (Prometheus text,
@@ -306,57 +324,32 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
     only the token differences are reported; b13171 and Homebrew 1.1.1 have no
     requests_total).
     """
+    headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
     router: list[dict] = []
     try:
-        listed = _items(_get(http, f"{engine.url}/models"), "data", "models")
+        listed = _items(_get(http, f"{engine.url}/models", headers), "data", "models")
         router = [m for m in listed if "status" in m or "state" in m]
     except httpx.HTTPError as e:
         if not isinstance(e, httpx.HTTPStatusError):
             raise
     except ValueError:
         pass  # not JSON: not router mode
-    metrics = _llama_metrics(engine, http)
-
-    def has(*names: str) -> bool | None:
-        """Whether these counters are there. A router may list none until it has served."""
-        if metrics is None:
-            return False
-        return _metric(metrics, *names) is not None or (None if router else False)
-
-    counters = {"requests": has("llamacpp:requests_total"), "backend": True,
-                "tokens": has("llamacpp:prompt_tokens_total",
-                              "llamacpp:tokens_predicted_total")}
     if router:
-        models = []
-        for m in router:
-            mid = str(_first(m, "id", "name", "model") or "")
-            if not mid:
-                continue
-            path = _first(m, "path", "model_path")
-            if path is None and isinstance(m.get("args"), list):
-                path = _model_arg(m["args"])
-            req = tin = tout = None
-            if metrics:
-                req = _metric(metrics, "llamacpp:requests_total", model=mid)
-                tin = _metric(metrics, "llamacpp:prompt_tokens_total", model=mid)
-                tout = _metric(metrics, "llamacpp:tokens_predicted_total", model=mid)
-            busy = bool(metrics and (_metric(metrics, "llamacpp:requests_processing",
-                                             model=mid) or 0) > 0)
-            state = _first(m, "status", "state")
-            models.append(_entry(engine, roots, mid, path, _state_loaded(state), busy,
-                                 req, tin, tout, backend=engine.type,
-                                 loading=_state_loading(state)))
-        return {"models": models, "capabilities": _can(
-            busy=has("llamacpp:requests_processing"), **counters)}
+        return _llama_router(engine, roots, http, headers, router)
 
-    props = _get(http, f"{engine.url}/props")
+    props = _get(http, f"{engine.url}/props", headers)
     if not isinstance(props, dict):
         raise ValueError("llama-server /props did not answer with an object")
+    metrics = _llama_metrics(engine, http, headers)
+
+    def has(*names: str) -> bool:
+        return metrics is not None and _metric(metrics, *names) is not None
+
     path = _first(props, "model_path", "model")
     name = str(_first(props, "model_alias", "model_path", "model") or engine.name)
     busy, sees_busy = False, True
     try:
-        slots = _get(http, f"{engine.url}/slots")
+        slots = _get(http, f"{engine.url}/slots", headers)
         busy = any(_slot_busy(s) for s in _items(slots, "slots"))
     except httpx.HTTPStatusError:
         sees_busy = has("llamacpp:requests_processing")
@@ -369,7 +362,49 @@ def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) 
         tout = _metric(metrics, "llamacpp:tokens_predicted_total")
     return {"models": [_entry(engine, roots, name, path, True, busy, req, tin, tout,
                               backend=engine.type)],
-            "capabilities": _can(busy=sees_busy, **counters)}
+            "capabilities": _can(
+                busy=sees_busy, requests=has("llamacpp:requests_total"), backend=True,
+                tokens=has("llamacpp:prompt_tokens_total",
+                           "llamacpp:tokens_predicted_total"))}
+
+
+def _llama_router(engine: Engine, roots: Mapping[str, Path], http: httpx.Client,
+                  headers: Mapping[str, str], listed: list[dict]) -> dict:
+    """llama-server in router mode, from what GET /models listed."""
+    models: list[dict] = []
+    read: list[dict] = []  # the metrics of each loaded model; empty: it gave none
+    for m in listed:
+        mid = str(_first(m, "id", "name", "model") or "")
+        if not mid:
+            continue
+        state = _first(m, "status", "state")
+        loaded, loading = _state_loaded(state), _state_loading(state)
+        path = _first(m, "path", "model_path")
+        args = state.get("args") if isinstance(state, dict) else None
+        if path is None and isinstance(args, list):
+            path = _model_arg(args)
+        req = tin = tout = None
+        busy = False
+        if loaded and not loading:
+            metrics = _llama_metrics(engine, http, headers, mid) or {}
+            read.append(metrics)
+            req = _metric(metrics, "llamacpp:requests_total")
+            tin = _metric(metrics, "llamacpp:prompt_tokens_total")
+            tout = _metric(metrics, "llamacpp:tokens_predicted_total")
+            busy = (_metric(metrics, "llamacpp:requests_processing") or 0) > 0
+        models.append(_entry(engine, roots, mid, path, loaded, busy, req, tin, tout,
+                             backend=engine.type, loading=loading))
+        if isinstance(state, dict) and state.get("value") == "unloaded":
+            _from_zero(engine, mid)
+
+    def has(*names: str) -> bool | None:
+        """Whether these counters are there; None with no loaded model to ask."""
+        return any(_metric(x, *names) is not None for x in read) if read else None
+
+    return {"models": models, "capabilities": _can(
+        busy=has("llamacpp:requests_processing"), requests=has("llamacpp:requests_total"),
+        backend=True,
+        tokens=has("llamacpp:prompt_tokens_total", "llamacpp:tokens_predicted_total"))}
 
 
 def _model_arg(args: Iterable[str]) -> str | None:

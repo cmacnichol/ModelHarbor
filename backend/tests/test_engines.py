@@ -221,8 +221,8 @@ def test_llama_server_router_mode(roots):
     path = roots["mac-ssd"] / "hf" / "o" / "big" / "big.gguf"
     routes = {"/models": {"data": [
         {"id": "small", "status": {"value": "loaded"}},
-        {"id": "big", "status": {"value": "loading"}, "args": ["llama-server", "-m",
-                                                               str(path)]},
+        {"id": "big", "status": {"value": "loading",
+                                 "args": ["llama-server", "-m", str(path)]}},
         {"id": "cold", "status": {"value": "unloaded"}}]}}
     e = engine("llama-server", models={"small": "mac-ssd:hf/o/small"})
     r = engines.read(e, roots, client(routes))
@@ -230,6 +230,56 @@ def test_llama_server_router_mode(roots):
     assert by["small"]["loaded"] and by["small"]["dir"] == "hf/o/small"
     assert by["big"]["loaded"] and by["big"]["dir"] == "hf/o/big"  # loading counts
     assert not by["cold"]["loaded"]
+
+
+def test_llama_server_router_reads_each_loaded_models_metrics(roots):
+    """A router answers /metrics only for a named model, and is told not to load it."""
+    state = {"m": metrics(100, 50, processing=1)}
+    routes = {"/models": {"data": [{"id": "a", "status": {"value": "loaded"}},
+                                   {"id": "b", "status": {"value": "loading"}},
+                                   {"id": "c", "status": {"value": "sleeping"}}]},
+              "/metrics?model=a&autoload=false": lambda: (200, state["m"]),
+              "/metrics": (400, {"error": "model name is missing from the request"})}
+    seen: list = []
+
+    def read() -> dict:
+        r = engines.read(engine("llama-server"), roots, client(routes, seen))
+        assert r["capabilities"]["can"]["busy"] and r["capabilities"]["can"]["tokens"]
+        return {m["model"]: m for m in r["models"]}
+
+    first = read()
+    assert first["a"]["busy"] and not first["b"]["busy"]
+    state["m"] = metrics(160, 90)
+    a = read()["a"]
+    assert not a["busy"]
+    assert (a["requests"], a["tokens_in"], a["tokens_out"]) == (None, 60, 40)
+    assert {x.url.path for x in seen} == {"/models", "/metrics"}   # never /slots
+    assert {x.url.params.get("model") for x in seen if x.url.path == "/metrics"} == {"a"}
+
+
+def test_llama_server_router_counts_from_zero_after_a_load(roots):
+    """An unloaded model's next process starts its counters at zero."""
+    status = {"value": "unloaded"}
+    routes = {"/models": lambda: (200, {"data": [{"id": "a", "status": status}]}),
+              "/metrics": metrics(30, 12)}
+    e = engine("llama-server")
+    assert only(engines.read(e, roots, client(routes)))["tokens_in"] == 0
+    status["value"] = "loaded"
+    m = only(engines.read(e, roots, client(routes)))
+    assert (m["tokens_in"], m["tokens_out"]) == (30, 12)
+
+
+@pytest.mark.parametrize("router", [False, True])
+def test_llama_server_api_key_is_sent(roots, monkeypatch, router):
+    monkeypatch.setenv("LLAMA_KEY", "secret")
+    routes = {"/props": {"model_path": "/x/m.gguf"}, "/slots": [], "/metrics": metrics(1, 1)}
+    if router:
+        routes["/models"] = {"data": [{"id": "a", "status": {"value": "loaded"}}]}
+    seen: list = []
+    only(engines.read(engine("llama-server", key_env="LLAMA_KEY"), roots,
+                      client(routes, seen)))
+    assert len(seen) >= 2
+    assert {x.headers.get("authorization") for x in seen} == {"Bearer secret"}
 
 
 def test_llama_server_down(roots):
@@ -860,6 +910,7 @@ def test_mlx_serve_that_cannot_say_what_it_has_loaded_is_not_reachable(roots, li
 
 LLAMA_ROUTES = {"/props": {"model_path": "/x/m.gguf"}, "/slots": []}
 ROUTER = {"/models": {"data": [{"id": "a", "status": {"value": "unloaded"}}]}}
+LOADED_ROUTER = {"/models": {"data": [{"id": "a", "status": {"value": "loaded"}}]}}
 OMLX_ROUTES = {"/admin/api/models": [{"id": "a", "loaded": True}]}
 
 
@@ -875,11 +926,12 @@ OMLX_ROUTES = {"/admin/api/models": [{"id": "a", "loaded": True}]}
      {"loaded", "busy", "backend", "tokens", "requests"}, {"refresh"}),
     ("llama-server", {"/props": {"model_path": "/x/m.gguf"}, "/slots": (501, {})},
      {"loaded", "backend"}, {"busy", "requests", "tokens", "refresh"}),
-    ("llama-server", ROUTER, {"loaded", "backend"},
+    # A router with nothing loaded cannot be asked about counters: not known, not "no".
+    ("llama-server", ROUTER, {"loaded", "backend"}, {"refresh"}),
+    ("llama-server", LOADED_ROUTER, {"loaded", "backend"},
      {"busy", "requests", "tokens", "refresh"}),
-    # A router that has served nothing yet may list no counters: not known, not "no".
-    ("llama-server", {**ROUTER, "/metrics": "# nothing yet\n"}, {"loaded", "backend"},
-     {"refresh"}),
+    ("llama-server", {**LOADED_ROUTER, "/metrics": metrics(1, 1)},
+     {"loaded", "busy", "backend", "tokens"}, {"requests", "refresh"}),
     ("omlx", OMLX_ROUTES, {"loaded", "refresh"}, {"busy", "requests", "tokens", "backend"}),
     ("omlx", {**OMLX_ROUTES, "/admin/api/activity": {}, "/admin/api/stats": {
         "requests": 1, "prompt_tokens": 1}},
