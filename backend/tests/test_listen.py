@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from modelharbor.app import ListenRefused, check_listen, is_loopback
-from modelharbor.config import Settings
+from modelharbor.config import OidcConfig, Settings
 
 
 @pytest.fixture
@@ -40,6 +40,14 @@ def test_non_loopback_with_admin_token_starts(env, caplog):
     with caplog.at_level(logging.INFO, logger="modelharbor"):
         check_listen("0.0.0.0", Settings())
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_non_loopback_with_sign_in_starts_and_says_what_programs_may_do(env, caplog):
+    oidc = OidcConfig(issuer="https://auth.example.lan/", client_id="modelharbor",
+                      public_url="https://harbor.example.lan", allowed_group="harbor-admins")
+    with caplog.at_level(logging.INFO, logger="modelharbor"):
+        check_listen("0.0.0.0", Settings(oidc=oidc))
+    assert "No admin token is set" in caplog.text
 
 
 @pytest.mark.parametrize("value", ["1", "true", "YES", "on"])

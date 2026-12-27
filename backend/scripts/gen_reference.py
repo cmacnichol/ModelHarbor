@@ -287,7 +287,7 @@ def _access(method: str, path: str) -> str:
         return "open (a read)"
     if (method, path) in OPEN_WRITES:
         return f"open ({OPEN_WRITES[(method, path)]})"
-    return "admin token, when one is set"
+    return "admin token or a signed-in browser, when either is set up"
 
 
 def _openapi() -> dict[str, Any]:
@@ -317,8 +317,9 @@ def api_page() -> str:
     out = [_header("the service's OpenAPI schema"), "# HTTP API\n\n",
            f"`{spec['info']['title']}` {spec['info']['version']}. The running service also "
            "serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with "
-           "`MODELHARBOR_ADMIN_TOKEN` set, every other route needs it (as `X-Admin-Token` or "
-           "a bearer token) except the listed open ones; `/api/agent/` routes take an agent "
+           "`MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the "
+           "token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the "
+           "listed open ones; `/api/agent/` routes take an agent "
            "token ([plan](../plan.md), \"Known gaps\", \"Access control\"). Every route answers "
            "`403` to a host name the service does not know, and every route that is not a read "
            "to a page of another origin ([README](../../README.md#security)).\n\n"]

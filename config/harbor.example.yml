@@ -34,6 +34,19 @@ allowed_hosts: []                # e.g. [harbor.example.lan, 192.0.2.10]
 # the original Host. Pages of every other origin can change nothing.
 allowed_origins: []              # e.g. ['https://harbor.example.lan']
 
+# Sign in with an OpenID Connect provider (docs/adr/0008). A browser then signs in instead of asking
+# for the admin token; other programs keep using that token. The client secret comes from the
+# environment only: MODELHARBOR_OIDC_CLIENT_SECRET. At the provider: a confidential client that
+# signs with a key pair, with the redirect address <public_url>/api/auth/callback.
+# oidc:
+#   issuer: https://auth.example.lan/application/o/modelharbor/
+#   client_id: modelharbor
+#   public_url: https://harbor.example.lan   # where the UI is opened; also in allowed_hosts
+#   allowed_group: harbor-admins             # only its members can sign in
+#   groups_claim: groups                     # the claim that lists a person's groups
+#   scopes: [openid, profile]                # add the scope that brings the groups, if it is another
+#   session_hours: 8
+
 hardware:
   host: ai-01                    # inference host name
   memory_gb: 128

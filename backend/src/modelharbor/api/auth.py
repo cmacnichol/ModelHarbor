@@ -1,11 +1,11 @@
-"""Access checks: the admin token for every route that is not a read, and agent tokens for
-the routes agents call (docs/host-agent.md, "Connection"; coverage: docs/plan.md, Known
-gaps, "Access control").
+"""Access checks: the admin token or a signed-in browser for every route that is not a read, and
+agent tokens for the routes agents call (docs/host-agent.md, "Connection"; coverage:
+docs/plan.md, Known gaps, "Access control").
 
 The admin rule is applied once, to the whole app (`create_app`), so a new route is protected
-by default: with MODELHARBOR_ADMIN_TOKEN set, any method but GET, HEAD and OPTIONS needs the
-token unless the route is on the short list of exceptions below. Without the token set
-nothing is checked."""
+by default: with MODELHARBOR_ADMIN_TOKEN set or `oidc` configured, any method but GET, HEAD and
+OPTIONS needs the token or a session (modelharbor/oidc.py) unless the route is on the short list
+of exceptions below. With neither, nothing is checked."""
 
 from __future__ import annotations
 
@@ -32,16 +32,30 @@ def _bearer(request: Request) -> str | None:
     return None
 
 
+def session_name(request: Request) -> str | None:
+    """Who is signed in, by the request's session cookie. A page of another origin cannot use it
+    for a change: api/origin.py refuses that first."""
+    signin = request.app.state.signin
+    return signin and signin.session_name(request.cookies.get(signin.session_cookie))
+
+
 def require_admin(request: Request) -> None:
     """With MODELHARBOR_ADMIN_TOKEN set, the request needs it (as `X-Admin-Token` or a
-    bearer token). Without it, the service listens on localhost only unless it is behind a
+    bearer token); with `oidc` configured, a session does as well, and without a token set it is
+    the only way. With neither, the service listens on localhost only unless it is behind a
     reverse proxy whose single sign-on covers its routes (plan, "Access control")."""
     expected = request.app.state.settings.admin_token
-    if not expected:
+    signin = request.app.state.signin
+    if not expected and signin is None:
         return
     given = request.headers.get("x-admin-token") or _bearer(request) or ""
-    if not hmac.compare_digest(given.encode(), expected.encode()):
+    if expected and hmac.compare_digest(given.encode(), expected.encode()):
+        return
+    if signin is None:
         raise HTTPException(401, "this needs the admin token")
+    if session_name(request) is None:
+        # The UI knows this text (api.ts) and offers Sign in.
+        raise HTTPException(401, "this needs a sign-in or the admin token")
 
 
 def current_agent(request: Request,
@@ -92,9 +106,10 @@ def is_open(method: str, path: str) -> bool:
 
 
 async def admin_rule(request: Request) -> None:
-    """The one access rule, a dependency of the whole app: with an admin token set, every
-    route that is not a read and not an exception needs it. It reads headers only, so it is
-    async: a plain function would take a worker thread, which `GET /api/live` must not need."""
+    """The one access rule, a dependency of the whole app: with an admin token set or sign-in
+    configured, every route that is not a read and not an exception needs one. It reads
+    headers only, so it is async: a plain function would take a worker thread, which
+    `GET /api/live` must not need."""
     if not is_open(request.method, route_path(request)):
         require_admin(request)
 

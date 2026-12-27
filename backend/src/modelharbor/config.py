@@ -13,7 +13,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.engine import make_url
 
-from modelharbor.listen import parse_host, parse_origin
+from modelharbor.listen import is_loopback, parse_host, parse_origin
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GB = 1_000_000_000
@@ -115,6 +115,52 @@ class ModelKnotsConfig(BaseModel):
         return v.rstrip("/")
 
 
+def safe_address(url: str) -> bool:
+    """An https address, or an http one on this machine: a code or a key sent there is not
+    readable on the way."""
+    parts = urlsplit(url)
+    return bool(parts.hostname) and parts.username is None and (
+        parts.scheme == "https" or parts.scheme == "http" and is_loopback(parts.hostname))
+
+
+class OidcConfig(BaseModel):
+    """Signing in with an OpenID Connect provider (optional). The browser then signs in instead
+    of asking for the admin token; other programs keep using that token. The client secret comes
+    from the environment (MODELHARBOR_OIDC_CLIENT_SECRET)."""
+
+    issuer: str                 # the provider's issuer address, as its discovery document says it
+    client_id: str = Field(min_length=1)
+    # The address the UI is opened at. The provider must allow this redirect address:
+    # `<public_url>/api/auth/callback`.
+    public_url: str
+    allowed_group: str = Field(min_length=1)    # only members of this group may sign in
+    groups_claim: str = "groups"                # the claim that lists a person's groups
+    scopes: list[str] = Field(default_factory=lambda: ["openid", "profile"])
+    # How long a session lasts. Someone taken out of the group keeps theirs until it ends.
+    session_hours: float = Field(default=8, gt=0, le=720)
+
+    @field_validator("issuer")
+    @classmethod
+    def _issuer(cls, v: str) -> str:
+        if not safe_address(v) or urlsplit(v).query or urlsplit(v).fragment:
+            raise ValueError("issuer is an https address (http only on this machine)")
+        return v
+
+    @field_validator("public_url")
+    @classmethod
+    def _public_url(cls, v: str) -> str:
+        v = v.removesuffix("/")
+        if parse_origin(v) is None or not safe_address(v):
+            raise ValueError("public_url is scheme, name and port only, and https "
+                             "(https://harbor.example.lan; http only on this machine)")
+        return v
+
+    @field_validator("scopes")
+    @classmethod
+    def _scopes(cls, v: list[str]) -> list[str]:
+        return v if "openid" in v else ["openid", *v]
+
+
 class DownloadsConfig(BaseModel):
     # Download staging: a folder per job, relative to the destination tier's root so the
     # final move is a rename on one filesystem. Never a folder an engine reads.
@@ -178,6 +224,7 @@ class Settings(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     modelknots: ModelKnotsConfig = Field(default_factory=ModelKnotsConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    oidc: OidcConfig | None = None      # sign-in for the browser; unset: there is none
     engines: list[EngineConfig] = Field(default_factory=list)
     # The local agent's root per tier name on this machine (a local folder or a mount
     # point); the model folder it opens is the root joined with the tier's folder. Overrides
@@ -247,9 +294,13 @@ class Settings(BaseModel):
 
     @property
     def admin_token(self) -> str | None:
-        """When set, every route that is not a read requires it, with a few listed
-        exceptions (api/auth.py)."""
+        """When set, every route that is not a read requires it or a signed-in browser, with a
+        few listed exceptions (api/auth.py)."""
         return os.environ.get("MODELHARBOR_ADMIN_TOKEN") or None
+
+    @property
+    def oidc_client_secret(self) -> str | None:
+        return os.environ.get("MODELHARBOR_OIDC_CLIENT_SECRET") or None
 
     @property
     def behind_sso_proxy(self) -> bool:

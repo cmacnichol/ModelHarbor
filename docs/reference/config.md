@@ -20,6 +20,7 @@ The keys `harbor.yml` takes, with their defaults. Where the file is read from, a
 | `llm` | `LLMConfig` | `see below` |  |
 | `modelknots` | `ModelKnotsConfig` | `see below` |  |
 | `agents` | `AgentsConfig` | `see below` |  |
+| `oidc` | `OidcConfig \| null` | `null` | sign-in for the browser; unset: there is none |
 | `engines` | `list[EngineConfig]` | `[]` |  |
 | `local_roots` | `dict[str, str]` | `{}` | The local agent's root per tier name on this machine (a local folder or a mount point); the model folder it opens is the root joined with the tier's folder. Overrides the root kept in the database at the upgrade (docs/host-agent.md, "Tier paths"). |
 | `allowed_hosts` | `list[str]` | `[]` | The names and addresses this service is reached by, without scheme or port, as browsers, host agents, other clients and a reverse proxy send them in `Host`. A request under any other is refused (403); `localhost` and the loopback addresses are always known. Empty: a service listening on the network, or behind a single-sign-on proxy, answers to every name and warns at start; any other answers to the loopback names only. MODELHARBOR_ALLOWED_HOSTS (comma-separated) overrides it. |
@@ -124,6 +125,20 @@ Host agents (docs/host-agent.md). Each value is sent to agents with `hello`.
 | `agents.min_protocol` | `int` | `5` | Agents below this are refused (`426`). Never below spec.MIN_PROTOCOL (5): an older agent reads a tier's path as the model folder itself. |
 | `agents.repo_url` | `str` | `"https://github.com/cmacnichol/ModelHarbor"` | Where the Agents page sends someone installing an agent (issue 143): the public repository, and the git tag of the release this service runs. With no tag the page points at the default branch and says so. |
 | `agents.release_tag` | `str \| null` | `null` |  |
+
+## `oidc`
+
+Signing in with an OpenID Connect provider (optional). The browser then signs in instead of asking for the admin token; other programs keep using that token. The client secret comes from the environment (MODELHARBOR_OIDC_CLIENT_SECRET).
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `oidc.issuer` | `str` | `required` | the provider's issuer address, as its discovery document says it |
+| `oidc.client_id` | `str` | `required` |  |
+| `oidc.public_url` | `str` | `required` | The address the UI is opened at. The provider must allow this redirect address: `<public_url>/api/auth/callback`. |
+| `oidc.allowed_group` | `str` | `required` | only members of this group may sign in |
+| `oidc.groups_claim` | `str` | `"groups"` | the claim that lists a person's groups |
+| `oidc.scopes` | `list[str]` | `["openid", "profile"]` |  |
+| `oidc.session_hours` | `float` | `8` | How long a session lasts. Someone taken out of the group keeps theirs until it ends. |
 
 ## `engines[]`
 

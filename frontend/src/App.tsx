@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Tier } from "./api";
 import { noModelAt, parseModelAt, type ModelAt } from "./modelLink";
 import AgentsPage from "./pages/Agents";
+import SignIn from "./components/SignIn";
 import Discover from "./pages/Discover";
 import EnginesPage from "./pages/Engines";
 import Library from "./pages/Library";
@@ -107,6 +108,7 @@ export default function App() {
             )}
           </button>
         ))}
+        <SignIn />
       </nav>
       <main>
         {/* Discover stays mounted so its search survives a visit to another page. */}

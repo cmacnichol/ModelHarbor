@@ -15,7 +15,8 @@ Run the ModelHarbor API
 options:
   -h, --help            show this help message and exit
   --host HOST           listen address (env MODELHARBOR_HOST; default 127.0.0.1). Any non-loopback
-                        address needs MODELHARBOR_ADMIN_TOKEN or MODELHARBOR_BEHIND_SSO_PROXY
+                        address needs MODELHARBOR_ADMIN_TOKEN, `oidc` in harbor.yml or
+                        MODELHARBOR_BEHIND_SSO_PROXY
   --port PORT           listen port (env MODELHARBOR_PORT; default 8765)
   --log-level {debug,info,warning,error,critical}
                         level of ModelHarbor's own log lines (env MODELHARBOR_LOG_LEVEL; default

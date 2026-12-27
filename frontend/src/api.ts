@@ -800,9 +800,26 @@ export interface Proposal {
 
 // With MODELHARBOR_ADMIN_TOKEN set on the server, every call that is not a read (a few listed
 // exceptions aside: backend api/auth.py) answers 401 until this browser sends the admin token.
-// Every call goes through req(), which asks for it once and resends.
+// Every call goes through req(), which asks for it once and resends. Where the server signs
+// people in (`oidc`), it answers SIGN_IN_NEEDED instead, and the user signs in in the navigation.
 const ADMIN_KEY = "modelharbor.adminToken";
 const ADMIN_NEEDED = "this needs the admin token";
+const SIGN_IN_NEEDED = "this needs a sign-in or the admin token";
+export const SIGNED_OUT = "modelharbor:signed-out"; // window event: the server wants a sign-in
+
+// Whether this browser can sign in, and who is signed in.
+export interface Session {
+  available: boolean;
+  name: string | null;
+}
+
+export const loginHref = (hash: string) => `/api/auth/login?next=${encodeURIComponent(hash.replace(/^#/, ""))}`;
+
+interface ReqOptions {
+  text?: boolean;
+  retried?: boolean;
+  quiet?: boolean; // the user did not ask for this call: never ask them for the token over it
+}
 
 function headers(init?: RequestInit): Record<string, string> {
   const h: Record<string, string> = {};
@@ -812,7 +829,8 @@ function headers(init?: RequestInit): Record<string, string> {
   return h;
 }
 
-async function req<T>(path: string, init?: RequestInit, text = false, retried = false): Promise<T> {
+async function req<T>(path: string, init?: RequestInit, options: ReqOptions = {}): Promise<T> {
+  const { text = false, retried = false, quiet = false } = options;
   const r = await fetch(path, { ...init, headers: headers(init) });
   if (!r.ok) {
     let detail: unknown = r.statusText;
@@ -821,13 +839,17 @@ async function req<T>(path: string, init?: RequestInit, text = false, retried = 
     } catch {
       /* not JSON */
     }
+    if (r.status === 401 && detail === SIGN_IN_NEEDED) {
+      window.dispatchEvent(new Event(SIGNED_OUT));
+      throw new Error("Sign in to do this.");
+    }
     if (r.status === 401 && detail === ADMIN_NEEDED) {
       // A stored token that no longer works is forgotten; ask once and try again.
       if (retried) localStorage.removeItem(ADMIN_KEY);
-      const given = retried ? null : window.prompt("This needs the admin token (MODELHARBOR_ADMIN_TOKEN):");
+      const given = retried || quiet ? null : window.prompt("This needs the admin token (MODELHARBOR_ADMIN_TOKEN):");
       if (given && given.trim()) {
         localStorage.setItem(ADMIN_KEY, given.trim());
-        return req<T>(path, init, text, true);
+        return req<T>(path, init, { ...options, retried: true });
       }
       throw new Error(retried ? "The admin token was not accepted." : "This needs the admin token.");
     }
@@ -862,7 +884,7 @@ export const api = {
     req<string>(
       `/api/sources/hf/card/${enc(repo)}` + (revision ? `?${new URLSearchParams({ revision })}` : ""),
       undefined,
-      true,
+      { text: true },
     ),
   lookup: (repos: string[]) =>
     req<Record<string, LibraryEntry[]>>(
@@ -942,8 +964,10 @@ export const api = {
   // limit kept it from.
   checkUpdates: (artifactId?: number) =>
     req<UpdateCheck>("/api/catalog/updates/check", post(artifactId === undefined ? {} : { artifact_id: artifactId })),
-  // The update check of the current artifacts from these repositories (a model page's).
-  checkUpdatesFor: (repos: string[]) => req<UpdateCheck>("/api/catalog/updates/check", post({ repos })),
+  // The update check of the current artifacts from these repositories, which a model page starts
+  // by itself. Without the right to change things it is left out.
+  checkUpdatesFor: (repos: string[]) =>
+    req<UpdateCheck>("/api/catalog/updates/check", post({ repos }), { quiet: true }),
   updateStatus: () => req<UpdateStatus>("/api/catalog/updates/status"),
   // Update: approves that one update now (a held artifact is refused with `detail.held`).
   applyUpdate: (id: number) =>
@@ -1002,6 +1026,13 @@ export const api = {
   results: (repos: string[]) =>
     req<Measured>(`/api/results?${new URLSearchParams(repos.map((r) => ["repo", r]))}`),
   health: () => req<Health>("/api/health"),
+  session: async () => {
+    const session = await req<Session>("/api/auth/session");
+    // A token kept from before would let this browser go on without a sign-in.
+    if (session.available) localStorage.removeItem(ADMIN_KEY);
+    return session;
+  },
+  logout: () => req<void>("/api/auth/logout", { method: "POST" }),
   agents: () => req<Agents>("/api/agents"),
   agentInstall: () => req<AgentInstall>("/api/agents/install"),
   engines: () => req<EnginesPage>("/api/engines"),

@@ -34,12 +34,23 @@ Optional environment: `HF_TOKEN` (gated repos), `MODELHARBOR_ADMIN_TOKEN` (when 
 
 ### Security
 
-The service listens on `127.0.0.1` by default. It refuses to start on any other address unless `MODELHARBOR_ADMIN_TOKEN` is set (the UI then asks for it) or `MODELHARBOR_BEHIND_SSO_PROXY=true` says a reverse proxy with single sign-on is the only way to reach it; with the proxy setting and no token every route is open to whoever reaches the port.
+The service listens on `127.0.0.1` by default. It refuses to start on any other address unless `MODELHARBOR_ADMIN_TOKEN` is set (the UI then asks for it), [sign-in](#sign-in) is configured, or `MODELHARBOR_BEHIND_SSO_PROXY=true` says a reverse proxy with single sign-on is the only way to reach it; with the proxy setting and no token every route is open to whoever reaches the port.
 
 A browser reaches the service on behalf of every page you open, so two more checks apply, with or without a token. Both answer `403` and name the setting:
 
 - **Host names.** The service answers only to names it knows: `localhost`, the loopback addresses, and those in `allowed_hosts` in `harbor.yml` (or `MODELHARBOR_ALLOWED_HOSTS`, comma-separated). List every name and address that browsers, host agents, other clients and the reverse proxy use for it, without scheme or port. While the list is empty, a service that listens on the network, or has `MODELHARBOR_BEHIND_SSO_PROXY=true`, answers to every name and warns at each start. A service on `127.0.0.1` behind a reverse proxy on the same machine needs the list (or the proxy setting).
 - **Other pages.** A browser may change something only from ModelHarbor's own page. A reverse proxy should pass on the original `Host`, port included. When it does not and the UI is opened over plain http, put the UI's address in `allowed_origins` (or `MODELHARBOR_ALLOWED_ORIGINS`), for example `http://harbor.example.lan:8080`. Programs that send no `Origin`, such as host agents, the MCP server and `curl`, are not affected.
+
+#### Sign-in
+
+With an OpenID Connect provider, such as Authentik or Keycloak, people sign in instead of typing the admin token. A signed-in browser may change things for 8 hours by default; everybody else can look. Programs keep using the admin token. Why it works this way: [ADR 0008](docs/adr/0008-the-service-signs-people-in.md).
+
+1. At the provider, create a confidential client with the redirect address `https://<your address>/api/auth/callback`. It must sign its tokens with a key pair (in Authentik: choose a **Signing Key**).
+2. Put the people who may change things in one group, and make sure the provider sends the `groups` claim.
+3. Fill in `oidc` in `harbor.yml` ([template](config/harbor.example.yml), [every key](docs/reference/config.md#oidc)) and set `MODELHARBOR_OIDC_CLIENT_SECRET` in the environment.
+4. Restart the service. **Sign in** is at the end of the navigation.
+
+The service itself must reach the provider's address, not only the browser. When a sign-in fails, the service's log says why.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 
@@ -116,7 +127,7 @@ docker run -d --name modelharbor -p 127.0.0.1:8765:8765 \
   modelharbor
 ```
 
-- The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN` or `MODELHARBOR_BEHIND_SSO_PROXY=true`. Set `MODELHARBOR_ALLOWED_HOSTS` when it is reached by a name or address of the machine ([Security](#security)). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
+- The container listens on all interfaces, so it starts only with `MODELHARBOR_ADMIN_TOKEN`, [sign-in](#sign-in) or `MODELHARBOR_BEHIND_SSO_PROXY=true`. Set `MODELHARBOR_ALLOWED_HOSTS` when it is reached by a name or address of the machine ([Security](#security)). Pass secrets with `-e NAME` from your environment or `--env-file`, never as build arguments.
 - `/var/lib/modelharbor` holds `config/harbor.yml` (optional) and the SQLite database (`data/modelharbor.db`). Mount each local tier root under `/tiers`, enter its container path in `local_roots` and select **Local agent** under **File work by** on the Tiers page.
 - It runs as user `10001:10001`. To match the owner of mounted folders, run it as another user with `--user <uid>:<gid>` (compose and Swarm: `user:`); the data and tier mount points are writable by any user id, and a bind-mounted folder must be writable by the one you choose.
 - `docker run --rm modelharbor modelharbor-agent --help` runs the host agent instead. The health check calls `GET /api/live`, which does not depend on the database ([architecture](docs/architecture.md#deployment)).

@@ -74,7 +74,7 @@ The `Dockerfile` builds one image with every command, the `postgres` extra and n
 
 **Health check.** The image's `HEALTHCHECK` asks `GET /api/live`, which says that the service runs and answers, and nothing else. `GET /api/health` is for people and monitoring: it reads the database and fails while that is away. An orchestrator must not use it to decide on a restart, because a restart ends the running jobs and does not bring the database back. A service that starts while its database is away does stop with an error, and is then started again.
 
-The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
+The service refuses to listen on a non-loopback address unless the admin token (`MODELHARBOR_ADMIN_TOKEN`), sign-in (`oidc`) or `MODELHARBOR_BEHIND_SSO_PROXY=true` is set ([plan.md](plan.md), "Access control"). Which host names it answers to, and what a proxy in front of it must pass on: [README](../README.md#security).
 
 ### Version and commit
 
@@ -135,9 +135,9 @@ The assistant's LLM calls go to one OpenAI-compatible provider, normally the LLM
 
 ## Security
 
-- The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`), an optional `HF_TOKEN` for gated repos and an optional token for reading ModelKnots (`MODELHARBOR_MODELKNOTS_TOKEN`), which never reaches the browser. All come from the environment, populated from a secret manager.
-- Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). An optional admin token (`MODELHARBOR_ADMIN_TOKEN`) guards every route that is not a read, by one rule in `api/auth.py`; [plan.md](plan.md), "Known gaps", "Access control", owns what it covers and its exceptions.
+- The service has no secrets of its own except the gateway key (`MODELHARBOR_LLM_API_KEY`), the client secret of the sign-in provider (`MODELHARBOR_OIDC_CLIENT_SECRET`, optional), an optional `HF_TOKEN` for gated repos and an optional token for reading ModelKnots (`MODELHARBOR_MODELKNOTS_TOKEN`), which never reaches the browser. All come from the environment, populated from a secret manager.
+- Each host agent authenticates to the service with its own revocable token, set on the Agents page (`api/auth.py`). An optional admin token (`MODELHARBOR_ADMIN_TOKEN`) guards every route that is not a read, by one rule in `api/auth.py`, which also takes a browser signed in with OIDC (`oidc.py`, [ADR 0008](adr/0008-the-service-signs-people-in.md)); [plan.md](plan.md), "Known gaps", "Access control", owns what it covers and its exceptions.
 - Every request passes `api/origin.py` first, the built UI's and the agents' included. It refuses a `Host` the service does not know (against DNS rebinding), and any request that is not a read when a browser says another origin sent it: `Sec-Fetch-Site` when the browser sends it, else `Origin` compared by scheme, name and port with the request's own address, where `https` may stand for the `http` the service sees behind a proxy that ends TLS. `Origin: null` is another origin. No answer carries a CORS header, so a page of an allowed origin that is not the UI still cannot send JSON or read an answer. The settings: [README](../README.md#security).
-- In production the UI sits behind a reverse proxy with SSO.
+- In production the UI sits behind a reverse proxy with SSO, or signs people in itself.
 - The assistant receives public model cards and catalog names, and the user's notes and tags on Library models unless Settings turns either off; it never receives secrets.
 - The repository is public: environment details stay in gitignored local files (AGENTS.md, "Local context").
