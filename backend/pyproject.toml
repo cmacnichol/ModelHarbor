@@ -1,6 +1,6 @@
 [project]
 name = "modelharbor"
-version = "1.0.0rc2"
+version = "1.0.0rc3"
 description = "Model browser, catalog and storage-tier manager for local LLMs"
 readme = "README.md"
 license = "MIT"

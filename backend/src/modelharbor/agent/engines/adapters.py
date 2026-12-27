@@ -306,7 +306,7 @@ def _llama_metrics(engine: Engine, http: httpx.Client, headers: Mapping[str, str
 
 @adapter("llama-server")
 def llama_server(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
-    """llama.cpp's llama-server. From its docs and source; unverified against a live engine.
+    """llama.cpp's llama-server. From its docs and source; router mode run with build 13735.
 
     Every call carries the key named by `key_env` as a bearer token (--api-key).
 
@@ -680,7 +680,7 @@ def _total(counts: Mapping[str, Any] | None, *names: str) -> int | None:
 @adapter("mlx-serve")
 def mlx_serve(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
     """mlx-serve started by anything but Berth (issue 372). From its docs and source at
-    26.12.6; unverified against a live engine.
+    26.12.6; read from a live server with no model loaded.
 
     GET /v1/models: {"data": [{"id", "loaded", "state"}]}, every model it can serve. `state`
     is `unloaded`, `loading`, `ready`, `evicting` or `error`; one being evicted still has its
