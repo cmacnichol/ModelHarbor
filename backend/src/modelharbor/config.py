@@ -157,6 +157,7 @@ class EngineConfig(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)  # engine id -> tier-relative folder
     key_env: str | None = None  # the environment variable holding its admin key
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
+    model_dir: str | None = None  # mlx-serve: the folder it was given as --model-dir
     ui_url: str | None = None   # its web UI, linked on the Engines page (issue 139)
     # the `berth` engine in this list that it is behind; an oMLX is then never refreshed here
     front_door: str | None = None

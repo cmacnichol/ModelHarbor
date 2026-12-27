@@ -14,7 +14,7 @@ import re
 import shlex
 import threading
 from collections.abc import Iterable, Mapping
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -607,6 +607,84 @@ def basalt(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dic
     return {"models": models, "capabilities": _can(
         busy=active is not None, requests=requests is not None, tokens=tokens is not None,
         backend=True)}
+
+
+# ---------------------------------------------------------------- mlx-serve
+
+def _mlx_serve_folder(engine: Engine, roots: Mapping[str, Path], model: str) -> str | None:
+    """The folder of a model below the server's --model-dir, which its id names. Links are
+    followed: the server may have been given a folder of links to some models only."""
+    parts = PurePosixPath(model).parts
+    if not engine.model_dir or not parts or ".." in parts or "\\" in model:
+        return None
+    base = Path(engine.model_dir)
+    named = base.joinpath(*parts)
+    if not base.is_absolute() or named == base or not named.is_relative_to(base):
+        return None
+    with contextlib.suppress(OSError, RuntimeError):
+        real = str(named.resolve(strict=True))
+        if locate(real, roots, directory=True):
+            return real
+    return str(named)   # a tier root that is a link itself
+
+
+def _mlx_serve_state(row: Mapping[str, Any]) -> tuple[bool, bool]:
+    """(loaded, still loading). Not loaded only when the server says so in words known here."""
+    state = str(row.get("state") or "").strip().lower()
+    if state in ("ready", "evicting") or (not state and row.get("loaded") is True):
+        return True, False
+    if row.get("loaded") is False and state in ("", "unloaded", "error"):
+        return False, False
+    return True, True
+
+
+def _total(counts: Mapping[str, Any] | None, *names: str) -> int | None:
+    return None if counts is None else sum(_int(counts.get(n)) or 0 for n in names)
+
+
+@adapter("mlx-serve")
+def mlx_serve(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict:
+    """mlx-serve started by anything but Berth (issue 372). From its docs and source at
+    26.12.6; unverified against a live engine.
+
+    GET /v1/models: {"data": [{"id", "loaded", "state"}]}, every model it can serve. `state`
+    is `unloaded`, `loading`, `ready`, `evicting` or `error`; one being evicted still has its
+    files open. It names no path: the id is the folder below --model-dir (`model_dir` in
+    agent.yml), else it is mapped through `models:`. Rows with `lan_peer` or `provider` are
+    models of other machines. GET /metrics.json, with --metrics only (else 503): `usage`, a
+    row per model that has answered, with `requests`, `embedding_requests` and
+    `media_requests` (finished images, video and audio) and their tokens. Its number of
+    running requests names no model and leaves media out, so no busy state is reported.
+    """
+    headers = {"Authorization": f"Bearer {engine.key}"} if engine.key else {}
+    listed = _get(http, f"{engine.url}/v1/models", headers)
+    if not isinstance(listed, dict) or not isinstance(listed.get("data"), list):
+        raise ValueError("mlx-serve /v1/models did not answer with a list of models")
+    usage: dict[str, dict] | None = None
+    with contextlib.suppress(httpx.HTTPStatusError, ValueError):
+        counted = _get(http, f"{engine.url}/metrics.json", headers)
+        if isinstance(counted, dict) and isinstance(counted.get("usage"), list):
+            usage = {str(u.get("model")): u for u in _items(counted, "usage")}
+    models = []
+    for row in _items(listed, "data"):
+        if row.get("lan_peer") or row.get("provider"):
+            continue
+        name = str(row.get("id") or "")
+        if not name:
+            raise ValueError("mlx-serve listed a model without an id")
+
+        # A model without a row has answered nothing yet: 0, so that its first request counts.
+        used = None if usage is None else usage.get(name, {})
+        loaded, loading = _mlx_serve_state(row)
+        out = _entry(engine, roots, name, _mlx_serve_folder(engine, roots, name), loaded, False,
+                     _total(used, "requests", "embedding_requests", "media_requests"),
+                     _total(used, "prompt_tokens", "embedding_tokens"),
+                     _total(used, "generation_tokens"),
+                     directory=True, backend=engine.type, loading=loading)
+        out.pop("discovered", None)   # said of oMLX's own folder listing only
+        models.append(out)
+    return {"models": models, "capabilities": _can(
+        requests=usage is not None, tokens=usage is not None, backend=True)}
 
 
 # ---------------------------------------------------------------- llama-swap

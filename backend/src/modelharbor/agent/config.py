@@ -150,6 +150,10 @@ def _engines(path: Path, value: object) -> list[dict]:
         if engine.get("models") is not None and not isinstance(engine["models"], dict):
             raise ConfigError(f"`models` of {label} in {path} must be a mapping, not "
                               f"{_kind(engine['models'])}")
+        folder = engine.get("model_dir")
+        if folder is not None and not (_text(folder) and Path(str(folder)).is_absolute()):
+            raise ConfigError(f"`model_dir` of {label} in {path} must be the full path of the "
+                              "folder the engine was given")
         if engine.get("client_url") is not None and not client_address(engine["client_url"]):
             raise ConfigError(f"`client_url` of {label} in {path} must be an http(s) address "
                               "without a user name, password or query")

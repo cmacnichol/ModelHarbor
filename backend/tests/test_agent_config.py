@@ -73,6 +73,10 @@ def test_a_mistake_further_down_names_its_own_line(tmp_path):
      "`client_url` of engine omlx"),
     (GOOD + "engines:\n  - {name: omlx, type: omlx, url: http://127.0.0.1:8001,"
             " restrictions: [lan]}\n", "`restrictions` of engine omlx"),
+    (GOOD + "engines:\n  - {name: image, type: mlx-serve, url: http://127.0.0.1:11234,"
+            " model_dir: hf}\n", "`model_dir` of engine image"),
+    (GOOD + "engines:\n  - {name: image, type: mlx-serve, url: http://127.0.0.1:11234,"
+            " model_dir: [/x]}\n", "`model_dir` of engine image"),
     ("service: http://127.0.0.1:8765\nname: [a]\n", "`name`"),
 ])
 def test_a_value_of_the_wrong_type_names_its_key(tmp_path, text, key):

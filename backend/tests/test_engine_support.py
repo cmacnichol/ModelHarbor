@@ -135,6 +135,16 @@ def test_a_build_folder_is_verified_by_its_own_folder_only(env):  # noqa: F811
     assert _states(client, "build")["splash"] == "verified"
 
 
+def test_an_image_model_with_every_file_in_a_folder_is_verified_by_its_own(env):  # noqa: F811
+    client, _, token, _ = env
+    _files(_add("flux", on=("ssd",)), "transformer/model.safetensors", "vae/model.safetensors",
+           "text_encoder/config.json")
+    _report(client, token, _loaded("mlx-serve", "hf/org/flux/vae"))
+    assert _states(client, "flux") == {"omlx": "compatible"}
+    _report(client, token, _loaded("mlx-serve", "hf/org/flux"))
+    assert _states(client, "flux")["mlx-serve"] == "verified"
+
+
 @pytest.mark.parametrize("change", [
     {"loading": True}, {"loaded": False}, {"tier": None}, {"dir": "hf/org/gone"},
     {"tier": None, "dir": None, "alias": "m"},      # an alias says nothing of the revision
