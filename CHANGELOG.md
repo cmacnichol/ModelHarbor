@@ -4,7 +4,7 @@ What each release of ModelHarbor contains, for the people who use it. Terms are 
 
 ## Unreleased
 
-This will be 1.0.0, the first release. Versions 1.0.0rc1 and 1.0.0rc2 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
 
 ### Find and download models
 
@@ -73,9 +73,9 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1 and 1.0.0rc2 are candid
 - Hugging Face is the only source, and gated repositories are untested.
 - An update downloads every file of the model again, unchanged ones included.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
-- The read speed of a drive was measured on Linux only. On macOS it is built but not verified, and on Windows there is none.
+- The read speed of a drive is measured on Linux and macOS. The macOS figure was not compared with a disk speed test. On Windows there is none.
 - On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.
-- The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The adapters for Basalt and mlx-serve were not tested with a running engine.
-- The image is built and started in CI. It has not been run on a container cluster.
+- The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The adapter for Basalt was not tested with a running engine, and the one for mlx-serve only with a server that had no model loaded.
+- Sign-in was tested with Authentik only, and not yet behind a reverse proxy with https.
 
 What is verified on which system: [docs/plan.md](docs/plan.md), "Phases" and "Still unverified".
