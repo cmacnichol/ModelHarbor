@@ -1,6 +1,6 @@
 # Release checklist
 
-How a version of ModelHarbor is released, and which agents work with which service. Choosing the version number, tagging and publishing are the owner's steps: an agent prepares the rest and stops there.
+How a version of ModelHarbor is released, and which agents work with which service. Choosing the version number and pushing the tag are the owner's steps, and the tag publishes the image: an agent prepares the rest and stops there.
 
 What a build says about itself (version, commit, `--version`) is described in [architecture.md](architecture.md#version-and-commit).
 
@@ -25,7 +25,7 @@ A test compares these numbers with the code (`PROTOCOL` and `MIN_PROTOCOL` in `b
 ### 1. Scope
 
 - [ ] No issue of the release's milestone is open, or the owner moved it to a later one
-- [ ] The owner's decisions are made; for the first release they are listed in [#345](https://github.com/cmacnichol/ModelHarbor/issues/345) (licence, security contact, repository settings, where images go)
+- [ ] The owner's decisions are made; for the first release they are in [plan.md](plan.md), "Decisions", "Release" ([#345](https://github.com/cmacnichol/ModelHarbor/issues/345))
 - [ ] "Still unverified" and "Known gaps" in [plan.md](plan.md) are current, and the changelog names those that affect users
 
 ### 2. Tests
@@ -57,9 +57,14 @@ Check 14.6, a share that goes away during a job, is never run against a macOS ho
 
 - [ ] `git tag -a v<X.Y.Z> -m "ModelHarbor <X.Y.Z>" <commit>`, then `git push origin v<X.Y.Z>`
 
+Pushing the tag starts `.github/workflows/release-image.yml`. It stops when the tag does not fit the version in `pyproject.toml`, the commit is not on `main`, or CI has not passed on it. Otherwise it builds the image from the commit and publishes `ghcr.io/cmacnichol/modelharbor:<X.Y.Z>`, for amd64 only. There is no `latest`: a new version changes the database when it starts, so an upgrade needs a backup first.
+
+- [ ] The workflow passed, and its summary names the image and its digest
+- [ ] First release only: GitHub creates the package as private. Make it public under the package's **Package settings**, **Change visibility**. GitHub does not let a public package become private again
+
 ### 6. Wheel and image
 
-Build both from a clean checkout of the tag, with the UI built from the same commit:
+Build the wheel, and an image to check it against, from a clean checkout of the tag, with the UI built from the same commit:
 
 ```sh
 git switch --detach v<X.Y.Z>
@@ -76,7 +81,8 @@ docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor:<X.Y.Z> .
 - [ ] Installed from the wheel, `modelharbor --version` gives the version and the tag's commit, with no "uncommitted changes"
 - [ ] `docker run --rm modelharbor:<X.Y.Z> modelharbor --version` gives the same
 - [ ] The installed service opens the UI, so the wheel holds it
-- [ ] The owner publishes what is to be published. Nothing is published by CI
+- [ ] The published image, `docker run --rm ghcr.io/cmacnichol/modelharbor:<X.Y.Z> modelharbor --version`, gives the same too
+- [ ] The owner publishes the wheel. The tag publishes only the image
 
 ### 7. Upgrade an installation
 
