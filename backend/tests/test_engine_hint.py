@@ -38,6 +38,20 @@ def test_what_a_repository_says_it_is_for(repo, fmt, tags, engines):
     assert engines_for(repo, fmt, tags) == engines
 
 
+@pytest.mark.parametrize("fmt,kind,tags,engines", [
+    ("mlx", "image", ("mlx",), ["mlx-serve"]),       # oMLX, the format's default, makes none
+    ("mlx", "text", ("mlx",), []),
+    ("mlx", "vision", ("mlx",), []),
+    ("mlx", "video", ("mlx",), []),
+    ("mlx", "unknown", ("mlx", "mlx-serve"), []),
+    ("gguf", "image", ("gguf",), []),
+    ("safetensors", "image", ("diffusers",), []),
+    ("mlx", "image", ("mlx", *APPLE), ["omlx", "basalt"]),   # it names its engine itself
+])
+def test_an_mlx_model_that_makes_images_is_for_mlx_serve(fmt, kind, tags, engines):
+    assert engines_for("someone/Model-4bit", fmt, tags, kind) == engines
+
+
 @pytest.mark.parametrize("said,stored", [(["basalt"], ["basalt"]), ([], ["omlx"])])
 def test_a_new_entry_starts_with_what_the_source_says(client, said, stored):
     v = VariantInfo(key="default", format="mlx", quantization="4bit", total_bytes=1, fit="fits",

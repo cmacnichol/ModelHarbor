@@ -21,8 +21,8 @@ A report is a plain dict, sent as it is to POST /api/agent/engines:
 ready with `modelharbor-agent ready <alias> -- <command>`. The service ties a model to an
 artifact by `tier` and `dir` first, and by `alias` only when they name no copy.
 
-`view` is optional too (oMLX only, issue 268): the name of the view the model was listed
-under, when `dir` is the build folder that view shows.
+`view` is optional too (an engine that names folders, issue 268): the name of the view the
+model was listed under, when `dir` is the build folder that view shows.
 
 `loading` is optional: true for a model still being loaded. It counts as loaded (`loaded` is
 true too), but nothing says yet that the engine can load it.
@@ -62,6 +62,7 @@ from modelharbor.listen import is_loopback
 
 DEFAULT_LOADS = {"lm-studio": "itself", "omlx": "itself", "llama-swap": "itself",
                  "berth": "itself",
+                 "mlx-serve": "itself",
                  "llama-server": "at-start", "splash": "at-start", "basalt": "at-start"}
 
 
@@ -80,6 +81,7 @@ class Engine:
     models: dict[str, str] = field(default_factory=dict)  # engine id -> tier-relative folder
     key_env: str | None = None  # the environment variable holding its admin key
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
+    model_dir: str | None = None   # mlx-serve: the folder it was given as --model-dir
     # Its web UI, for the Engines page's link (issue 139). Only reported, never called.
     ui_url: str | None = None
     # The `berth` engine on this agent that sends this engine its requests: a model both
@@ -94,6 +96,7 @@ class Engine:
                    profile=data.get("profile"), models=dict(data.get("models") or {}),
                    key_env=data.get("key_env"),
                    config=None if data.get("config") is None else str(data["config"]),
+                   model_dir=str(data.get("model_dir") or "").strip() or None,
                    ui_url=str(data.get("ui_url") or "").strip() or None,
                    front_door=str(data.get("front_door") or "").strip() or None)
 

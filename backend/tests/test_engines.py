@@ -726,6 +726,136 @@ def test_berth_names_the_engine_each_load_runs_in(berth):
         "coder": "llama-server", "chat": "omlx", "shared": "llama-server, omlx", "odd": None}
 
 
+# ---------------------------------------------------------------- mlx-serve
+
+def _mlx_serve(*rows, usage=None):
+    """Rows as (id, state), or whole. Without `usage` it runs without --metrics."""
+    data = [r if isinstance(r, dict) else
+            {"id": r[0], "object": "model", "owned_by": "mlx-serve", "state": r[1],
+             "loaded": r[1] == "ready"} for r in rows]
+    counted = (503, {"error": {"message": "Metrics are not enabled on this server."}}) \
+        if usage is None else {"requests_running": 0, "usage": usage}
+    return {"/v1/models": {"object": "list", "data": data}, "/metrics.json": counted}
+
+
+def test_mlx_serve_finds_a_model_below_its_folder(roots, monkeypatch):
+    monkeypatch.setenv("IMAGE_KEY", "secret")
+    e = engine("mlx-serve", key_env="IMAGE_KEY", model_dir=str(roots["mac-ssd"] / "hf"))
+    seen = []
+    r = engines.read(e, roots, client(_mlx_serve(
+        ("o/flux", "ready"), ("o/other", "unloaded"), ("o/broken", "error")), seen))
+    by = {m["model"]: m for m in r["models"]}
+    assert (by["o/flux"]["tier"], by["o/flux"]["dir"], by["o/flux"]["file"]) == \
+        ("mac-ssd", "hf/o/flux", None)
+    assert by["o/flux"]["loaded"] and by["o/flux"]["backend"] == "mlx-serve"
+    assert "loading" not in by["o/flux"] and "discovered" not in by["o/flux"]
+    assert not by["o/other"]["loaded"] and not by["o/broken"]["loaded"]
+    assert r["loads"] == "itself"
+    assert engines.loaded_under([r], "mac-ssd", "hf/o/flux")
+    assert not engines.loaded_under([r], "mac-ssd", "hf/o/other")
+    # It only reads, and with the key.
+    assert [(q.method, q.url.path) for q in seen] == [("GET", "/v1/models"),
+                                                     ("GET", "/metrics.json")]
+    assert all(q.headers["Authorization"] == "Bearer secret" for q in seen)
+
+
+def test_mlx_serve_follows_the_links_of_its_folder(roots, tmp_path, monkeypatch):
+    real, links = roots["mac-ssd"] / "hf" / "o" / "flux", tmp_path / "state" / "models"
+    real.mkdir(parents=True)
+    (links / "o").mkdir(parents=True)
+    link = links / "o" / "flux"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows without Developer Mode cannot create unprivileged links.
+        resolve = Path.resolve
+        monkeypatch.setattr(Path, "resolve", lambda p, strict=False:
+                            resolve(real if p == link else p, strict=strict))
+    e = engine("mlx-serve", model_dir=str(links))
+    r = engines.read(e, roots, client(_mlx_serve(("o/flux", "ready"), ("o/gone", "ready"))))
+    by = {m["model"]: m for m in r["models"]}
+    assert (by["o/flux"]["tier"], by["o/flux"]["dir"]) == ("mac-ssd", "hf/o/flux")
+    assert by["o/gone"]["loaded"] and by["o/gone"]["dir"] is None   # unknown: guards the tier
+
+
+@pytest.mark.parametrize("name", ["../../flash/hf/o/m", "o/../../m", "/etc", "..", ".",
+                                  "o\\..\\..\\m"])
+def test_an_mlx_serve_id_does_not_lead_out_of_its_folder(roots, name):
+    e = engine("mlx-serve", model_dir=str(roots["mac-ssd"] / "hf"))
+    m = only(engines.read(e, roots, client(_mlx_serve((name, "ready")))))
+    assert m["loaded"] and m["tier"] is None and m["dir"] is None
+
+
+def test_mlx_serve_without_its_folder_maps_ids_by_hand(roots):
+    routes = _mlx_serve(("flux", "ready"))
+    m = only(engines.read(engine("mlx-serve"), roots, client(routes)))
+    assert m["loaded"] and m["dir"] is None
+    e = engine("mlx-serve", models={"flux": "mac-ssd:hf/o/flux"})
+    m = only(engines.read(e, roots, client(routes)))
+    assert (m["tier"], m["dir"]) == ("mac-ssd", "hf/o/flux")
+
+
+@pytest.mark.parametrize("row,loaded,loading", [
+    ({"state": "ready", "loaded": True}, True, False),
+    ({"state": "loading", "loaded": False}, True, True),
+    ({"state": "evicting", "loaded": False}, True, False),    # its files are still open
+    ({"state": "unloaded", "loaded": False}, False, False),
+    ({"state": "error", "loaded": False}, False, False),
+    ({"state": "warming", "loaded": False}, True, True),      # a word of a later version
+    ({"loaded": True}, True, False),
+    ({"loaded": False}, False, False),
+    ({}, True, True),                                         # it does not say
+])
+def test_mlx_serve_states(roots, row, loaded, loading):
+    m = only(engines.read(engine("mlx-serve"), roots, client(_mlx_serve({"id": "m", **row}))))
+    assert (m["loaded"], m.get("loading", False)) == (loaded, loading)
+
+
+def test_mlx_serve_models_of_other_machines_are_not_loaded_here(roots):
+    m = only(engines.read(engine("mlx-serve"), roots, client(_mlx_serve(
+        ("m", "unloaded"),
+        {"id": "m@studio", "loaded": True, "state": "ready", "lan_peer": "studio"},
+        {"id": "big@cloud", "loaded": True, "provider": "cloud"}))))
+    assert m["model"] == "m"
+
+
+def test_mlx_serve_counts_images_texts_and_embeddings(roots):
+    e = engine("mlx-serve")
+    rows = [("flux", "ready"), ("chat", "ready")]
+
+    def read(*usage):
+        found = engines.read(e, roots, client(_mlx_serve(*rows, usage=list(usage))))
+        return {m["model"]: (m["requests"], m["tokens_in"], m["tokens_out"])
+                for m in found["models"]}
+
+    assert read() == {"flux": (0, 0, 0), "chat": (0, 0, 0)}     # no row before the first use
+    flux = {"model": "flux", "requests": 0, "media_requests": 1, "media_ns": 9}
+    chat = {"model": "chat", "requests": 2, "prompt_tokens": 70, "cached_tokens": 10,
+            "generation_tokens": 30, "embedding_requests": 1, "embedding_tokens": 5}
+    assert read(flux, chat) == {"flux": (1, 0, 0), "chat": (3, 75, 30)}
+    assert read(flux, chat) == {"flux": (0, 0, 0), "chat": (0, 0, 0)}
+    assert read({**flux, "media_requests": 3}, chat)["flux"] == (2, 0, 0)
+
+
+@pytest.mark.parametrize("counted", [(503, {}), (404, {}), (401, {}), "not json", [], {}])
+def test_mlx_serve_without_counters_still_says_what_is_loaded(roots, counted):
+    routes = {**_mlx_serve(("m", "ready")), "/metrics.json": counted}
+    m = only(engines.read(engine("mlx-serve"), roots, client(routes)))
+    assert m["loaded"]
+    assert (m["requests"], m["tokens_in"], m["tokens_out"]) == (None, 0, 0)
+
+
+@pytest.mark.parametrize("listed", [
+    (401, {"error": "no key"}), (503, {"error": "not ready"}), {}, [], {"data": None},
+    {"data": [{"state": "ready"}]}])
+def test_mlx_serve_that_cannot_say_what_it_has_loaded_is_not_reachable(roots, listed):
+    routes = {**_mlx_serve(usage=[]), "/v1/models": listed}
+    r = engines.read(engine("mlx-serve"), roots, client(routes))
+    assert r["reachable"] is False and r["models"] == [] and r["error"]
+
+
 # ---------------------------------------------------------------- capability reports
 
 LLAMA_ROUTES = {"/props": {"model_path": "/x/m.gguf"}, "/slots": []}
@@ -762,6 +892,10 @@ OMLX_ROUTES = {"/admin/api/models": [{"id": "a", "loaded": True}]}
      {"busy", "requests", "tokens", "refresh"}),
     ("basalt", _basalt("o/m", activeRequests=0, totalRequests=0, totalTokensGenerated=0),
      {"loaded", "backend", "busy", "requests", "tokens"}, {"refresh"}),
+    ("mlx-serve", _mlx_serve(("m", "ready")), {"loaded", "backend"},
+     {"busy", "requests", "tokens", "refresh"}),
+    ("mlx-serve", _mlx_serve(("m", "ready"), usage=[]),
+     {"loaded", "backend", "requests", "tokens"}, {"busy", "refresh"}),
     ("llama-swap", {"/running": []}, {"loaded"},
      {"busy", "requests", "tokens", "backend", "refresh"}),
     ("llama-swap", {"/running": [], "/api/metrics/activity": []},

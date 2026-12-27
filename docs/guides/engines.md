@@ -9,7 +9,7 @@ While no engine is listed for the serving tier, ModelHarbor cannot know what is 
 - **On a host agent**: an entry under `engines:` in that host's `agent.yml` (template: [deploy/agent/agent.example.yml](../../deploy/agent/agent.example.yml)).
 - **On the service's own machine**: an entry under `engines` in `harbor.yml`, read by the local agent. The keys are the same; see `engines[]` in the [configuration reference](../reference/config.md#engines).
 
-Each entry names the engine, its `type` (below), the `url` the agent reads, and optionally `loads`, `profile`, `models`, `key_env`, `config`, `ui_url`, `front_door`, `client_url` and `restrictions`. What `loads` means, how a loaded model is matched to an artifact, and the fail-safe rules: [host-agent.md](../host-agent.md), step 10 ("Engine monitoring"). An admin key is never written in the file: `key_env` names the environment variable on the agent's host that holds it.
+Each entry names the engine, its `type` (below), the `url` the agent reads, and optionally `loads`, `profile`, `models`, `model_dir`, `key_env`, `config`, `ui_url`, `front_door`, `client_url` and `restrictions`. What `loads` means, how a loaded model is matched to an artifact, and the fail-safe rules: [host-agent.md](../host-agent.md), step 10 ("Engine monitoring"). An admin key is never written in the file: `key_env` names the environment variable on the agent's host that holds it.
 
 For a `llama-swap` entry, `modelharbor-agent check` makes the same calls the agent does and says what it found ([command line](../reference/cli.md#modelharbor-agent-check)).
 
@@ -26,5 +26,6 @@ See step 10 of the [host agent specification](../host-agent.md) for the endpoint
 | `omlx` | `key_env` for its main key; `models` as for LM Studio when an id is not enough: [host-agent.md](../host-agent.md), "oMLX on macOS". Behind Berth, `front_door` is required, or ModelHarbor goes on refreshing it and can unload what Berth is using: [oMLX behind Berth](../host-agent.md#omlx-behind-berth) |
 | `splash` | `profile`, the profile file the process was started with, since Splash reports no loaded state |
 | `basalt` | Nothing when started with `--model-path` and an absolute folder; `models`, mapping the repository name, when started with `--model`; `key_env` when it asks for a key |
+| `mlx-serve` | Only for a server that Berth does not start. `model_dir`, the folder it was given as `--model-dir`; `key_env` when it asks for a key. Start it with `--metrics`, or its use is not counted: [host-agent.md](../host-agent.md), step 10 |
 
 An engine of another type is not read. Engines that load any model on request and engines that serve the one model they started with are both supported; `loads` says which an entry is when the type's default does not fit.
