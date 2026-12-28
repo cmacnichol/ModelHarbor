@@ -257,6 +257,7 @@ def test_a_source_that_cannot_be_reached_is_temporary(monkeypatch, tmp_path):
 
 def test_the_fetcher_starts_with_a_hub_that_uses_plain_httpx(monkeypatch):
     """huggingface_hub 1.0 uses httpx: neither httpx2 nor requests is there."""
+    hf_fetcher(None, None)   # the library imports its own client before the names are blocked
     for name in ("httpx2", "requests", "modelharbor.agent.hubnet"):
         monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.delattr(modelharbor.agent, "hubnet", raising=False)
