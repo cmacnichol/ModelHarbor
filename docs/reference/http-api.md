@@ -1549,6 +1549,9 @@ What someone installing a host agent needs (issue 143): the version this service
 | `bytes_total` | integer | yes |  |
 | `bytes_done` | integer | yes |  |
 | `attempts` | integer | yes |  |
+| `retry` | integer | yes |  |
+| `retry_limit` | integer | yes |  |
+| `retry_at` | string \| null | yes |  |
 | `started` | string \| null | yes |  |
 | `finished` | string \| null | yes |  |
 | `has_agent` | boolean | yes |  |

@@ -130,7 +130,7 @@ Rules:
 | Agent | Only an agent that works on the destination tier runs the job. Without one it stays queued and the page says so. Today that is the local agent only, on tiers that have Local agent ticked on the Tiers page |
 | Staging | `<tier root>/<downloads.staging_dir>/job<id>` (default `.modelharbor-staging`): on the tier's filesystem, outside the folders engines read |
 | Verify | Each file is checked against the lock as it arrives. Files reach the tier only after all of them pass, by rename |
-| Failure | The job fails and names the file; the copy is `partial`; staging is kept, and Retry fetches only what is missing |
+| Failure | The job fails and names the file; the copy is `partial`; staging is kept, and Retry fetches only what is missing. A temporary failure is retried by itself ([tiering.md](tiering.md#automatic-retries)) |
 | Cancel | Allowed while queued, running or failed. The copy record goes; the agent deletes staging. A cancel that arrives while the verified files are being renamed into the tier is too late: the download finishes |
 | Duplicates | A second download of an artifact that is downloading, or to a tier with a verified copy, is refused |
 | Companion table | A split build ("Variant parsing") is downloaded with exactly one table: `table` in the request is the path of one of the variant's `tables`. Without it the request is refused (`422`, naming the tables), and so is a path the variant does not offer, or any table for a variant that is not a split build. An entry locked at this commit with one table is not downloaded with another (`409`), a removed model's entry included, since it is restored with its lock; another commit follows the rules above, with the table the request names |

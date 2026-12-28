@@ -328,6 +328,9 @@ export interface Job {
   bytes_total: number;
   bytes_done: number;
   attempts: number;
+  retry: number; // automatic retries after temporary failures, the pending one included
+  retry_limit: number;
+  retry_at: string | null; // set while the job waits for an automatic retry
   started: string | null;
   finished: string | null;
   has_agent: boolean;

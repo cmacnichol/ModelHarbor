@@ -1,5 +1,16 @@
 import type { Job, Jobs, Move } from "./api";
 
+const utc = (value: string) => new Date(value).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+
+// What Transfers says about a job's automatic retries, or null when there is nothing to say.
+export function retryText({ state, retry, retry_limit, retry_at }: Pick<Job, "state" | "retry" | "retry_limit" | "retry_at">) {
+  if (retry_at) return `Automatic retry ${retry} of ${retry_limit} at ${utc(retry_at)}`;
+  if (!retry) return null;
+  if (state === "failed") return `Failed after ${retry} automatic ${retry === 1 ? "retry" : "retries"}`;
+  if (state === "queued" || state === "running") return `Automatic retry ${retry} of ${retry_limit}`;
+  return null;
+}
+
 export function transferTimes({ started, finished }: Pick<Job, "started" | "finished">) {
   const stamps = [];
   if (started) stamps.push({ label: "Started", value: started });
@@ -7,7 +18,7 @@ export function transferTimes({ started, finished }: Pick<Job, "started" | "fini
   return stamps.map(({ label, value }) => ({
     label,
     value,
-    text: new Date(value).toISOString().slice(0, 19).replace("T", " ") + " UTC",
+    text: utc(value),
   }));
 }
 
