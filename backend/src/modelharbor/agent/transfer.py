@@ -12,6 +12,7 @@ import errno
 import hashlib
 import os
 import shutil
+import socket
 import stat
 import unicodedata
 from collections.abc import Callable, Iterable
@@ -26,7 +27,28 @@ EXTENDED, EXTENDED_UNC = "\\\\?\\", "\\\\?\\UNC\\"
 
 
 class TransferError(RuntimeError):
-    pass
+    """`temporary`: another attempt may succeed. `retry_after`: the seconds a source asked
+    to be left alone."""
+
+    def __init__(self, message: str, *, temporary: bool = False,
+                 retry_after: float | None = None):
+        super().__init__(message)
+        self.temporary, self.retry_after = temporary, retry_after
+
+
+_NETWORK_ERRNOS = frozenset({
+    errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNABORTED, errno.ECONNREFUSED, errno.ENETDOWN,
+    errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ESTALE})
+# Windows: path or name gone from the network, unexpected network error, semaphore timeout.
+_NETWORK_WINERRORS = frozenset({53, 59, 64, 121, 1231, 1232})
+
+
+def network_error(e: BaseException) -> bool:
+    """Whether an error is of the network or a timeout, so it may be gone at another try."""
+    if isinstance(e, ConnectionError | TimeoutError | socket.gaierror):
+        return True
+    return isinstance(e, OSError) and (
+        e.errno in _NETWORK_ERRNOS or getattr(e, "winerror", None) in _NETWORK_WINERRORS)
 
 
 def long_path(path: Path) -> Path:

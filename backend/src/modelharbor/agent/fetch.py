@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from modelharbor.agent.transfer import Cancelled, TransferError
+from modelharbor.agent.transfer import Cancelled, TransferError, network_error
 
 
 class Fetch(Protocol):
@@ -27,17 +27,46 @@ def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
         EntryNotFoundError,
         GatedRepoError,
         HfHubHTTPError,
+        LocalEntryNotFoundError,
+        OfflineModeIsEnabled,
         RepositoryNotFoundError,
         RevisionNotFoundError,
     )
     from huggingface_hub.utils import tqdm as hub_tqdm
 
+    network: tuple[type[BaseException], ...] = ()   # the HTTP client's own errors
+    wait_asked = None
     try:  # IPv4 when the source's IPv6 addresses do not connect (issue 96)
+        import httpx2
+
         from modelharbor.agent import hubnet
-    except ImportError:  # pragma: no cover - needs huggingface_hub's own HTTP client
-        pass
+    except ImportError:  # pragma: no cover - a huggingface_hub that uses requests
+        import requests
+
+        network = (requests.ConnectionError, requests.Timeout)
     else:
         hubnet.install()
+        wait_asked = hubnet.retry_after
+        network = (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError,
+                   httpx2.ProxyError)
+
+    def temporary(e: BaseException) -> bool:
+        """The network, a timeout, or a server that broke off the exchange."""
+        if isinstance(e, OfflineModeIsEnabled):
+            return False   # a setting of this machine
+        return network_error(e) or isinstance(e, network)
+
+    def answered(e: Exception, repo: str, path: str) -> TransferError:
+        """What an error status from the source means for the job."""
+        response = getattr(e, "response", None)
+        status = getattr(response, "status_code", None)
+        if status in (401, 403):
+            return TransferError(
+                f"the source refused access to {repo}: set HF_TOKEN to a token with access")
+        again = status is not None and (status in (408, 429) or status >= 500)
+        return TransferError(
+            f"the source answered {status} for {path}", temporary=again,
+            retry_after=wait_asked(response.headers) if again and wait_asked else None)
 
     def fetch(repo: str, revision: str, path: str, directory: Path,
               progress: Callable[[int], None]) -> None:
@@ -71,18 +100,26 @@ def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
             raise TransferError(
                 f"{repo} is gated: the agent needs HF_TOKEN set to a token with access"
             ) from e
+        except LocalEntryNotFoundError as e:
+            # What the library raises when its first request for a file failed, whatever
+            # the failure was: the cause says which.
+            cause = e.__cause__
+            if isinstance(cause, HfHubHTTPError):
+                raise answered(cause, repo, path) from e
+            if cause is not None and temporary(cause):
+                raise TransferError(
+                    f"the source could not be reached for {path}: {type(cause).__name__}",
+                    temporary=True) from e
+            why = f": {type(cause).__name__}" if cause is not None else ""
+            raise TransferError(f"{path} could not be looked up in {repo}{why}") from e
         except (RepositoryNotFoundError, RevisionNotFoundError, EntryNotFoundError) as e:
             raise TransferError(f"{path} was not found in {repo} at {revision[:10]}") from e
         except HfHubHTTPError as e:
-            status = getattr(getattr(e, "response", None), "status_code", None)
-            if status in (401, 403):
-                raise TransferError(
-                    f"the source refused access to {repo}: set HF_TOKEN to a token with access"
-                ) from e
-            raise TransferError(f"the source answered {status} for {path}") from e
+            raise answered(e, repo, path) from e
         except OSError:
             raise
         except Exception as e:  # network errors differ by HTTP backend; never log the token
-            raise TransferError(f"fetching {path} failed: {type(e).__name__}") from e
+            raise TransferError(f"fetching {path} failed: {type(e).__name__}",
+                                temporary=temporary(e)) from e
 
     return fetch

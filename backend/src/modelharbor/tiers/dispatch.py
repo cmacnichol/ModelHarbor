@@ -55,7 +55,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.filenames import filename_problem, model_path_problem
-from modelharbor.tiers import access, release, roots, views
+from modelharbor.tiers import access, release, retries, roots, views
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
@@ -1052,11 +1052,19 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     was not retried or claimed again (docs/host-agent.md, "A late finish")."""
     _current(job, claim_id)
     now = now or utcnow()
-    late = job.state == JobState.failed and (job.detail or "").startswith(LEASE_EXPIRED)
-    late_cancel = job.state == JobState.cancelled and (job.detail or "").startswith(
-        "cancelled; " + LEASE_EXPIRED)
+    # A queued job with a claim id waits for the retry of a claim whose agent was lost.
+    awaiting = job.state == JobState.queued
+    late = awaiting or (job.state == JobState.failed
+                        and (job.detail or "").startswith(LEASE_EXPIRED))
+    late_cancel = job.state == JobState.cancelled and (
+        (job.detail or "").startswith("cancelled; " + LEASE_EXPIRED)
+        # Withdrawn or cancelled while it waited for the retry of a lost claim.
+        or (bool(job.retries) and job.not_before is not None and job.wait_reason is None))
     if job.state not in CLAIMED_JOB_STATES and not (late or late_cancel):
         raise Stale(f"job {job.id} is {job.state.value}")
+    if awaiting:   # this is the end of the attempt already counted: not one more
+        job.retries = (job.retries or 1) - 1
+    job.not_before = None
     artifact, tier = job.artifact, job.tier
     row = _copy_row(session, artifact.id, tier.id)
     cancelling = job.state == JobState.cancelling or late_cancel
@@ -1145,7 +1153,29 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
             row.state = CopyState.partial
         job.state, job.finished = JobState.failed, now
         job.detail = limits.cut(result.reason or "failed", TransferJob.detail)
+        # Once files were put in place or deleted, the user looks first.
+        if (result.temporary and not result.touched
+                and retries.schedule(job, now, result.retry_after)):
+            job.claim_id = job.agent_id = None
+            _await_retry(job, row)
     session.commit()
+
+
+def _await_retry(job: TransferJob, row: Copy | None) -> None:
+    """A download that is to run again has its copy on the way, as after a user's Retry."""
+    if job.op == jobq.DOWNLOAD and row is not None and row.state != CopyState.verified:
+        row.state = CopyState.transferring
+
+
+def _begun(job: TransferJob) -> bool:
+    """Whether a claim whose agent is gone may have put files in place or deleted them. A
+    job that asks first says so (`untouched`). Otherwise a removal may have, and a copy or
+    download only once it reported every byte, which it does before it places the first."""
+    if job.untouched is not None:
+        return not job.untouched
+    if job.op in ("remove", jobq.TRIM):
+        return True
+    return job.bytes_done >= job.bytes_total
 
 
 def _found_of(session: Session, job: TransferJob) -> FoundModel | None:
@@ -1241,6 +1271,9 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
                 if job.op != jobq.TRIM else
                 f"{LEASE_EXPIRED}; some of the projector files may still be there")
         job.finished = now
+        # A lost agent is temporary. It keeps its claim id, for a late result.
+        if job.state == JobState.failed and not _begun(job) and retries.schedule(job, now):
+            _await_retry(job, _copy_row(session, job.artifact_id, job.tier_id))
         expired.append(job.id)
         log.warning("job %s: %s", job.id, LEASE_EXPIRED)
     for scan in session.scalars(select(Scan).where(

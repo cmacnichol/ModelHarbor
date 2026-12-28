@@ -38,6 +38,7 @@ from modelharbor.agent.transfer import (
     download_verified,
     import_verified,
     long_path,
+    network_error,
     plain_path,
     real_path,
     remove_files,
@@ -184,14 +185,20 @@ def _root(roots: Mapping[str, Path], tier: str) -> Path:
     return root
 
 
-def _in_use_error(e: OSError, what: str) -> TransferError:
+def _temporary(e: Exception, shares: list[Path]) -> bool:
+    if isinstance(e, TransferError):
+        return e.temporary
+    return isinstance(e, OSError) and (network_error(e) or _share_gone(e, shares))
+
+
+def _in_use_error(e: OSError, what: str, shares: list[Path]) -> TransferError:
     too_long = _too_long(e)
     if too_long is not None:
         return too_long
     if WINDOWS and isinstance(e, PermissionError):
         return TransferError(f"{what} is in use by another program (an engine may have it "
                              "open); the rest of the artifact was left as it was")
-    return TransferError(f"{what}: {e}")
+    return TransferError(f"{what}: {e}", temporary=_temporary(e, shares))
 
 
 def _share_gone(e: OSError, shares: list[Path]) -> bool:
@@ -237,6 +244,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         dest_root = _root(roots, spec.dest.tier)
         check_marker(dest_root, spec.dest.tier, spec.markers.get(spec.dest.tier))
         dst_dir = inside(dest_root, spec.dest.dir)
+        if spec.op != "copy" and mounts.on_share(dest_root):   # a copy adds both below
+            shares.append(dest_root)
 
         def irreversible(mark: bool = True) -> None:
             nonlocal touched
@@ -261,7 +270,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 remove_files(dst_dir, [FileSpec(p, 0) for p in spec.delete_after], dest_root,
                              placed=[dst_dir / safe_relative(f.path) for f in spec.files])
             except OSError as e:
-                raise _in_use_error(e, "removing the older revision's files") from e
+                raise _in_use_error(e, "removing the older revision's files", shares) from e
 
         def removed(_path: str) -> None:
             nonlocal touched
@@ -274,7 +283,7 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             try:
                 remove_files(dst_dir, spec.files, dest_root, removed)
             except OSError as e:
-                raise _in_use_error(e, f"removing from {spec.dest.dir}") from e
+                raise _in_use_error(e, f"removing from {spec.dest.dir}", shares) from e
             return JobResult("done", touched=touched, bytes_done=spec.bytes)
 
         if spec.op == IMPORT:
@@ -358,4 +367,6 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 and _share_gone(e, shares)):
             return JobResult("released", str(e)[:500], bytes_done=done)
         reason = (_too_long(e) if isinstance(e, OSError) else None) or e
-        return JobResult("failed", str(reason)[:500], touched=touched, bytes_done=done)
+        return JobResult("failed", str(reason)[:500], touched=touched, bytes_done=done,
+                         temporary=_temporary(e, shares),
+                         retry_after=getattr(e, "retry_after", None))
