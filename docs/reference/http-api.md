@@ -1157,6 +1157,8 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `role` | string | yes |  |
 | `total_bytes` | integer \| null | yes |  |
+| `added` | string \| null | no |  |
+| `updated` | string \| null | no |  |
 | `storage_policy` | string | yes |  |
 | `assigned_tier` | string \| null | yes |  |
 | `assigned_tier_id` | integer \| null | yes |  |
@@ -1571,6 +1573,9 @@ What someone installing a host agent needs (issue 143): the version this service
 | `bytes_total` | integer | yes |  |
 | `bytes_done` | integer | yes |  |
 | `attempts` | integer | yes |  |
+| `retry` | integer | yes |  |
+| `retry_limit` | integer | yes |  |
+| `retry_at` | string \| null | yes |  |
 | `started` | string \| null | yes |  |
 | `finished` | string \| null | yes |  |
 | `has_agent` | boolean | yes |  |

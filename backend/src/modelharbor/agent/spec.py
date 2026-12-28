@@ -194,6 +194,11 @@ class JobResult:
     # A failed import whose hashes disagree with the lock: path under the found model's
     # folder -> sha256 as read. Untrusted on the service side (catalog/found.keep_hashes).
     found_hashes: dict[str, str] = field(default_factory=dict)
+    # A failure worth another attempt: the network, a timeout or a source that is busy or
+    # broken (429, 5xx). `retry_after`: the seconds the source asked to be left alone. An
+    # agent that sends neither has its failures wait for the user.
+    temporary: bool = False
+    retry_after: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -203,7 +208,16 @@ class JobResult:
         return cls(status=data["status"], reason=data.get("reason"),
                    hashes=dict(data.get("hashes") or {}), touched=bool(data.get("touched")),
                    bytes_done=int(data.get("bytes_done") or 0),
-                   found_hashes=_hash_map(data.get("found_hashes")))
+                   found_hashes=_hash_map(data.get("found_hashes")),
+                   temporary=data.get("temporary") is True,
+                   retry_after=_seconds(data.get("retry_after")))
+
+
+def _seconds(value: Any) -> float | None:
+    """A wait as sent, or None when it is not a finite number of seconds from 0 up."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if 0 <= value < float("inf") else None
 
 
 def _hash_map(value: Any) -> dict[str, str]:

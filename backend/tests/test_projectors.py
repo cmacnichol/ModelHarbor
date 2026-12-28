@@ -612,7 +612,8 @@ def test_a_removal_that_was_interrupted_is_known_and_retried(served):
         dispatch.expire(session, settings,
                         utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
     job = next(j for j in client.get("/api/jobs").json()["jobs"] if j["id"] == spec["job"])
-    assert job["state"] == "failed" and "projector files" in job["detail"]
+    # It had not been told to go ahead, so it runs again by itself; Retry runs it at once.
+    assert (job["state"], job["retry"]) == ("queued", 1) and "projector files" in job["detail"]
     a = _artifact(client, "eye")
     assert {c["state"] for c in a["copies"]} == {"verified"}
     assert [c["extra_files"] for c in a["copies"]] == [[P8], [P8]]

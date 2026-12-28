@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, gb, type Job, type MovePhase } from "../api";
 import TransferStats from "../components/TransferStats";
-import { opText, transfersOf, transferTimes } from "../transfers";
+import { opText, transfersOf, transferTimes, retryText } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 // What an open move request is doing now (GET /api/moves, `phase`).
@@ -241,6 +241,7 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
                       {label} <time dateTime={value}>{text}</time>
                     </div>
                   ))}
+                  {retryText(j) && <div className="small">{retryText(j)}</div>}
                   {j.state === "proposed" && (
                     <div className="muted small">{j.rule === REDOWNLOAD ? j.reason : `${j.rule}: ${j.reason}`}</div>
                   )}
@@ -257,6 +258,7 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
                     <button onClick={() => jobAction(api.cancelJob(j.id))}>Cancel</button>
                   )}
                   {j.state === "failed" && j.op !== "import" && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry</button>}
+                  {j.retry_at && <button onClick={() => jobAction(api.retryJob(j.id))}>Retry now</button>}
                 </div>
               </li>
             ))}

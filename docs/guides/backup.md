@@ -112,7 +112,7 @@ A restored database says what was true at the backup, and the service acts on it
 
 **Jobs that were open at the backup** (Transfers):
 
-- One that was running is now failed: "interrupted: the service stopped while this job was running" for the local agent, "the agent stopped reporting" for a host agent. A copy it was making or replacing may show as `partial`. **Retry** it if you still want it.
+- One that was running is now failed: "interrupted: the service stopped while this job was running" for the local agent, "the agent stopped reporting" for a host agent. A copy it was making or replacing may show as `partial`. **Retry** it if you still want it; a host agent's copy or download that had placed nothing is queued again by itself first.
 - Queued jobs, proposed jobs and pending move requests wait as they did then, also those you have since cancelled or dismissed. Cancel what you no longer want.
 
 **Copies that changed since the backup.** Nothing looks for these by itself, and it matters: removing a copy from a hotter tier relies on the colder copy the catalog calls verified. For each tier, on a machine that sees it, this prints every file a verified copy should have that is missing or has another size. It only reads. Give it the service's address, the tier's name and the tier's root:

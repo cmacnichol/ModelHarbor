@@ -61,7 +61,10 @@ h3, h2.label { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-tr
 .sidebar .about + .session { margin-top: 0; }
 .sidebar .session { margin-top: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
 .sidebar .session button { padding: 0; color: var(--accent); }
-main { overflow: hidden; }
+main { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.content { flex: 1; min-height: 0; }
+.drive-banner { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; max-height: 30%; overflow: auto; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
+.drive-banner > div { flex: 1 1 240px; min-width: 0; }
 .page { padding: 20px 28px; overflow: auto; height: 100%; }
 
 /* Discover */
@@ -419,8 +422,15 @@ button.tag:hover { border-color: var(--accent); }
 .library-models th { position: sticky; top: 0; background: var(--panel-2); z-index: 1; }
 .library-models th button.sort { color: inherit; font: inherit; padding: 0; white-space: nowrap; }
 .library-models th button.sort:hover, .library-models th:not([aria-sort="none"]) button.sort { color: var(--text); }
-.library-models th:first-child { width: 42%; }
-.library-models th:nth-child(3) { width: 15%; }
+.library-models th:first-child { width: 36%; }
+.library-models th:nth-child(2) { width: 17%; }
+.library-models th:nth-child(4) { width: 12%; }
+/* The Author column needs room: in a narrow list (beside the inspector, or on a phone) it
+   goes, and Model details still shows the author. */
+.catalog-scroll { container: catalog / inline-size; }
+@container catalog (max-width: 580px) {
+  .library-models :is(td, th):nth-child(2) { display: none; }
+}
 .library-models td { vertical-align: middle; padding-block: 11px; overflow-wrap: anywhere; }
 .library-models tbody tr { cursor: pointer; }
 .library-models tbody tr:hover { background: var(--panel); }
@@ -470,8 +480,8 @@ button.tag:hover { border-color: var(--accent); }
 }
 @media (max-width: 760px) {
   .view-tabs { gap: 12px; }
-  .library-models :is(td, th):nth-child(2) { display: none; }
+  .library-models :is(td, th):nth-child(3) { display: none; }
   .library-models th:first-child { width: 48%; }
-  .library-models th:nth-child(3) { width: 22%; }
+  .library-models th:nth-child(4) { width: 22%; }
   .library-models :is(td, th) { padding-inline: 5px; }
 }

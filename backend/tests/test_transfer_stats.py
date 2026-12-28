@@ -254,7 +254,7 @@ def test_a_result_after_the_lease_ran_out_is_not_timed(world, cancelled):   # no
     lost = utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1)
     with new_session() as session:
         assert dispatch.expire(session, settings, lost) == [spec["job"]]
-    assert [g["failed"] for g in _stats(client)["groups"]] == ([] if cancelled else [1])
+    assert _stats(client)["groups"] == []   # cancelled, or waiting for an automatic retry
     finish(spec["claim"], "done", lost + dt.timedelta(days=1))   # the host came back
     g = _group(client, "copy", "ssd", "flash")
     assert (g["done"], g["failed"], g["timed"], g["median_seconds"]) == (1, 0, 0, None)

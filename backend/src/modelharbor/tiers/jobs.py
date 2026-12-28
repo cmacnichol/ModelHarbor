@@ -39,7 +39,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import moves, release
+from modelharbor.tiers import moves, release, retries
 from modelharbor.tiers.policy import (
     OCCUPYING,
     PROJECTOR,
@@ -397,7 +397,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         if last is not None and last.state in (*OPEN_JOB_STATES, JobState.proposed):
             continue
         if last is not None and last.state == JobState.failed:
-            continue  # a failed job is retried by the user, not in a loop
+            continue  # it stays for the user's Retry: no pass makes it again
         decision = decide(action)
         if decision == "hold" or _snoozed(last, settings, action.rule):
             continue
@@ -770,7 +770,7 @@ def cancel(session: Session, job: TransferJob) -> None:
 
 
 def retry(session: Session, job: TransferJob, idle_days: int = 14) -> None:
-    if job.state != JobState.failed:
+    if job.state != JobState.failed and not retries.pending(job):   # pending: at once
         raise ValueError(f"a {job.state.value} job cannot be retried")
     if job.op == IMPORT:
         raise ValueError("a failed import is started again from the found models list; "
@@ -784,7 +784,7 @@ def retry(session: Session, job: TransferJob, idle_days: int = 14) -> None:
     job.state, job.detail, job.finished, job.bytes_done = JobState.queued, None, None, 0
     # A new claim id is given at the next claim, so a late result of the old one is refused.
     job.claim_id = job.lease_until = job.not_before = job.wait_reason = None
-    job.agent_id, job.releases = None, 0
+    job.agent_id, job.releases, job.retries = None, 0, None
     _refresh_copy(session, job, idle_days)
     session.commit()
 

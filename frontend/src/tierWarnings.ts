@@ -14,3 +14,10 @@ export function tierWarnings(
     text: each.flat().join("\n"),
   };
 }
+
+// The full-drive warnings shown above every page (issue 337): the service's own two fields, the ones
+// the Tiers page shows under a tier. The archive tier's is `water_warning`, which its budget can
+// cause too. An agent that does not reach its tier is not a full drive and stays with the mark.
+export function driveWarnings(tiers: Pick<Tier, "space_warning" | "water_warning">[]): string[] {
+  return tiers.flatMap((t) => [t.space_warning, t.water_warning]).filter((line): line is string => !!line);
+}

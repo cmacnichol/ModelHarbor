@@ -17,6 +17,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 
 - See every model with its exact revision, its copies on every tier, its usage, and what it needs to serve (drafts, projectors).
 - Filter and sort the list. Add your own notes and tags.
+- See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
@@ -30,7 +31,8 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 - With an archive tier, every model is meant to keep a copy there: a download makes one, and for other models it is proposed.
 - ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model. An engine you do not list is not seen, and the pages warn when none is.
 - Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
-- See the measured free space of every tier, with a warning when a drive is nearly full.
+- See the measured free space of every tier, with a warning on every page when a drive is nearly full.
+- A transfer that fails for a temporary reason (the network, a timeout, a busy source or an agent that stops reporting) is tried again by itself, up to 3 times with longer waits. Transfers says when, and you can retry at once or cancel.
 
 ### Decide what happens on its own
 

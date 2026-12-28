@@ -300,7 +300,7 @@ def test_housekeeping_goes_on_while_a_copy_hangs(running, monkeypatch):
         session.execute(update(TransferJob).where(TransferJob.id == claimed).values(
             lease_until=utcnow() - dt.timedelta(seconds=1)))
         session.commit()
-    _until(lambda: running.job(claimed)["state"] == "failed", "the lost job")
+    _until(lambda: running.job(claimed)["state"] == "queued", "the lost job")   # to retry
     with new_session() as session:   # as an assignment no request reconciled
         session.execute(update(Artifact).where(Artifact.id == wanted).values(
             assigned_tier_id=_tier_id(client, "ssd")))

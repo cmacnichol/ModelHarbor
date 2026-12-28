@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { quickViews } from "./libraryFilter.ts";
-import { activeCount, apply, chips, emptyFilters, followTag, fromQuery, matches, tagKey, tagsInUse, toggleTag, toQuery, typesInUse } from "./libraryFilter.ts";
+import { activeCount, apply, authorOf, byAuthor, chips, emptyFilters, followTag, fromQuery, matches, tagKey, tagsInUse, toggleTag, toQuery, typesInUse } from "./libraryFilter.ts";
 
 // Only the fields the filters read; the rest of an Artifact is not needed here.
 function art(over: Record<string, unknown> = {}) {
@@ -225,4 +225,18 @@ test("each chosen type is one chip that removes only itself", () => {
   assert.equal(list.length, activeCount(filters));
   assert.deepEqual(list.map((c) => c.label), ["format gguf", "type Embedding", "type Unknown"]);
   assert.deepEqual(list[1].remove(filters), f({ types: ["unknown"], formats: ["gguf"] }));
+});
+
+test("the author is the repository's owner, none for a local artifact, and sorts both ways", () => {
+  assert.equal(authorOf(art({ repo: "Qwen/Qwen3-GGUF" })), "Qwen");
+  assert.equal(authorOf(art({ repo: "local/my-model" })), null);
+  const rows = ["unsloth/a", "local/b", "Bartowski/c"].map((repo) => art({ repo }));
+  const ascending = [...rows].sort(byAuthor).map(authorOf);
+  assert.deepEqual(ascending, [null, "Bartowski", "unsloth"]);
+  assert.deepEqual([...rows].sort((a, b) => -byAuthor(a, b)).map(authorOf), ascending.reverse());
+  // The sort is kept in the page's address.
+  assert.deepEqual(fromQuery(toQuery(emptyFilters(), { key: "author", desc: true })).sort,
+    { key: "author", desc: true });
+  // The filter box finds an author through the repository name.
+  assert.equal(matches(rows[0], f({ text: "unsl" })), true);
 });

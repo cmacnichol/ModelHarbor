@@ -231,7 +231,7 @@ def test_a_download_the_user_started_is_not_withdrawn(env, hub):  # noqa: F811
     _refused(client, "withdraw_download", "403", job=r.json()["job"]["id"])
 
 
-def test_0003_reads_who_asked_for_a_waiting_download(tmp_path):
+def test_0004_reads_who_asked_for_a_waiting_download(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
     with schema.exclusive(engine, foreign_keys=False) as conn:
         command.upgrade(schema.config(conn), "0002")
