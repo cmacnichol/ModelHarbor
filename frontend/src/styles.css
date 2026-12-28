@@ -52,7 +52,7 @@ h3, h2.label { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-tr
 /* Shell */
 .app { display: grid; grid-template-columns: 168px 1fr; height: 100vh; }
 .sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 4px; }
-.brand { font-weight: 700; letter-spacing: 0.02em; padding: 4px 8px 14px; }
+.brand { font-weight: 700; letter-spacing: 0.02em; padding: 4px 8px 14px; display: flex; align-items: center; gap: 8px; }
 .sidebar button { text-align: left; border: none; background: none; padding: 8px 10px; display: flex; gap: 10px; }
 .sidebar button.on { background: var(--panel-2); color: var(--accent); }
 .sidebar .icon { width: 16px; text-align: center; }
