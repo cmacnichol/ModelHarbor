@@ -7,8 +7,8 @@ goes through `POST /api/moves` with source "mcp", so the mode the user set for M
 decides what happens: by default the request waits for the user's approval, because a
 model must not approve a transfer. Every download it asks for goes through
 `POST /api/downloads/requests`, which always leaves a proposed job for the user to approve
-and fetches nothing. The one thing it changes on a model is the user's engine settings (Works,
-Does not work, Automatic), which change only what the front door is told and so need no
+and fetches nothing. The one thing it changes on a model is the user's engine settings (Allowed,
+Denied, Not set), which change only what the front door is told and so need no
 approval. It reads notes and tags but has no tool that writes one, and it reports usage
 with source "mcp", which the service refuses unless the user turned it on. It has no tool
 that removes a model or a copy, approves, executes or deletes anything, and a request
@@ -193,7 +193,7 @@ def _figure_notes(g: dict) -> list[str]:
 
 
 def _engine_settings(a: dict) -> dict[str, str]:
-    """The engine types the user set on a model; a type that is not here is Automatic."""
+    """The engine types the user set on a model; a type that is not here is Not set."""
     return {r["type"]: "does_not_work" if r["state"] == "incompatible" else "works"
             for r in a.get("engine_support", [])
             if r["state"] == "incompatible" or r["works"]}
@@ -562,12 +562,12 @@ def build(client: httpx.Client) -> MCPServer:
         Use it only when the user asked for it: it is their setting.
 
         model: the alias from list_models. engine: a type from get_model's `engine_support`
-        (such as llama-server or omlx). setting: "works" suggests the type to the front door,
-        "does_not_work" tells the front door not to use it for this model, and "automatic"
-        removes the setting, so what is known from the registry entry and from engine loads
-        counts again. The other engine types keep their settings. Several types may be set
-        as working; they are not ranked. It moves, loads and unloads nothing. Refused for a
-        superseded or removed model.
+        (such as llama-server or omlx). setting: "works" (Allowed in the Library) suggests
+        the type to the front door, "does_not_work" (Denied) tells the front door not to use it
+        for this model, and "automatic" (Not set) removes the setting, so what is known from the
+        registry entry and from engine loads counts again. The other engine types keep their
+        settings. Several types may be set as working; they are not ranked. It moves, loads and
+        unloads nothing. Refused for a superseded or removed model.
 
         Returns the model's settings and the types it now works with."""
         a = find(model)

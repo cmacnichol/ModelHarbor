@@ -75,7 +75,7 @@ def suggested(artifact: Artifact) -> list[str]:
 
 
 def incompatible(artifact: Artifact) -> list[str]:
-    """The types the user set to Does not work, and nothing worked out here. Told to the front
+    """The types the user set to Denied, and nothing worked out here. Told to the front
     door on their own: a type that is only missing from `hint` may be one nothing is known of,
     which it is free to try."""
     return [s.type for s in support(artifact) if s.state is State.incompatible]

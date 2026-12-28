@@ -29,7 +29,7 @@ import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
-import { opText } from "../transfers";
+import { opText, transfersOf } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
@@ -112,9 +112,19 @@ export default function Library({ visible, feed, onAddress }: {
     window.matchMedia("(min-width: 1000px)").matches ? "model" : null);
   const [selected, setSelected] = useState<number | null>(null);
 
+  // The Transfers tab lists the highlighted model's transfers, or every model's after the
+  // "N active" button, until a model is picked again.
+  const [allTransfers, setAllTransfers] = useState(false);
+
+  function showTab(tab: "model" | "transfers") {
+    setAllTransfers(false);
+    setPanel(tab);
+  }
+
+  // Picking a model keeps the Transfers tab open; the Model tab is where its details are.
   function inspect(id: number) {
     setSelected(id);
-    setPanel("model");
+    showTab(panel === "transfers" ? "transfers" : "model");
   }
 
   // Updates: when the check last ran, the update rule's mode (null: unknown, an older service),
@@ -166,7 +176,13 @@ export default function Library({ visible, feed, onAddress }: {
   const shown = apply(sorted ?? [], filters, showRemoved);
   const current = shown.find((a) => a.id === selected) ?? shown[0];
 
+  const transfersFor = allTransfers ? undefined : current;
+  const activeInTab = transfersFor ? transfersOf(feed.groups, transfersFor)[0].count : feed.active.count;
+
   const isSelected = (a: Artifact) => panel === "model" && current?.id === a.id;
+  // The highlighted row: the model whose details or transfers the side panel shows.
+  const isShown = (a: Artifact) =>
+    panel === "transfers" ? transfersFor?.id === a.id : isSelected(a);
 
   // Tiers hottest first, so the copy strip always reads Tier 1 on the left.
   const byLevel = [...tiers].sort((x, y) => x.level - y.level);
@@ -233,7 +249,8 @@ export default function Library({ visible, feed, onAddress }: {
   const filterByTag = (tag: string) => setFilters({ ...filters, tags: [tag] });
 
   function toggleNote(a: Artifact) {
-    inspect(a.id);
+    setSelected(a.id);
+    showTab("model");
     setOpenNote(isSelected(a) && openNote === a.id ? null : a.id);
   }
 
@@ -626,7 +643,9 @@ export default function Library({ visible, feed, onAddress }: {
         </select>
         {sort && <button aria-label={sort.desc ? "Sort ascending" : "Sort descending"}
           onClick={() => onSort(sort.key)}>{sort.desc ? "↓" : "↑"}</button>}
-        <button onClick={() => setPanel("transfers")}>⇄ {feed.active.count} active</button>
+        <button onClick={() => { setAllTransfers(true); setPanel("transfers"); }}>
+          ⇄ {feed.active.count} active
+        </button>
       </div>
       {rows && rows.length > 0 && <LibraryFilters rows={rows} tiers={tiers} filters={filters} onChange={setFilters}
         onTagsChanged={loadCatalog} />}
@@ -669,7 +688,7 @@ export default function Library({ visible, feed, onAddress }: {
               <tbody>
                 {shown.map((a) => (
                   <tr key={a.id} className={a.removed === "removed" ? "removed" : a.superseded ? "superseded" : ""}
-                    data-selected={isSelected(a)}
+                    data-selected={isShown(a)}
                     onClick={(e) => {
                       if (!(e.target as Element).closest("button, a")) inspect(a.id);
                     }}>
@@ -758,7 +777,7 @@ export default function Library({ visible, feed, onAddress }: {
                           aria-expanded={isSelected(a)}
                           aria-label={`Copies of ${a.label}: ${copySummary(a)}`}
                           title={copySummary(a)}
-                          onClick={() => inspect(a.id)}
+                          onClick={() => { setSelected(a.id); showTab("model"); }}
                         >
                           {byLevel.map((t) => {
                             const c = a.copies.find((x) => x.tier === t.name);
@@ -782,9 +801,9 @@ export default function Library({ visible, feed, onAddress }: {
         {panel && (
           <aside className="inspector library" aria-label="Inspector">
             <div className="view-tabs">
-              <button aria-pressed={panel === "model"} onClick={() => setPanel("model")}>Model</button>
+              <button aria-pressed={panel === "model"} onClick={() => showTab("model")}>Model</button>
               <button aria-pressed={panel === "transfers"} onClick={() => setPanel("transfers")}>
-                Transfers <span>{feed.active.count}</span>
+                Transfers <span>{activeInTab}</span>
               </button>
               <button aria-label="Close inspector" onClick={() => setPanel(null)}>×</button>
             </div>
@@ -793,7 +812,7 @@ export default function Library({ visible, feed, onAddress }: {
               {current ? details(current) : <p>Select a model to see its details.</p>}
             </div>
             {panel === "transfers" && (
-              <div className="inspector-scroll"><TransferPreview feed={feed} /></div>
+              <div className="inspector-scroll"><TransferPreview feed={feed} artifact={transfersFor} /></div>
             )}
           </aside>
         )}
