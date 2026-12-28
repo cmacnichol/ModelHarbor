@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
@@ -55,18 +55,26 @@ def set_automation(body: auto.Automation, request: Request, session: SessionDep,
 # ------------------------------------------------------------------ move requests
 class MoveIn(BaseModel):
     artifact: str | int  # an alias or an artifact id
-    tier: str | int      # a tier name or id
+    tier: str | int | None = None  # a tier name or id; left out with `automatic`
     assign: bool = False  # True: assign the artifact to the tier; False: move it once
+    automatic: bool = False  # True: set the artifact back to automatic placement instead
     source: auto.PublicSource = "api"
     # Why, shown to the user.
     note: str | None = Field(default=None, max_length=limits.size(MoveRequest.note))
+
+    @model_validator(mode="after")
+    def _one_target(self) -> MoveIn:
+        if (self.tier is None) != self.automatic:
+            raise ValueError("give a tier, or automatic without one")
+        return self
 
 
 class MoveOut(BaseModel):
     id: int
     artifact: str
     artifact_id: int
-    tier: str
+    tier: str | None     # None: back to automatic placement (`automatic`)
+    automatic: bool
     source: str
     assign: bool
     # Whether it takes copies off hotter tiers once the one on `tier` is verified: a one-time
@@ -94,7 +102,8 @@ def _move_out(session: Session, cfg: Settings, r: MoveRequest,
         proposal = _proposal(session, cfg, [r])
     st = moves.status(session, r, cfg, proposal)
     return MoveOut(id=r.id, artifact=r.artifact.label, artifact_id=r.artifact_id,
-                   tier=r.tier.name, source=r.source, assign=r.assign,
+                   tier=r.tier.name if r.tier else None, automatic=r.tier is None,
+                   source=r.source, assign=r.assign,
                    remove_hotter=moves.removes_hotter(session, r), state=r.state, note=r.note,
                    detail=r.detail, phase=st.phase, reason=st.reason, progress=st.progress)
 
@@ -109,11 +118,15 @@ def _move(session: Session, move_id: int) -> MoveRequest:
 @router.post("/moves", response_model=MoveOut, status_code=201)
 def request_move(body: MoveIn, request: Request, session: SessionDep,
                  cfg: SettingsDep) -> MoveOut:
-    """Ask for an artifact to be moved to a tier. Depending on the mode the user gave this
-    kind of requester, the request is approved at once or waits as `pending`."""
+    """Ask for an artifact to be moved to a tier, or with `automatic` to be set back to
+    automatic placement. Depending on the mode the user gave this kind of requester, the
+    request is approved at once or waits as `pending`."""
     try:
-        req = moves.request_move(session, body.artifact, body.tier, body.source,
-                                 assign=body.assign, note=body.note)
+        if body.tier is None:
+            req = moves.request_automatic(session, body.artifact, body.source, note=body.note)
+        else:
+            req = moves.request_move(session, body.artifact, body.tier, body.source,
+                                     assign=body.assign, note=body.note)
     except moves.MoveError as e:
         raise HTTPException(e.status, str(e)) from e
     wake(request)
@@ -154,6 +167,20 @@ def cancel_move(move_id: int, request: Request, session: SessionDep,
     req = _move(session, move_id)
     try:
         moves.cancel(session, req)
+    except moves.MoveError as e:
+        raise HTTPException(e.status, str(e)) from e
+    wake(request)
+    return _move_out(session, cfg, req)
+
+
+@router.post("/moves/{move_id}/withdraw", response_model=MoveOut)
+def withdraw_move(move_id: int, request: Request, session: SessionDep,
+                  cfg: SettingsDep) -> MoveOut:
+    """An MCP client takes back its own request (docs/tiering.md, "Move requests"). Only one
+    made over MCP that still waits for the user."""
+    req = _move(session, move_id)
+    try:
+        moves.withdraw(session, req)
     except moves.MoveError as e:
         raise HTTPException(e.status, str(e)) from e
     wake(request)

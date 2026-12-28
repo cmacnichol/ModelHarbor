@@ -133,7 +133,7 @@ def removes_hotter(session: Session, req: MoveRequest) -> bool:
     approving it. An assignment removes what is hotter when it is approved, so while it
     waits this is read from the copies there are now. A one-time move keeps the answer it
     was given when it was made: that is what it does."""
-    if req.assign and req.state == MoveState.pending.value:
+    if req.assign and req.tier is not None and req.state == MoveState.pending.value:
         return on_hotter(session, req.artifact, req.tier)
     return req.remove_hotter
 
@@ -241,7 +241,14 @@ def _while_queued(session: Session, job: TransferJob, **values: object) -> None:
 def _apply(session: Session, req: MoveRequest) -> None:
     """Approve a request. It replaces every other open request for the artifact. An
     assignment is done at once (its transfers follow from the assignment rules); a
-    one-time move stays approved until its copies are in place."""
+    one-time move stays approved until its copies are in place. Back to automatic placement
+    is done at once too, but leaves a move the user approved in place: it moves nothing."""
+    if req.tier is None:
+        _replace(session, req, (MoveState.pending.value,))
+        if req.artifact.assigned_tier is not None:
+            req.artifact.assign(None, by_user=req.source == "ui")
+        _finish(req, MoveState.done, "set to automatic placement")
+        return
     _replace(session, req, OPEN)
     if req.assign:
         req.remove_hotter = on_hotter(session, req.artifact, req.tier)
@@ -266,20 +273,9 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
     removes the artifact's hotter copies in the same way. `remove_hotter` says so for both
     (`removes_hotter`).
     """
-    settings = auto.load(session)
-    mode = getattr(settings.requests, source)
-    if mode == "off":
-        raise MoveError(f"move requests from {source} are turned off in Settings", 403)
+    mode = _mode(session, source)
     art, dest = find_artifact(session, artifact), find_tier(session, tier)
-    if art.superseded:
-        raise MoveError(f"{art.label} is superseded by a newer revision")
-    if art.removed:
-        raise MoveError(f"{art.label} was removed from the library")
-    using = dependents(session).get(art.id)
-    if using:
-        names = ", ".join(sorted(u.label for u in using))
-        raise MoveError(f"{art.alias} is a dependency and follows {names}: "
-                        "ask to move the model that uses it", 409)
+    _check_movable(session, art)
     if assign:
         if art.assigned_tier_id == dest.id:
             raise MoveError(f"{art.alias} is already assigned to {dest.name}")
@@ -299,6 +295,43 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
     req = MoveRequest(artifact=art, tier=dest, source=source, assign=assign,
                       remove_hotter=hotter, members=members, agent_id=agent_id,
                       note=limits.cut(note, MoveRequest.note) or None)  # the requester's text
+    return _submit(session, req, mode)
+
+
+def request_automatic(session: Session, artifact: str | int, source: auto.Source,
+                      note: str | None = None) -> MoveRequest:
+    """Ask for `artifact` to be set back to automatic placement, where the automation rules
+    may move or remove its copies again. It follows the source's mode like a move."""
+    mode = _mode(session, source)
+    art = find_artifact(session, artifact)
+    _check_movable(session, art)
+    if art.assigned_tier_id is None:
+        raise MoveError(f"{art.alias} is already on automatic placement")
+    return _submit(session, MoveRequest(artifact=art, tier=None, source=source, assign=True,
+                                        note=limits.cut(note, MoveRequest.note) or None), mode)
+
+
+def _mode(session: Session, source: auto.Source) -> str:
+    mode = getattr(auto.load(session).requests, source)
+    if mode == "off":
+        raise MoveError(f"move requests from {source} are turned off in Settings", 403)
+    return mode
+
+
+def _check_movable(session: Session, art: Artifact) -> None:
+    """Refuse an artifact whose assignment nobody may change."""
+    if art.superseded:
+        raise MoveError(f"{art.label} is superseded by a newer revision")
+    if art.removed:
+        raise MoveError(f"{art.label} was removed from the library")
+    using = dependents(session).get(art.id)
+    if using:
+        names = ", ".join(sorted(u.label for u in using))
+        raise MoveError(f"{art.alias} is a dependency and follows {names}: "
+                        "ask to move the model that uses it", 409)
+
+
+def _submit(session: Session, req: MoveRequest, mode: str) -> MoveRequest:
     session.add(req)
     session.flush()
     if mode == "auto":
@@ -314,6 +347,8 @@ def request_move(session: Session, artifact: str | int, tier: str | int, source:
 def approve(session: Session, req: MoveRequest) -> None:
     if req.state != MoveState.pending.value:
         raise MoveError(f"a {req.state} request cannot be approved")
+    if req.tier is None:   # it may have become a dependency or been superseded since
+        _check_movable(session, req.artifact)
     _apply(session, req)
     session.commit()
 
@@ -325,6 +360,24 @@ def cancel(session: Session, req: MoveRequest) -> None:
     _finish(req, MoveState.cancelled, "cancelled by the user")
     if approved:
         _withdraw_jobs(session, req)
+    session.commit()
+
+
+def withdraw(session: Session, req: MoveRequest) -> None:
+    """An MCP client takes back its own request while it still waits for the user."""
+    if req.source != "mcp":
+        raise MoveError(f"request {req.id} was not made over MCP: only the user cancels it", 403)
+    # One conditional UPDATE: a request the user approved in the same moment is left alone.
+    got = session.execute(
+        update(MoveRequest)
+        .where(MoveRequest.id == req.id, MoveRequest.state == MoveState.pending.value)
+        .values(state=MoveState.cancelled.value, finished=utcnow(),
+                detail="withdrawn by the MCP client that asked for it")
+        .execution_options(synchronize_session=False))
+    session.refresh(req)
+    if got.rowcount != 1:
+        raise MoveError(f"a {req.state} request cannot be withdrawn: only one that still waits "
+                        "for the user's approval")
     session.commit()
 
 

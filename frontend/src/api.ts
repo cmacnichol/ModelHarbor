@@ -520,7 +520,8 @@ export interface Move {
   id: number;
   artifact: string;
   artifact_id: number;
-  tier: string;
+  tier: string | null; // null: back to automatic placement
+  automatic: boolean;
   source: MoveSource;
   assign: boolean;
   remove_hotter: boolean;

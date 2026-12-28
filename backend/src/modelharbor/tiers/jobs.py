@@ -235,13 +235,14 @@ def queue_download(session: Session, artifact: Artifact, tier: Tier,
 
 
 def propose_download(session: Session, artifact: Artifact, tier: Tier, reason: str,
-                     wrote_entry: bool) -> TransferJob:
+                     wrote_entry: bool, requester: str) -> TransferJob:
     """Leave a proposed download of `artifact` to `tier` (rule `download-request`) for the
     user to approve or dismiss. No copy is marked and nothing is fetched until approval.
     `wrote_entry`: the request added the registry entry, so a dismissal takes it away."""
     job = TransferJob(op=DOWNLOAD, artifact=artifact, tier=tier, rule=DOWNLOAD_REQUEST,
                       state=JobState.proposed, reason=limits.cut(reason, TransferJob.reason),
-                      bytes_total=artifact.total_bytes or 0, wrote_entry=wrote_entry)
+                      bytes_total=artifact.total_bytes or 0, wrote_entry=wrote_entry,
+                      requester=requester)
     session.add(job)
     session.flush()
     return job
