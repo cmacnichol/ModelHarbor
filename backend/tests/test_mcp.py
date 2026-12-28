@@ -66,8 +66,8 @@ def test_no_mcp_tool_takes_a_note(env):  # noqa: F811
         assert not any("note" in p for p in params), (tool.name, params)
 
 
-def test_no_mcp_tool_writes_to_an_artifact(env):  # noqa: F811
-    """Every tool, called with arguments that try to smuggle a note, leaves the note alone
+def test_no_other_mcp_tool_writes_to_an_artifact(env):  # noqa: F811
+    """Each of these tools, called with arguments that try to smuggle a note, leaves the note alone
     and never reaches the artifact update call (PATCH /api/catalog/artifacts/...)."""
     client, _, _ = env
     _add("m")
