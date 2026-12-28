@@ -16,6 +16,7 @@ import {
 
 import { guessOs, installCommand, refNote } from "../agentInstall";
 import { commitText } from "../buildText";
+import { loadedModels } from "../loadedModels";
 import { readSpeed } from "../readSpeed";
 
 const MIN_TOKEN = 24;
@@ -92,19 +93,26 @@ function ReadSpeed({ t }: { t: AgentTierReport }) {
   return <span className={t.read_speed === null ? "muted" : undefined} title={about}>{text}</span>;
 }
 
-function Engines({ engines }: { engines: Engine[] }) {
-  if (engines.length === 0) return <span className="muted">none reported</span>;
+// What the agent's engines have loaded; each engine is shown on the Engines page.
+function Models({ engines, title }: { engines: Engine[]; title: string }) {
+  const models = loadedModels(engines);
   return (
-    <ul className="plain">
-      {engines.map((e) => (
-        <li key={`${e.engine}/${e.model}`}>
-          <strong>{e.engine}</strong> <span className="mono">{e.model}</span>
-          {e.artifact && <span className="muted"> ({e.artifact})</span>}
-          {e.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
-          {e.busy && <span className="badge warn">busy</span>}
-        </li>
-      ))}
-    </ul>
+    <>
+      <h3>{title}</h3>
+      {models.length === 0 ? (
+        <p className="small muted">None reported as loaded.</p>
+      ) : (
+        <ul className="plain">
+          {models.map((m) => (
+            <li key={`${m.model}/${m.artifact}`}>
+              <span className="mono">{m.model}</span>
+              {m.artifact && <span className="muted"> ({m.artifact})</span>}
+              {m.busy && <span className="badge warn">busy</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -364,8 +372,7 @@ function AgentCard({
           </tbody>
         </table>
       )}
-      <h3>Engines</h3>
-      <Engines engines={a.engines} />
+      <Models title="Loaded models" engines={a.engines} />
       {editing && (
         <div className="replace">
           <h3>Replace token</h3>
@@ -514,8 +521,7 @@ export default function AgentsPage() {
             </table>
           </>
         )}
-        <h3>Engines on this machine</h3>
-        <Engines engines={local.engines} />
+        <Models title="Loaded models on this machine" engines={local.engines} />
       </section>
 
       {data.agents.length === 0 && (

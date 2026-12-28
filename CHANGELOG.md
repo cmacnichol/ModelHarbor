@@ -38,7 +38,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3 
 
 ### Run agents on your machines
 
-- A host agent for macOS, Windows and Linux does the file work on the machine that holds the files and reports free space, access and engines. It only connects out to the service. Service definitions for all three systems are included, and the Agents page shows how to install one.
+- A host agent for macOS, Windows and Linux does the file work on the machine that holds the files and reports free space, access and engines. It only connects out to the service. Service definitions for all three systems are included, and the Agents page lists the models each has loaded and shows how to install one.
 - On macOS and Linux, an agent measures once by itself how fast the drive under each tier reads, while nothing else uses the host. For that it writes a test file of 4 GB and deletes it again. The Agents page and the HTTP API show the figure, or why there is none, such as for a network share.
 - The service has a built-in local agent for its own machine, so one installation without host agents is enough to start.
 - A tier has a marker file, so a share that is not mounted is not mistaken for an empty tier.
