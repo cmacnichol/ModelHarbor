@@ -6,7 +6,9 @@ from __future__ import annotations
 import datetime as dt
 import errno
 import hashlib
+import sys
 
+import httpx
 import pytest
 from source_stand_in import standing_in
 from test_host_agent import (  # noqa: F401
@@ -20,8 +22,9 @@ from test_host_agent import (  # noqa: F401
     world,
 )
 
+import modelharbor.agent
 from modelharbor.agent import executor
-from modelharbor.agent.fetch import hf_fetcher
+from modelharbor.agent.fetch import client_errors, hf_fetcher
 from modelharbor.agent.spec import JobResult
 from modelharbor.agent.transfer import TransferError, network_error
 from modelharbor.catalog.models import TransferJob, utcnow
@@ -250,6 +253,15 @@ def test_a_source_that_cannot_be_reached_is_temporary(monkeypatch, tmp_path):
     with pytest.raises(TransferError, match="could not be reached") as e:
         hf_fetcher(url, None)("org/m", REV, "model.safetensors", tmp_path, lambda n: None)
     assert e.value.temporary
+
+
+def test_the_fetcher_starts_with_a_hub_that_uses_plain_httpx(monkeypatch):
+    """huggingface_hub 1.0 uses httpx: neither httpx2 nor requests is there."""
+    for name in ("httpx2", "requests", "modelharbor.agent.hubnet"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delattr(modelharbor.agent, "hubnet", raising=False)
+    hf_fetcher(None, None)
+    assert httpx.NetworkError in client_errors()
 
 
 @pytest.mark.parametrize(("error", "temporary"), [

@@ -6,6 +6,7 @@ environment (through settings); it is never put on a job, a command line or a lo
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -21,6 +22,21 @@ class Fetch(Protocol):
         may raise to stop the fetch."""
 
 
+def client_errors() -> tuple[type[BaseException], ...]:
+    """The network errors of every HTTP client installed here: which one `huggingface_hub`
+    uses depends on its version (httpx2, httpx or requests)."""
+    httpx = ("NetworkError", "TimeoutException", "RemoteProtocolError", "ProxyError")
+    found: list[type[BaseException]] = []
+    for client, names in (("httpx2", httpx), ("httpx", httpx),
+                          ("requests", ("ConnectionError", "Timeout"))):
+        try:
+            module = importlib.import_module(client)
+        except ImportError:
+            continue
+        found += [getattr(module, name) for name in names]
+    return tuple(found)
+
+
 def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import (
@@ -34,21 +50,15 @@ def hf_fetcher(endpoint: str | None, token: str | None) -> Fetch:
     )
     from huggingface_hub.utils import tqdm as hub_tqdm
 
-    network: tuple[type[BaseException], ...] = ()   # the HTTP client's own errors
+    network = client_errors()
     wait_asked = None
     try:  # IPv4 when the source's IPv6 addresses do not connect (issue 96)
-        import httpx2
-
         from modelharbor.agent import hubnet
-    except ImportError:  # pragma: no cover - a huggingface_hub that uses requests
-        import requests
-
-        network = (requests.ConnectionError, requests.Timeout)
+    except ImportError:  # pragma: no cover - a huggingface_hub without httpx2
+        pass
     else:
         hubnet.install()
         wait_asked = hubnet.retry_after
-        network = (httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError,
-                   httpx2.ProxyError)
 
     def temporary(e: BaseException) -> bool:
         """The network, a timeout, or a server that broke off the exchange."""
