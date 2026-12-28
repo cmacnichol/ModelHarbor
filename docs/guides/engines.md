@@ -11,6 +11,8 @@ While no engine is listed for the serving tier, ModelHarbor cannot know what is 
 
 Each entry names the engine, its `type` (below), the `url` the agent reads, and optionally `loads`, `profile`, `models`, `model_dir`, `key_env`, `config`, `ui_url`, `front_door`, `client_url` and `restrictions`. What `loads` means, how a loaded model is matched to an artifact, and the fail-safe rules: [host-agent.md](../host-agent.md), step 10 ("Engine monitoring"). An admin key is never written in the file: `key_env` names the environment variable on the agent's host that holds it.
 
+`ui_url` is optional on every engine, Berth included: the address of its web UI as you open it in a browser. The Engines page then links to it (**Open web UI**). For Berth that is its `public_url`, or else its `listen` address, not the hook address in `url`.
+
 For a `llama-swap` entry, `modelharbor-agent check` makes the same calls the agent does and says what it found ([command line](../reference/cli.md#modelharbor-agent-check)).
 
 ## Engine types

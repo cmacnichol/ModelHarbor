@@ -107,6 +107,7 @@ engines:
   # - name: berth
   #   type: berth
   #   url: http://127.0.0.1:8767        # its hook address, not the one clients use
+  #   ui_url: https://berth.example.lan/  # optional: its web UI (its public_url or listen address)
   #   key_env: MODELHARBOR_BERTH_TOKEN  # the token both sides share; the value is in agent.env
 # For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
 # ready for llama-swap").
