@@ -297,7 +297,10 @@ def test_a_retired_artifact_updates_on_the_archive_tier(env):
 
 def test_a_retired_older_revision_is_not_copied_over_the_newer_ones_archive_copy(env):
     """Issue 331: retired and then updated before its archive copy was made, so the older
-    revision still has a working copy. The archive folder is the newer one's now."""
+    revision still has a working copy. The archive folder is the newer one's now.
+
+    Issue 353: once the newer revision's archive copy is verified, the older one's last copy
+    is removed."""
     client, worker, hub, root = env
     with new_session() as session:
         archive_id = _tier(session, "archive").id
@@ -307,9 +310,12 @@ def test_a_retired_older_revision_is_not_copied_over_the_newer_ones_archive_copy
     r = client.post(f"/api/catalog/artifacts/{old}/update")
     assert r.status_code == 201, r.text
     _run(worker)
-    assert _copies(client)["m"] == {"archive": "verified"}
+    _run(worker)
+    assert _copies(client) == {"m": {"archive": "verified"}}
     assert _served(root, "archive") == NEW
-    assert [j[:4] for j in _jobs(client)] == [("download", "m", "archive", "update")]
+    assert not list((root / "flash").rglob("*.gguf"))
+    assert [j[:4] for j in _jobs(client)] == [
+        ("download", "m", "archive", "update"), ("remove", f"m@{REV[:8]}", "flash", "retire")]
 
 
 @pytest.mark.parametrize("tier", ["ssd", "archive"])

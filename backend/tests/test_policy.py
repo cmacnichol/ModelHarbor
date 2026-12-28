@@ -940,3 +940,44 @@ def test_projector_files_stay_while_protected_or_transferring():
 def test_projector_files_count_towards_the_tier_until_they_are_gone():
     a = art("eye", 10, copies=ON_ARCHIVE, extras={"mac-ssd": GB})
     assert evaluate(TIERS, [a], Trigger("assignment"), NOW).usage_before["mac-ssd"] == 11 * GB
+
+
+def _leftover(newer=None, older=None, copies=None, gb=10):
+    """An older revision whose only copy is on the ready tier, and the newer one (issue 353)."""
+    newer = {"policy": "archived", "copies": {"nas-archive": "verified"}} | (newer or {})
+    copies = copies or {"nas-flash": "verified"}
+    old = art("m@abc12345", gb, copies=copies, superseded=True,
+              **{"replaced_by": "m", "displaced": set(copies)} | (older or {}))
+    return [art("m", gb, **newer), old]
+
+
+@pytest.mark.parametrize("kind", ["assignment", "automation"])
+def test_a_retired_newer_revisions_archive_copy_frees_the_older_ones_last_copy(kind):
+    p = evaluate(TIERS, _leftover(), Trigger(kind), now=NOW)
+    assert ops(p) == [("remove", "m@abc12345", "nas-flash")]
+    assert p.actions[0].rule == "retire"
+
+
+@pytest.mark.parametrize("change", [
+    {"older": {"held": True}},
+    {"older": {"protected": True}},
+    # Imported or copied there after the newer revision took over.
+    {"older": {"displaced": set()}},
+    {"newer": {"copies": {"nas-archive": "partial"}}},
+    {"newer": {"copies": {}}},
+    # Not retired: rule 12 replaces the older copy in place.
+    {"newer": {"policy": "cached"}},
+    # A copy of the newer revision is on its way to that tier and replaces it there.
+    {"newer": {"pending_copies": {"nas-flash"}}},
+])
+def test_the_older_revisions_last_copy_stays_otherwise(change):
+    p = evaluate(TIERS, _leftover(**change), Trigger("automation"), now=NOW)
+    assert ("remove", "m@abc12345", "nas-flash") not in ops(p)
+
+
+def test_a_newer_revision_assigned_to_a_colder_tier_frees_the_hotter_older_copy():
+    arts = _leftover(newer={"policy": "nas-only", "home": "nas-flash", "copies": {
+        "nas-flash": "verified", "nas-archive": "verified"}}, copies={"mac-ssd": "verified"})
+    p = evaluate(TIERS, arts, Trigger("automation"), now=NOW)
+    assert ops(p) == [("remove", "m@abc12345", "mac-ssd")]
+    assert p.actions[0].rule == "assigned"

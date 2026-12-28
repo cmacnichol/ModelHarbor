@@ -187,7 +187,7 @@ An artifact an engine reports as loaded or is configured to serve, or one a work
 _Avoid_: "loaded" for this (loaded is only the part an engine reports)
 
 **Guard**:
-A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy or an archive copy except by removing the model; never promote without budget headroom.
+A rule no proposal may break: never remove an in-use, transferring or pinned copy; never remove the last verified copy or an archive copy except by removing the model; never promote without budget headroom. One exception to the last copy: a superseded revision, neither held nor protected, loses a copy it had when the newer revision took over, and that the newer one will never replace (it is retired, or assigned to a colder ready tier) once the newer one's archive copy is verified.
 
 **Agent**:
 A small process on a host (inference host, download host) that runs approved transfers locally, verifies checksums, and reports copy state, loaded models, what each engine is configured to serve, and usage. It only connects out to ModelHarbor; ModelHarbor never connects in to it. Transfers run where the bytes are, not in the web service.
