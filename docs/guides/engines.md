@@ -29,7 +29,7 @@ See step 10 of the [host agent specification](../host-agent.md) for the endpoint
 | `lm-studio` | `models`, mapping LM Studio's model ids to tier-relative folders, for a model whose path it does not give: [host-agent.md](../host-agent.md), "LM Studio on macOS" |
 | `omlx` | `key_env` for its main key; `models` as for LM Studio when an id is not enough: [host-agent.md](../host-agent.md), "oMLX on macOS". Behind Berth, `front_door` is required, or ModelHarbor goes on refreshing it and can unload what Berth is using: [oMLX behind Berth](../host-agent.md#omlx-behind-berth) |
 | `splash` | `profile`, the profile file the process was started with, since Splash reports no loaded state |
-| `basalt` | Nothing when started with `--model-path` and an absolute folder; `models`, mapping the repository name, when started with `--model`; `key_env` when it asks for a key |
+| `basalt` | Nothing when started with `--model-path` and an absolute folder; `models`, mapping the repository name, when started with `--model`, also together with `--model-path`; `key_env` when it asks for a key |
 | `mlx-serve` | Only for a server that Berth does not start. `model_dir`, the folder it was given as `--model-dir`; `key_env` when it asks for a key. Start it with `--metrics`, or its use is not counted: [host-agent.md](../host-agent.md), step 10 |
 
 An engine of another type is not read. Engines that load any model on request and engines that serve the one model they started with are both supported; `loads` says which an entry is when the type's default does not fit.

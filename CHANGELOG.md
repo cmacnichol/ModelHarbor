@@ -81,7 +81,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
 - The read speed of a drive is measured on Linux and macOS. On Windows there is none.
 - On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.
-- The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The adapter for Basalt was not tested with a running engine, and the one for mlx-serve with image generation, not with an image edit or an embedding request.
+- The Berth connection was tested with real engines on macOS, and with a stand-in engine on Windows. The adapter for Basalt was tested with version 0.24.0 on macOS, without an API key, and the one for mlx-serve with image generation, not with an image edit or an embedding request.
 - Sign-in was tested with Authentik only, and not yet behind a reverse proxy with https.
 
 What is verified on which system: [docs/plan.md](docs/plan.md), "Phases" and "Still unverified".
