@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
+from modelharbor import release
 from modelharbor.api import deps
 from modelharbor.catalog.models import Setting
 from modelharbor.config import Settings
@@ -88,6 +89,11 @@ class SettingsOut(BaseModel):
     fits_below: float    # "fits" when the need is at most this share of the budget
     mcp_assistant: McpAssistant
     llm: LLMProviderOut
+    release_check: bool  # the weekly release check is on (off by default)
+
+
+class ReleaseCheck(BaseModel):
+    enabled: bool
 
 
 def llm_provider(session: Session, request: Request) -> LLMProviderOut:
@@ -123,7 +129,20 @@ def get_settings(hw: HardwareDep, cfg: SettingsDep, session: SessionDep,
     return SettingsOut(hardware=hw, host=cfg.hardware.host,
                        fit_overhead=FIT_OVERHEAD, fits_below=FITS_BELOW,
                        mcp_assistant=mcp_assistant(session),
-                       llm=llm_provider(session, request))
+                       llm=llm_provider(session, request),
+                       release_check=release.enabled(session))
+
+
+@router.put("/release-check", response_model=ReleaseCheck)
+def set_release_check(body: ReleaseCheck, session: SessionDep,
+                      request: Request) -> ReleaseCheck:
+    """Turn the weekly release check on or off. The worker reads the tags, not this
+    request."""
+    release.set_enabled(session, body.enabled)
+    worker = getattr(request.app.state, "worker", None)
+    if worker is not None:
+        worker.wake()
+    return body
 
 
 # The assistant's provider. Saving, resetting and testing are not reads, so with an admin

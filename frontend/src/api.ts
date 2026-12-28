@@ -136,6 +136,7 @@ export interface AppSettings {
   fits_below: number;
   mcp_assistant: McpAssistant;
   llm?: LLMProvider; // absent from an older service
+  release_check: boolean; // the weekly release check is on
 }
 
 export interface RevisionEntry {
@@ -769,6 +770,8 @@ export interface Health extends Build {
   ok: boolean;
   llm_enabled: boolean;
   agents: { active: number; inactive: number; never_connected: number };
+  repo_url: string; // the configured repository (agents.repo_url)
+  newer_release: { version: string; url: string } | null; // null too when the check is off
 }
 
 export type TierRole = "serving" | "ready" | "archive";
@@ -915,6 +918,8 @@ export const api = {
     req<McpAssistant>("/api/settings/mcp-assistant", { method: "PUT", body: JSON.stringify(value) }),
   setLLMProvider: (value: LLMProviderValues) =>
     req<LLMProvider>("/api/settings/llm", { method: "PUT", body: JSON.stringify(value) }),
+  setReleaseCheck: (enabled: boolean) =>
+    req<{ enabled: boolean }>("/api/settings/release-check", { method: "PUT", body: JSON.stringify({ enabled }) }),
   resetLLMProvider: () => req<LLMProvider>("/api/settings/llm", { method: "DELETE" }),
   testLLMProvider: () => req<LLMProviderTest>("/api/settings/llm/test", { method: "POST" }),
   byRepo: (repo: string) => req<Artifact[]>(`/api/catalog/by-repo/${enc(repo)}`),

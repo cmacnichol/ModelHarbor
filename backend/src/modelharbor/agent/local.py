@@ -23,7 +23,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from modelharbor import modelknots
+from modelharbor import modelknots, release
 from modelharbor.agent import executor, read_speed, views
 from modelharbor.agent.fetch import Fetch, hf_fetcher
 from modelharbor.agent.probes import Probes
@@ -852,6 +852,7 @@ class Worker:
             if settled:
                 self.agent.run_scans(session)
             self._read_source(session)
+            self._check_release(session)
             if settled:
                 # A finished copy may unblock a removal.
                 self._run_jobs(session, partial(self._reconcile, session))
@@ -874,6 +875,7 @@ class Worker:
             found.park_scans(session, self.settings)
             self._files_wake.set()     # before the source, which may be slow to answer
             self._read_source(session)
+            self._check_release(session)
         self._files_wake.set()
 
     def _file_work(self) -> None:
@@ -920,6 +922,10 @@ class Worker:
     def _reconcile(self, session: Session) -> None:
         session.expire_all()   # other threads and requests write too
         jobq.reconcile(session, self.settings.policy.idle_days)
+
+    def _check_release(self, session: Session) -> None:
+        """Weekly, and only when the user turned it on."""
+        release.check_due(session, self.settings.agents.repo_url, utcnow())
 
     def _read_source(self, session: Session) -> None:
         if self.source is None:

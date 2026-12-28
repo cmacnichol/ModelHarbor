@@ -185,9 +185,10 @@ class AgentsConfig(BaseModel):
     # Agents below this are refused (`426`). Never below spec.MIN_PROTOCOL (5): an older
     # agent reads a tier's path as the model folder itself.
     min_protocol: int = 5
-    # Where the Agents page sends someone installing an agent (issue 143): the public
-    # repository, and the git tag of the release this service runs. With no tag the page
-    # points at the default branch and says so.
+    # The public repository: the sidebar links to it, the release check reads its version
+    # tags, and the Agents page sends someone installing an agent to it (issue 143), at the
+    # git tag of the release this service runs. With no tag that page points at the default
+    # branch and says so.
     repo_url: str = "https://github.com/cmacnichol/ModelHarbor"
     release_tag: str | None = None
 

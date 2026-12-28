@@ -65,6 +65,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3 
 - The service listens on the local machine only by default, and refuses any other address unless an admin token is set or a reverse proxy with single sign-on is declared. It answers only to host names you list in `allowed_hosts`, and refuses changes that another website sends through your browser ([README](README.md#security)). Each agent has its own token, which you can replace or revoke.
 - People can sign in with an OpenID Connect provider, such as Authentik, instead of typing the admin token. Members of one group you name may change things; programs keep using the token ([README](README.md#sign-in)).
 - The service, the agent and the MCP server say which version and commit they were built from: with `--version`, in `GET /api/health` and on the Agents page.
+- The sidebar shows the version the service runs and a link to the repository on every page. With **Release check** switched on in Settings (off by default), the service looks once a week for a newer ModelHarbor and shows its version and a link there. It only tells you, and never installs anything.
 
 ### Known limits
 

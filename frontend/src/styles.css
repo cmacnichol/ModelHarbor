@@ -56,6 +56,9 @@ h3, h2.label { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-tr
 .sidebar button { text-align: left; border: none; background: none; padding: 8px 10px; display: flex; gap: 10px; }
 .sidebar button.on { background: var(--panel-2); color: var(--accent); }
 .sidebar .icon { width: 16px; text-align: center; }
+.sidebar .about { margin-top: auto; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; overflow-wrap: anywhere; }
+.sidebar .about .newer { flex-basis: 100%; color: var(--warn); }
+.sidebar .about + .session { margin-top: 0; }
 .sidebar .session { margin-top: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
 .sidebar .session button { padding: 0; color: var(--accent); }
 main { overflow: hidden; }
@@ -296,6 +299,9 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); }
   .brand { padding: 4px 8px; }
   .sidebar button { flex: none; padding: 6px 8px; gap: 6px; }
   .sidebar .session { margin: 0 0 0 auto; flex: none; flex-direction: row; align-items: center; padding: 6px 8px; }
+  .sidebar .about { margin: 0 0 0 auto; flex: none; flex-wrap: nowrap; align-items: center; padding: 6px 8px; white-space: nowrap; }
+  .sidebar .about .newer { flex-basis: auto; }
+  .sidebar .about + .session { margin-left: 0; }
   .page { padding: 14px 12px; }
 }
 .note-editor textarea { width: 100%; max-width: 720px; box-sizing: border-box; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; display: block; }

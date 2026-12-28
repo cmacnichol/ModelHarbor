@@ -308,6 +308,8 @@ export default function SettingsPage() {
 
       {settings.llm && <LLMProviderBox initial={settings.llm} />}
 
+      <ReleaseCheckBox initial={settings.release_check} />
+
       <section className="side-box">
         <h2>Detect automatically</h2>
         <p className="muted small">
@@ -316,6 +318,48 @@ export default function SettingsPage() {
         </p>
       </section>
     </div>
+  );
+}
+
+// Whether ModelHarbor looks for a newer release of itself (issue 385). Not the update check,
+// which looks for newer commits of a model.
+function ReleaseCheckBox({ initial }: { initial: boolean }) {
+  const [saved, setSaved] = useState(initial);
+  const [on, setOn] = useState(initial);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setNote(null);
+    try {
+      const { enabled } = await api.setReleaseCheck(on);
+      setSaved(enabled);
+      setOn(enabled);
+      setNote({ ok: true, text: "Saved." });
+    } catch (err) {
+      setNote({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return (
+    <section className="side-box">
+      <h2>Release check</h2>
+      <p className="muted small">
+        Once a week, read the version tags of the ModelHarbor repository (GitHub, unless the config file names
+        another) and show a notice in the sidebar when a newer release is available. It only tells you; it
+        never installs anything. Off: ModelHarbor does not contact the repository for this.
+      </p>
+      <form onSubmit={save}>
+        <label className="check">
+          <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} />
+          Check for a newer ModelHarbor
+        </label>
+        {note && <p className={note.ok ? "note" : "error"}>{note.text}</p>}
+        <div className="row">
+          <button type="submit" className="primary" disabled={on === saved}>Save</button>
+        </div>
+      </form>
+    </section>
   );
 }
 

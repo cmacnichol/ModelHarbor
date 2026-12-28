@@ -951,6 +951,16 @@ Body (application/json): [McpAssistant](#mcpassistant)
 
 Answers: `200` [McpAssistant](#mcpassistant) (application/json).
 
+### `PUT /api/settings/release-check`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Turn the weekly release check on or off. The worker reads the tags, not this request.
+
+Body (application/json): [ReleaseCheck](#releasecheck)
+
+Answers: `200` [ReleaseCheck](#releasecheck) (application/json).
+
 ## sources
 
 ### `GET /api/sources/hf/card/{repo}`
@@ -1859,6 +1869,12 @@ Only an alias: the tier is always the serving tier, the request a one-time move 
 | `change` | string | yes |  |
 | `ok` | boolean | yes |  |
 
+### ReleaseCheck
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `enabled` | boolean | yes |  |
+
 ### RemovalCopyOut
 
 | Field | Type | Required | Default |
@@ -2018,6 +2034,7 @@ The latest test of one model with one preset, one prompt and one answer length. 
 | `fits_below` | number | yes |  |
 | `mcp_assistant` | [McpAssistant](#mcpassistant) | yes |  |
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
+| `release_check` | boolean | yes |  |
 
 ### TableInfo
 
