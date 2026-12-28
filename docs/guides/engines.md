@@ -13,6 +13,8 @@ Each entry names the engine, its `type` (below), the `url` the agent reads, and 
 
 `ui_url` is optional on every engine, Berth included: the address of its web UI as you open it in a browser. The Engines page then links to it (**Open web UI**). For Berth that is its `public_url`, or else its `listen` address, not the hook address in `url`.
 
+`client_url` and `restrictions` are where clients send requests and who may, shown under **Clients use**. An engine behind Berth is shown with those of Berth's entry, so give them there.
+
 For a `llama-swap` entry, `modelharbor-agent check` makes the same calls the agent does and says what it found ([command line](../reference/cli.md#modelharbor-agent-check)).
 
 ## Engine types

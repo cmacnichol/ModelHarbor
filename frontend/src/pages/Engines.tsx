@@ -188,9 +188,12 @@ function EngineCard({ e, staleAfter, host, aliases }: {
         </div>
         <div>
           <dt>Clients use</dt>
-          <dd title="Only as configured (client_url). An engine that answers its agent is not open to clients by that.">
+          <dd title="Only as configured (client_url), and for an engine behind a front door as the front door's entry has it. An engine that answers its agent is not open to clients by that.">
             {e.client_url ? (
-              <span className="mono">{e.client_url}</span>
+              <>
+                <span className="mono">{e.client_url}</span>
+                {e.front_door && <span className="muted"> · through {e.front_door}</span>}
+              </>
             ) : (
               <span className="muted">{e.front_door ? `through ${e.front_door}` : "no address configured"}</span>
             )}
