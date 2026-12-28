@@ -17,6 +17,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 
 - See every model with its exact revision, its copies on every tier, its usage, and what it needs to serve (drafts, projectors).
 - Filter and sort the list. Add your own notes and tags.
+- See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.

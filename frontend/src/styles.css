@@ -419,8 +419,15 @@ button.tag:hover { border-color: var(--accent); }
 .library-models th { position: sticky; top: 0; background: var(--panel-2); z-index: 1; }
 .library-models th button.sort { color: inherit; font: inherit; padding: 0; white-space: nowrap; }
 .library-models th button.sort:hover, .library-models th:not([aria-sort="none"]) button.sort { color: var(--text); }
-.library-models th:first-child { width: 42%; }
-.library-models th:nth-child(3) { width: 15%; }
+.library-models th:first-child { width: 36%; }
+.library-models th:nth-child(2) { width: 17%; }
+.library-models th:nth-child(4) { width: 12%; }
+/* The Author column needs room: in a narrow list (beside the inspector, or on a phone) it
+   goes, and Model details still shows the author. */
+.catalog-scroll { container: catalog / inline-size; }
+@container catalog (max-width: 580px) {
+  .library-models :is(td, th):nth-child(2) { display: none; }
+}
 .library-models td { vertical-align: middle; padding-block: 11px; overflow-wrap: anywhere; }
 .library-models tbody tr { cursor: pointer; }
 .library-models tbody tr:hover { background: var(--panel); }
@@ -470,8 +477,8 @@ button.tag:hover { border-color: var(--accent); }
 }
 @media (max-width: 760px) {
   .view-tabs { gap: 12px; }
-  .library-models :is(td, th):nth-child(2) { display: none; }
+  .library-models :is(td, th):nth-child(3) { display: none; }
   .library-models th:first-child { width: 48%; }
-  .library-models th:nth-child(3) { width: 22%; }
+  .library-models th:nth-child(4) { width: 22%; }
   .library-models :is(td, th) { padding-inline: 5px; }
 }

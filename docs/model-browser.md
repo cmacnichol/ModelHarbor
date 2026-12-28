@@ -140,6 +140,13 @@ Rules:
 
 The model page and the Transfers page both show progress, Cancel and Retry.
 
+## Repository author and dates
+
+- **Repository author** is the owner part of the artifact's repository name (issue 420): the **Author** column of the model list, sortable like Alias and Size, and **Repository author** in Model details. A local artifact has no source and shows "—". The text box of [Filtering the Library](#filtering-the-library) finds an author because it matches the repository name. A list too narrow for the column (on a phone, or beside the inspector in a small window) leaves it to Model details.
+- **Added to library** and **Last updated**, in Model details only (issue 421; decided by the project owner 2026-12-28). Both are the library's own dates and belong to the alias, so every revision of it shows the same two. No source is asked, and a source's publication dates stay on the model page. The API returns them as `added` and `updated` (`catalog/library_dates.py`).
+  - **Added to library** is when the alias's first artifact was made. An update, and a removal and restore, keep it.
+  - **Last updated** is when the alias moved to its current revision; a model never updated shows the date it was added. Revision changes are recorded since issue 222. For an earlier one, the current artifact's own date is used when it is the alias's newest artifact, as the one an update made is. Otherwise (the alias went back to a commit it had before, or newer artifacts were recorded beside the current one) the date is not known and shows "—".
+
 ## Updates in the Library
 
 The update check and how an update is applied: [tiering.md](tiering.md), "Updates". In the Library:
@@ -191,7 +198,7 @@ The Library narrows its table with the text box (alias, repository, note or a ta
 | Size (GB) | total size in decimal GB, from and to; a model of unknown size is left out while a bound is set |
 | State | protected, in use, held, update available, superseded, removed: every chosen state must hold. *Removed* also lists removed models, as Show removed does |
 
-Each active choice shows as a chip that removes only itself, with Clear all. Click the **Size** or **Alias / Repository** column header to sort by it, and again to reverse it (size starts largest first), or use the sort menu, which also has last used and requests (30 d). The filters, the sort and Show removed (`showRemoved=1`) are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
+Each active choice shows as a chip that removes only itself, with Clear all. Click the **Alias / Repository**, **Author** or **Size** column header to sort by it, and again to reverse it (size starts largest first), or use the sort menu, which also has last used and requests (30 d). The filters, the sort and Show removed (`showRemoved=1`) are kept in the page's address (`#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`), so a view can be shared and survives a reload; an unknown or malformed part of it is ignored. Filtering runs in the browser on the list the page already holds, and the rules are a pure module (`frontend/src/libraryFilter.ts`, tested with `npm test`).
 
 ## Reaching the source
 

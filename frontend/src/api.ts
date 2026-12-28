@@ -159,6 +159,10 @@ export interface Artifact {
   model_type?: ModelType; // as its source says; "unknown" when never found, absent from an older service
   role: string;
   total_bytes: number | null;
+  // The alias's dates, the same for every revision: added to the library, and moved to its
+  // current revision. null: not known; absent from an older service.
+  added?: string | null;
+  updated?: string | null;
   id: number;
   storage_policy: string;
   assigned_tier: string | null; // null: automatic placement

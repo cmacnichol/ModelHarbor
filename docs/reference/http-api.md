@@ -1133,6 +1133,8 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `role` | string | yes |  |
 | `total_bytes` | integer \| null | yes |  |
+| `added` | string \| null | no |  |
+| `updated` | string \| null | no |  |
 | `storage_policy` | string | yes |  |
 | `assigned_tier` | string \| null | yes |  |
 | `assigned_tier_id` | integer \| null | yes |  |

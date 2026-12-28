@@ -351,3 +351,29 @@ def test_library_model_type(library: Library) -> None:
         expect(page.get_by_role("row").filter(has=name).locator(".badge.type")).to_have_text(badges)
         name.click()
         expect(fact).to_have_text(said)
+
+
+def test_library_author_and_dates(library: Library) -> None:
+    """The repository author is a sortable column and in Model details, and Model details
+    says when the model was added and last updated (issues 420 and 421)."""
+    page, client, _, _, _ = library
+    assert _start(client, alias="eight").status_code == 201
+    page.goto("http://testserver/#library")
+    owner = _artifact(client, "eight")["repo"].split("/")[0]
+    header = page.get_by_role("columnheader", name="Author")
+    header.get_by_role("button").click()
+    expect(header).to_have_attribute("aria-sort", "ascending")
+    expect(page.get_by_role("combobox", name="Sort models")).to_have_value("author")
+    cell = page.locator("table.library-models tbody td:nth-child(2)")
+    expect(cell).to_have_text([owner])
+
+    page.get_by_role("button", name="eight", exact=True).click()
+    facts = page.get_by_role("complementary", name="Inspector").locator(".row-facts > div")
+    expect(facts.filter(has_text="Repository author").locator("dd")).to_have_text(owner)
+    today = page.evaluate("new Date().toLocaleDateString()")
+    for name in ("Added to library", "Last updated"):
+        expect(facts.filter(has_text=name).locator("dd")).to_have_text(today)
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(header).to_be_hidden()
+    expect(facts.filter(has_text="Repository author")).to_be_visible()
