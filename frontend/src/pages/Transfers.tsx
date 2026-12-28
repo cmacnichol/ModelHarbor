@@ -63,7 +63,7 @@ export function TransferPreview({ feed, artifact }: {
           <h2>{group.label} · {group.count}</h2>
           <ul className="jobs">
             {group.moves.map((m) => (
-              <li key={m.id}><strong>{m.artifact}</strong> → {m.tier} · {MOVE_PHASE_LABEL[m.phase]}</li>
+              <li key={m.id}><strong>{m.artifact}</strong> → {m.tier ?? "automatic placement"} · {MOVE_PHASE_LABEL[m.phase]}</li>
             ))}
             {group.waiting.map((w, i) => <li key={i}>{w.artifact} · {w.reason}</li>)}
             {group.jobs.map((j) => (
@@ -162,10 +162,12 @@ export default function Transfers({ feed, libraryHref }: { feed: TransferFeed; l
                       {MOVE_PHASE_LABEL[m.phase]}
                       {m.progress !== null && ` ${Math.round(m.progress * 100)}%`}
                     </span>{" "}
-                    {m.assign ? "assign" : "move"} <span className="mono">{m.artifact}</span> to {m.tier} ·{" "}
+                    {m.automatic ? "set" : m.assign ? "assign" : "move"} <span className="mono">{m.artifact}</span> to{" "}
+                    {m.tier ?? "automatic placement"} ·{" "}
                     <span className="muted">
                       asked by {m.source}
                       {m.remove_hotter && " · removes hotter copies"}
+                      {m.automatic && m.state === "pending" && " · rules may then move or remove its copies"}
                       {m.note && ` · ${m.note}`}
                       {m.reason && m.state === "approved" && ` · ${m.reason}`}
                     </span>{" "}

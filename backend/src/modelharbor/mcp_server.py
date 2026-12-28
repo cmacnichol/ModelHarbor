@@ -1,5 +1,6 @@
-"""MCP server: lets an MCP client (usually a model) read the library, tiers, engines,
-workloads, jobs, transfer statistics and the model source, ask for a move or a download, and
+"""MCP server: lets an MCP client (usually a model) read the library, tiers, agents, engines,
+workloads, jobs, transfer statistics, the automation modes, the Evaluate proposal and the
+model source, ask for a move, automatic placement or a download, withdraw such a request, and
 set which engine types a model works with.
 
 It is a thin client of the ModelHarbor HTTP API and holds no state. Every move it asks for
@@ -7,15 +8,17 @@ goes through `POST /api/moves` with source "mcp", so the mode the user set for M
 decides what happens: by default the request waits for the user's approval, because a
 model must not approve a transfer. Every download it asks for goes through
 `POST /api/downloads/requests`, which always leaves a proposed job for the user to approve
-and fetches nothing. The one thing it changes on a model is the user's engine settings (Allowed,
-Denied, Not set), which change only what the front door is told and so need no
+and fetches nothing. It withdraws only a request made over MCP that still waits for the user,
+which the service checks. The one thing it changes on a model is the user's engine settings
+(Allowed, Denied, Not set), which change only what the front door is told and so need no
 approval. It reads notes and tags but has no tool that writes one, and it reports usage
 with source "mcp", which the service refuses unless the user turned it on. It has no tool
 that removes a model or a copy, approves, executes or deletes anything, and a request
 cannot express a removal: only the user removes a model, in the Library.
 
-With an admin token set on the service, its reads stay open but `request_move`,
-`request_download`, `report_usage` and `set_engine_support` need the token like every other
+With an admin token set on the service, its reads stay open (Evaluate included) but
+`request_move`, `request_automatic`, `request_download`, `withdraw_move`, `withdraw_download`,
+`report_usage` and `set_engine_support` need the token like every other
 route that changes something: the server sends MODELHARBOR_ADMIN_TOKEN from its own
 environment when that is set, and without it those tools are refused. The token does not
 change what a request from an MCP client does: it still has source "mcp" and waits for the
@@ -59,7 +62,11 @@ INSTRUCTIONS = (
     "ModelHarbor manages local LLM model files across storage tiers. Tier 1 is the hottest "
     "(the serving tier, where inference reads); higher levels are colder. Use list_models, "
     "get_model and list_tiers to see what exists, then request_move to ask for a model to be "
-    "moved. Use search_models and get_source_model to find a model on the source, then "
+    "moved, or request_automatic to ask that an assigned one be placed automatically again. "
+    "list_tiers and list_agents show why work may not be happening; get_automation and "
+    "evaluate_tiers what ModelHarbor would do. withdraw_move and withdraw_download take back "
+    "a request you made by mistake while it still waits. Use search_models and "
+    "get_source_model to find a model on the source, then "
     "request_download to ask for it. set_engine_support records which engines a model works "
     "with; use it only when the user asked for that. A move request may come back 'pending', "
     "and a download request always comes back 'proposed': the user has to approve it in "
@@ -192,6 +199,71 @@ def _figure_notes(g: dict) -> list[str]:
     return notes
 
 
+def _tier_note(t: dict) -> str | None:
+    """What list_tiers does not know about one tier, so that no empty warning reads as
+    healthy."""
+    notes = []
+    workers = [r for r in t.get("agents", []) if r["part"] in ("file work", "fallback")]
+    if not workers:
+        notes.append("No agent does this tier's file work, so whether it can be read and "
+                     "written is not known.")
+    elif t.get("agent_warning"):
+        notes.append("Its agent does not reach it now, so what that agent reported before "
+                     "may be out of date.")
+    elif not t.get("access_error"):
+        notes += [f"Access of {r['name']}: {r['access']}." for r in workers[:1]
+                  if r["access"] != "reads and writes" and not r["access"].startswith("read-only")]
+    if t.get("reported_free") is None or t.get("space_stale"):
+        notes.append("Its drive space is not known, so an empty space_warning or "
+                     "water_warning does not mean there is room.")
+    return " ".join(notes) or None
+
+
+def _agent_tier(t: dict, never_checked_is_unknown: bool) -> dict:
+    unchecked = never_checked_is_unknown and not t.get("checked") and not t.get("error")
+    return {"tier": t["tier"], "reached": None if unchecked else t["reached"],
+            "why": t.get("why"), "read": t.get("read"), "write": t.get("write"),
+            "read_only": bool(t.get("read_only") or t.get("read_only_set")),
+            "error": t.get("error")}
+
+
+def _host_agent(a: dict) -> dict:
+    notes = []
+    if a["status"] == "never connected":
+        notes.append("It has never connected, so its version and the tiers it reaches are "
+                     "not known.")
+    elif a["status"] != "active":
+        notes.append(f"It is {a['status']}: what it shows of its tiers is from its last "
+                     "report and may be out of date.")
+    elif not a["tiers"]:
+        notes.append("It reports no tiers.")
+    if a["needs_upgrade"]:
+        notes.append("It is too old for this service and is refused until upgraded.")
+    if a["version"] is None and a["status"] != "never connected":
+        notes.append("Its version is not known.")
+    return {"name": a["name"], "local": False, "status": a["status"],
+            "connected": a["status"] == "active", "version": a["version"],
+            "last_ping": a["last_ping"], "file_work_for": a["chosen_by"],
+            "tiers": [_agent_tier(t, False) for t in a["tiers"]],
+            "note": " ".join(notes) or None}
+
+
+def _local_agent(a: dict) -> dict:
+    works = a["works"] + a["fallback_for"]
+    notes = []
+    if not a["active"]:
+        notes.append("The service's worker has not made a pass yet, so whether the local "
+                     "agent works is not known.")
+    if not works:
+        notes.append("It is ticked for no tier, so it does no file work.")
+    return {"name": "local agent", "local": True,
+            "status": "active" if a["active"] else "not known",
+            "connected": True if a["active"] else None, "version": a["version"],
+            "last_ping": a["last_pass"], "file_work_for": works,
+            "tiers": [_agent_tier(t, True) for t in a["tiers"]],
+            "note": " ".join(notes) or None}
+
+
 def _engine_settings(a: dict) -> dict[str, str]:
     """The engine types the user set on a model; a type that is not here is Not set."""
     return {r["type"]: "does_not_work" if r["state"] == "incompatible" else "works"
@@ -234,9 +306,17 @@ def build(client: httpx.Client) -> MCPServer:
     @server.tool()
     def list_tiers() -> list[dict]:
         """List the storage tiers, hottest first: name, level, role (serving, ready or
-        archive), host, and how full each is. `free_bytes` and `total_bytes` are the
-        drive space the agents last reported for the tier's volume (None when no agent
-        has reported it, or when the report is stale)."""
+        archive), host, how full each is, and what is wrong with it. `free_bytes` and
+        `total_bytes` are the drive space the agents last reported for the tier's volume (None
+        when no agent has reported it, or when the report is stale).
+
+        `agent` is the host agent that does the tier's file work (None: none chosen;
+        `local_agent` true means the service's own does it, or stands in). `agent_warning`
+        (it is not connected or does not reach the tier), `access_error` (a failed read or
+        write check), `read_only_note`, `folder_warning`, `folder_waiting` (no agent reports
+        its folder), `storage_warning`, `space_warning` and `water_warning` are None when the
+        Tiers page shows no such line. `note`, when it is not None, says what is not known:
+        do not report such a tier as healthy. list_agents shows the agents."""
         tiers = []
         for t in _check(service.get("/api/tiers")):
             fresh = not t.get("space_stale")
@@ -245,8 +325,58 @@ def build(client: httpx.Client) -> MCPServer:
                  "used_gb": round(t["used_bytes"] / 1e9, 1), "budget_gb": t["budget_gb"],
                  "copies": t["copies"],
                  "free_bytes": t.get("reported_free") if fresh else None,
-                 "total_bytes": t.get("reported_total") if fresh else None})
+                 "total_bytes": t.get("reported_total") if fresh else None}
+                | {k: t.get(k) for k in (
+                    "local_agent", "agent", "agent_warning", "access_error", "read_only_note",
+                    "folder_warning", "folder_waiting", "storage_warning", "space_warning",
+                    "water_warning")}
+                | {"note": _tier_note(t)})
         return tiers
+
+    @server.tool()
+    def list_agents() -> list[dict]:
+        """The agents that do file work, as the Agents page shows them: the service's local
+        agent and every host agent. `status` is active, inactive, never connected, revoked or
+        not known, and `connected` whether it is there now (None: not known). `version` is its
+        build. `tiers` are those it has: `reached` (None: not checked yet), `why` not, the
+        `read` and `write` checks (None: not checked), `read_only` and `error`.
+        `file_work_for` are the tiers whose file work it does. `note`, when it is not None,
+        says what is not known or out of date: do not report that as healthy. Read-only."""
+        found = _check(service.get("/api/agents"))
+        return [_local_agent(found["local"]), *map(_host_agent, found["agents"])]
+
+    @server.tool()
+    def evaluate_tiers() -> dict:
+        """What the policy engine would do if the user clicked Evaluate on the Tiers page
+        (trigger manual, every model). Changes, queues and deletes nothing.
+
+        `actions` are copies, removals and downloads it would call for, each with its `rule`
+        and `reason`; `blocked` what a guard holds back and why; `warnings`; and
+        `usage_after`, the bytes on each tier afterwards. This is a dry run of every rule,
+        an automation rule set to off included; it is not the list of what will happen.
+        get_automation says which rules run by themselves, list_jobs what is queued or
+        proposed."""
+        return _check(service.post(
+            "/api/tiers/evaluate", json={"kind": "manual"},
+            unsure="Nothing is changed by it; it can be asked again."))
+
+    @server.tool()
+    def get_automation() -> dict:
+        """The modes that decide whether ModelHarbor acts without asking. `rules` has each
+        automation rule (demand, idle, pressure, archive, update): off (never), propose (waits
+        for the user's approval) or auto (automatic). The update of an embedding model, or of
+        one whose model type is not settled, is only proposed even on auto. `window` limits
+        when automatic housekeeping starts (None: no limit), and `in_window` says whether it
+        may start now. `mcp_move_requests` is the same three modes for what request_move and
+        request_automatic ask (request_download always waits for the user). Read-only: no
+        tool changes a rule or a mode."""
+        out = _check(service.get("/api/automation"))
+        s = out["settings"]
+        start, end = s.get("window_start"), s.get("window_end")
+        return {"rules": {r: s[r] for r in ("demand", "idle", "pressure", "archive", "update")},
+                "mcp_move_requests": s["requests"]["mcp"],
+                "window": {"start": start, "end": end} if start and end else None,
+                "in_window": out["in_window"]}
 
     @server.tool()
     def list_models(query: str = "") -> list[dict]:
@@ -492,6 +622,48 @@ def build(client: httpx.Client) -> MCPServer:
         }, unsure="It may have the request all the same: look at list_moves before asking again."))
 
     @server.tool()
+    def request_automatic(model: str, reason: str = "") -> dict:
+        """Ask ModelHarbor to set a model back to automatic placement, undoing an assignment
+        to a tier. The automation rules may then move or remove its copies again, so it
+        follows the user's mode for MCP move requests, which by default waits for approval.
+
+        model: the alias from list_models. reason: one sentence the user will read when
+        deciding.
+
+        Returns the request with its state: "pending" (waits for the user's approval; nothing
+        has changed) or "done" (applied). Its `tier` is None and `automatic` true, also in
+        list_moves. Refused for a model already on automatic placement, a dependency, and a
+        superseded or removed model."""
+        return _check(service.post("/api/moves", json={
+            "artifact": model, "automatic": True, "source": "mcp",
+            "note": reason[:300] or None,
+        }, unsure="It may have the request all the same: look at list_moves before asking again."))
+
+    @server.tool()
+    def withdraw_move(request: int) -> dict:
+        """Take back a move or automatic-placement request made over MCP that still waits for
+        the user, for one made by mistake. request: its `id`, as request_move,
+        request_automatic or list_moves give it. Refused for a request the user or another
+        client made, and for one that no longer waits (approved, done or cancelled): tell the
+        user instead. Returns the request, now cancelled."""
+        return _check(service.post(
+            f"/api/moves/{int(request)}/withdraw", json={},
+            unsure="It may have been withdrawn all the same: look at list_moves."))
+
+    @server.tool()
+    def withdraw_download(job: int) -> dict:
+        """Take back a download asked for over MCP that still waits for the user's approval.
+        job: the `job` request_download returned, or its `id` in list_jobs. It ends as when
+        the user dismisses it: nothing was fetched, and the registry entry the request wrote
+        goes too, unless something else uses it. Refused for a download the user or another
+        client asked for, and for an approved, queued, running or ended job."""
+        out = _check(service.post(
+            f"/api/downloads/requests/{int(job)}/withdraw", json={},
+            unsure="It may have been withdrawn all the same: look at list_jobs."))
+        return {"job": out["id"], "alias": out["artifact"], "tier": out["tier"],
+                "state": out["state"]}
+
+    @server.tool()
     def request_download(repo: str, variant: str = "default", tier: str = "",
                          revision: str = "", alias: str = "", reason: str = "",
                          table: str = "", projector: str = "") -> dict:
@@ -531,7 +703,8 @@ def build(client: httpx.Client) -> MCPServer:
     @server.tool()
     def list_moves() -> dict:
         """Show every open move request and the recent closed ones, and the transfer jobs
-        as list_jobs gives them, with their states and any reason a job is waiting."""
+        as list_jobs gives them, with their states and any reason a job is waiting. A request
+        with `automatic` true (its `tier` is None) asks for automatic placement."""
         jobs = _check(service.get("/api/jobs"))
         return {
             "requests": _check(service.get("/api/moves")),

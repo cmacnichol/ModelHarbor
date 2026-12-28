@@ -569,6 +569,9 @@ class TransferJob(Base):
     # An import that wrote its artifact's registry entry: when the import ends with no copy,
     # the entry goes with the job unless something else uses it (tiers/jobs.drop_import_entry).
     wrote_entry: Mapped[bool | None] = mapped_column(Boolean)
+    # Who asked for a requested download (rule `download-request`): api | mcp. An MCP client
+    # may withdraw only its own (docs/tiering.md, "Move requests"). Empty: every other job.
+    requester: Mapped[str | None] = mapped_column(String(20))
 
     artifact: Mapped[Artifact] = relationship()
     tier: Mapped[Tier] = relationship(foreign_keys=[tier_id])
@@ -585,13 +588,15 @@ class MoveState(StrEnum):
 
 class MoveRequest(Base):
     """A request to move one artifact to a tier, from the UI, an API client, an agent or an
-    MCP client. `assign` makes it a tier assignment; otherwise it is a one-time move."""
+    MCP client. `assign` makes it a tier assignment; otherwise it is a one-time move. With
+    no tier it asks for the artifact to be set back to automatic placement."""
 
     __tablename__ = "move_request"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
-    tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
+    # None: not a move to a tier but back to automatic placement (`assign` is then True).
+    tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
     source: Mapped[str] = mapped_column(String(20))  # ui | api | agent | mcp | front_door
     # Exactly which dependencies a front door's prepare needs; other moves bring them all.
     members: Mapped[list[int] | None] = mapped_column(JSON)
@@ -611,7 +616,7 @@ class MoveRequest(Base):
     agent_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
 
     artifact: Mapped[Artifact] = relationship()
-    tier: Mapped[Tier] = relationship()
+    tier: Mapped[Tier | None] = relationship()
 
 
 class UsageEvent(Base):

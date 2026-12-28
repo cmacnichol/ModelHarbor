@@ -175,7 +175,7 @@ The policy engine's output: an ordered list of promote/demote actions, plus bloc
 A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions, with one exception: the update of an embedding model, or of one whose model type the source has not settled, is still only proposed and waits for the user.
 
 **Move request**:
-A request, from the user, an API client, an agent, the front door or an MCP client, to move one artifact to one tier: once, or as an assignment. The user decides per kind of requester whether a request is approved at once or waits for them.
+A request, from the user, an API client, an agent, the front door or an MCP client, to move one artifact to one tier (once, or as an assignment) or to set it back to automatic placement. The user decides per kind of requester whether a request is approved at once or waits for them.
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
