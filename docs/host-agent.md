@@ -355,9 +355,9 @@ A new section of the app beside Tiers and Settings. It lists the local agent and
 | Replace or revoke while a job runs | The running job's calls are refused, so the agent does nothing irreversible and stops; the job ends by lease expiry, as in "Claims and leases" |
 | Revoke | The agent's calls are refused; tiers that chose it fall back or wait |
 | Remove | Only when no tier chooses it (checked in code; see "Connection") |
-| Engines | Each engine the agent watches, what it has loaded, its active profile (step 10) |
+| Loaded models | Only the models its engines report loaded, each listed once, with its artifact and whether it is busy. The engines themselves are on the [Engines page](#engines-page) |
 
-The local agent has one row: built in, no token, the version and commit of the service it is part of, the tiers it works on or is the fallback for, its root for each of those tiers (`local_roots` in `harbor.yml`, or the one kept at the upgrade) and its access to each model folder. Which agent a tier uses is set on the Tiers page, not here.
+The local agent has one row: built in, no token, the version and commit of the service it is part of, the tiers it works on or is the fallback for, its root for each of those tiers (`local_roots` in `harbor.yml`, or the one kept at the upgrade), its access to each model folder, and the same Loaded models list for this machine. Which agent a tier uses is set on the Tiers page, not here.
 
 ### Engines page
 
@@ -679,7 +679,7 @@ Monitoring reads the setting to know what a report means: for `itself`, the load
 - **Fail safe**: when an agent that watches engines stops reporting, its last report stays in force. A loaded model stays in use until an agent says otherwise. So does an engine the agent still lists that does not answer, however long it is down, across restarts of the agent.
 - **An engine no longer listed** (issue 178, decided 2026-12-14): taking an engine out of `agent.yml` and restarting the agent is how the user says it is gone. At each accepted `hello` the service deletes what that agent's reports kept for every engine its `engines` list no longer names: its `engine_state` rows (so its models stop being in use and block no removal), its `engine_status` row (it leaves the Engines page) and the engine profiles its reports made; usage already counted stays. The local agent does the same on each worker pass for an engine no longer in `engines` in `harbor.yml` (hand-written profiles are left alone). The rows are deleted, not kept and ignored: no report would ever replace them, and adding the engine back starts it afresh as `not reported`. An engine is known by its name, so renaming it counts as removing one and adding another. A hello the service refuses for its protocol changes nothing. Remove an engine from the list only once it is stopped: one still running with a model loaded is no longer guarded by the service, though the fresh read before a removal still covers every engine the agent lists.
 - The local agent reads the same `engines` list from the service's config, for a standalone install with an engine on the same machine. This replaces the plan's idea of the service polling an engine directly.
-- UI: the Agents page lists each engine with what it has loaded; the Engines page shows each engine's status, endpoint and web UI link by host; the Library marks an artifact as loaded and names the engine.
+- UI: the Agents page lists the models each agent's engines have loaded; the Engines page shows each engine's status, endpoint and web UI link by host; the Library marks an artifact as loaded and names the engine.
 - Tests: each adapter against recorded responses, the alias read from a table of `cmd` shapes and its option sets checked against the command's parser, the alias route and its precedence end to end through the in-process agent and the HTTP API, a scoped key, the path-to-artifact match and the id map, profiles created from reports and hand-written ones left alone, the guard blocking a removal while loaded and while the agent is silent, and a removal released when the fresh read finds the model loaded.
 
 ### 11. Usage records
