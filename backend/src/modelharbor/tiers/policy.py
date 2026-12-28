@@ -114,6 +114,13 @@ class ArtifactView:
     in_use: bool = False
     protected: bool = False
     superseded: bool = False  # the alias has moved to a newer revision
+    held: bool = False
+    # For a superseded revision: the current artifact of the same alias and repository, whose
+    # files share its folders on every tier.
+    replaced_by: str | None = None
+    # For a superseded revision: the tiers whose copy was already verified when that newer
+    # revision became current. One imported or made later is there on purpose.
+    displaced: set[str] = field(default_factory=set)
     last_used: dt.datetime | None = None
     # When the serving-tier copy was verified. Idleness counts from the later of this and
     # last_used, so a fresh promotion is not demoted before it has had a chance to be used.
@@ -395,9 +402,34 @@ class _Planner:
         why = self._held(alias, tier)
         if why:
             return why
-        if not self._verified_colder(alias, tier):
+        if not self._verified_colder(alias, tier) and self._leftover(alias, tier) is None:
             return "no other verified copy on a colder tier"
         return self._required(alias, tier)
+
+    def _leftover(self, alias: str, tier: str) -> str | None:
+        """The one exception to the last-copy guard outside Remove model (issue 353): a
+        copy the newer revision displaced, of a superseded revision neither held nor protected,
+        on a tier the newer one is never copied to (it is retired, or assigned to a colder
+        ready tier), once the newer one's archive copy is verified. Returns the rule whose
+        assignment approves the removal, or None. Elsewhere rule 12 replaces the older copy in
+        place, so it stays until then."""
+        a = self.arts[alias]
+        if (not a.superseded or a.held or a.protected or a.replaced_by is None
+                or tier not in a.displaced):
+            return None
+        new = self.arts.get(a.replaced_by)
+        if (new is None or new.removed or self.archive is None
+                or self._state(new.alias, self.archive) != "verified"):
+            return None
+        if (new.alias in self.present[tier] or (new.alias, tier) in self.adding
+                or tier in new.pending_copies):
+            return None   # a copy of the newer revision is there, or on its way
+        if new.policy == "archived":
+            return "retire"
+        if (new.policy == "nas-only" and new.home in self.tier
+                and self.tier[tier].level < self.tier[new.home].level):
+            return "assigned"
+        return None
 
     # ------------------------------------------------------------ operations
     def remove(self, alias: str, tier: str, rule: str, reason: str,
@@ -900,6 +932,17 @@ class _Planner:
                     if t.name != self.archive and a.alias in self.present[t.name]:
                         self.remove(a.alias, t.name, "retire", "retired; archive copy verified")
 
+    def rule_leftovers(self) -> None:
+        """An older revision's copy that no update will replace goes once the newer revision
+        is verified on the archive tier (`_leftover`, issue 353)."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if not a.superseded:
+                continue
+            for t in self.tiers:
+                if a.alias in self.present[t.name] and (rule := self._leftover(a.alias, t.name)):
+                    self.remove(a.alias, t.name, rule,
+                                "older revision; the newer one is verified on the archive tier")
+
     def rule_download_archive(self) -> None:
         """Rule 9: once a download to another tier verifies, its copy to the archive tier,
         approved by the same Download click."""
@@ -1135,6 +1178,7 @@ def evaluate(
         pl.rule_policy_mismatch()
         pl.rule_home()
         pl.rule_retire()
+        pl.rule_leftovers()
         pl.rule_download_archive()
         pl.rule_projector()
     elif k == "automation":
@@ -1148,6 +1192,7 @@ def evaluate(
         pl.rule_download_archive()
         pl.rule_requests(trigger.moves)
         pl.rule_update_copies()
+        pl.rule_leftovers()   # after every rule that copies a newer revision
         pl.rule_projector()
         if "demand" in trigger.rules:
             pl.rule_demand(trigger.aliases)
@@ -1164,6 +1209,7 @@ def evaluate(
         pl.rule_retire()
         pl.rule_download_archive()
         pl.rule_update_copies()
+        pl.rule_leftovers()
         pl.rule_projector()
         pl.rule_archive()
     if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):

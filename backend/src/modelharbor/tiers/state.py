@@ -6,7 +6,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog.models import (
@@ -18,6 +18,7 @@ from modelharbor.catalog.models import (
     EngineProfile,
     EngineState,
     FrontDoorWorkload,
+    RevisionEvent,
     Tier,
     TierRole,
 )
@@ -216,6 +217,20 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     # that replacement is still to be finished.
     older: dict[tuple[str, str], set[str]] = {}
     spoiled: dict[tuple[str, str], set[str]] = {}
+    current = {(a.alias, a.repo): a for a in rows if not a.superseded}
+    # When each artifact last became the current revision.
+    since: dict[int, dt.datetime] = dict(session.execute(
+        select(RevisionEvent.artifact_id, func.max(RevisionEvent.became_current))
+        .where(RevisionEvent.became_current.is_not(None))
+        .group_by(RevisionEvent.artifact_id)).all())
+
+    def displaced(a: Artifact) -> set[str]:
+        new = current.get((a.alias, a.repo))
+        became = since.get(new.id) if new is not None else None
+        if not a.superseded or became is None:
+            return set()
+        return {c.tier.name for c in a.copies if c.verified_at and c.verified_at <= became}
+
     for a in rows:
         if a.superseded:
             for state, held in ((CopyState.verified, older), (CopyState.partial, spoiled)):
@@ -235,6 +250,10 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             releasable=a.id in releasable and release.leaving(a),
             protected=a.protected,
             superseded=a.superseded,
+            held=a.held,
+            replaced_by=(current[a.alias, a.repo].label
+                         if a.superseded and (a.alias, a.repo) in current else None),
+            displaced=displaced(a),
             last_used=a.last_used,
             hot_since=next(
                 (c.verified_at for c in a.copies if c.tier.role == TierRole.serving), None
