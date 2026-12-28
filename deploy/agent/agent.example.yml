@@ -46,6 +46,7 @@
 #               `client_url` and `restrictions` (optional, any engine) say where clients may
 #               reach the engine and who may, in your own words. The Engines page shows them;
 #               they open and limit nothing. `url` is only where this agent reads it.
+#               An engine behind a `front_door` is shown with those of the front door.
 #   ready_listen  Where `run --execute` listens for `modelharbor-agent ready` (llama-swap's
 #               start command), as host:port. Off unless set; loopback only (127.0.0.1, ::1
 #               or localhost), since it takes no credential.
@@ -108,6 +109,7 @@ engines:
   #   type: berth
   #   url: http://127.0.0.1:8767        # its hook address, not the one clients use
   #   ui_url: https://berth.example.lan/  # optional: its web UI (its public_url or listen address)
+  #   client_url: https://berth.example.lan/v1  # optional: where clients reach Berth
   #   key_env: MODELHARBOR_BERTH_TOKEN  # the token both sides share; the value is in agent.env
 # For `modelharbor-agent ready` under llama-swap (docs/host-agent.md, "Making a model
 # ready for llama-swap").

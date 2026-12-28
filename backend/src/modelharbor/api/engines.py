@@ -137,8 +137,10 @@ class EngineOut(BaseModel):
     # Who has models loaded and unloaded: front_door | engine (it loads what a request
     # names) | host (its process serves the model it was started with); None: not known
     lifecycle_owner: str | None
-    client_url: str | None      # where clients may reach it: only as configured
-    restrictions: str | None    # who may use it and how, as configured
+    # Where clients may reach it and who may use it, only as configured; behind a front door,
+    # as the front door's entry has them.
+    client_url: str | None
+    restrictions: str | None
     capabilities: CapabilitiesOut | None    # None: its agent reported none
     configured: bool            # its agent lists it now (hello, or harbor.yml for local)
     workloads: WorkloadsOut | None      # None: it is not a front door
@@ -276,7 +278,9 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
         no_views = refresh.unlisted_views(session, row) if row and row.type == "omlx" and (
             door or (row.refreshed_change and not pending)) else []
         loads = row.loads if row and row.loads else _text(conf.get("loads"))
-        restrictions = _text(conf.get("restrictions"))
+        # Behind a front door, clients connect to it: its entry says where and who.
+        access = config.get(door, {}) if door else conf
+        restrictions = _text(access.get("restrictions"))
         out.append(EngineOut(
             undiscovered=missing, unlisted=unlisted,
             unlisted_views=UnlistedViews(folder=views_folder, aliases=no_views)
@@ -296,7 +300,7 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             lifecycle_owner=_owner(door, loads),
             # Only the agent's list says who may reach it. That its agent reads it over
             # loopback proves nothing about clients, and a report cannot claim it.
-            client_url=client_address(conf.get("client_url")),
+            client_url=client_address(access.get("client_url")),
             restrictions=restrictions and restrictions[:RESTRICTIONS_SIZE],
             capabilities=_capabilities(row),
             workloads=_workloads({row.type if row else None, _text(conf.get("type"))}, row,
