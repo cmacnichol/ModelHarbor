@@ -41,7 +41,7 @@ flowchart LR
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
-| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, workloads, jobs, transfer statistics and the source; request a move or a download; report usage); over HTTP, its client token check | 4 |
+| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, engines, workloads, jobs, transfer statistics and the source; request a move or a download; report usage; set engine types); over HTTP, its client token check | 4 |
 | `modelknots.py` | What is read from ModelKnots: the latest results for a model's page, and which requests were its tests and so no use ([host-agent.md](host-agent.md), step 11) | 4 |
 | `buildinfo.py` | The version and commit this build reports ("Version and commit") | 4 |
 | `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp`; reading `Host` and `Origin` values | 2 |

@@ -26,7 +26,7 @@ from modelharbor.sources.base import ModelSummary
 READ_TOOLS = ("get_model", "get_source_model", "get_transfer_stats", "list_engines",
               "list_in_use", "list_jobs", "list_models", "list_moves", "list_tiers",
               "list_workloads", "search_models")
-REQUEST_TOOLS = ("report_usage", "request_download", "request_move")
+REQUEST_TOOLS = ("report_usage", "request_download", "request_move", "set_engine_support")
 
 
 class Source(Hub):
@@ -163,6 +163,45 @@ def test_search_and_source_model_read_the_source(env, hub):  # noqa: F811
     assert [v["key"] for v in model["variants"]] == ["Q4", "Q8"]
     assert model["license"] == "mit" and model["card"].startswith("# m")
     assert len(model["card"]) == 40 and model["card_truncated"]
+
+
+# ------------------------------------------------------------------ set_engine_support
+def test_set_engine_support_changes_one_type_and_keeps_the_others(env):  # noqa: F811
+    client, _, _ = env
+    _add("m")
+    server = build(client)
+
+    def put(engine: str, setting: str) -> dict:
+        return _call(server, "set_engine_support", model="m", engine=engine, setting=setting)
+
+    put("basalt", "works")
+    out = put("omlx", "does_not_work")
+    assert out["engine_settings"] == {"basalt": "works", "omlx": "does_not_work"}
+    assert out["works_with"] == ["basalt"]
+    [art] = client.get("/api/catalog/artifacts").json()
+    rows = {r["type"]: (r["state"], r["works"]) for r in art["engine_support"]}
+    assert rows["basalt"] == ("compatible", True) and rows["omlx"] == ("incompatible", False)
+
+    # From one setting to the other, then back to what is known without one.
+    assert put("omlx", "works")["engine_settings"] == {"basalt": "works", "omlx": "works"}
+    assert put("basalt", "automatic")["engine_settings"] == {"omlx": "works"}
+
+    [listed] = _call(server, "list_models")
+    assert listed["engine_settings"] == {"omlx": "works"} and listed["works_with"] == ["omlx"]
+    by_type = {r["type"]: r["setting"] for r in
+               _call(server, "get_model", model="m")["engine_support"]}
+    assert by_type["omlx"] == "works" and by_type["basalt"] == "automatic"
+    assert client.get("/api/jobs").json()["jobs"] == []   # nothing was queued
+
+
+def test_set_engine_support_refuses_what_the_service_would(env):  # noqa: F811
+    client, _, _ = env
+    _add("m")
+    for args, message in (({"model": "nope", "engine": "omlx"}, "no model nope"),
+                          ({"model": "m", "engine": "vllm"}, "unknown engine type 'vllm'")):
+        with pytest.raises(ToolError, match=message):
+            asyncio.run(build(client).call_tool("set_engine_support",
+                                                args | {"setting": "automatic"}))
 
 
 # ------------------------------------------------------------------ request_download

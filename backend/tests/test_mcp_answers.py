@@ -17,6 +17,7 @@ WRITES = {
     "request_move": {"model": "m", "tier": "ssd"},
     "request_download": {"repo": "org/m-GGUF"},
     "report_usage": {"model": "m"},
+    "set_engine_support": {"model": "m", "engine": "omlx", "setting": "works"},
 }
 READS = {
     "list_tiers": {}, "list_models": {}, "get_model": {"model": "m"}, "list_in_use": {},
@@ -152,6 +153,18 @@ def test_an_answer_that_is_not_the_services_is_an_error_for_every_tool(tool, arg
     text = _error(lambda r: httpx.Response(status, content=body), tool, args)
     assert "a redirect (302)" in text if status == 302 else "is not ModelHarbor's" in text
     assert "Sign in" not in text
+
+
+def test_an_engine_setting_that_got_no_answer_may_have_been_changed():
+    """The read before the change answers; the change itself gets no answer."""
+    row = {"type": "omlx", "state": "unknown", "works": False, "last_seen": None}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            raise httpx.ReadTimeout("", request=request)
+        return httpx.Response(200, json=[{"id": 1, "label": "m", "engine_support": [row]}])
+    text = _error(answer, "set_engine_support", WRITES["set_engine_support"])
+    assert "no answer came in time" in text and "look at get_model" in text
 
 
 def test_a_model_card_behind_a_redirect_is_an_error():

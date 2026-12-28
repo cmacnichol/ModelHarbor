@@ -54,7 +54,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3 
 ### Use it from other programs
 
 - An HTTP API for everything the pages do, described at `/docs` of the running service.
-- An MCP server (`modelharbor-mcp`) that lets a model read the library and ask for a move or a download. A move waits for your approval by default and a download always does. It has no tool that removes a model or approves anything.
+- An MCP server (`modelharbor-mcp`) that lets a model read the library and ask for a move or a download. A move waits for your approval by default and a download always does. It can set which engine types a model works with, which applies at once. It has no tool that removes a model or approves anything.
 - An optional assistant that uses your own OpenAI-compatible provider to summarize model cards, recommend a variant, turn plain language into a search and explain a proposal. It only suggests. Your notes and tags can be kept from it, and from MCP clients, in Settings.
 
 ### Install and run it
