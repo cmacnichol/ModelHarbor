@@ -776,6 +776,59 @@ def test_berth_names_the_engine_each_load_runs_in(berth):
         "coder": "llama-server", "chat": "omlx", "shared": "llama-server, omlx", "odd": None}
 
 
+def _counted(*loaded, since=T1, **counts) -> dict:
+    """A state with Berth's request counts, by alias at revision `<alias>@1`."""
+    return _state(loaded) | {"requests": {"since": since, "counts": [
+        {"alias": a, "revision": f"{a}@1", "count": n} for a, n in counts.items()]}}
+
+
+def _requests(report: dict) -> dict[str, tuple[bool, int]]:
+    assert report["reachable"], report
+    assert report["capabilities"]["can"]["requests"] is True
+    return {m["alias"]: (m["loaded"], m["requests"]) for m in report["models"]}
+
+
+def test_berth_request_counts_are_the_difference_since_the_last_read(berth):
+    loaded = _load("coder")
+    assert _requests(berth(_counted(loaded, coder=40))) == {"coder": (True, 0)}   # the baseline
+    assert _requests(berth(_counted(loaded, coder=43))) == {"coder": (True, 3)}
+    assert _requests(berth(_counted(loaded, coder=43))) == {"coder": (True, 0)}
+
+
+def test_berth_counts_a_model_that_is_no_longer_loaded(berth):
+    berth(_counted(coder=1))
+    out = berth(_counted(coder=4, chat=2))       # `chat` had none before: all of it is new
+    assert _requests(out) == {"coder": (False, 3), "chat": (False, 2)}
+    assert {m["revision"] for m in out["models"]} == {"coder@1", "chat@1"}
+    assert berth(_counted(coder=4, chat=2))["models"] == []
+
+
+def test_berth_counts_begin_again_when_berth_restarts(berth):
+    berth(_counted(coder=9))
+    assert _requests(berth(_counted(since=T2, coder=12))) == {"coder": (False, 12)}
+
+
+def test_berth_counts_are_not_swallowed_by_a_fresh_or_failed_read(berth):
+    berth(_counted(coder=1))
+    assert _requests(berth(_counted(coder=3), counters=False)) == {"coder": (False, 2)}
+    assert not berth((503, "starting"))["reachable"]
+    assert _requests(berth(_counted(coder=4))) == {"coder": (False, 3)}
+
+
+@pytest.mark.parametrize("block", [
+    None, [], {}, {"since": T1}, {"since": T1, "counts": {}}, {"counts": []},
+    {"since": T1, "counts": [{"alias": "coder", "count": 1}]},
+    {"since": T1, "counts": [{"alias": "coder", "revision": "coder@1", "count": "1"}]},
+    {"since": T1, "counts": [{"alias": "coder", "revision": "coder@1", "count": -1}]},
+])
+def test_berth_without_readable_counts_keeps_the_estimate(berth, block):
+    """An older Berth sends none. The counts are statistics: the guard does not need them."""
+    state = _state([_load("coder", in_flight=1)])
+    out = berth(state if block is None else state | {"requests": block})
+    assert _busy(out) == {"coder": True}
+    assert out["capabilities"]["can"]["requests"] is False
+
+
 # ---------------------------------------------------------------- mlx-serve
 
 def _mlx_serve(*rows, usage=None):

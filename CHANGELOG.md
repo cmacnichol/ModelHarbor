@@ -47,7 +47,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3 
 ### See what the engines use
 
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash, Basalt and mlx-serve have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
-- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 

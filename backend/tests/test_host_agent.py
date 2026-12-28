@@ -1624,6 +1624,25 @@ def test_use_both_report_is_counted_once(world, door_first):
     assert report(False, requests=None) == (6, 75, 6)
 
 
+@pytest.mark.parametrize("door_first", [True, False])
+def test_use_after_unload_that_both_report_is_counted_once(world, door_first):
+    """Berth's counts and the engine's own also cover a model that is out of memory again."""
+    client, _, roots = world
+    _, token = _add_agent(client)
+    model = _artifact(roots, on="ssd")
+
+    def report(engine_requests):
+        door = _berth(loaded=[("m", _rev("m"))])
+        door["models"][0] |= {"loaded": False, "requests": 2}
+        pair = [door, _omlx(_direct("m", loaded=False, requests=engine_requests))]
+        _report(client, token, *(pair if door_first else pair[::-1]))
+        return sum(row[0] for row in _usage_rows(model))
+
+    assert report(2) == 2                    # the engine's own count
+    assert report(0) == 4                    # it counted none: the front door's
+    assert _in_use() == set()
+
+
 def _usage_rows(art):
     from modelharbor.catalog.models import UsageHour
     with new_session() as session:

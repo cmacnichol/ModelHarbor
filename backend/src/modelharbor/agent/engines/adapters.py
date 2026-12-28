@@ -34,6 +34,8 @@ _LAST: dict[str, dict[str, tuple[int | None, int | None, int | None]]] = {}
 _LAST_ACTIVITY: dict[str, int] = {}
 # engine name -> id of a load it lists -> its last request time (Berth)
 _LAST_REQUEST: dict[str, dict[str, Any]] = {}
+# engine name -> (when Berth started, (alias, revision) -> its request count) (Berth)
+_LAST_COUNTS: dict[str, tuple[str, dict[tuple[str, str], int]]] = {}
 _LOCK = threading.Lock()
 
 
@@ -45,6 +47,7 @@ def counters_unchanged():
         last = {k: dict(v) for k, v in _LAST.items()}
         activity = dict(_LAST_ACTIVITY)
         asked = {k: dict(v) for k, v in _LAST_REQUEST.items()}
+        counts = dict(_LAST_COUNTS)     # each value is replaced, never changed
     try:
         yield
     finally:
@@ -55,6 +58,8 @@ def counters_unchanged():
             _LAST_ACTIVITY.update(activity)
             _LAST_REQUEST.clear()
             _LAST_REQUEST.update(asked)
+            _LAST_COUNTS.clear()
+            _LAST_COUNTS.update(counts)
 
 
 def reset_counters() -> None:
@@ -63,6 +68,7 @@ def reset_counters() -> None:
         _LAST.clear()
         _LAST_ACTIVITY.clear()
         _LAST_REQUEST.clear()
+        _LAST_COUNTS.clear()
 
 
 def _delta(engine: Engine, model: str, requests: int | None, tokens_in: int | None,
@@ -842,13 +848,16 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     along as they are. A state that lacks any of what the guard needs raises, so Berth reads
     as not reachable and its last report keeps guarding (fail safe).
 
-    Berth has no request counter, so `requests` is None and the service estimates use from
-    `busy`: a request in flight or queued now, or a `last_request_at` that moved since the
-    previous read (a short request between two reads). The first read only sets the
-    baseline. Loads are told apart by `id` alone: one alias can have several at once, and
-    an id is never reused, so the times of loads no longer listed are forgotten. `resident`
-    is a load Berth keeps until the user unloads it or clears the mark there. A load's
-    `engine` is the backend, by the name Berth's host config gives it.
+    `requests.counts` says how many requests each revision has had since `requests.since`,
+    loaded or not; `requests` is the difference since the previous read, and a revision that
+    had some and is no longer loaded is reported with `loaded` false. An older Berth sends no
+    counts: `requests` is then None and the service estimates use from `busy`: a request in
+    flight or queued now, or a `last_request_at` that moved since the previous read (a short
+    request between two reads). The first read only sets the baseline. Loads are told apart
+    by `id` alone: one alias can have several at once, and an id is never reused, so the
+    times of loads no longer listed are forgotten. `resident` is a load Berth keeps until
+    the user unloads it or clears the mark there. A load's `engine` is the backend, by the
+    name Berth's host config gives it.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -885,10 +894,42 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                 "backend": ", ".join(runs) or None}
             if load in loading:
                 models[alias, revision]["loading"] = True
+    used_since = _berth_requests(engine, state.get("requests"))
+    if used_since is not None:
+        for key, m in models.items():
+            m["requests"] = used_since.pop(key, 0)
+        for (alias, revision), n in used_since.items():     # unloaded since
+            if n:
+                models[alias, revision] = {
+                    "model": alias, "alias": alias, "revision": revision, "loaded": False,
+                    "requests": n, "busy": False, "resident": False, "backend": None}
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
     return {"models": list(models.values()), "workloads": workloads,
-            "capabilities": _can(busy=True, backend=True)}
+            "capabilities": _can(busy=True, backend=True, requests=used_since is not None)}
+
+
+def _berth_requests(engine: Engine, block: Any) -> dict[tuple[str, str], int] | None:
+    """Requests per (alias, revision) since the previous read, from the state's `requests`.
+    None when it has none that can be read: the counts are statistics, so this never makes
+    Berth unreadable, and the last baseline stays. The first read reports none. A count not
+    listed before was 0, and a different `since` means all of them began at 0 again."""
+    try:
+        since = _berth_text(block, "since")
+        counts = {(_berth_text(c, "alias"), _berth_text(c, "revision")): c["count"]
+                  for c in _berth_list(block, "counts")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(type(n) is not int or n < 0 for n in counts.values()):
+        return None
+    with _LOCK:
+        last = _LAST_COUNTS.get(engine.name)
+        _LAST_COUNTS[engine.name] = since, counts
+    if last is None:
+        return {}
+    before = last[1] if last[0] == since else {}
+    return {key: n - before.get(key, 0) if n >= before.get(key, 0) else n
+            for key, n in counts.items()}
 
 
 def _berth_list(data: dict, key: str) -> list:
