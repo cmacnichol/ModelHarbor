@@ -1,6 +1,7 @@
-"""Optional Playwright checks for the navigation: a tier's warning on every page (issue 336), the
-mark of the current page, the headings and the titles (issue 341). Build the UI first. Run as for
-browser_download_again.py; BROWSER_SHOTS names a folder for screenshots."""
+"""Optional Playwright checks for the navigation: a tier's warning on every page (issue 336), a
+full drive's in words (issue 337), the mark of the current page, the headings and the titles
+(issue 341). Build the UI first. Run as for browser_download_again.py; BROWSER_SHOTS names a folder
+for screenshots."""
 
 import datetime as dt
 import os
@@ -50,12 +51,19 @@ def test_a_tiers_warning_shows_on_every_page_and_goes_away(tmp_path: Path, width
         nav = page.get_by_role("navigation")
         link = nav.get_by_role("button", name="Tiers")
         mark = nav.get_by_role("img", name="1 tier has a warning")
+        banner = page.get_by_role("region", name="Full drive warning")
         for name in PAGES:
             page.goto(f"http://testserver/#{name.lower()}")
             expect(mark).to_be_visible()
             expect(mark).to_be_in_viewport(ratio=1)   # also where the links scroll sideways
             expect(link).to_have_accessible_name(re.compile("1 tier has a warning"))
             expect(link).to_have_accessible_description(FULL)
+            if name == "Tiers":   # it shows the warning under the tier itself
+                expect(banner).to_have_count(0)
+                expect(page.get_by_text(FULL)).to_be_visible()
+            else:
+                expect(banner).to_contain_text(FULL)
+                expect(banner).to_be_in_viewport(ratio=1)
             _shot(page, f"nav-{name.lower()}-{width}")
         page.goto("http://testserver/#library")
         link.click()
@@ -71,9 +79,11 @@ def test_a_tiers_warning_shows_on_every_page_and_goes_away(tmp_path: Path, width
         _free(5)
         page.clock.run_for(35_000)
         expect(mark).to_be_visible()
+        expect(banner).to_contain_text(FULL)
         _free(50)
         page.clock.run_for(35_000)
         expect(mark).to_have_count(0)
+        expect(banner).to_have_count(0)
         expect(link).to_have_accessible_description("")
 
 

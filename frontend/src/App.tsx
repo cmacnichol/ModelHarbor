@@ -11,7 +11,7 @@ import Transfers from "./pages/Transfers";
 import { useTransfers } from "./useTransfers";
 import SettingsPage from "./pages/Settings";
 import Tiers from "./pages/Tiers";
-import { tierWarnings } from "./tierWarnings";
+import { driveWarnings, tierWarnings } from "./tierWarnings";
 
 type Page = "discover" | "library" | "transfers" | "tiers" | "agents" | "engines" | "settings";
 const PAGES: { id: Page; label: string; icon: string }[] = [
@@ -84,6 +84,8 @@ export default function App() {
     };
   }, [onTiersPage]);
   const warnings = tierWarnings(tiers);
+  // The Tiers page shows these under each tier itself.
+  const fullDrives = onTiersPage ? [] : driveWarnings(tiers);
 
   return (
     <div className="app">
@@ -115,20 +117,31 @@ export default function App() {
         <SignIn />
       </nav>
       <main>
-        {/* Discover stays mounted so its search survives a visit to another page. */}
-        <div hidden={page !== "discover"} className="route">
-          <Discover repo={route.repo} at={route.at} onOpen={openModel} />
-        </div>
-        {(page === "library" || page === "transfers") && (
-          <div hidden={page !== "library"} className="route">
-            <Library visible={page === "library"} feed={feed} onAddress={setLibraryHref} />
-          </div>
+        {fullDrives.length > 0 && (
+          <section className="drive-banner warn-text small" aria-label="Full drive warning">
+            <span aria-hidden="true">⚠</span>
+            <div>
+              {fullDrives.map((line) => <div key={line}>{line}</div>)}
+            </div>
+            <a href="#tiers">Open Tiers →</a>
+          </section>
         )}
-        {page === "transfers" && <Transfers feed={feed} libraryHref={libraryHref} />}
-        {page === "tiers" && <Tiers onTiers={setTiers} />}
-        {page === "agents" && <AgentsPage />}
-        {page === "engines" && <EnginesPage />}
-        {page === "settings" && <SettingsPage />}
+        <div className="content">
+          {/* Discover stays mounted so its search survives a visit to another page. */}
+          <div hidden={page !== "discover"} className="route">
+            <Discover repo={route.repo} at={route.at} onOpen={openModel} />
+          </div>
+          {(page === "library" || page === "transfers") && (
+            <div hidden={page !== "library"} className="route">
+              <Library visible={page === "library"} feed={feed} onAddress={setLibraryHref} />
+            </div>
+          )}
+          {page === "transfers" && <Transfers feed={feed} libraryHref={libraryHref} />}
+          {page === "tiers" && <Tiers onTiers={setTiers} />}
+          {page === "agents" && <AgentsPage />}
+          {page === "engines" && <EnginesPage />}
+          {page === "settings" && <SettingsPage />}
+        </div>
       </main>
     </div>
   );
