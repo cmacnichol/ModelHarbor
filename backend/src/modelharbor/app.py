@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from modelharbor import __version__, buildinfo
+from modelharbor import __version__, buildinfo, release
 from modelharbor.agent.local import Worker
 from modelharbor.api import (
     agent,
@@ -156,9 +156,12 @@ def create_app(settings: Settings | None = None, listen: str | None = None) -> F
             rows = [a for a in session.query(Agent).all() if not a.revoked]
             active = sum(1 for a in rows if connected(a, settings))
             never = sum(1 for a in rows if a.last_ping is None)
+            newer = release.notice(session, settings.agents.repo_url, buildinfo.THIS.version)
         build = buildinfo.THIS
         return {"ok": True, "version": build.version, "commit": build.commit,
                 "commit_note": build.commit_note, "llm_enabled": settings.llm.enabled,
+                # For the sidebar; newer_release is null unless the release check is on.
+                "repo_url": release.web_url(settings.agents.repo_url), "newer_release": newer,
                 "agents": {"active": active, "inactive": len(rows) - active - never,
                            "never_connected": never},
                 # Rows referring to missing rows at the last start (logged one by one).

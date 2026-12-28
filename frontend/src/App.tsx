@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type Tier } from "./api";
+import { api, type Health, type Tier } from "./api";
+import About from "./components/About";
 import { noModelAt, parseModelAt, type ModelAt } from "./modelLink";
 import AgentsPage from "./pages/Agents";
 import SignIn from "./components/SignIn";
@@ -52,9 +53,11 @@ export default function App() {
   const openModel = (repo: string | null) => (location.hash = repo ? `model/${repo}` : "discover");
 
   // The Agents link warns while a configured, non-revoked agent is not active.
-  const [inactive, setInactive] = useState(0);
+  // The same answer says what the foot of the navigation shows.
+  const [health, setHealth] = useState<Health | null>(null);
+  const inactive = health?.agents.inactive ?? 0;
   useEffect(() => {
-    const check = () => api.health().then((h) => setInactive(h.agents.inactive)).catch(() => undefined);
+    const check = () => api.health().then(setHealth).catch(() => undefined);
     check();
     const timer = setInterval(check, 30_000);
     return () => clearInterval(timer);
@@ -108,6 +111,7 @@ export default function App() {
             )}
           </button>
         ))}
+        {health && <About health={health} />}
         <SignIn />
       </nav>
       <main>

@@ -15,6 +15,7 @@ from test_downloads import _make, _start, _tiers
 from test_engines_page import LLAMA, _agent, _report
 from test_import import REPO
 
+from modelharbor import release
 from modelharbor.catalog.models import Agent, utcnow
 from modelharbor.db import new_session
 
@@ -74,6 +75,42 @@ def test_a_tiers_warning_shows_on_every_page_and_goes_away(tmp_path: Path, width
         page.clock.run_for(35_000)
         expect(mark).to_have_count(0)
         expect(link).to_have_accessible_description("")
+
+
+@pytest.mark.parametrize("width", [1440, 375])
+def test_the_repository_and_version_are_on_every_page(tmp_path: Path, width: int) -> None:
+    client, _, source, _ = _make(tmp_path, _tiers(tmp_path), enabled=False)
+    source.search = lambda *a, **kw: []
+    settings = client.app.state.settings
+    settings.agents.repo_url = "https://git.example.lan/fork/ModelHarbor"
+    version = client.get("/api/health").json()["version"]
+    with browser_page(client) as page:
+        page.clock.install()
+        page.set_viewport_size({"width": width, "height": 900})
+        about = page.get_by_role("navigation").get_by_role("group", name="About")
+        link = about.get_by_role("link", name="Repository")
+        for name in PAGES:
+            page.goto(f"http://testserver/#{name.lower()}")
+            expect(link).to_have_attribute("href", settings.agents.repo_url)
+            expect(link).to_have_attribute("target", "_blank")
+            expect(about.get_by_text(version, exact=True)).to_be_visible()
+        _shot(page, f"nav-about-{width}")
+
+        # The release check is off until it is turned on; a newer release then shows.
+        expect(about.get_by_text("is available")).to_have_count(0)
+        page.goto("http://testserver/#settings")
+        page.get_by_label("Check for a newer ModelHarbor").check()
+        box = page.locator("section", has_text="Release check")
+        box.get_by_role("button", name="Save").click()
+        expect(box.get_by_text("Saved.")).to_be_visible()
+        with new_session() as session:
+            release.check_due(session, settings.agents.repo_url, utcnow(),
+                              fetch=lambda _: ["v999.0.0"])
+        page.clock.run_for(35_000)
+        newer = about.get_by_role("link", name="999.0.0 is available")
+        expect(newer).to_have_attribute(
+            "href", f"{settings.agents.repo_url}/releases/tag/v999.0.0")
+        _shot(page, f"nav-newer-{width}")
 
 
 # A card with a second title, a level left out and a heading in HTML.
