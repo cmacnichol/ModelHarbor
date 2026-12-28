@@ -82,8 +82,10 @@ def database_url(folder: Path, name: str = "t") -> str:
 
 def forget_version(session: Session) -> None:
     """Make the database one from before schema versions, as every build until 2026-12-26 left
-    it: the next start takes it over and gives it the columns the test dropped."""
+    it: the next start takes it over and gives it the columns the test dropped. The columns
+    of later migrations go, since no such build had them."""
     session.execute(text("DROP TABLE schema_version"))
+    session.execute(text("ALTER TABLE transfer_job DROP COLUMN retries"))
 
 
 def drop_test_databases() -> None:

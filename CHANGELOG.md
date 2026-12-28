@@ -31,6 +31,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 - ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model. An engine you do not list is not seen, and the pages warn when none is.
 - Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
 - See the measured free space of every tier, with a warning on every page when a drive is nearly full.
+- A transfer that fails for a temporary reason (the network, a timeout, a busy source or an agent that stops reporting) is tried again by itself, up to 3 times with longer waits. Transfers says when, and you can retry at once or cancel.
 
 ### Decide what happens on its own
 

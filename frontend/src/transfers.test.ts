@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupTransfers, transfersOf, transferTimes } from "./transfers.ts";
+import { groupTransfers, retryText, transfersOf, transferTimes } from "./transfers.ts";
+
+test("a transfer says which automatic retry is coming and when", () => {
+  const job = { state: "queued", retry: 2, retry_limit: 3, retry_at: "2026-12-28T10:05:00Z" } as const;
+  assert.equal(retryText(job), "Automatic retry 2 of 3 at 2026-12-28 10:05:00 UTC");
+  assert.equal(retryText({ ...job, state: "running", retry_at: null }), "Automatic retry 2 of 3");
+  assert.equal(retryText({ ...job, state: "failed", retry: 3, retry_at: null }), "Failed after 3 automatic retries");
+  assert.equal(retryText({ ...job, state: "failed", retry: 1, retry_at: null }), "Failed after 1 automatic retry");
+  assert.equal(retryText({ ...job, state: "done", retry_at: null }), null);
+  assert.equal(retryText({ ...job, retry: 0, retry_at: null }), null);
+});
 
 test("transfer rows show only known times in UTC, including cancellation before start", () => {
   const started = "2026-12-17T23:59:59.500-05:00";
