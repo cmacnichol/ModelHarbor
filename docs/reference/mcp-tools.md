@@ -245,12 +245,12 @@ Set whether a model works with one engine type, as the user does in the Library.
 Use it only when the user asked for it: it is their setting.
 
 model: the alias from list_models. engine: a type from get_model's `engine_support`
-(such as llama-server or omlx). setting: "works" suggests the type to the front door,
-"does_not_work" tells the front door not to use it for this model, and "automatic"
-removes the setting, so what is known from the registry entry and from engine loads
-counts again. The other engine types keep their settings. Several types may be set
-as working; they are not ranked. It moves, loads and unloads nothing. Refused for a
-superseded or removed model.
+(such as llama-server or omlx). setting: "works" (Allowed in the Library) suggests
+the type to the front door, "does_not_work" (Denied) tells the front door not to use it
+for this model, and "automatic" (Not set) removes the setting, so what is known from the
+registry entry and from engine loads counts again. The other engine types keep their
+settings. Several types may be set as working; they are not ranked. It moves, loads and
+unloads nothing. Refused for a superseded or removed model.
 
 Returns the model's settings and the types it now works with.
 

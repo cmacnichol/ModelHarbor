@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupTransfers, transferTimes } from "./transfers.ts";
+import { groupTransfers, transfersOf, transferTimes } from "./transfers.ts";
 
 test("transfer rows show only known times in UTC, including cancellation before start", () => {
   const started = "2026-12-17T23:59:59.500-05:00";
@@ -44,4 +44,22 @@ test("approved moves follow their phase instead of always counting as active", (
     .map((phase) => ({ state: "approved", phase })) as never;
   const { groups } = groupTransfers([], moves, []);
   assert.deepEqual(groups.map((g) => g.count), [2, 0, 3, 1, 1, 0]);
+});
+
+test("one model's transfers leave out every other model's, in the list and in the counts", () => {
+  const jobs = [
+    { id: 1, artifact_id: 1, state: "running" }, { id: 2, artifact_id: 2, state: "running" },
+    { id: 3, artifact_id: 2, state: "proposed" },
+  ] as never;
+  const moves = [
+    { id: 1, artifact_id: 1, state: "pending", phase: "pending" },
+    { id: 2, artifact_id: 2, state: "approved", phase: "queued" },
+  ] as never;
+  const { groups } = groupTransfers(jobs, moves, [{ artifact: "a" }, { artifact: "a@12345678" }] as never);
+  const mine = transfersOf(groups, { id: 1, label: "a" });
+  assert.deepEqual(mine.map((g) => g.count), [1, 1, 1, 0, 0, 0]);
+  assert.deepEqual(mine[0].jobs.map((j) => j.id), [1]);
+  assert.deepEqual(mine[1].moves.map((m) => m.id), [1]);
+  assert.deepEqual(mine[2].waiting.map((w) => w.artifact), ["a"]);
+  assert.ok(transfersOf(groups, { id: 3, label: "c" }).every((g) => g.count === 0));
 });
