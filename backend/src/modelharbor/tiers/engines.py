@@ -495,15 +495,19 @@ Resolved = list[tuple[EngineReport, list[tuple[ModelReport, Artifact | None, boo
 
 
 def _count_once(resolved: Resolved) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
-    """For models an engine and its front door both report loaded: the (engine, artifact)
-    pairs whose use is not counted, and the front door's pairs that are busy by the engine's
-    word. The engine's own counters win; without any, the front door's estimate counts."""
+    """For models an engine and its front door both report loaded or used: the (engine,
+    artifact) pairs whose use is not counted, and the front door's pairs that are busy by the
+    engine's word. The engine's own counters win; without any, the front door's count or
+    estimate does."""
+    def has(m: ModelReport) -> bool:     # loaded, or out of memory again after being used
+        return m.loaded or bool(m.requests or m.tokens_in or m.tokens_out)
+
     held = {(r.name, a.id) for r, models in resolved if r.type == FRONT_DOOR
-            for m, a, _ in models if a is not None and m.loaded}
+            for m, a, _ in models if a is not None and has(m)}
     both: dict[tuple[str, int], list[tuple[str, ModelReport]]] = {}
     for report, models in resolved:
         for m, a, _ in models:
-            if a is not None and m.loaded and (key := (report.front_door or "", a.id)) in held:
+            if a is not None and has(m) and (key := (report.front_door or "", a.id)) in held:
                 both.setdefault(key, []).append((report.name, m))
     skip: set[tuple[str, int]] = set()
     busy: set[tuple[str, int]] = set()
