@@ -500,3 +500,32 @@ def test_the_local_agents_engines_take_the_same_keys(tmp_path):
     omlx = _engine(_page(TestClient(create_app(s))), "local", "omlx")
     assert (omlx["client_url"], omlx["restrictions"]) == ("https://omlx.example.lan/v1",
                                                           "LAN only")
+
+
+def test_an_engine_behind_a_front_door_shows_the_front_doors_client_access(client):
+    """Clients connect to the front door, so its entry says where and who (issue 387). The
+    engine's own `client_url` would lead them past it, also when the front door's entry has
+    none. The front door may be named by the entry or, without that, by the last report."""
+    own = {"type": "omlx", "url": "http://127.0.0.1:8001",
+           "client_url": "https://omlx.example.lan/v1", "restrictions": "Direct"}
+    door = {"type": "berth", "url": "http://127.0.0.1:8767"}
+    token = _agent(client, "ai-01", [
+        {**own, "name": "behind", "front_door": "berth"},
+        {**own, "name": "reported"},
+        {**own, "name": "bare", "front_door": "quiet"},
+        {**own, "name": "alone"},
+        {**door, "name": "berth", "client_url": "https://berth.example.lan/v1",
+         "restrictions": "Local network only"},
+        {**door, "name": "quiet"}])
+    _report(client, token, {"name": "reported", "type": "omlx", "reachable": True,
+                            "front_door": "berth", "models": []})
+    page = _page(client)
+
+    def access(name):
+        engine = _engine(page, "ai-01", name)
+        return engine["client_url"], engine["restrictions"]
+
+    berth = ("https://berth.example.lan/v1", "Local network only")
+    assert access("behind") == access("reported") == access("berth") == berth
+    assert access("bare") == (None, None)
+    assert access("alone") == ("https://omlx.example.lan/v1", "Direct")

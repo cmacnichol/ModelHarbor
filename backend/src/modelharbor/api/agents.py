@@ -238,6 +238,7 @@ STARTER_ENGINES = """\
 #    type: berth
 #    url: http://127.0.0.1:8767
 #    ui_url: https://berth.example.lan/   # optional: its web UI, linked on the Engines page
+#    client_url: https://berth.example.lan/v1   # optional: where clients reach it
 #    key_env: MODELHARBOR_BERTH_TOKEN
 #  - name: llama                 # an engine
 #    type: llama-server
