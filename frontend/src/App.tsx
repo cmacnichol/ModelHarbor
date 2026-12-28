@@ -85,7 +85,7 @@ export default function App() {
   return (
     <div className="app">
       <nav className="sidebar">
-        <div className="brand">ModelHarbor</div>
+        <div className="brand"><img src="/favicon.svg" alt="" width={20} height={20} />ModelHarbor</div>
         {PAGES.map((p) => (
           <button key={p.id} className={page === p.id ? "on" : ""} onClick={() => setPage(p.id)}
                   aria-current={page === p.id ? "page" : undefined}
