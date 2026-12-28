@@ -37,7 +37,7 @@ from modelharbor.config import Settings, TierConfig
 from modelharbor.db import new_session
 from modelharbor.tiers import dispatch
 
-FILES = {"model.safetensors": b"w" * 4096, "sub/config.json": b"{}"}
+FILES = {"model.safetensors": b"w" * 4096, "config.json": b"{}", "sub/config.json": b"{}"}
 
 
 @pytest.fixture
@@ -93,14 +93,14 @@ def _markers(client, token, roots):
         executor.write_marker(root, info[name]["marker_id"], name)
 
 
-def _artifact(roots, on="flash", alias="m") -> int:
+def _artifact(roots, on="flash", alias="m", files=FILES) -> int:
     """An artifact with a verified copy on `on`, its files under the agent's path."""
     with new_session() as session:
         from modelharbor.catalog.models import Tier
         tier = session.scalars(select(Tier).where(Tier.name == on)).one()
         art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision="a" * 40,
-                       total_bytes=sum(len(b) for b in FILES.values()))
-        for path, data in FILES.items():
+                       total_bytes=sum(len(b) for b in files.values()))
+        for path, data in files.items():
             art.files.append(ArtifactFile(path=path, size=len(data),
                                           sha256=hashlib.sha256(data).hexdigest()))
             target = roots[on] / "hf/org" / alias / path
@@ -287,6 +287,26 @@ def test_omlx_coalesces_copies_and_backs_off_on_missing_inventory(mlx_copy, worl
         assert poll()["undiscovered"] == ["hf/org/m"]  # one poll skipped after two misses
         assert poll()["undiscovered"] == []
         assert omlx.reloads == ["POST"]
+
+
+# An image model with each part in a folder of its own, and a build in its own folder.
+PARTS = {"model_index.json": b"{}", "transformer/config.json": b"{}",
+         "vae/model.safetensors": b"w" * 16}
+BUILD = {"mlx-8bit/config.json": b"{}", "mlx-8bit/model.safetensors": b"w" * 16}
+
+
+@pytest.mark.parametrize("files,waits", [(PARTS, False), (BUILD, True)])
+def test_omlx_waits_only_for_builds_it_can_list(mlx_copy, world, omlx, files, waits):
+    # Issue 386: oMLX takes a folder for a model only when it holds a config.json.
+    client, agent, _ = mlx_copy
+    _, _, roots = world
+    _assign(client, _artifact(roots, alias="second", files=files), "ssd")
+    assert agent.once()
+    omlx.inventory = _listed(roots, "m")
+    with httpx.Client(transport=httpx.MockTransport(omlx)) as http:
+        agent.poll_engines(http)   # reloads
+        agent.poll_engines(http)   # the report after it
+    assert _mlx(client)["undiscovered"] == (["hf/org/second"] if waits else [])
 
 
 def test_local_omlx_confirms_only_its_own_inventory(mlx_copy, world, omlx):
