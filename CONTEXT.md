@@ -213,7 +213,7 @@ _Avoid_: "engine" for one running process (that is an engine instance)
 One running process of an engine.
 
 **Engine support**:
-Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user set it so, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: the user set the type as working, or its registry entry names it or, when that names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
+Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user set the type to Denied, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: the user set the type to Allowed, or its registry entry names it or, when that names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
 An engine a model is made for, such as Basalt, is recorded here.
 _Avoid_: a tag or a model type for the engine a model is made for, "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
 

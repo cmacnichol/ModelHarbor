@@ -15,10 +15,11 @@ Search Hugging Face, open a model's page, pick a variant and download it.
 
 ## Library
 
-Select a model to see its copies, usage, dependencies, note and tags in the inspector. **Model card** opens its page in Discover at the card. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog.
+Select a model to see its copies, usage, dependencies, note and tags in the inspector. **Model card** opens its page in Discover at the card. On small screens the inspector opens below the list. Switch to its **Transfers** tab to monitor activity without leaving the catalog: it lists and counts the selected model's transfers. **N active** above the list shows every model's there instead.
 
 - **Assign** a model to a tier, or leave it automatic. The assignment approves the transfers it needs: [tiering.md](../tiering.md), "Assignment and transfer jobs".
 - **Protected**, **Hold revision** and the **note** are yours alone to set: [tiering.md](../tiering.md), "Held revisions"; [CONTEXT.md](../../CONTEXT.md), **Protected** (under Storage policy) and **Note**.
+- **Engines** in the inspector: set each engine type to **Not set**, **Allowed** or **Denied**. The front door chooses between several Allowed types: [host-agent.md](../host-agent.md), "Engine support".
 - **Tags** are your own labels for grouping models: add them in the inspector, click one to filter by it, and rename or delete one everywhere under **Filters → Tags**: [model-browser.md](../model-browser.md), "Tags".
 - **Updates**: [model-browser.md](../model-browser.md), "Updates in the Library", and [tiering.md](../tiering.md), "Updates".
 - **Filters** and **sorting**, by size for example: [model-browser.md](../model-browser.md), "Filtering the Library".

@@ -1,14 +1,14 @@
 // The engine types a model works with, in the Library inspector: what engines were seen to load
-// and what the registry says, with what the user sets for a type: it works, or it does not
+// and what the registry says, with what the user sets for a type: Not set, Allowed or Denied
 // (docs/host-agent.md, "Engine support"). The service holds the rules.
 import { useState } from "react";
 import { api, since, type Artifact, type EngineSupport as Support } from "../api";
 import { chosen, withChoice, type EngineChoice } from "../engineChoice";
 
 const MEANING: Record<Support["state"], string> = {
-  incompatible: "You set this type as not working with the model",
+  incompatible: "You set this type to Denied for the model",
   verified: "An engine of this type reported this exact model loaded",
-  compatible: "Set by you, or expected from the registry entry or the model's format; not seen loaded",
+  compatible: "Allowed by you, or expected from the registry entry or the model's format; not seen loaded",
   unknown: "Nothing is known; it may still work",
 };
 const BADGE: Record<Support["state"], string> = {
@@ -46,11 +46,11 @@ export default function EngineSupport({ artifact: a, onSaved }: {
             <span className={BADGE[r.state]} title={MEANING[r.state]}>{r.state}</span>
             {r.last_seen && <span className="muted" title={r.last_seen}>seen loaded {since(r.last_seen)}</span>}
             <select value={chosen(r)} disabled={saving || a.superseded}
-              aria-label={`Whether ${r.type} works with ${a.label}`}
+              aria-label={`Whether ${r.type} is allowed for ${a.label}`}
               onChange={(e) => choose(r.type, e.target.value as EngineChoice)}>
-              <option value="auto">Automatic</option>
-              <option value="works">Works</option>
-              <option value="not">Does not work</option>
+              <option value="auto">Not set</option>
+              <option value="works">Allowed</option>
+              <option value="not">Denied</option>
             </select>
           </li>
         ))}
@@ -58,7 +58,13 @@ export default function EngineSupport({ artifact: a, onSaved }: {
       <p className="muted small">
         {a.superseded
           ? "The engine settings of a superseded revision are read-only."
-          : "The front door is told the verified and compatible types, with those you set to Works as your suggestion. An engine set in the front door itself comes first. A newer revision keeps your settings."}
+          : "The front door is told the verified and compatible types, with those you set to Allowed as your suggestion, and which types you set to Denied. A newer revision keeps your settings."}
+      </p>
+      <p className="muted small">
+        If several types are Allowed, ModelHarbor does not rank them: the front door chooses, and the order of this
+        list makes no difference. Berth takes an engine set there on the workload or as the model's default first.
+        Otherwise, among the engines of an Allowed type that serve the model's format and the task, it takes its
+        default engine for the format, or else the first in its host config.
       </p>
       {error && <p className="small error-text" role="alert">{error}</p>}
     </>

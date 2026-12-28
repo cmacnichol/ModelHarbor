@@ -1063,9 +1063,9 @@ Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an
 
 Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine.
 
-**`suggested_engines`**, on each model in inventory, lists only the types the user set to Works, so Berth can tell the user's choice from what ModelHarbor worked out. It is empty when the user set none, every type in it is in `engines` too, and its order means nothing. It is a suggestion: an engine set in Berth, by a workload or as the model's default, comes first. Drafts have no such field, since a draft runs on its model's engine. A Berth that does not know the field ignores it; using it is [Berth issue 80](https://github.com/cmacnichol/Berth/issues/80).
+**`suggested_engines`**, on each model in inventory, lists only the types the user set to Allowed, so Berth can tell the user's choice from what ModelHarbor worked out. It is empty when the user set none, every type in it is in `engines` too, and its order means nothing. It is a suggestion: an engine set in Berth, by a workload or as the model's default, comes first. Drafts have no such field, since a draft runs on its model's engine. A Berth that does not know the field ignores it; using it is [Berth issue 80](https://github.com/cmacnichol/Berth/issues/80).
 
-**`incompatible_engines`** (issue 322), on each model and on each draft in inventory, lists the types the user set to Does not work for that artifact, and nothing ModelHarbor worked out. A type that is only missing from `engines` may be one nothing is known about, which Berth is free to pick.
+**`incompatible_engines`** (issue 322), on each model and on each draft in inventory, lists the types the user set to Denied for that artifact, and nothing ModelHarbor worked out. A type that is only missing from `engines` may be one nothing is known about, which Berth is free to pick.
 
 - It is empty when the user set none, and its order means nothing. No type in it is also in `engines` or `suggested_engines` of the same entry.
 - Drafts have it, unlike `suggested_engines`: Berth decides by the draft's own lists whether the draft may run on its model's engine, and an empty `engines` means that it may. A linked draft has the types set for the draft, not its model's. A draft in the model's own files has its model's.
@@ -1090,7 +1090,13 @@ An entry that already exists keeps the engines it has, also through an update; t
 - It is kept for the exact artifact, in the `engine_evidence` table. A new revision, another quantization and another conversion start without any, and so does a registry entry that is locked to other files.
 - A model's load says nothing of its draft. A draft in the model's own files is always listed for `omlx`, unless that type is marked.
 
-**The user's setting** per type is in the Library's inspector, **Engines**: Automatic, **Works** or **Does not work** (`compatible_engines` and `incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every type so set; one type in both is refused). Works suggests the type to Berth; Does not work takes it out and tells Berth so, for a model and for a draft. Automatic brings the earlier state back, evidence included. An MCP client can set the same with `set_engine_support` ([tiering.md](tiering.md), "Move requests"). The Library can be filtered by the types a model is known to work with.
+**The user's setting** per type is in the Library's inspector, **Engines**: **Not set**, **Allowed** or **Denied** (`compatible_engines` and `incompatible_engines` in `PATCH /api/catalog/artifacts/{id}`: every type so set; one type in both is refused). Allowed suggests the type to Berth; Denied takes it out and tells Berth so, for a model and for a draft. Not set brings the earlier state back, evidence included. An MCP client can set the same with `set_engine_support` ([tiering.md](tiering.md), "Move requests"). The Library can be filtered by the types a model is known to work with.
+
+**Several Allowed types** are not ranked by ModelHarbor, and the order of its list makes no difference: the front door chooses. Berth's rule on 2026-12-27 (read in its source, not run):
+
+1. An engine set on the workload or the model default in Berth comes first.
+2. Else, among the engines of an Allowed type that serve the model's format and the task: Berth's default engine for the format, if it is one of them.
+3. Else the first of them in Berth's host config.
 
 - **A newer revision inherits these settings**, like the note and the tags. Updates apply on their own by default, and without them Berth could pick an engine the user has ruled out. They are shown and can be changed.
 - A new alias beside a held revision, and an alias that the registry gives to another repository or format, start without them.

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, gb, type Job, type MovePhase } from "../api";
 import TransferStats from "../components/TransferStats";
-import { opText, transferTimes } from "../transfers";
+import { opText, transfersOf, transferTimes } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
 
 // What an open move request is doing now (GET /api/moves, `phase`).
@@ -48,12 +48,17 @@ const cancellable = (j: Job) =>
   (j.state === "running" && j.op !== "remove") ||
   ((j.op === "download" || j.op === "import") && j.state === "failed"));
 
-export function TransferPreview({ feed }: { feed: TransferFeed }) {
+// The Library's side panel: one model's transfers, or every model's without `artifact`.
+export function TransferPreview({ feed, artifact }: {
+  feed: TransferFeed;
+  artifact?: { id: number; label: string };
+}) {
+  const groups = artifact ? transfersOf(feed.groups, artifact) : feed.groups;
   return (
     <>
       <a href="#transfers">Open Transfers →</a>
       {feed.error && <p role="alert">{feed.error}</p>}
-      {feed.groups.filter((g) => g.count > 0).map((group) => (
+      {groups.filter((g) => g.count > 0).map((group) => (
         <section key={group.label}>
           <h2>{group.label} · {group.count}</h2>
           <ul className="jobs">
@@ -71,7 +76,9 @@ export function TransferPreview({ feed }: { feed: TransferFeed }) {
           </ul>
         </section>
       ))}
-      {feed.jobs && !feed.groups.some((g) => g.count) && <p>No transfers.</p>}
+      {feed.jobs && !groups.some((g) => g.count) && (
+        <p>{artifact ? `No transfers for ${artifact.label}.` : "No transfers."}</p>
+      )}
     </>
   );
 }

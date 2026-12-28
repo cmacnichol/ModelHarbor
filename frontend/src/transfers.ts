@@ -15,6 +15,25 @@ export function transferTimes({ started, finished }: Pick<Job, "started" | "fini
 // gave up; the copy stays (docs/tiering.md, "Choosing one projector").
 export const opText = (op: string): string => (op === "trim" ? "remove projector files" : op);
 
+export interface TransferGroup {
+  label: string;
+  jobs: Job[];
+  moves: Move[];
+  waiting: Jobs["waiting"];
+  count: number;
+}
+
+// The groups with one artifact's transfers only. A waiting action names its artifact by
+// label alone, which is unique.
+export function transfersOf(groups: TransferGroup[], artifact: { id: number; label: string }): TransferGroup[] {
+  return groups.map((g) => {
+    const jobs = g.jobs.filter((j) => j.artifact_id === artifact.id);
+    const moves = g.moves.filter((m) => m.artifact_id === artifact.id);
+    const waiting = g.waiting.filter((w) => w.artifact === artifact.label);
+    return { label: g.label, jobs, moves, waiting, count: jobs.length + moves.length + waiting.length };
+  });
+}
+
 export function groupTransfers(jobs: Job[], moves: Move[], waiting: Jobs["waiting"]) {
   function group(label: string, states: Job["state"][], requests: Move[] = [], waits: Jobs["waiting"] = []) {
     const entries = jobs.filter((j) => states.includes(j.state));
