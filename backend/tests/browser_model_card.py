@@ -82,9 +82,12 @@ def _send(page: Page, cards: list[Route]) -> dict[str, list[str]]:
 
 
 def _top(page: Page) -> float:
+    """The heading's distance below the top of the pane that scrolls it: a full drive's warning
+    above the page (#337) moves the pane, and these tiers measure this machine's real drive."""
     box = page.get_by_role("heading", name="Model card", exact=True).bounding_box()
-    assert box
-    return box["y"]
+    pane = page.locator(".detail-pane").bounding_box()
+    assert box and pane
+    return box["y"] - pane["y"]
 
 
 @pytest.mark.parametrize(("label", "quantization", "commit"), [

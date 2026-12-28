@@ -61,7 +61,10 @@ h3, h2.label { margin: 14px 0 6px; font-size: 13px; color: var(--muted); text-tr
 .sidebar .about + .session { margin-top: 0; }
 .sidebar .session { margin-top: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
 .sidebar .session button { padding: 0; color: var(--accent); }
-main { overflow: hidden; }
+main { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.content { flex: 1; min-height: 0; }
+.drive-banner { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; max-height: 30%; overflow: auto; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
+.drive-banner > div { flex: 1 1 240px; min-width: 0; }
 .page { padding: 20px 28px; overflow: auto; height: 100%; }
 
 /* Discover */

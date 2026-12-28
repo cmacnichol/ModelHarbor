@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tierWarnings } from "./tierWarnings.ts";
+import { driveWarnings, tierWarnings } from "./tierWarnings.ts";
 
 const tier = (name: string, over: Record<string, unknown> = {}) =>
   ({ name, agent_warning: null, space_warning: null, water_warning: null, ...over }) as never;
@@ -27,4 +27,15 @@ test("a tier with two warnings is one tier", () => {
   const got = tierWarnings([tier("ssd", { agent_warning: "ai-01 is revoked", space_warning: full })]);
   assert.equal(got?.label, "1 tier has a warning");
   assert.equal(got?.text, `ssd: ai-01 is revoked\n${full}`);
+});
+
+test("the drive warnings are the two the Tiers page shows, in the tiers' order", () => {
+  const water = "archive is past its high-water mark";
+  assert.deepEqual(driveWarnings([tier("ssd", { space_warning: full }), tier("flash"), tier("archive", { water_warning: water })]),
+    [full, water]);
+});
+
+test("no full drive gives no banner, whatever an agent warns of", () => {
+  assert.deepEqual(driveWarnings([]), []);
+  assert.deepEqual(driveWarnings([tier("ssd", { agent_warning: "ai-01 is revoked" })]), []);
 });

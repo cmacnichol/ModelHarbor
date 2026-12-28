@@ -30,7 +30,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 - With an archive tier, every model is meant to keep a copy there: a download makes one, and for other models it is proposed.
 - ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model. An engine you do not list is not seen, and the pages warn when none is.
 - Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
-- See the measured free space of every tier, with a warning when a drive is nearly full.
+- See the measured free space of every tier, with a warning on every page when a drive is nearly full.
 
 ### Decide what happens on its own
 
