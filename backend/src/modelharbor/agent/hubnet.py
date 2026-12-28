@@ -21,6 +21,8 @@ at its first `429` with `SourceRateLimited`, where the library would sleep out t
 
 from __future__ import annotations
 
+import datetime as dt
+import email.utils
 import ipaddress
 import logging
 import socket
@@ -64,8 +66,8 @@ def _connect(address: Address, timeout: float) -> bool:
 
 
 def retry_after(headers: Mapping[str, str]) -> float | None:
-    """The seconds a 429 answer asks to wait: its `RateLimit` header's reset (the Hub's),
-    else a `Retry-After` given in seconds, else None."""
+    """The seconds a 429 or 503 answer asks to wait: its `RateLimit` header's reset (the
+    Hub's), else a `Retry-After` given in seconds or as a date, else None."""
     try:
         from huggingface_hub.utils._http import parse_ratelimit_headers
 
@@ -74,10 +76,15 @@ def retry_after(headers: Mapping[str, str]) -> float | None:
             return float(info.reset_in_seconds)
     except (ImportError, ValueError):  # pragma: no cover - another huggingface_hub
         pass
+    value = headers.get("retry-after", "")
     try:
-        wait = float(headers.get("retry-after", ""))
+        wait = float(value)
     except ValueError:
-        return None
+        try:
+            until = email.utils.parsedate_to_datetime(value)
+            return max((until - dt.datetime.now(dt.UTC)).total_seconds(), 0.0)
+        except (TypeError, ValueError):   # no date, or one without a time zone
+            return None
     return wait if wait >= 0 else None
 
 

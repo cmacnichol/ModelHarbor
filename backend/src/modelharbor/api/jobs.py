@@ -16,7 +16,7 @@ from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
-from modelharbor.tiers import dispatch
+from modelharbor.tiers import dispatch, retries
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.policy import UPDATE
 from modelharbor.tiers.store import list_tiers
@@ -41,6 +41,9 @@ class JobOut(BaseModel):
     bytes_total: int
     bytes_done: int
     attempts: int
+    retry: int      # automatic retries after temporary failures, the pending one included
+    retry_limit: int
+    retry_at: dt.datetime | None    # set while the job waits for an automatic retry
     started: dt.datetime | None
     finished: dt.datetime | None
     has_agent: bool  # an agent that can run it exists; otherwise it waits for a host agent
@@ -73,9 +76,11 @@ def _out(job: TransferJob, cfg: Settings) -> JobOut:
         source_tier=job.source_tier.name if job.source_tier else None, state=job.state.value,
         rule=job.rule, reason=job.reason, detail=job.detail, bytes_total=job.bytes_total,
         bytes_done=job.bytes_done, attempts=job.attempts, has_agent=has_agent(job, cfg),
+        retry=job.retries or 0, retry_limit=retries.LIMIT,
+        retry_at=job.not_before if retries.pending(job) else None,
         started=job.started, finished=job.finished,
-        agent=job.agent.name if job.agent else (
-            "local" if job.claim_id and job.state.value != "queued" else None),
+        agent=None if job.state.value == "queued" else (
+            job.agent.name if job.agent else ("local" if job.claim_id else None)),
         waits_for=dispatch.agent_wait(job, cfg) if job.state.value == "queued" else None,
     )
 

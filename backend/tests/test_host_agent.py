@@ -1002,7 +1002,7 @@ def test_an_expired_lease_unconfirms_and_a_late_finish_is_accepted(world):
         expired = dispatch.expire(session, settings,
                                   utcnow() + dt.timedelta(seconds=settings.agents.lease_s + 1))
     assert expired == [spec["job"]]
-    assert _jobs(client)[0][2] == "failed"
+    assert _jobs(client)[0][2] == "queued"   # for an automatic retry
     assert _copies(client)["ssd"] == "partial"
     r = client.post(f"/api/agent/jobs/{spec['job']}/finish", headers=_auth(token),
                     json={"claim": spec["claim"], "result": {"status": "done"}})

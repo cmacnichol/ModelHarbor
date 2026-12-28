@@ -556,6 +556,8 @@ class TransferJob(Base):
     lease_until: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     not_before: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)  # release back-off
     releases: Mapped[int | None] = mapped_column()
+    # Automatic retries of this job after temporary failures (tiers/retries.py).
+    retries: Mapped[int | None] = mapped_column()
     wait_reason: Mapped[str | None] = mapped_column(String(300))
     staging: Mapped[str | None] = mapped_column(String(200))  # this claim's staging folder
     # Whether this claim can have changed files it guards on the serving tier (issue 276).
