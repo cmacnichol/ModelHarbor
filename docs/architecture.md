@@ -88,7 +88,17 @@ A build also knows the commit it was made from. The wheel build hook asks Git, a
 | the build did not record it | A wheel or image built without Git and without the variable. `uv build` without `--wheel` is one: it builds the wheel from a source archive |
 | with uncommitted changes (beside a commit) | The checkout had changes that are not in that commit |
 
-It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`<version>+<commit>`). Nothing is looked up outside: ModelHarbor does not check whether a newer version exists.
+It is shown by `--version` of `modelharbor`, `modelharbor-agent` and `modelharbor-mcp`, `GET /api/health` (`version`, `commit`, `commit_note`), the Agents page and `GET /api/agents` for the service and each host agent ([host-agent.md](host-agent.md), "Agents page"), and the MCP server's handshake (`<version>+<commit>`). The sidebar of the UI shows the version on every page, beside a link to the repository (`agents.repo_url`, so a fork can point to its own). ModelHarbor looks outside for a newer version only with the release check on.
+
+### Release check
+
+Off by default, and switched on the Settings page (`PUT /api/settings/release-check`, setting key `release_check`; with an admin token set or sign-in configured, a change needs one of them). While it is off, ModelHarbor does not contact the repository for it. It only tells you of a newer release and never installs one. It is not the update check, which looks for newer commits of a model ([tiering.md](tiering.md), "Update check").
+
+- **What is read** (`release.py`): the version tags of `agents.repo_url`, over git's HTTP protocol (`GET <repo_url>.git/info/refs?service=git-upload-pack`), with no credentials. GitHub and other git hosts answer it alike. The repository publishes tags, not GitHub releases.
+- **When**: at the first worker pass after it is switched on, then once a week, on the worker's thread and never in a request. A changed `repo_url` is checked at once.
+- **What counts**: tags `vX.Y.Z` and `vX.Y.ZrcN` that are later than the running version. A release candidate is told of later candidates and final releases, a final release of final releases only.
+- **Where it shows**: in the sidebar, the version with a link to `<repo_url>/releases/tag/<tag>`. `GET /api/health` carries it as `newer_release` (`version`, `url`), else `null`.
+- **When the repository cannot be reached**: no notice and no error in the UI; the service's log says so at level info, and the next try is a week later. What an earlier check found stays.
 
 ### Schema version
 

@@ -123,7 +123,7 @@ Host agents (docs/host-agent.md). Each value is sent to agents with `hello`.
 | `agents.engine_interval_s` | `float` | `15` | how often an agent reads its engines |
 | `agents.max_backoff_s` | `float` | `900` | longest wait before a released job is handed out again |
 | `agents.min_protocol` | `int` | `5` | Agents below this are refused (`426`). Never below spec.MIN_PROTOCOL (5): an older agent reads a tier's path as the model folder itself. |
-| `agents.repo_url` | `str` | `"https://github.com/cmacnichol/ModelHarbor"` | Where the Agents page sends someone installing an agent (issue 143): the public repository, and the git tag of the release this service runs. With no tag the page points at the default branch and says so. |
+| `agents.repo_url` | `str` | `"https://github.com/cmacnichol/ModelHarbor"` | The public repository: the sidebar links to it, the release check reads its version tags, and the Agents page sends someone installing an agent to it (issue 143), at the git tag of the release this service runs. With no tag that page points at the default branch and says so. |
 | `agents.release_tag` | `str \| null` | `null` |  |
 
 ## `oidc`

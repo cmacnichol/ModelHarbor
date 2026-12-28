@@ -65,6 +65,7 @@ The inference engines the agents watch, grouped by host, with what each has load
 - **Move requests**: for each kind of requester (the UI, an API client, an agent, an MCP client), whether a request is approved at once or waits for you: [tiering.md](../tiering.md), "Move requests".
 - **Inference host memory**: the memory budget the fit badge reads: [model-browser.md](../model-browser.md), "Fit badge".
 - **Assistant provider**: where the assistant's LLM calls go: [architecture.md](../architecture.md), "The assistant's provider".
+- **Release check**: once a week, look for a newer ModelHarbor and show a notice in the sidebar; off by default: [architecture.md](../architecture.md), "Release check".
 - **MCP clients and the assistant**: whether notes and tags reach MCP clients and the assistant, and whether MCP clients may report usage: [tiering.md](../tiering.md), "Move requests".
 
 A value saved here overrides `harbor.yml` until you reset it ([ADR 0005](../adr/0005-ui-settings-override-harbor-yml.md)). The file's keys and defaults: [configuration reference](../reference/config.md).
