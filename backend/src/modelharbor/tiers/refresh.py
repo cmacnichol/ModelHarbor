@@ -10,9 +10,10 @@ import hashlib
 import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 
 from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.catalog import limits
 from modelharbor.catalog.models import (
@@ -25,6 +26,7 @@ from modelharbor.catalog.models import (
     TierRole,
     utcnow,
 )
+from modelharbor.sources.variants import build_folder
 
 
 @dataclass
@@ -35,13 +37,23 @@ class Refresh:
 
 
 def placements(session: Session) -> dict[str, tuple[str, str]]:
-    """Only verified MLX placements from successful serving transfers still present."""
-    rows = session.execute(select(Copy.discovery_id, Tier.name, Copy.path)
+    """Only verified MLX placements from successful serving transfers still present, of
+    builds oMLX can list."""
+    rows = session.execute(select(Copy.discovery_id, Tier.name, Copy.path, Artifact)
                            .join(Tier, Tier.id == Copy.tier_id)
                            .join(Artifact, Artifact.id == Copy.artifact_id)
                            .where(Tier.role == TierRole.serving, Artifact.format == "mlx",
-                                  Copy.state == CopyState.verified, Copy.discovery_id.is_not(None)))
-    return {key: (tier, path) for key, tier, path in rows}
+                                  Copy.state == CopyState.verified, Copy.discovery_id.is_not(None))
+                           .options(selectinload(Artifact.files)))
+    return {key: (tier, path) for key, tier, path, artifact in rows if _listable(artifact)}
+
+
+def _listable(artifact: Artifact) -> bool:
+    """Whether oMLX can list this build at all: it takes a folder for a model only when that
+    folder itself holds a `config.json` (seen in 0.8.9). An image model that keeps each part
+    in a folder of its own has none, and waiting for it would never end (issue 386)."""
+    files = {f.path for f in artifact.files}
+    return str(PurePosixPath(build_folder(files) or "") / "config.json") in files
 
 
 def named_door(engine: str, listed: Iterable[object] | None) -> str | None:
