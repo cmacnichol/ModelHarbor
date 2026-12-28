@@ -72,6 +72,15 @@ const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
 const textMatches = (a: Artifact, text: string) =>
   [a.label, a.repo, a.note ?? "", ...a.tags].some((s) => s.toLowerCase().includes(text));
 
+// Who published the model: the owner part of its repository name. A local artifact has no
+// source, so no author.
+export function authorOf(a: Artifact): string | null {
+  const slash = a.repo.indexOf("/");
+  return slash > 0 && !a.repo.startsWith("local/") ? a.repo.slice(0, slash) : null;
+}
+// A model without an author sorts as an empty one, as a model of unknown size sorts smallest.
+export const byAuthor = (a: Artifact, b: Artifact) => (authorOf(a) ?? "").localeCompare(authorOf(b) ?? "");
+
 // Visibility is applied separately so the page can also count the models before filtering.
 export function matches(a: Artifact, f: Filters): boolean {
   const text = f.text.trim().toLowerCase();
@@ -124,9 +133,9 @@ export const distinct = (values: (string | null)[]) =>
   [...new Set(values.filter((v): v is string => v !== null && v !== ""))].sort((a, b) => a.localeCompare(b));
 
 // ---- the URL: `#library?format=gguf&tier=nas-flash&is=held&min=10&sort=size&desc=1`
-export type SortKey = "alias" | "size" | "last_used" | "requests";
+export type SortKey = "alias" | "author" | "size" | "last_used" | "requests";
 export interface SortState { key: SortKey; desc: boolean }
-const SORT_KEYS: SortKey[] = ["alias", "size", "last_used", "requests"];
+const SORT_KEYS: SortKey[] = ["alias", "author", "size", "last_used", "requests"];
 
 export function toQuery(f: Filters, sort: SortState | null, showRemoved = false): string {
   const p = new URLSearchParams();
