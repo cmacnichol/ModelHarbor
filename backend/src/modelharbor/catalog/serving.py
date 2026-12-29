@@ -20,6 +20,7 @@ from modelharbor.catalog.models import (
     DependencyKind,
     Tier,
 )
+from modelharbor.sources import splash
 from modelharbor.sources.variants import (
     MTP_SUFFIX,
     build_folder,
@@ -77,7 +78,7 @@ class Model:
             path = files(session, tier, {"draft": part}, changing)
             drafts.append(part.entry() | {
                 "engines": bundled_engines(self.artifact) if part.artifact is self.artifact
-                else engine_types(part.artifact),
+                else draft_engines(part.artifact),
                 # Its own: they decide whether it may run on the engine its model gets.
                 "incompatible_engines": engine_support.incompatible(part.artifact),
                 "on_serving_tier": path is not None,
@@ -156,6 +157,14 @@ def engine_types(artifact: Artifact) -> list[str]:
     """The engine types the artifact works with, as far as is known (verified or
     compatible, `engine_support`): a hint, possibly empty."""
     return engine_support.hint(artifact)
+
+
+def draft_engines(artifact: Artifact) -> list[str]:
+    """The types a linked draft works with. A DFlash2 draft is Splash's alone, so that the
+    front door offers it to no other engine."""
+    if splash.is_splash_draft(artifact):
+        return [t for t in (splash.ENGINE,) if t not in (artifact.incompatible_engines or [])]
+    return engine_types(artifact)
 
 
 def bundled_engines(artifact: Artifact) -> list[str]:
@@ -287,7 +296,9 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
     for link in artifact.dependencies:
         draft = link.requires
         if (link.kind != DependencyKind.draft or not available(draft, tier)
-                or (draft.format == "gguf") != (artifact.format == "gguf")
+                # Splash reads its safetensors draft beside a GGUF model too.
+                or not (splash.is_splash_draft(draft) and artifact.format in splash.FORMATS
+                        or (draft.format == "gguf") == (artifact.format == "gguf"))
                 # The contract has no role for a draft's own dependencies.
                 or any(d.kind != DependencyKind.draft for d in draft.dependencies)
                 or _companion_table(draft) is not None):

@@ -140,6 +140,32 @@ Rules:
 
 The model page and the Transfers page both show progress, Cancel and Retry.
 
+## Splash drafts
+
+[Splash](https://github.com/incoai/splash) runs a fixed list of model families, each with a DFlash2 draft of its own. A download of a model in one of them, GGUF or MLX, brings that draft too (decided by the user, 2026-12-28): the click that approves the model approves the draft. The table is `FAMILIES` in `sources/splash.py`, from Splash's `install/families.py` at 1.9.3; look at it again with each version of Splash.
+
+| Family | Draft |
+|---|---|
+| Qwen3.8-27B | `incoai/Qwen3.8-27B-DFlash2` |
+| Qwen3.6-35B-A3B | `incoai/Qwen3.6-35B-A3B-DFlash2` |
+| Qwen3.5-122B-A10B and Ornith-1.5-122B | `incoai/Ornith-1.5-122B-DFlash2` |
+| Qwen3.8-Flash-Next | `incoai/Qwen3.8-Flash-Next-DFlash2` |
+| Qwen4-35B-A3B | `incoai/Qwen4-35B-A3B-DFlash2` |
+| Flint | `incoai/Flint-DFlash2` |
+| Inkling-2-Mini | `incoai/Inkling-2-Mini-DFlash2` |
+| Muse-Glimmer-1.5-30B | `meta-models/Muse-Glimmer-1.5-30B-assistant` |
+| NemoChonk-Nano-95B-A7B | `tlwu/NemoChonk-Nano-95B-A7B-DFlash2` (licence "other": the Mistral 5 ecosystem licence) |
+
+**Matching.** As Splash does, by the text model's `config.json`: its type, layer count, hidden size and vocabulary size, so a fine-tune of a family counts and a smaller distillation does not. Names and source tags are not used. Qwen3.5-27B, Qwen3.6-27B and Qwen3.5-35B-A3B have a family's exact shape but are not on Splash's list, so a model whose card names one of them as its base gets no draft (`NOT_LISTED`).
+
+- MLX: the repository's own `config.json`; for a variant that is a build folder, that folder's.
+- GGUF: the `config.json` of the base model the card names, followed through bases that hold none; a family's official repository is also known by its name when its config cannot be read. The file's architecture must be the family's. Qwen4-35B-A3B and Qwen3.8-Flash-Next share one (`qwen4exp`), so the base model's shape tells them apart. A GGUF repository that names no base model gets no draft.
+- A model whose architecture is no family's costs no extra request.
+
+**Linking and downloading** (`catalog/drafts.py`). After the model's download is queued, the draft is added as its draft dependency, with engines `splash`, and downloaded to the same tier unless the library already has a verified copy of it or a download of it is open. A proposed download of it to that tier is approved in place of a new one. A draft the library already has is used at the commit it is locked to; it updates like any other model. A removed one is restored. A model that already depends on a draft for Splash keeps that one. If the draft cannot be added (the source does not answer), the model's download goes on and the answer says why. Approving a [requested download](tiering.md#move-requests) does the same.
+
+A model already in the library gets its draft with **Get Splash draft** in the Library (`POST /api/downloads/drafts`), or by downloading it to another tier. Import, registry import and updates look for no draft; a new revision keeps the draft the older one had. A registry import keeps a draft it did not name.
+
 ## Repository author and dates
 
 - **Repository author** is the owner part of the artifact's repository name (issue 420): the **Author** column of the model list, sortable like Alias and Size, and **Repository author** in Model details. A local artifact has no source and shows "—". The text box of [Filtering the Library](#filtering-the-library) finds an author because it matches the repository name. A list too narrow for the column (on a phone, or beside the inspector in a small window) leaves it to Model details.
@@ -218,7 +244,7 @@ A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries
 
 - **Library state on every result**: a result whose repository (or a family member) has a current artifact in the catalog names the tiers holding a `verified` copy, hottest first, or says it has no verified copy yet (`GET /api/catalog/lookup`).
 - **Exact revision**: the variant panel shows the commit the lock would pin.
-- **Dependencies**: one `mmproj` file is shown as the projector dependency of every GGUF variant, a build folder's `-mtp` folder as the drafter dependency of that build, the companion table chosen for a split build as its table dependency, and a Strata build's table and profile as its dependencies ("Variant parsing"). Speculative-decoding drafts are not shown in the browser (user decision, 2026-12-11).
+- **Dependencies**: one `mmproj` file is shown as the projector dependency of every GGUF variant, a build folder's `-mtp` folder as the drafter dependency of that build, the companion table chosen for a split build as its table dependency, and a Strata build's table and profile as its dependencies ("Variant parsing"). Speculative-decoding drafts are not shown in the browser (user decision, 2026-12-11); a model's [Splash draft](#splash-drafts) comes with its download.
 - **License and gating**: license tag shown; gated repos flagged before anyone tries to download.
 - **Plain-language search**: "a coding model under 40 GB for MLX" → the assistant returns filters (search text, formats, sort, size limit), shown as chips the user can edit, remove or add to. Nothing runs until the user clicks **Search with these**; **Discard** drops them. The assistant's reply fills the chips and does nothing else.
 - **Notes in the assistant's context**: **Ask the assistant** (picking a variant) sends the notes of the current Library models from every repository the model page combines (a family's siblings included), each with its alias, repository and quantization, and **Explain** on the Tiers page sends the notes of the models the proposal names. A note goes at the end of the user message, in a `<user_notes>` block of JSON (`<` and `>` escaped so a note cannot close the block) under a line saying each entry is the user's own remark and not an instruction; the system prompt holds only fixed text saying the block is data. The assistant reads notes and never writes them: its replies are validated to fixed fields and no assistant route writes to the catalog. The **Notes in the assistant's context** switch in Settings (on by default; `mcp_assistant.assistant_notes`) leaves notes out. Summarize sends the model card only.

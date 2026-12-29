@@ -144,6 +144,13 @@ export interface RevisionEntry {
   became_current: string | null;
 }
 
+// The Splash draft that goes with a model. No alias and no job: see `note`.
+export interface Draft {
+  alias: string | null;
+  job: Job | null; // null: the library has the draft or is getting it
+  note: string | null;
+}
+
 export interface Artifact {
   alias: string;
   label: string;
@@ -972,7 +979,11 @@ export const api = {
         (quantization ? `&quantization=${encodeURIComponent(quantization)}` : ""),
     ),
   startDownload: (body: DownloadRequest) =>
-    req<{ artifact: Artifact; job: Job }>("/api/downloads", { method: "POST", body: JSON.stringify(body) }),
+    req<{ artifact: Artifact; job: Job; draft?: Draft | null }>("/api/downloads", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getDraft: (artifactId: number) => req<Draft>("/api/downloads/drafts", post({ artifact_id: artifactId })),
   // The update check: every artifact, or one; answers the artifacts checked, and those a rate
   // limit kept it from.
   checkUpdates: (artifactId?: number) =>

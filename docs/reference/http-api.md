@@ -661,6 +661,16 @@ Body (application/json): [DownloadIn](#downloadin)
 
 Answers: `201` [DownloadOut](#downloadout) (application/json).
 
+### `POST /api/downloads/drafts`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Get the Splash draft of a model the library already has. The click approves the draft's download.
+
+Body (application/json): [DraftIn](#draftin)
+
+Answers: `200` [DraftOut](#draftout) (application/json).
+
 ### `GET /api/downloads/options`
 
 Access: open (a read).
@@ -1312,6 +1322,7 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 |---|---|---|---|
 | `artifact` | [ArtifactOut](#artifactout) | yes |  |
 | `job` | [JobOut](#jobout) | yes |  |
+| `draft` | [DraftOut](#draftout) \| null | no |  |
 
 ### DownloadRequestIn
 
@@ -1327,6 +1338,23 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `projector` | string \| null | no |  |
 | `tier` | string \| null | no |  |
 | `source` | "api" \| "mcp" | no | `"api"` |
+| `note` | string \| null | no |  |
+
+### DraftIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `artifact_id` | integer | yes |  |
+| `tier_id` | integer \| null | no |  |
+
+### DraftOut
+
+The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash has none for it.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `alias` | string \| null | no |  |
+| `job` | [JobOut](#jobout) \| null | no |  |
 | `note` | string \| null | no |  |
 
 ### EngineSupportOut

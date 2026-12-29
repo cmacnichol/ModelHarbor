@@ -130,6 +130,8 @@ One interface to:
 - Sign-in (issue 375): verified on 2026-12-27 with Authentik 2025.10.4 over http on one machine. Not verified: https with its `__Host-` cookies, a reverse proxy, and another provider.
 - Schema changes: versioned migrations since 2026-12-26 (issue 343; [architecture.md](architecture.md#schema-version)). The installation in use was upgraded on 2026-12-27 (SQLite). Migration `0002` ran on 2026-12-27 on a PostgreSQL 18 copy of a library in use, and changed only what it should. The earlier build refused the result, and ran on a restored dump from before. Not verified: the upgrade of the PostgreSQL database in use itself.
 
+- Splash drafts (2026-12-28): matching was written from Splash 1.9.3's table and the official `config.json` files, and tested against a stand-in source only. Not verified: a real download, and Splash loading a linked draft through Berth with a GGUF or an MLX model. The NemoChonk base repository was not readable, so its shape is taken from its draft. Berth's own notes on Splash list the families of 1.9.2, without NemoChonk.
+
 ## Known gaps and implementation notes
 
 Individual entries distinguish built features from remaining work.
@@ -153,6 +155,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-28 | Decided by the project owner: every download of a model Splash supports, GGUF or MLX, **links and downloads its DFlash2 draft**, and a model already in the library can get it ([model-browser.md](model-browser.md#splash-drafts)). The front door is offered it for `splash` alone. Tested against a stand-in source; not run against Hugging Face, a real Berth or a real Splash |
 | 2026-12-28 | Issues 400, 401 and 403, built before issue 399 at the project owner's word: the MCP tools `set_note`, `set_tags`, `rename_tag`, `delete_tag`, `hold_revision`, `protect_model` (set only) and `check_updates` ([tiering.md](tiering.md), "Move requests"). A note or tags the user keeps from MCP clients are not replaced. Issue 403's engine refresh has no tool: it approves an oMLX reload that unloads every loaded model, which needs the user's own approval (review of pull request 430). It is issue 433, low priority: an optional capability behind a setting, off by default. Until issue 399 is built there is no read-only key: every MCP server that holds the admin token has these tools. Not tried with a live MCP client. |
 | 2026-12-28 | Issue 359: the Windows job of CI is on again, now that the tests run one worker per CPU. No release checklist step runs them by hand any more. |
 | 2026-12-28 | Issue 422, decided by the project owner: a transfer job that failed for a **temporary** reason (network, timeout, source `429` or `5xx`, lost agent) is queued again by itself, at most 3 times, and never after files started being placed or deleted ([tiering.md](tiering.md#automatic-retries)). Migration `0003` adds `transfer_job.retries`. For `1.0.0rc5`. Unit-tested on Windows with temporary folders and a stand-in source; no real network failure or lost agent was provoked. |

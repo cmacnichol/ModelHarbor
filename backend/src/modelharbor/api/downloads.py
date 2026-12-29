@@ -16,7 +16,7 @@ from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source
-from modelharbor.catalog import limits, updates
+from modelharbor.catalog import drafts, limits, updates
 from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
@@ -38,7 +38,7 @@ from modelharbor.catalog.registry import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.sources.base import Source, VariantInfo
+from modelharbor.sources.base import ModelDetail, Source, VariantInfo
 from modelharbor.sources.variants import is_projector, is_table
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
@@ -73,9 +73,31 @@ class DownloadIn(BaseModel):
     new_alias: bool = False
 
 
+class DraftOut(BaseModel):
+    """The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash has
+    none for it."""
+
+    alias: str | None = None
+    job: JobOut | None = None   # None: the library has the draft or is getting it
+    note: str | None = None     # why it was not added
+
+
 class DownloadOut(BaseModel):
     artifact: ArtifactOut
     job: JobOut
+    draft: DraftOut | None = None
+
+
+class DraftIn(BaseModel):
+    artifact_id: int
+    tier_id: int | None = None   # destination; the default tier when omitted
+
+
+def draft_out(added: drafts.Added | None, cfg: Settings) -> DraftOut | None:
+    if added is None:
+        return None
+    return DraftOut(alias=added.alias, note=added.note,
+                    job=job_out(added.job, cfg) if added.job else None)
 
 
 class TierChoice(BaseModel):
@@ -116,7 +138,7 @@ def options(session: SessionDep, cfg: SettingsDep, repo: str = "",
 
 def _variant(
     session: Session, src: Source, body: DownloadIn,
-) -> tuple[VariantInfo, str, str | None, SourceType]:
+) -> tuple[VariantInfo, str, str | None, SourceType, ModelDetail]:
     """The variant asked for, its commit, its licence and its model type. One the library
     has under another format label comes under that label, so the download goes to that
     entry, as an update of it does, and not to a second one for the same files."""
@@ -137,7 +159,7 @@ def _variant(
     revision = v.revision or detail.revision
     if not revision:
         raise HTTPException(502, f"the source gave no commit for {repo}")
-    return v, revision, detail.license, SourceType(src, detail)
+    return v, revision, detail.license, SourceType(src, detail), detail
 
 
 def _with_table(repo: str, v: VariantInfo, table: str | None) -> VariantInfo:
@@ -255,7 +277,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         assign = session.get(Tier, body.assignment)
         if assign is None:
             raise HTTPException(404, f"no tier {body.assignment}")
-    v, revision, license_, kind = _variant(session, src, body)
+    v, revision, license_, kind, detail = _variant(session, src, body)
 
     # The current entry this download moves to another commit, if any: then it is an update,
     # and the click approves replacing the older revision on every tier (rule 12).
@@ -317,8 +339,25 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         art.personal_use = body.personal_use
     job = jobq.queue_download(session, art, tier, row)
     session.commit()
+    added = drafts.add(session, src, art, tier, detail)
     wake(request)
-    return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg))
+    return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg),
+                       draft=draft_out(added, cfg))
+
+
+@router.post("/drafts", response_model=DraftOut)
+def get_draft(body: DraftIn, request: Request, session: SessionDep, cfg: SettingsDep,
+              src: SourceDep) -> DraftOut:
+    """Get the Splash draft of a model the library already has. The click approves the
+    draft's download."""
+    art = session.get(Artifact, body.artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {body.artifact_id}")
+    if art.removed or art.superseded:
+        raise HTTPException(409, f"{art.label} is not a current model of the library")
+    added = drafts.add(session, src, art, _tier(session, body.tier_id))
+    wake(request)
+    return draft_out(added, cfg) or DraftOut(note="Splash has no draft for this model")
 
 
 class DownloadRequestIn(BaseModel):
@@ -353,7 +392,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
                       alias=body.alias, table=body.table, projector=body.projector)
-    v, revision, license_, kind = _variant(session, src, want)
+    v, revision, license_, kind, _ = _variant(session, src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:

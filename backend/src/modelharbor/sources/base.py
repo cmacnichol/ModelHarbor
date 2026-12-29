@@ -257,6 +257,17 @@ class Source(Protocol):
         `fill_model_type`."""
         ...
 
+    def repo_config(self, repo: str, revision: str | None,
+                    path: str = "config.json") -> dict | None:
+        """The repository's `config.json`, or a build folder's at `path`; None when there is
+        none. Optional, with
+        `base_models`: `catalog/drafts.py` finds no family by them without."""
+        ...
+
+    def base_models(self, repo: str) -> list[str]:
+        """The base models the repository's card names."""
+        ...
+
     def revisions(self, repo: str, limit: int | None = None) -> list[str]:
         """The repository's commits, newest first; with `limit`, at most that many, read
         without listing the rest."""
