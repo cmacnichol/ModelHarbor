@@ -18,6 +18,7 @@ import LibraryFilters from "../components/LibraryFilters";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
+import SplashDraft from "../components/SplashDraft";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
 import { partialArchive } from "../archiveCopy";
@@ -393,6 +394,9 @@ export default function Library({ visible, feed, onAddress }: {
         )}
         {noArchive && <p className="small warn-text">{noArchive}</p>}
         {(a.choose_projector?.length ?? 0) > 1 && <ProjectorChoice key={`projector-${a.id}`} artifact={a} onChosen={load} />}
+        {(a.format === "gguf" || a.format === "mlx") && a.role !== "draft" && !a.superseded && !a.removed && (
+          <SplashDraft key={`draft-${a.id}`} artifact={a} onDone={load} />
+        )}
         <RevisionHistory key={a.id} artifact={a} />
         <h3>Copies</h3>
         <div className="tier-cell">

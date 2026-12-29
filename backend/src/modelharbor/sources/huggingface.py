@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice, zip_longest
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from huggingface_hub import HfApi
@@ -508,6 +509,35 @@ class HuggingFaceSource:
         pages = paginate(f"{self.endpoint}/api/models/{repo}/commits/main", params={},
                          headers=build_hf_headers(token=self.token))
         return [str(item["id"]) for item in islice(pages, max(limit, 0))]
+
+    def repo_config(self, repo: str, revision: str | None = None,
+                    path: str = "config.json") -> dict | None:
+        """The repository's `config.json` at `path`, or None when it has none."""
+        url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/{quote(path)}"
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        with _reading(repo, revision):
+            r = httpx.get(url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S)
+            if r.status_code == 404:
+                return None
+            if r.status_code in (401, 403):
+                raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
+            if r.status_code >= 400:
+                raise SourceUnavailable(
+                    f"the source did not answer for {repo} (HTTP {r.status_code})",
+                    repo, revision)
+            try:
+                config = r.json()
+            except ValueError:
+                return None
+            return config if isinstance(config, dict) else None
+
+    def base_models(self, repo: str) -> list[str]:
+        """The base models the repository's card names."""
+        with _reading(repo):
+            info = self.api.model_info(repo, expand=["cardData"], timeout=BASE_TIMEOUT_S)
+        card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
+        base = card.get("base_model") or []
+        return [base] if isinstance(base, str) else list(base)
 
     def card(self, repo: str, revision: str | None = None) -> str:
         """The README at `revision` (default: main), or "" when the repository has none."""

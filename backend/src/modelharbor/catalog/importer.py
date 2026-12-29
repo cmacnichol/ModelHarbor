@@ -27,6 +27,7 @@ from modelharbor.catalog.models import (
     TierRole,
     utcnow,
 )
+from modelharbor.sources import splash
 from modelharbor.sources.variants import gguf_quant, is_projector, mlx_quant
 from modelharbor.tiers.paths import copy_folder
 
@@ -401,7 +402,9 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             continue
         # The draft dependency follows the draft alias to its current artifact.
         for d in list(art.dependencies):
-            if d.kind == DependencyKind.draft and d.requires_id != dep.id:
+            if (d.kind == DependencyKind.draft and d.requires_id != dep.id
+                    # Added by ModelHarbor, not by the registry (catalog/drafts.py).
+                    and not splash.is_splash_draft(d.requires)):
                 art.dependencies.remove(d)
         if not any(d.requires_id == dep.id for d in art.dependencies):
             art.dependencies.append(Dependency(requires_id=dep.id, kind=DependencyKind.draft))

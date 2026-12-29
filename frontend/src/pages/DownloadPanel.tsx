@@ -12,6 +12,7 @@ import {
   type Variant,
 } from "../api";
 import HeldOffer from "../components/HeldOffer";
+import { draftText } from "../draftText";
 
 const OPEN = ["queued", "running", "cancelling"];
 
@@ -38,6 +39,7 @@ export default function DownloadPanel({
   const [personal, setPersonal] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<string | null>(null); // what the last click did about a Splash draft
   const [held, setHeld] = useState<HeldRefusal | null>(null); // the last click met a held entry
   const [busy, setBusy] = useState(false);
   const artifactId = useRef<number | null>(null);
@@ -59,6 +61,7 @@ export default function DownloadPanel({
     setJob(null);
     setError(null);
     setHeld(null);
+    setDraft(null);
     artifactId.current = existing?.id ?? null;
     setAlias(existing?.alias ?? "");
     setAssignment(existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic");
@@ -119,6 +122,7 @@ export default function DownloadPanel({
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;
       setJob(out.job);
+      setDraft(out.draft ? draftText(out.draft) : null);
     });
 
   if (!options) return error ? <div className="error">{error}</div> : <div className="muted small">Loading tiers…</div>;
@@ -300,6 +304,7 @@ export default function DownloadPanel({
           Downloaded to <span className="mono">{job.tier}</span> and verified.
         </p>
       )}
+      {draft && <p className="small muted">{draft}</p>}
       {held && (
         <HeldOffer
           key={held.requested}
