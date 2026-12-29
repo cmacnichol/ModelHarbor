@@ -30,6 +30,7 @@ from modelharbor.catalog.models import (
     TransferJob,
 )
 from modelharbor.catalog.registry import (
+    ASKED,
     EntryError,
     pick_entry,
     resolve_entry,
@@ -372,7 +373,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     kind.ask(before)
     try:
         art = resolve_entry(session, v.repo, v, revision, license_, body.alias,
-                            note=f"Requested by {asked_by}.")
+                            note=f"{ASKED}{asked_by}.")
     except EntryError as e:
         session.rollback()
         raise HTTPException(e.status, e.payload()) from e

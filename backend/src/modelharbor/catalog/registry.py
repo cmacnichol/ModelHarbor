@@ -120,6 +120,20 @@ def folder_for(session: Session, repo: str, revision: str) -> str:
     raise EntryError(409, f"no free folder for {repo} at {revision}")
 
 
+ADDED = "Added from the model browser."
+FOUND = "Imported from files found on a tier."
+ASKED = "Requested by "    # and by whom
+
+
+def named_by_default(art: Artifact) -> bool:
+    """Whether `art` names oMLX only because its format's default was filled in (`new_entry`):
+    a download, a download request or an import made it, by its remark (a registry import
+    writes its own), and the user set no engine type."""
+    ours = art.notes in (ADDED, FOUND) or (art.notes or "").startswith(ASKED)
+    return (ours and art.format != "gguf" and list(art.engines or []) == ["omlx"]
+            and not art.compatible_engines and not art.incompatible_engines)
+
+
 def new_entry(session: Session, alias: str, format_: str, folder: str,
               engines: list[str] | None = None) -> Artifact:
     """A new registry entry under `alias`, to live in the library folder `folder`. Refused
@@ -165,7 +179,7 @@ def check_held(session: Session, same: Artifact | None, revision: str) -> None:
 
 def resolve_entry(session: Session, repo: str, v: VariantInfo, revision: str,
                   license_: str | None, alias: str | None = None, older: bool = False,
-                  note: str = "Added from the model browser.",
+                  note: str = ADDED,
                   new_alias: bool = False) -> Artifact:
     """The registry entry for this exact variant and commit: the one that exists, a new
     revision of it, or a new entry. `older` says the commit is older than the entry's own:

@@ -5,13 +5,16 @@ and found no type. In order: the task the repository names itself, else the type
 recorded, else its base model's task. So a source that cannot be read, or names no task any
 more, never clears a type. For display and search, and for one decision about copies: with
 the update rule on automatic, an update `asks_first` for an embedding model (tiers/
-apply_update.py). Nothing else that decides about copies or serving reads it.
+apply_update.py). For one about engines: an image or video model has no default engine but
+as GGUF (catalog/engine_support.py). Nothing else that decides about copies or serving
+reads it.
 """
 
 from __future__ import annotations
 
 from modelharbor.catalog.models import Artifact
 from modelharbor.sources.base import ModelDetail, Source, read_base_type
+from modelharbor.sources.engine_hint import has_default
 from modelharbor.sources.model_type import ModelType
 
 
@@ -63,4 +66,18 @@ class SourceType:
         return art.model_type if kind is None else kind
 
     def record(self, art: Artifact) -> None:
+        """Set the type on `art`, and the engines that follow from it."""
         art.model_type = self.of(art)
+        self._engines(art)
+
+    def _engines(self, art: Artifact) -> None:
+        """An image or video model that names oMLX only as its format's default names what the
+        source's files are for instead, or no engine (issue 436): a new entry gets the default
+        before its type is known, and one from before the hint kept it."""
+        from modelharbor.catalog import registry, updates  # they import this module
+
+        if has_default(art.format, art.model_type) or not registry.named_by_default(art):
+            return
+        found = updates.variant_for(art, self._detail.variants)
+        if found is not None:
+            art.engines = list(found.engines)
