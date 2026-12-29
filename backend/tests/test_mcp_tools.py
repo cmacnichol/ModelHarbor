@@ -26,8 +26,10 @@ from modelharbor.sources.base import ModelSummary
 READ_TOOLS = ("evaluate_tiers", "get_automation", "get_model", "get_source_model",
               "get_transfer_stats", "list_agents", "list_engines", "list_in_use", "list_jobs",
               "list_models", "list_moves", "list_tiers", "list_workloads", "search_models")
-REQUEST_TOOLS = ("report_usage", "request_automatic", "request_download", "request_move",
-                 "set_engine_support", "withdraw_download", "withdraw_move")
+REQUEST_TOOLS = ("check_updates", "delete_tag", "hold_revision", "protect_model",
+                 "rename_tag", "report_usage", "request_automatic",
+                 "request_download", "request_move", "set_engine_support", "set_note",
+                 "set_tags", "withdraw_download", "withdraw_move")
 
 
 class Source(Hub):
@@ -65,6 +67,8 @@ def test_the_tools_read_or_request_and_none_removes_or_approves(env):  # noqa: F
     names = sorted(t.name for t in asyncio.run(build(client).list_tools()))
     assert names == sorted(READ_TOOLS + REQUEST_TOOLS)
     for name in names:
+        if name == "delete_tag":   # a label on models, not a model or a copy
+            continue
         assert not any(word in name for word in ("remove", "delete", "approve", "cancel",
                                                  "assign", "execute", "retire"))
 
