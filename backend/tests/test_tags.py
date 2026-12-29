@@ -260,10 +260,11 @@ def test_mcp_reads_tags_under_its_switch(env):  # noqa: F811
     assert seen()["m"]["tags"] == ["coding"]
 
 
-def test_no_mcp_tool_takes_a_tag(env):  # noqa: F811
+def test_only_the_tag_tools_take_a_tag(env):  # noqa: F811
     for tool in asyncio.run(build(env[0]).list_tools()):
         params = set((tool.input_schema or {}).get("properties", {}))
-        assert not any("tag" in p for p in params), (tool.name, params)
+        if tool.name not in ("set_tags", "rename_tag", "delete_tag"):
+            assert not any("tag" in p for p in params), (tool.name, params)
 
 
 def _data(prompt: str) -> list[dict]:

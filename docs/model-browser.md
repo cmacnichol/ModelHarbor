@@ -171,7 +171,7 @@ The inspector's **Model card** link opens the selected model's page at the commi
 
 ## Tags
 
-The user groups models with **tags**, their own short labels (issues 252 to 255). They follow the rules of the note: only the user's own actions write them, and no trigger, agent, registry import, assistant or MCP client does. What a newer revision and a restored model start with is in "Download" above. Tags belong to Library artifacts only: search results and found models have none.
+The user groups models with **tags**, their own short labels (issues 252 to 255). They follow the rules of the note: only the user's own actions write them, and no trigger, agent, registry import or assistant does. An MCP client writes them for the user ([tiering.md](tiering.md), "Move requests"). What a newer revision and a restored model start with is in "Download" above. Tags belong to Library artifacts only: search results and found models have none.
 
 - **On one model**: the inspector adds and removes tags, offering the ones in use while the user types; the row shows them. `PATCH /api/catalog/artifacts/{id}` takes `tags`, the whole list the model is to have. Changing tags changes no assignment and queues nothing.
 - **Rules** (`catalog/tags.py`): a tag is trimmed, with inner white space as single spaces, and at most 40 characters; a model has at most 20. An empty or over-long tag, or one too many, is refused (`422`) with the reason and nothing changes. Tags compare ignoring case, and a tag already in use anywhere in the library keeps the spelling it has, so adding `Coding` where `coding` exists adds nothing new.

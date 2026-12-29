@@ -57,14 +57,14 @@ def test_list_models_leaves_notes_out_when_the_switch_is_off(env):  # noqa: F811
     assert _call(build(client), "list_models")[0]["note"] == "Best for long context."
 
 
-def test_no_mcp_tool_takes_a_note(env):  # noqa: F811
+def test_only_set_note_takes_a_note(env):  # noqa: F811
     client, _, _ = env
     for tool in asyncio.run(build(client).list_tools()):
         params = set((tool.input_schema or {}).get("properties", {}))
         assert params or tool.name in ("list_tiers", "list_moves", "list_in_use",
                                        "list_engines", "list_workloads", "list_agents",
                                        "evaluate_tiers", "get_automation")
-        assert not any("note" in p for p in params), (tool.name, params)
+        assert tool.name == "set_note" or not any("note" in p for p in params), (tool.name, params)
 
 
 def test_no_other_mcp_tool_writes_to_an_artifact(env):  # noqa: F811
