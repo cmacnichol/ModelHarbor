@@ -129,6 +129,8 @@ One interface to:
 - Sign-in (issue 375): verified on 2026-12-27 with Authentik 2025.10.4 over http on one machine. Not verified: https with its `__Host-` cookies, a reverse proxy, and another provider.
 - Schema changes: versioned migrations since 2026-12-26 (issue 343; [architecture.md](architecture.md#schema-version)). The installation in use was upgraded on 2026-12-27 (SQLite). Migration `0002` ran on 2026-12-27 on a PostgreSQL 18 copy of a library in use, and changed only what it should. The earlier build refused the result, and ran on a restored dump from before. Not verified: the upgrade of the PostgreSQL database in use itself.
 
+- Splash drafts (2026-12-28): matching was written from Splash 1.9.3's table and the official `config.json` files, and tested against a stand-in source only. Not verified: a real download, and Splash loading a linked draft through Berth with a GGUF or an MLX model. The NemoChonk base repository was not readable, so its shape is taken from its draft. Berth's own notes on Splash list the families of 1.9.2, without NemoChonk.
+
 ## Known gaps and implementation notes
 
 Individual entries distinguish built features from remaining work.
@@ -152,6 +154,7 @@ Individual entries distinguish built features from remaining work.
 
 | Date | Change |
 |---|---|
+| 2026-12-28 | Decided by the project owner: every download of a model Splash supports, GGUF or MLX, **links and downloads its DFlash2 draft**, and a model already in the library can get it ([model-browser.md](model-browser.md#splash-drafts)). The front door is offered it for `splash` alone. Tested against a stand-in source; not run against Hugging Face, a real Berth or a real Splash |
 | 2026-12-28 | Issue 422, decided by the project owner: a transfer job that failed for a **temporary** reason (network, timeout, source `429` or `5xx`, lost agent) is queued again by itself, at most 3 times, and never after files started being placed or deleted ([tiering.md](tiering.md#automatic-retries)). Migration `0003` adds `transfer_job.retries`. For `1.0.0rc5`. Unit-tested on Windows with temporary folders and a stand-in source; no real network failure or lost agent was provoked. |
 | 2026-12-28 | Issue 347 checked on the inference host with the project owner's go-ahead: the `basalt` adapter read a running Basalt 0.24.0, and through the running agent the loaded copy's removal preview was refused, with `--model-path` alone and with `--model` and `--model-path` mapped by `models:` ([host-agent.md](host-agent.md), "Basalt"). |
 | 2026-12-28 | Issue 353, decided by the project owner: the older revision's **last copy** is removed once the newer revision is verified on the archive tier, only where no update would replace it in place ([tiering.md](tiering.md), "Guards"). Unit-tested on Windows with temporary folders only. |

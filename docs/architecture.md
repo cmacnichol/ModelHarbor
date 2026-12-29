@@ -35,6 +35,7 @@ flowchart LR
 | `catalog/importer.py` | Import the provisioning repo's registry + lock into the catalog | 0 (registry/lock), 1 (NAS manifests) |
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
+| `catalog/drafts.py`, `sources/splash.py` | A model's Splash draft: the family table, matching, linking and downloading | 2 |
 | `catalog/serving.py` | What the front door may serve, by alias: files per role, required dependencies, matching drafts, exact revisions | Later |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
