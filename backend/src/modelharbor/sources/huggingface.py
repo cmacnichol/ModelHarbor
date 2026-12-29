@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice, zip_longest
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from huggingface_hub import HfApi
@@ -497,9 +498,10 @@ class HuggingFaceSource:
                          headers=build_hf_headers(token=self.token))
         return [str(item["id"]) for item in islice(pages, max(limit, 0))]
 
-    def repo_config(self, repo: str, revision: str | None = None) -> dict | None:
-        """The repository's `config.json`, or None when it has none."""
-        url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/config.json"
+    def repo_config(self, repo: str, revision: str | None = None,
+                    path: str = "config.json") -> dict | None:
+        """The repository's `config.json` at `path`, or None when it has none."""
+        url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/{quote(path)}"
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         with _reading(repo, revision):
             r = httpx.get(url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S)

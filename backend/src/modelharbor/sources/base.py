@@ -257,8 +257,10 @@ class Source(Protocol):
         `fill_model_type`."""
         ...
 
-    def repo_config(self, repo: str, revision: str | None) -> dict | None:
-        """The repository's `config.json`, or None when it has none. Optional, with
+    def repo_config(self, repo: str, revision: str | None,
+                    path: str = "config.json") -> dict | None:
+        """The repository's `config.json`, or a build folder's at `path`; None when there is
+        none. Optional, with
         `base_models`: `catalog/drafts.py` finds no family by them without."""
         ...
 

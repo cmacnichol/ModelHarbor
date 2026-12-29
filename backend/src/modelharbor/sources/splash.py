@@ -84,10 +84,11 @@ def family_of_config(config: dict) -> Family | None:
 
 
 def find_family(source: Source, repo: str, revision: str, format_: str,
-                detail: ModelDetail) -> Family | None:
-    """The family of a variant of `repo`, or None: Splash has no draft for it. Source reads
-    only, and none for a model whose architecture is no family's. Raises SourceError when
-    the source cannot answer."""
+                detail: ModelDetail, folder: str | None = None) -> Family | None:
+    """The family of a variant of `repo`, or None: Splash has no draft for it. `folder` is
+    the build folder the variant's files sit in, if any. Source reads only, and none for a
+    model whose architecture, as the repository states it, is no family's. Raises
+    SourceError when the source cannot answer."""
     if format_ not in FORMATS or any(b.lower() in NOT_LISTED for b in detail.base_model[:1]):
         return None
     arch = (detail.architecture or "").lower()
@@ -95,10 +96,13 @@ def find_family(source: Source, repo: str, revision: str, format_: str,
         if arch and not any(arch in f.gguf for f in FAMILIES):
             return None
     else:
-        if arch and not any(f.model_type == arch.removesuffix("_text") for f in FAMILIES):
+        # The repository states the architecture of its root, not of a build folder.
+        if not folder and arch and not any(
+                f.model_type == arch.removesuffix("_text") for f in FAMILIES):
             return None
-        # An MLX repository's own config says what Splash will read.
-        if (config := _config(source, repo, revision)) is not None:
+        # An MLX build's own config says what Splash will read.
+        path = f"{folder}/config.json" if folder else "config.json"
+        if (config := _config(source, repo, revision, path)) is not None:
             return family_of_config(config)
     found = _by_base(source, repo, detail.base_model)
     if found is not None and format_ == "gguf" and arch and arch not in found.gguf:
@@ -106,12 +110,13 @@ def find_family(source: Source, repo: str, revision: str, format_: str,
     return found
 
 
-def _config(source: Source, repo: str, revision: str | None) -> dict | None:
+def _config(source: Source, repo: str, revision: str | None,
+            path: str = "config.json") -> dict | None:
     read = getattr(source, "repo_config", None)
     if read is None:
         return None
     try:
-        return read(repo, revision)
+        return read(repo, revision, path)
     except (SourceNotFound, SourceGated):
         return None
 

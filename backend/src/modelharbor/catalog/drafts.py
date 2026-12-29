@@ -32,6 +32,7 @@ from modelharbor.sources.splash import (
     find_family,
     is_splash_draft,
 )
+from modelharbor.sources.variants import build_folder
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import removal
 from modelharbor.tiers.store import list_tiers
@@ -72,7 +73,7 @@ def add(session: Session, source: Source, artifact: Artifact, tier: Tier,
                 return None   # a local artifact: there is no card to read
             detail = detail or _repo_detail(source, artifact.repo, artifact.revision)
             family = find_family(source, artifact.repo, artifact.revision, artifact.format,
-                                 detail)
+                                 detail, build_folder(f.path for f in artifact.files))
             if family is None:
                 return None
             draft = _entry(session, source, family, artifact)
@@ -134,9 +135,21 @@ def _download(session: Session, model: Artifact, draft: Artifact, tier: Tier) ->
     open_ = session.scalars(select(TransferJob).join(
         Artifact, TransferJob.artifact_id == Artifact.id).where(
         Artifact.alias == draft.alias, TransferJob.op == jobq.DOWNLOAD,
-        TransferJob.state.in_((*OPEN_JOB_STATES, JobState.proposed)))).first()
+        TransferJob.state.in_(OPEN_JOB_STATES))).first()
     if open_ is not None:
         return Added(draft.alias)
+    # A download still waiting for the user is one this click approves. One that can no
+    # longer be approved, or is for another tier, is left for them.
+    waiting = session.scalars(select(TransferJob).where(
+        TransferJob.artifact_id == draft.id, TransferJob.tier_id == tier.id,
+        TransferJob.op == jobq.DOWNLOAD, TransferJob.state == JobState.proposed,
+        TransferJob.rule.in_((jobq.DOWNLOAD_REQUEST, jobq.REDOWNLOAD)))).first()
+    if waiting is not None:
+        try:
+            jobq.approve(session, waiting)
+            return Added(draft.alias, waiting)
+        except ValueError as e:
+            log.info("job %s was not approved: %s", waiting.id, e)
     row = next((c for c in draft.copies if c.tier_id == tier.id), None)
     job = jobq.queue_download(session, draft, tier, row, reason=f"Splash draft of {model.alias}")
     return Added(draft.alias, job)

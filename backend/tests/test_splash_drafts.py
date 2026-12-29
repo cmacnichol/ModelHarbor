@@ -71,9 +71,10 @@ class SplashHub(Hub):
             license="apache-2.0", architecture=self.architectures.get(repo),
             base_model=self.bases.get(repo, []), variants=[self._variant(repo)])
 
-    def repo_config(self, repo, revision):
+    def repo_config(self, repo, revision, path="config.json"):
         self.asked.append(repo)
-        return self.configs.get(repo)
+        folder = path.rpartition("/")[0]
+        return self.configs.get(f"{repo}/{folder}" if folder else repo)
 
     def base_models(self, repo):
         return self.bases.get(repo, [])
@@ -168,7 +169,7 @@ def test_the_name_alone_matches_nothing():
 def test_an_unreadable_base_is_known_by_its_id():
     hub = SplashHub()
 
-    def gated(repo, revision):
+    def gated(repo, revision, path="config.json"):
         raise SourceGated(f"{repo} is gated", repo)
 
     hub.repo_config = gated
@@ -201,6 +202,15 @@ def test_a_look_alike_splash_does_not_list_has_no_draft(repo, format_):
     hub.bases = {repo: ["org/between"], "org/between": ["Qwen/Qwen3.5-35B-A3B"]}
     if format_ == "gguf":
         assert _find(hub, repo, format_) is None
+
+
+def test_an_mlx_build_folder_is_matched_by_its_own_config():
+    hub = SplashHub()
+    hub.architectures[MLX] = "llama"   # what the root says
+    hub.configs = {MLX: _config("llama", 2, 64, 100), f"{MLX}/mlx-4bit": MOE_35}
+    detail = hub.detail(MLX, None, 0)
+    assert splash.find_family(hub, MLX, "a" * 40, "mlx", detail, "mlx-4bit").draft_repo == DRAFT
+    assert splash.find_family(hub, MLX, "a" * 40, "mlx", detail) is None
 
 
 def test_only_what_splash_serves_is_matched():
@@ -296,6 +306,20 @@ def test_approving_a_requested_download_brings_the_draft(env):
     assert r.status_code == 200, r.text
     assert _drafts(asked.json()["artifact"]["alias"]) == [DRAFT]
     assert len([j for j in _jobs(client) if j[0] == "download"]) == 2
+
+
+@pytest.mark.parametrize("repo", [GGUF, MLX])
+def test_a_proposed_download_of_the_draft_is_approved_by_the_click(env, repo):
+    client, worker, _, path = env
+    asked = client.post("/api/downloads/requests", json={"repo": DRAFT, "variant": "default"})
+    assert asked.status_code == 201, asked.text
+    out = _download(client, repo)
+    assert out["draft"]["job"]["id"] == asked.json()["job"]["id"]
+    assert out["draft"]["job"]["state"] == "queued"
+    _drain(worker)
+    assert [state for op, _, _, state in _jobs(client) if op == "download"] == ["done"] * 2
+    assert (path / "flash" / "hf" / "incoai" / "Qwen3.6-35B-A3B-DFlash2"
+            / "model.safetensors").exists()
 
 
 def test_remove_and_download_again_restores_the_draft(env):
