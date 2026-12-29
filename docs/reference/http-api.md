@@ -2,7 +2,7 @@
 
 # HTTP API
 
-`ModelHarbor` 1.0.0rc4. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
+`ModelHarbor` 1.0.0rc5. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
 Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [auth](#auth), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
