@@ -27,7 +27,7 @@ READ_TOOLS = ("evaluate_tiers", "get_automation", "get_model", "get_source_model
               "get_transfer_stats", "list_agents", "list_engines", "list_in_use", "list_jobs",
               "list_models", "list_moves", "list_tiers", "list_workloads", "search_models")
 REQUEST_TOOLS = ("check_updates", "delete_tag", "hold_revision", "protect_model",
-                 "refresh_engine", "rename_tag", "report_usage", "request_automatic",
+                 "rename_tag", "report_usage", "request_automatic",
                  "request_download", "request_move", "set_engine_support", "set_note",
                  "set_tags", "withdraw_download", "withdraw_move")
 

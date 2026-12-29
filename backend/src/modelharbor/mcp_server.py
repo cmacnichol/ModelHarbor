@@ -1,8 +1,8 @@
 """MCP server: lets an MCP client (usually a model) read the library, tiers, agents, engines,
 workloads, jobs, transfer statistics, the automation modes, the Evaluate proposal and the
 model source, ask for a move, automatic placement or a download, withdraw such a request, set
-which engine types a model works with, write its note and tags, set Hold revision and Protected,
-check for updates and approve an engine refresh.
+which engine types a model works with, write its note and tags, set Hold revision and Protected
+and check for updates.
 
 It is a thin client of the ModelHarbor HTTP API and holds no state. Every move it asks for
 goes through `POST /api/moves` with source "mcp", so the mode the user set for MCP requests
@@ -14,9 +14,8 @@ which the service checks. On a model it changes only the engine settings (Allowe
 set), the note and the tags, and it sets Hold revision and Protected but never clears either
 (issues 400 and 401). It never replaces a note or tags that the user does not let it read. It
 reports usage with source "mcp", which the service refuses unless the user turned it on. It has
-no tool that removes a model or a copy or approves a transfer, and a request cannot express a
-removal: only the user removes a model, in the Library. The one approval it gives is an oMLX
-refresh that is waiting for one, which unloads every loaded model (issue 403).
+no tool that removes a model or a copy or approves anything, and a request cannot express a
+removal: only the user removes a model, in the Library.
 
 With an admin token set on the service, its reads stay open (Evaluate included) but every
 tool that writes or asks for something needs the token like every other
@@ -70,8 +69,8 @@ INSTRUCTIONS = (
     "get_source_model to find a model on the source, then "
     "request_download to ask for it. set_engine_support records which engines a model works "
     "with. set_note, set_tags, rename_tag, delete_tag, hold_revision and protect_model write "
-    "what is otherwise the user's to write. Use these, set_engine_support and refresh_engine "
-    "only when the user asked for it; refresh_engine unloads every loaded model. "
+    "what is otherwise the user's to write. Use these and set_engine_support only when the "
+    "user asked for it. "
     "check_updates looks on the source for newer revisions. A move request may come back "
     "'pending', "
     "and a download request always comes back 'proposed': the user has to approve it in "
@@ -870,34 +869,6 @@ def build(client: httpx.Client) -> MCPServer:
                 "rate_limited": out["rate_limited"],
                 "not_reached": [a["label"] for a in out["not_reached"]],
                 "retry_after": out["retry_after"]}
-
-    @server.tool()
-    def refresh_engine(host: str, engine: str, confirm_unload: bool = False) -> str:
-        """Approve the oMLX refresh that is waiting on an engine, so that it sees new models
-        at once instead of when it is next idle. **This unloads every model the engine has
-        loaded**, and requests being answered may fail. Use it only when the user asked for
-        it, and tell them this first.
-
-        host and engine: as in list_engines. confirm_unload: must be true. Refused when no
-        refresh is waiting, and for an engine behind a front door."""
-        if not confirm_unload:
-            raise ToolError("a refresh unloads every loaded model: ask the user, then call "
-                            "again with confirm_unload true")
-        found = next((e for h in _check(service.get("/api/engines"))["hosts"]
-                      if h["host"] == host for e in h["engines"] if e["name"] == engine), None)
-        if found is None:
-            raise ToolError(f"no engine {engine} on {host}; list_engines shows them")
-        waiting = found.get("pending_refresh")
-        if waiting is None:
-            raise ToolError(f"no refresh is waiting for {engine} on {host}, so there is "
-                            "nothing to approve")
-        _check(service.post(
-            "/api/engines/refresh",
-            json={"engine_id": waiting["engine_id"], "change": waiting["change"],
-                  "confirm_unload": True},
-            unsure="It may have been approved all the same: look at list_engines."))
-        return (f"approved the refresh of {engine} on {host}; its agent carries it out within "
-                "a minute, or the approval ends")
 
     return server
 

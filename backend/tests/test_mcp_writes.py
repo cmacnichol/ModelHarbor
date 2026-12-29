@@ -1,5 +1,5 @@
 """The MCP tools that write what only the user wrote before (issues 400, 401 and 403): notes,
-tags, Hold revision, Protected, the update check and the approval of an engine refresh."""
+tags, Hold revision, Protected and the update check."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from test_automation import _add, _call, env  # noqa: F401
 from test_downloads import REV2
-from test_host_agent import mlx_copy, world  # noqa: F401
 from test_mcp import _switch
 from test_mcp_tools import hub  # noqa: F401
 
@@ -81,16 +80,3 @@ def test_the_update_check_reports_what_it_found(env, hub):  # noqa: F811
         out = _tool(client, "check_updates", **args)
         assert [c["alias"] for c in out["checked"]] == ["m"]
         assert out["checked"][0]["update"]["state"] and out["rate_limited"] is False
-
-
-def test_a_refresh_needs_the_confirmation_and_one_that_is_waiting(mlx_copy):  # noqa: F811
-    client, _, _ = mlx_copy
-    host = client.get("/api/engines").json()["hosts"][0]
-    args = {"host": host["host"], "engine": host["engines"][0]["name"]}
-    _refused(client, "refresh_engine", "unloads every loaded model", **args)
-    assert host["engines"][0]["pending_refresh"]["approved"] is False
-    assert "approved the refresh" in _tool(client, "refresh_engine", confirm_unload=True, **args)
-    now = client.get("/api/engines").json()["hosts"][0]["engines"][0]["pending_refresh"]
-    assert now["approved"] is True
-    _refused(client, "refresh_engine", "no engine nope", host=host["host"], engine="nope",
-             confirm_unload=True)

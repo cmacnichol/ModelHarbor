@@ -28,7 +28,7 @@ WRITES = {
     "hold_revision": {"model": "m"},
     "protect_model": {"model": "m"},
     "check_updates": {},
-    "refresh_engine": {"host": "h", "engine": "omlx", "confirm_unload": True},
+    
 }
 READS = {
     "list_tiers": {}, "list_models": {}, "get_model": {"model": "m"}, "list_in_use": {},
