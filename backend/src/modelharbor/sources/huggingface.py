@@ -37,7 +37,14 @@ from modelharbor.sources.base import (
     VariantInfo,
 )
 from modelharbor.sources.engine_hint import engines_for
-from modelharbor.sources.model_type import ModelType, find_task, model_type, search_tasks
+from modelharbor.sources.model_type import (
+    ModelType,
+    config_type,
+    find_task,
+    model_type,
+    search_tasks,
+    type_by_config,
+)
 from modelharbor.sources.variants import (
     RepoFile,
     Variant,
@@ -451,15 +458,20 @@ class HuggingFaceSource:
         ]
         tags = list(info.tags or [])
         summary = _summary(info)
+        config = getattr(info, "config", None) or {}
+        named = config_type(config)
+        if summary.model_type == "unknown":
+            summary.model_type = type_by_config(named)
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
-                        "engines": engines_for(repo, v.format, tags, summary.model_type)})
+                        "engines": engines_for(
+                            repo, v.format, tags, summary.model_type, named,
+                            [f.path for f in v.files])})
                     for v in group_variants(repo, files, tags)]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
         base = card.get("base_model") or []
         gguf = getattr(info, "gguf", None) or {}
-        config = getattr(info, "config", None) or {}
         safetensors = getattr(info, "safetensors", None)
         languages = card.get("language") or []
         return ModelDetail(

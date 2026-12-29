@@ -35,6 +35,7 @@ from modelharbor.catalog.models import (
     TransferJob,
 )
 from modelharbor.catalog.registry import (
+    FOUND,
     EntryError,
     check_alias,
     check_held,
@@ -467,7 +468,7 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
     kind = SourceType(src, detail)
     kind.ask(same)
     art = resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
-                        note="Imported from files found on a tier.", new_alias=body.new_alias)
+                        note=FOUND, new_alias=body.new_alias)
     kind.record(art)
     return art
 

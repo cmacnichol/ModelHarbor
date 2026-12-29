@@ -336,7 +336,8 @@ def test_the_catalog_and_mcp_return_the_type(env):  # noqa: F811
 
 def test_the_type_changes_nothing_that_decides_about_copies_or_serving(env):  # noqa: F811
     """The same policy, proposal, removal preview, in-use state and front-door inventory,
-    whatever the type. (The update rule, outside the policy engine, does read it.)"""
+    whatever the type. (The update rule, outside the policy engine, does read it, and an image
+    or video model has no default engine: test_video_engines.py.)"""
     client, _, _, sc = env
     _set(client, archive="propose", idle="propose", demand="propose", pressure="propose")
     ids = [_add("m", on=("ssd", "flash")), _add("n", on=("flash",)), _add("o", on=("ssd",))]
@@ -357,7 +358,7 @@ def test_the_type_changes_nothing_that_decides_about_copies_or_serving(env):  # 
 
     before = seen()
     assert before[1].actions and before[2]
-    for kind in ("text", "embedding", "reranker", "image", "other", "unknown"):
+    for kind in ("text", "embedding", "reranker", "audio", "other", "unknown"):
         for alias in ("m", "n", "o"):
             _put_type(kind, alias)
         assert seen() == before

@@ -69,6 +69,24 @@ def model_type(task: str | None, *repos: str) -> ModelType:
     return _TYPE_OF.get(task, "other")
 
 
+# Video models by the `model_type` in their `config.json`, for a repository that names no
+# task (issue 436): LTX-Video, MiniMax-H3, Wan 2.2 TI2V and CogVideoX-Fun, as published for
+# MLX. MiniMax-H3's image build has a `model_type` of its own.
+VIDEO_CONFIGS = frozenset(("audiovideo", "minimax_h3", "ti2v", "cogvideox-fun-inpaint"))
+
+
+def config_type(config: object) -> str | None:
+    """The `model_type` a repository's `config.json` names, or None."""
+    named = config.get("model_type") if isinstance(config, dict) else None
+    return named if isinstance(named, str) and named else None
+
+
+def type_by_config(named: str | None) -> ModelType:
+    """The type of a model whose `config.json` names this `model_type`: "unknown" for all but
+    the known video models. For a repository that names no task: a task comes first."""
+    return "video" if named and named.lower() in VIDEO_CONFIGS else "unknown"
+
+
 def search_tasks(kind: ModelType) -> list[tuple[str, str]]:
     """What to ask the source for to find models of this type: each task `model_type` can
     give it for, with a word to add to the search text ("" for none). The tasks that make a

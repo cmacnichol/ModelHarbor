@@ -199,7 +199,8 @@ def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
     """Why oMLX does not find the model at `path` in the artifact's library folder on `tier`,
     or None when it does (issue 268). oMLX takes a folder with a `config.json` for a model and
     looks `OMLX_LEVELS` levels below `hf`: `hf/<owner>/<repo>` is found, a build folder in it
-    is not. Judged by the folder the copy on `tier` has, or would get."""
+    is not. Judged by the folder the copy on `tier` has, or would get. A model known to work
+    with mlx-serve and not with oMLX is in reach wherever it is (issue 436)."""
     if artifact.format == "gguf":
         return None
     folder = next((found for c in artifact.copies
@@ -213,6 +214,9 @@ def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
                 n.endswith("/config.json") for n in names):
             return None
         where = f"a folder inside {model}"    # nothing at the top for oMLX to find
+    known = engine_types(artifact)
+    if "mlx-serve" in known and "omlx" not in known:
+        return None    # it is not for oMLX, and mlx-serve loads the folder it is given
     return (f"its model files are in {where}, and oMLX looks for models at most "
             f"{OMLX_LEVELS} folders below hf")
 

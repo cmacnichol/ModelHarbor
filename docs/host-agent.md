@@ -1027,6 +1027,7 @@ How Berth learns which models exist, has them made ready, and reports what it us
 - The path the engine would get decides, not the label. A repository whose only files sit in one folder is left out too, and so is one that has a `config.json` only in folders below its top.
 - A linked draft of an MLX model in such a folder is not listed, and prepare refuses it by name. The model itself is still offered. A draft in a build's own `-mtp` folder is as deep as the build, so it is never offered from `hf/<owner>/<repo>`. Only a repository without an owner (`hf/<repo>/<build folder>`) has both within reach.
 - GGUF models are not affected: `llama-server` gets the file's path.
+- Neither is a model known to work with `mlx-serve` and not with `omlx` (issue 436): it is offered by its own folder and gets no view, since `mlx-serve` loads the folder it is given.
 - The Library's inspector shows the reason once an agent lists a `berth` engine (`not_offered` in the catalog API), as it does for a model locked with several projectors. It stays empty for a model left out for another reason, such as a retired one.
 
 Once its view exists, the build is offered like any other, with the view as its path; a linked draft and the drafter in the `-mtp` folder likewise, each by its own view. A build with no copy on the serving tier has no view, so prepare does not promote it: the user assigns it there first.
@@ -1058,7 +1059,7 @@ Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an
 |---|---|
 | Incompatible | The user set it so. Nothing else does, and a failed load does not |
 | Verified | An engine of that type reported this exact artifact loaded. The time it was last seen is kept; it does not expire |
-| Compatible | The user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`) |
+| Compatible | The user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`). An MLX model of the type image or video has no default, since oMLX makes neither |
 | Unknown | Otherwise |
 
 Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine.
@@ -1071,7 +1072,12 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 - Drafts have it, unlike `suggested_engines`: Berth decides by the draft's own lists whether the draft may run on its model's engine, and an empty `engines` means that it may. A linked draft has the types set for the draft, not its model's. A draft in the model's own files has its model's.
 - It is a statement about the model, not an order: an engine named in Berth still comes first. A Berth that does not know the field ignores it; not picking such a type by itself is [Berth issue 85](https://github.com/cmacnichol/Berth/issues/85).
 
-**What a new registry entry names** (`sources/engine_hint.py`). A download or import starts with the format's default (GGUF: `llama-server`, any other: `omlx`), with two exceptions. An MLX model whose [type](model-browser.md#filtering-by-model-type) is image, by its repository's own task or tags, names `mlx-serve`, since oMLX makes no images (issue 372). And a source repository can say that it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
+**What a new registry entry names** (`sources/engine_hint.py`). A download or import starts with the format's default (GGUF: `llama-server`, any other: `omlx`), with these exceptions.
+
+- **Images.** An MLX model whose [type](model-browser.md#model-type) is image, by its repository's own task or tags, names `mlx-serve`, since oMLX makes no images (issue 372).
+- **Videos** (issue 436). An MLX model names `mlx-serve` when it has a layout that engine reads, by the `model_type` in its `config.json`: `minimax_h3`, or `AudioVideo` with `connector.safetensors` beside it (LTX-Video). These are mlx-serve's own rules at v26.12.6. It says that the layout fits, not that the model runs: LTX 2.3 also needs a text encoder from another repository.
+- **Any other image or video model** that is not GGUF, such as Wan, names no engine: which one runs it is not known, and oMLX does not.
+- **Basalt.** A source repository can say that it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
 
 | Files | Engines |
 |---|---|
@@ -1080,7 +1086,7 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 | MLX in one of Basalt's own quantizations (MACaQ, QTIP, GSQ-RCO, PHOTON, FlatQuant, LIRQuant, Diff4Diff, Hadamard, by a source tag or the repository name) | `basalt` only: what undoes the packing is described only in Basalt's part of `config.json` |
 | Any other format | `basalt` only |
 
-An entry that already exists keeps the engines it has, also through an update; the user can set them.
+An entry that already exists keeps the engines it has, also through an update; the user can set them. One exception (issue 436, which changes a decision of issue 372): an image or video model that names exactly `omlx`, because that was the default when it was added, gets what a new entry would. The update check does it, and so do Update and Download again. An entry a registry import wrote, and one with an engine type the user set, are left alone. Which entries a registry import wrote is told by their remark (`notes`), since nothing else records it.
 
 **What verifies a type** is stricter than what guards a file (step 10), because a guard may keep too much and evidence may not:
 

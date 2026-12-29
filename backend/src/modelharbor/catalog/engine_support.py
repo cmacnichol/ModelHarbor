@@ -15,6 +15,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Artifact, EngineEvidence
+from modelharbor.sources.engine_hint import has_default
 from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
 
 # The types that run a model themselves, as Berth's hook contract names them. Not here:
@@ -41,8 +42,10 @@ class Support:
 
 
 def expected(artifact: Artifact) -> list[str]:
-    """The types the registry entry names, else the format's default."""
-    default = DEFAULT_ENGINES.get(artifact.format)
+    """The types the registry entry names, else the format's default, which an image or video
+    model has only as GGUF."""
+    default = (DEFAULT_ENGINES.get(artifact.format)
+               if has_default(artifact.format, artifact.model_type) else None)
     names = artifact.engines or ([default] if default else [])
     return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
 
