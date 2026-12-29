@@ -54,7 +54,7 @@ A newer commit of a current artifact's variant whose files differ from the lock:
 _Avoid_: "new version" for a commit whose files did not change
 
 **Held**:
-An artifact fixed at a commit by the user or by a registry import that restores a superseded revision. A different commit requires releasing the hold or adding a new alias through Download or Import.
+An artifact fixed at a commit by the user (directly or through an MCP client) or by a registry import that restores a superseded revision. A different commit requires releasing the hold or adding a new alias through Download or Import.
 _Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
 
 **Alias**:
@@ -100,11 +100,11 @@ _Avoid_: "manifest" alone
 Another artifact an artifact needs to serve: a speculative-decoding draft, a vision projector (`mmproj`), a companion table, a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
-The user's own free text about one artifact, written in the Library. Nothing but the user writes or clears it; a superseded artifact's note is read-only.
+The user's own free text about one artifact, written in the Library. Only the user writes or clears it, directly or through an MCP client; a superseded artifact's note is read-only.
 _Avoid_: "notes" for this (the registry entry's `notes` field is the provisioning repo's remark, not the user's)
 
 **Tag**:
-A short label the user puts on an artifact in the Library, to group and find models. An artifact can have several; tags compare ignoring case, and the library holds one spelling of each. Nothing but the user writes one; a superseded artifact's tags are read-only, except that renaming or deleting a tag reaches every artifact that carries it.
+A short label the user puts on an artifact in the Library, to group and find models. An artifact can have several; tags compare ignoring case, and the library holds one spelling of each. Only the user writes one, directly or through an MCP client; a superseded artifact's tags are read-only, except that renaming or deleting a tag reaches every artifact that carries it.
 _Avoid_: "tag" for a source's own labels on a repository (say "source tag"), "category"
 
 **Workload**:

@@ -21,6 +21,14 @@ WRITES = {
     "request_automatic": {"model": "m"},
     "withdraw_move": {"request": 1},
     "withdraw_download": {"job": 1},
+    "set_note": {"model": "m", "note": "n"},
+    "set_tags": {"model": "m", "tags": ["a"]},
+    "rename_tag": {"tag": "a", "to": "b"},
+    "delete_tag": {"tag": "a"},
+    "hold_revision": {"model": "m"},
+    "protect_model": {"model": "m"},
+    "check_updates": {},
+    "refresh_engine": {"host": "h", "engine": "omlx", "confirm_unload": True},
 }
 READS = {
     "list_tiers": {}, "list_models": {}, "get_model": {"model": "m"}, "list_in_use": {},
