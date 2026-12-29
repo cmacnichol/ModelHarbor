@@ -24,7 +24,7 @@ import { modelHref } from "../components/RemoveModel";
 import { partialArchive } from "../archiveCopy";
 import { checkedMessage } from "../checkNow";
 import { downloadAgainHref, modelCardHref } from "../modelLink";
-import { apply, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
+import { apply, authorOf, byAuthor, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
 import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
@@ -35,10 +35,14 @@ import type { TransferFeed } from "../useTransfers";
 
 const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
   alias: (a, b) => a.label.localeCompare(b.label),
+  author: byAuthor,
   size: (a, b) => (a.total_bytes ?? -1) - (b.total_bytes ?? -1),
   last_used: (a, b) => (a.last_used ? Date.parse(a.last_used) : 0) - (b.last_used ? Date.parse(b.last_used) : 0),
   requests: (a, b) => a.requests_30d - b.requests_30d,
 };
+
+// A date of the model in the library; "—" when not known (an older service sends none).
+const day = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString() : "—");
 
 const PATH_MISMATCH =
   "Recorded outside the tier's model folder; no job runs on it until the root is fixed or the record removed.";
@@ -142,7 +146,7 @@ export default function Library({ visible, feed, onAddress }: {
   const [initial] = useState(() => fromQuery(location.hash.split("?")[1] ?? ""));
   const [sort, setSort] = useState<SortState | null>(initial.sort);
   const onSort = (k: SortKey) =>
-    setSort(sort?.key === k ? { key: k, desc: !sort.desc } : { key: k, desc: k !== "alias" });
+    setSort(sort?.key === k ? { key: k, desc: !sort.desc } : { key: k, desc: k !== "alias" && k !== "author" });
   const sorted = rows && sort
     ? [...rows].sort((a, b) => (sort.desc ? -1 : 1) * SORTERS[sort.key](a, b))
     : rows;
@@ -508,6 +512,10 @@ export default function Library({ visible, feed, onAddress }: {
         </details>
         <h3>Model details</h3>
         <dl className="row-facts">
+          <div>
+            <dt>Repository author</dt>
+            <dd>{authorOf(a) ?? "—"}</dd>
+          </div>
           <div className="phone-fact">
             <dt>Format</dt>
             <dd>
@@ -522,6 +530,16 @@ export default function Library({ visible, feed, onAddress }: {
           <div className="phone-fact">
             <dt>Size</dt>
             <dd>{gb(a.total_bytes)}</dd>
+          </div>
+          <div>
+            <dt>Added to library</dt>
+            <dd title={a.added ? new Date(a.added).toLocaleString() : undefined}>{day(a.added)}</dd>
+          </div>
+          <div>
+            <dt title="When the library moved this model to its current revision; not the date the source changed">
+              Last updated
+            </dt>
+            <dd title={a.updated ? new Date(a.updated).toLocaleString() : undefined}>{day(a.updated)}</dd>
           </div>
           <div>
             <dt>Last used</dt>
@@ -641,6 +659,7 @@ export default function Library({ visible, feed, onAddress }: {
           onChange={(e) => e.target.value ? onSort(e.target.value as SortKey) : setSort(null)}>
           <option value="">Catalog order</option>
           <option value="alias">Alias</option>
+          <option value="author">Author</option>
           <option value="size">Size</option>
           <option value="last_used">Last used</option>
           <option value="requests">Requests (30 d)</option>
@@ -684,6 +703,7 @@ export default function Library({ visible, feed, onAddress }: {
               <thead>
                 <tr>
                   <SortTh label="Alias / Repository" k="alias" sort={sort} onSort={onSort} />
+                  <SortTh label="Author" k="author" sort={sort} onSort={onSort} />
                   <th>Format</th>
                   <SortTh label="Size" k="size" sort={sort} onSort={onSort} className="num" />
                   <th>State</th>
@@ -730,6 +750,7 @@ export default function Library({ visible, feed, onAddress }: {
                         </a>
                       )}
                     </td>
+                    <td>{authorOf(a) ?? "—"}</td>
                     <td>{a.format}<div className="muted small">{a.quantization}</div></td>
                     <td className="num">{gb(a.total_bytes)}</td>
                     <td>

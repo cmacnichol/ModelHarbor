@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
@@ -436,9 +436,38 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     reason = f"Download asked for by {asked_by}"
     if body.note:
         reason += f": {body.note}"
-    job = jobq.propose_download(session, art, tier, reason, wrote_entry=before is None)
+    job = jobq.propose_download(session, art, tier, reason, wrote_entry=before is None,
+                                requester=body.source)
     session.commit()
     return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg))
+
+
+@router.post("/requests/{job_id}/withdraw", response_model=JobOut)
+def withdraw_request(job_id: int, request: Request, session: SessionDep,
+                     cfg: SettingsDep) -> JobOut:
+    """An MCP client takes back a download it asked for (docs/tiering.md, "Move requests").
+    Only a job that still waits for the user and was asked for over MCP; it then ends as one
+    the user dismissed, the registry entry the request wrote included."""
+    job = session.get(TransferJob, job_id)
+    if job is None:
+        raise HTTPException(404, f"no job {job_id}")
+    if job.rule != jobq.DOWNLOAD_REQUEST or job.requester != "mcp":
+        raise HTTPException(403, f"job {job_id} is not a download asked for over MCP: only "
+                                 "the user cancels it")
+    # Held until the commit, so that an approval in the same moment is not undone.
+    if job.state != JobState.proposed or not jobq.change_open(session, job, state=job.state):
+        raise HTTPException(409, f"a {job.state.value} job cannot be withdrawn: only one that "
+                                 "still waits for the user's approval")
+    before = job_out(job, cfg)
+    jobq.cancel(session, job)
+    wake(request)
+    withdrawn = "withdrawn by the MCP client that asked for it"
+    if inspect(job).was_deleted:   # it took the registry entry the request wrote with it
+        return before.model_copy(update={"state": JobState.cancelled.value,
+                                         "detail": withdrawn})
+    job.detail = (job.detail or "").replace("dismissed by the user", withdrawn)
+    session.commit()
+    return job_out(job, cfg)
 
 
 def _tier_named(session: Session, name: str | None) -> Tier:

@@ -18,11 +18,15 @@ WRITES = {
     "request_download": {"repo": "org/m-GGUF"},
     "report_usage": {"model": "m"},
     "set_engine_support": {"model": "m", "engine": "omlx", "setting": "works"},
+    "request_automatic": {"model": "m"},
+    "withdraw_move": {"request": 1},
+    "withdraw_download": {"job": 1},
 }
 READS = {
     "list_tiers": {}, "list_models": {}, "get_model": {"model": "m"}, "list_in_use": {},
     "list_engines": {}, "list_workloads": {}, "list_jobs": {}, "get_transfer_stats": {},
     "list_moves": {}, "search_models": {"query": "m"}, "get_source_model": {"repo": "org/m"},
+    "list_agents": {}, "evaluate_tiers": {}, "get_automation": {},
 }
 TOOLS = sorted((READS | WRITES).items())
 

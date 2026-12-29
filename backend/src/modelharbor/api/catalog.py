@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
-from modelharbor.catalog import engine_support, limits, serving, updates
+from modelharbor.catalog import engine_support, library_dates, limits, serving, updates
 from modelharbor.catalog import tags as tagging
 from modelharbor.catalog.artifact_type import asks_first
 from modelharbor.catalog.follow import dependents
@@ -118,6 +118,10 @@ class ArtifactOut(BaseModel):
     model_type: ModelType = "unknown"  # what it produces, as its source says; a hint
     role: str
     total_bytes: int | None
+    # When the alias was added to the library and when it moved to its current revision
+    # (catalog/library_dates.py), the same for every revision of the alias. None: not known.
+    added: str | None = None
+    updated: str | None = None
     storage_policy: str  # derived from the assigned tier
     assigned_tier: str | None  # None: automatic placement
     assigned_tier_id: int | None
@@ -286,7 +290,9 @@ def _failed_ops(session: Session, tier: Tier, ids: set[int]) -> dict[int, str]:
 
 def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
          usage: Usage | None = None,
-         archive: dict[int, ArchiveOut] | None = None) -> ArtifactOut:
+         archive: dict[int, ArchiveOut] | None = None,
+         dates: dict[str, library_dates.LibraryDates] | None = None) -> ArtifactOut:
+    had = (dates or {}).get(a.alias)
     return ArtifactOut(
         id=a.id, alias=a.alias, label=a.label, superseded=a.superseded,
         superseded_by=labels.get(a.superseded_by_id) if a.superseded_by_id else None,
@@ -294,6 +300,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         revision=a.revision, format=a.format,
         quantization=a.quantization, model_type=a.model_type or "unknown",
         role=a.role, total_bytes=a.total_bytes,
+        added=had.added.isoformat() if had else None,
+        updated=had.updated.isoformat() if had and had.updated else None,
         storage_policy=a.storage_policy.value,
         assigned_tier=a.assigned_tier.name if a.assigned_tier else None,
         assigned_tier_id=a.assigned_tier_id, personal_use=a.personal_use,
@@ -337,8 +345,9 @@ def out_one(a: Artifact, cfg: Settings) -> ArtifactOut:
     users = dependents(session) if session is not None else {}
     usage = Usage.read(session, cfg) if session is not None else None
     archive = archive_states(session, [a]) if session is not None else None
+    dates = library_dates.of_aliases(session, [a.alias]) if session is not None else None
     return _out(a, {d.requires_id: d.requires.label for d in a.dependencies}, users, usage,
-                archive)
+                archive, dates)
 
 
 @router.get("/artifacts", response_model=list[ArtifactOut])
@@ -354,7 +363,8 @@ def artifacts(session: SessionDep,
     users = dependents(session)
     usage = Usage.read(session, cfg)
     archive = archive_states(session, list(rows), cfg.policy.idle_days, cfg)
-    return [_out(a, labels, users, usage, archive) for a in rows]
+    dates = library_dates.of_aliases(session, [a.alias for a in rows])
+    return [_out(a, labels, users, usage, archive, dates) for a in rows]
 
 
 ENGINE_FIELDS = {"compatible_engines", "incompatible_engines"}   # of ArtifactPatch
@@ -481,7 +491,8 @@ def change_artifact(
     labels = {a.id: a.label for a in rows}
     art = session.get(Artifact, artifact_id)
     return _out(art, labels, dependents(session), Usage.read(session, cfg),
-                archive_states(session, [art], cfg.policy.idle_days, cfg))
+                archive_states(session, [art], cfg.policy.idle_days, cfg),
+                library_dates.of_aliases(session, [art.alias]))
 
 
 class TagRenameIn(BaseModel):
@@ -688,7 +699,8 @@ def by_repo(repo: str, session: SessionDep,
               for a in session.scalars(select(Artifact).where(Artifact.id.in_(wanted)))}
     users = dependents(session)
     usage = Usage.read(session, cfg)
-    return [_out(a, labels, users, usage) for a in rows]
+    dates = library_dates.of_aliases(session, [a.alias for a in rows])
+    return [_out(a, labels, users, usage, dates=dates) for a in rows]
 
 
 class UpdateCheckIn(BaseModel):
@@ -746,7 +758,8 @@ def check_updates(session: SessionDep, cfg: Annotated[Settings, Depends(deps.set
     users = dependents(session)
     usage = Usage.read(session, cfg)
     archive = archive_states(session, shown, cfg.policy.idle_days, cfg)
-    out = {a.id: _out(a, labels, users, usage, archive) for a in shown}
+    dates = library_dates.of_aliases(session, [a.alias for a in shown])
+    out = {a.id: _out(a, labels, users, usage, archive, dates) for a in shown}
     return UpdateCheckOut(
         checked=[o for i, o in out.items() if i in ids],
         not_reached=[o for i, o in out.items() if i in left],

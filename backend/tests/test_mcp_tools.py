@@ -23,10 +23,11 @@ from modelharbor.db import new_session
 from modelharbor.mcp_server import build
 from modelharbor.sources.base import ModelSummary
 
-READ_TOOLS = ("get_model", "get_source_model", "get_transfer_stats", "list_engines",
-              "list_in_use", "list_jobs", "list_models", "list_moves", "list_tiers",
-              "list_workloads", "search_models")
-REQUEST_TOOLS = ("report_usage", "request_download", "request_move", "set_engine_support")
+READ_TOOLS = ("evaluate_tiers", "get_automation", "get_model", "get_source_model",
+              "get_transfer_stats", "list_agents", "list_engines", "list_in_use", "list_jobs",
+              "list_models", "list_moves", "list_tiers", "list_workloads", "search_models")
+REQUEST_TOOLS = ("report_usage", "request_automatic", "request_download", "request_move",
+                 "set_engine_support", "withdraw_download", "withdraw_move")
 
 
 class Source(Hub):
@@ -76,6 +77,8 @@ def test_read_tools_send_only_reads(env, hub):  # noqa: F811
     client.event_hooks = {"request": [seen.append], "response": []}
     server = build(client)
     _call(server, "list_tiers")
+    _call(server, "list_agents")
+    _call(server, "get_automation")
     _call(server, "list_models")
     _call(server, "get_model", model="m")
     _call(server, "list_in_use")

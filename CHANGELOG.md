@@ -12,11 +12,13 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 - Read the model card and see each variant with its size and whether it fits the memory of your inference host.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
 - For models with vision projectors or companion tables, choose the one to download with them.
+- A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
 
 ### Keep a library
 
 - See every model with its exact revision, its copies on every tier, its usage, and what it needs to serve (drafts, projectors).
 - Filter and sort the list. Add your own notes and tags.
+- See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
@@ -59,7 +61,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3 and
 ### Use it from other programs
 
 - An HTTP API for everything the pages do, described at `/docs` of the running service.
-- An MCP server (`modelharbor-mcp`) that lets a model read the library and ask for a move or a download. A move waits for your approval by default and a download always does. It can set which engine types a model works with, which applies at once. It has no tool that removes a model or approves anything.
+- An MCP server (`modelharbor-mcp`) that lets a model read the library, the tier and agent warnings, the automation modes and what Evaluate would propose, and ask for a move, automatic placement or a download. A move or automatic placement waits for your approval by default and a download always does. It can withdraw a request of its own that still waits. It can set which engine types a model works with, which applies at once. It has no tool that removes a model or approves anything.
 - An optional assistant that uses your own OpenAI-compatible provider to summarize model cards, recommend a variant, turn plain language into a search and explain a proposal. It only suggests. Your notes and tags can be kept from it, and from MCP clients, in Settings.
 
 ### Install and run it

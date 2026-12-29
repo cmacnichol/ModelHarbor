@@ -409,7 +409,7 @@ Answers: `200` list[[MoveOut](#moveout)] (application/json).
 
 Access: admin token or a signed-in browser, when either is set up.
 
-Ask for an artifact to be moved to a tier. Depending on the mode the user gave this kind of requester, the request is approved at once or waits as `pending`.
+Ask for an artifact to be moved to a tier, or with `automatic` to be set back to automatic placement. Depending on the mode the user gave this kind of requester, the request is approved at once or waits as `pending`.
 
 Body (application/json): [MoveIn](#movein)
 
@@ -440,6 +440,18 @@ Answers: `200` [MoveOut](#moveout) (application/json).
 ### `POST /api/moves/{move_id}/cancel`
 
 Access: admin token or a signed-in browser, when either is set up.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `move_id` | path | integer | yes |  |
+
+Answers: `200` [MoveOut](#moveout) (application/json).
+
+### `POST /api/moves/{move_id}/withdraw`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+An MCP client takes back its own request (docs/tiering.md, "Move requests"). Only one made over MCP that still waits for the user.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -669,6 +681,18 @@ Ask for a download (docs/tiering.md, "Move requests"). It writes the registry en
 Body (application/json): [DownloadRequestIn](#downloadrequestin)
 
 Answers: `201` [DownloadOut](#downloadout) (application/json).
+
+### `POST /api/downloads/requests/{job_id}/withdraw`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+An MCP client takes back a download it asked for (docs/tiering.md, "Move requests"). Only a job that still waits for the user and was asked for over MCP; it then ends as one the user dismissed, the registry entry the request wrote included.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `job_id` | path | integer | yes |  |
+
+Answers: `200` [JobOut](#jobout) (application/json).
 
 ## engines
 
@@ -1133,6 +1157,8 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `role` | string | yes |  |
 | `total_bytes` | integer \| null | yes |  |
+| `added` | string \| null | no |  |
+| `updated` | string \| null | no |  |
 | `storage_policy` | string | yes |  |
 | `assigned_tier` | string \| null | yes |  |
 | `assigned_tier_id` | integer \| null | yes |  |
@@ -1682,8 +1708,9 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `artifact` | string \| integer | yes |  |
-| `tier` | string \| integer | yes |  |
+| `tier` | string \| integer \| null | no |  |
 | `assign` | boolean | no | `false` |
+| `automatic` | boolean | no | `false` |
 | `source` | "ui" \| "api" \| "agent" \| "mcp" | no | `"api"` |
 | `note` | string \| null | no |  |
 
@@ -1694,7 +1721,8 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `id` | integer | yes |  |
 | `artifact` | string | yes |  |
 | `artifact_id` | integer | yes |  |
-| `tier` | string | yes |  |
+| `tier` | string \| null | yes |  |
+| `automatic` | boolean | yes |  |
 | `source` | string | yes |  |
 | `assign` | boolean | yes |  |
 | `remove_hotter` | boolean | yes |  |

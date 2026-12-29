@@ -166,6 +166,10 @@ export interface Artifact {
   model_type?: ModelType; // as its source says; "unknown" when never found, absent from an older service
   role: string;
   total_bytes: number | null;
+  // The alias's dates, the same for every revision: added to the library, and moved to its
+  // current revision. null: not known; absent from an older service.
+  added?: string | null;
+  updated?: string | null;
   id: number;
   storage_policy: string;
   assigned_tier: string | null; // null: automatic placement
@@ -523,7 +527,8 @@ export interface Move {
   id: number;
   artifact: string;
   artifact_id: number;
-  tier: string;
+  tier: string | null; // null: back to automatic placement
+  automatic: boolean;
   source: MoveSource;
   assign: boolean;
   remove_hotter: boolean;
