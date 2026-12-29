@@ -117,6 +117,16 @@ tmutil listlocalsnapshots /System/Volumes/Data
 
 One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
 
+### Install a release
+
+Each release is published as the image `ghcr.io/cmacnichol/modelharbor:<version>`, with the version of its tag without the `v` (`1.0.0rc4`). There is no `latest`: a new version changes the database when it starts, so [back it up](docs/guides/backup.md) before an upgrade.
+
+```sh
+docker pull ghcr.io/cmacnichol/modelharbor:<version>
+```
+
+Run it as below, with that name in place of `modelharbor` and without the `docker build` line, which is only for building from a checkout.
+
 ```sh
 docker build --build-arg COMMIT="$(git rev-parse HEAD)" -t modelharbor .
 # The admin token comes from your environment or an env file you keep out of Git.
