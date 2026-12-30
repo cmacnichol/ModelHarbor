@@ -174,3 +174,15 @@ def test_disabled_llm_raises():
     llm = LLMClient(LLMConfig(enabled=False), None)
     with pytest.raises(LLMUnavailable):
         llm.chat("s", "u")
+
+
+def test_recommend_says_that_the_need_of_a_video_model_is_not_known():
+    seen: list[httpx.Request] = []
+    video = DETAIL.model_copy(update={
+        "variants": [v.model_copy(update={"fit": None}) for v in DETAIL.variants]})
+    tasks.recommend_variant(client_replying('{"variant":"Q4_K_M"}', seen), video, 128, 96)
+    tasks.recommend_variant(client_replying('{"variant":"Q4_K_M"}', seen), DETAIL, 128, 96)
+    (system, without), (_, known) = map(_prompt, seen)
+    assert '"fit"' not in without and "need is not known" in without
+    assert "never say that it fits" in system
+    assert '"fit": "fits"' in known and "not known" not in known

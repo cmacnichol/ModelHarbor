@@ -21,7 +21,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.llm import tasks
 from modelharbor.llm.client import LLMClient, LLMUnavailable
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import Source, read_model
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 LLMDep = Annotated[LLMClient, Depends(deps.llm)]
@@ -89,7 +89,7 @@ def summarize(body: RepoIn, llm: LLMDep, src: SourceDep) -> dict:
 def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep,
               session: SessionDep) -> dict:
     with reading_source():
-        detail = src.detail(body.repo, body.revision, hw.memory_budget_gb)
+        detail = read_model(src, body.repo, body.revision, hw.memory_budget_gb)
     # A model page may combine a family's sibling repositories: every one is a candidate.
     notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo, *detail.repos}))
     return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb,

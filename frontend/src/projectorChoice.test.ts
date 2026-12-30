@@ -69,3 +69,14 @@ test("projectors are told from other files by name", () => {
   assert.deepEqual(lockedProjectors(entry("a", "m.gguf", "x/M.mmproj-Q8_0.gguf", "mmproj.json")), ["x/M.mmproj-Q8_0.gguf"]);
   assert.deepEqual(lockedProjectors(undefined), []);
 });
+
+test("a video model has no fit, whatever is chosen", () => {
+  const none = <T extends object>(o: T) => ({ ...o, fit: null });
+  const table = none({ path: "m-ngram-Q8_0.gguf", size: 20, sha256: null, total_bytes: 70 });
+  const video = vision({ fit: null, projectors: [none(F16), none(Q8)], tables: [table] });
+  const v = withProjector(video, Q8.path);
+  assert.equal(v.fit, null);
+  assert.equal(v.tables?.[0].fit, null);
+  assert.equal(withTable(v, table.path).fit, null);
+  assert.equal(withTable(v, table.path).total_bytes, 66); // the size still counts both
+});

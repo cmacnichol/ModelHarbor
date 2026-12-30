@@ -2,7 +2,7 @@
 // parsing"): the variant lists the repository's projectors, the default first, and has one of
 // them among its dependencies. The user may pick another before the download.
 
-type Fit = "fits" | "tight" | "too-large";
+import type { Fit } from "./api";
 
 export interface ProjectorLike {
   path: string;
@@ -29,8 +29,10 @@ export interface LockedEntry {
   files?: { path: string }[];
 }
 
-const FITS: Fit[] = ["fits", "tight", "too-large"];
-const worse = (a: Fit, b: Fit): Fit => (FITS.indexOf(a) > FITS.indexOf(b) ? a : b);
+const FITS = ["fits", "tight", "too-large"];
+// No verdict on one of them is no verdict on both together.
+const worse = (a: Fit, b: Fit): Fit =>
+  a === null || b === null ? null : FITS.indexOf(a) > FITS.indexOf(b) ? a : b;
 
 const isProjector = (path: string): boolean => {
   const name = (path.split("/").pop() ?? "").toLowerCase();

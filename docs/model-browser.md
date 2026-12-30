@@ -276,6 +276,8 @@ A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries
 
 This is a hint, not a promise: context length and engine change the real number.
 
+**A video model has no fit** (issue 437): no badge on any variant, its projectors and companion tables included, and no **best fit**. The memory it needs depends on the length and the picture size of the video, and the file size shows neither. The page says so in place of the explanation, and selects a variant by itself only when there is one. The rule goes by the model type, however it was found, the base model's task included (`read_model` in `sources/base.py`). The API and MCP give null for both, and the assistant is told that the need is not known. Every other type keeps its badge, Image and Unknown included.
+
 ## Variant parsing
 
 `sources/variants.py`:

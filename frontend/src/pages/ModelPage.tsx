@@ -207,6 +207,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
       same[0]
     );
   };
+  const video = s.model_type === "video"; // its size does not tell the memory it needs: no fit
   const facts: [string, string | null][] = [
     ["Parameters", params(detail.parameters)],
     ["Architecture", detail.architecture],
@@ -318,7 +319,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
             />
             <p className="muted small">
               {combined && `Combined from ${detail.repos.length} repositories that hold this model in different quantizations or formats. `}
-              Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need.
+              {video
+                ? "The memory a video model needs depends on the length and the picture size of the video. The file size does not show it, so there is no fit here."
+                : "Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need."}
             </p>
 
             {/* Wait for the Library alias before asking for a new download suggestion. */}
@@ -346,8 +349,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                       ))}
                     </select>
                     <span className="muted">
-                      A split build is served with one table from its repository. It downloads with the model; the
-                      size and fit above include it.
+                      A split build is served with one table from its repository. It downloads with the model; the{" "}
+                      {video ? "size above includes" : "size and fit above include"} it.
                     </span>
                   </label>
                 )}
@@ -367,7 +370,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     </select>
                     <span className="muted">
                       {!projectorFixed(chosenVariant, inLibrary(chosenVariant))
-                        ? "The model reads images through one projector. Only this one downloads; the size and fit above include it."
+                        ? `The model reads images through one projector. Only this one downloads; the ${video ? "size above includes" : "size and fit above include"} it.`
                         : lockedProjectors(inLibrary(chosenVariant)).length > 1
                           ? "The model in your library is locked at this commit with several projectors: choose one in the Library."
                           : "The model in your library is locked at this commit, with the projector it has."}

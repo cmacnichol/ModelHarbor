@@ -1,6 +1,7 @@
 """The model type (issue 284): the mapping from source tasks, and where a search, the model
 page and the MCP tools read it."""
 
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -11,11 +12,16 @@ from test_api import _hub_error
 from test_mcp_tools import _call
 
 from modelharbor.app import create_app
+from modelharbor.config import LLMConfig
+from modelharbor.llm.client import LLMClient
 from modelharbor.mcp_server import build
 from modelharbor.sources.base import (
+    ModelDetail,
     ModelSummary,
     SourceRateLimited,
+    VariantInfo,
     fill_model_type,
+    read_model,
     waits_on_rate_limit,
 )
 from modelharbor.sources.huggingface import HuggingFaceSource, group_families
@@ -223,3 +229,61 @@ def test_the_mcp_tools_return_the_type(hub_client):
     [found] = _call(build(client), "search_models", query="m")
     assert found["model_type"] == "unknown"
     assert _call(build(client), "get_source_model", repo="org/m-GGUF")["model_type"] == "audio"
+
+
+# ------------------------------------------------------------------ no fit for video (issue 437)
+def _verdicts(page: dict) -> set:
+    return {x["fit"] for v in page["variants"] for x in (v, *v["tables"], *v["projectors"])}
+
+
+@pytest.mark.parametrize("budget", [0.001, 96, 4096])
+@pytest.mark.parametrize("task", ["text-to-video", None])  # its own, or only its base model's
+def test_a_video_model_has_no_fit_on_the_page_in_mcp_or_for_the_assistant(settings, task, budget):
+    app = create_app(settings)
+    app.state.hf = _source(**{"m-GGUF": (task, ["gguf"], "up/m"),
+                              "up/m": ("text-to-video", [], None)})
+    app.state.hf.card = lambda repo, revision=None: "# m"
+    asked: list[httpx.Request] = []
+
+    def reply(request):
+        asked.append(request)
+        return httpx.Response(200, json={"choices": [
+            {"message": {"content": '{"variant": "", "reason": "r"}'}}]})
+
+    app.state.llm = LLMClient(LLMConfig(), None, httpx.MockTransport(reply))
+    client = TestClient(app)
+    assert client.put("/api/settings/hardware", json={
+        "memory_gb": 4096, "memory_budget_gb": budget}).status_code == 200
+
+    page = client.get("/api/sources/hf/models/org/m-GGUF").json()
+    assert page["summary"]["model_type"] == "video"
+    assert page["variants"] and _verdicts(page) == {None} and page["best_fit"] is None
+    model = _call(build(client), "get_source_model", repo="org/m-GGUF")
+    assert _verdicts(model) == {None} and model["best_fit"] is None
+    client.post("/api/assistant/recommend", json={"repo": "org/m-GGUF"})
+    prompt = json.loads(asked[0].content)["messages"][1]["content"]
+    assert '"fit"' not in prompt and "need is not known" in prompt
+
+
+@pytest.mark.parametrize("task", ["text-to-image", "text-generation", None])
+def test_every_other_type_keeps_its_fit(settings, task):
+    app = create_app(settings)
+    app.state.hf = _source(**{"m-GGUF": (task, ["gguf"], None)})
+    page = TestClient(app).get("/api/sources/hf/models/org/m-GGUF").json()
+    assert _verdicts(page) == {"fits"} and page["best_fit"] == page["variants"][0]["id"]
+
+
+def test_a_video_models_tables_and_projectors_have_no_fit():
+    sized = {"size": 1, "total_bytes": 9, "fit": "fits"}
+    variant = VariantInfo(
+        key="Q4", format="gguf", quantization="Q4", total_bytes=9, fit="fits", files=[],
+        dependencies=[], include=[], tables=[{"path": "t.gguf", **sized}],
+        projectors=[{"path": "a.gguf", **sized}, {"path": "b.gguf", **sized}],
+        projector="a.gguf")
+    detail = ModelDetail(summary=ModelSummary(repo="org/m", model_type="video"), revision="r",
+                         license=None, variants=[variant], best_fit="org/m#Q4")
+    source = SimpleNamespace(detail=lambda *a: detail)
+    page = read_model(source, "org/m", None, 96)
+    assert _verdicts(page.model_dump()) == {None} and page.best_fit is None
+    chosen = page.variants[0].with_projector("b.gguf")
+    assert chosen.fit is None and chosen.with_table("t.gguf").fit is None

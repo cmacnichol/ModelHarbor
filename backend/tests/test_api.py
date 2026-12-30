@@ -527,3 +527,55 @@ def test_hub_card_tells_a_missing_readme_from_an_unknown_revision(monkeypatch):
     answer(404, "EntryNotFound")
     with pytest.raises(SourceNotFound, match="no revision"):
         src.card("org/m", "f" * 40)
+
+
+def _addresses(monkeypatch) -> list[str]:
+    """Every address the source asks for, answered with a text."""
+    import httpx
+
+    from modelharbor.sources import huggingface
+
+    asked: list[str] = []
+
+    def get(url, **kw):
+        asked.append(str(httpx.URL(url)))
+        return httpx.Response(200, text="{}")
+
+    monkeypatch.setattr(huggingface.httpx, "get", get)
+    return asked
+
+
+@pytest.mark.parametrize("repo", ["api/whoami-v2?x=", "org/m#", "org/../m", "../api", "a/b/c",
+                                  "org/m/resolve/main/x?", ""])
+def test_a_name_that_is_no_repository_asks_the_source_nothing(monkeypatch, repo):
+    from modelharbor.sources.base import SourceNotFound
+
+    asked = _addresses(monkeypatch)
+    src = _hf(None)
+    for read in (src.card, src.repo_config, lambda r, rev: src.file_start(r, "main", "f", 1),
+                 lambda r, rev: src.revisions(r, 1)):
+        with pytest.raises(SourceNotFound):
+            read(repo, None)
+    assert asked == []
+
+
+def test_a_revision_stays_one_part_of_the_address(monkeypatch):
+    from modelharbor.sources.base import SourceNotFound
+
+    asked = _addresses(monkeypatch)
+    src = _hf(None)
+    for revision in (None, "refs/pr/1", "../../../../api/whoami-v2?x="):
+        src.card("org/m", revision)
+    base = f"{src.endpoint}/org/m/resolve/"
+    assert asked == [f"{base}main/README.md", f"{base}refs%2Fpr%2F1/README.md",
+                     f"{base}..%2F..%2F..%2F..%2Fapi%2Fwhoami-v2%3Fx%3D/README.md"]
+    with pytest.raises(SourceNotFound, match="no revision"):
+        src.card("org/m", "..")
+    assert len(asked) == 3
+
+
+def test_the_card_route_refuses_a_name_that_leads_elsewhere(client, monkeypatch):
+    asked = _addresses(monkeypatch)
+    client.app.state.hf = _hf(None)
+    r = client.get("/api/sources/hf/card/api/whoami-v2%3Fx=")
+    assert r.status_code == 404 and asked == []

@@ -25,7 +25,7 @@ from modelharbor.sources.base import (
     SourceGated,
     SourceNotFound,
     TypeFilter,
-    fill_model_type,
+    read_model,
 )
 
 router = APIRouter(prefix="/api/sources/hf", tags=["sources"])
@@ -76,7 +76,7 @@ def search(
 def detail(repo: str, src: SourceDep, hw: HardwareDep, session: SessionDep,
            revision: str | None = None) -> ModelDetail:
     with reading_source():
-        found = fill_model_type(src, src.detail(repo, revision, hw.memory_budget_gb))
+        found = read_model(src, repo, revision, hw.memory_budget_gb)
     variants = [v.model_copy(update={
         "library_format": updates.library_format(session, v, found.variants)})
         for v in found.variants]
