@@ -2,17 +2,19 @@
 // variant lists the repository's tables, the user chooses one, and the page shows the
 // variant with that table: its size, its fit and its file among the dependencies.
 
+import type { Fit } from "./api";
+
 export interface TableLike {
   path: string;
   size: number | null;
   sha256: string | null;
   total_bytes: number; // the variant with this table
-  fit: "fits" | "tight" | "too-large";
+  fit: Fit;
 }
 
 export interface TabledVariant {
   total_bytes: number;
-  fit: "fits" | "tight" | "too-large";
+  fit: Fit;
   dependencies: { path: string; size: number | null; sha256: string | null }[];
   include: string[];
   tables?: TableLike[];

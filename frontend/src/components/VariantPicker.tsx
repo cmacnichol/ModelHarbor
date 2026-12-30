@@ -128,7 +128,8 @@ function OptionList({ rows, variants, chosen, onChoose, family, bestFit, tags, k
                 <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>{dependencyBadge(v)}</span>
               )}
             </span>
-            <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span>
+            {/* Without a verdict the cell stays, so the sizes keep their column. */}
+            {v.fit ? <span className={`fit fit-${v.fit}`}>{v.fit.replace("-", " ")}</span> : <span />}
             <span className="num option-size">{gb(v.total_bytes)}</span>
           </button>
           );

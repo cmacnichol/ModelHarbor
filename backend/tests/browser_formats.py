@@ -85,3 +85,33 @@ def test_format_sections(tmp_path):
         page.goto(url + "empty")
         expect(page.get_by_text("This repository has no downloadable weights.")).to_be_visible()
         expect(page.get_by_role("radio")).to_have_count(0)
+
+
+def test_a_video_model_shows_sizes_and_no_fit(tmp_path):
+    client, _, source, _ = _make(tmp_path, _tiers(tmp_path))
+    source.card = lambda repo, revision: "Card"
+    source.search = lambda *args, **kwargs: []
+
+    def detail(repo, revision, memory_budget_gb):
+        rows = [VariantInfo(repo=REPO, revision=REV, key=q, format="mlx", quantization=q,
+                            fit="fits", files=[], dependencies=[], include=[],
+                            total_bytes=size * 10**9) for q, size in (("4bit", 32), ("8bit", 64))]
+        kind = "video" if repo == REPO else "image"
+        return ModelDetail(summary=ModelSummary(repo=repo, family=REPO, model_type=kind),
+                           revision=REV, license="mit", variants=rows, repos=[REPO],
+                           best_fit=f"{REPO}#8bit")
+
+    source.detail = detail
+    with browser_page(client) as page:
+        page.goto(f"http://testserver/#model/{REPO}")
+        row = page.get_by_role("radio", name="8bit")
+        expect(row).to_contain_text("64")
+        expect(page.locator(".model-page .fit")).to_have_count(0)
+        expect(page.get_by_text("best fit")).to_have_count(0)
+        expect(page.get_by_text("depends on the length and the picture size")).to_be_visible()
+        expect(page.get_by_role("radio", checked=True)).to_have_count(0)
+        row.click()
+        expect(page.get_by_role("button", name="Download", exact=True)).to_be_enabled()
+        page.goto("http://testserver/#model/org/image")
+        expect(page.locator(".model-page .fit")).to_have_count(2)
+        expect(page.get_by_text("Fit compares size")).to_be_visible()

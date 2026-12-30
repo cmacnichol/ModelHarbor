@@ -19,6 +19,7 @@ from huggingface_hub.errors import (
     RepositoryNotFoundError,
     RevisionNotFoundError,
 )
+from huggingface_hub.utils import validate_repo_id
 
 from modelharbor.sources.base import (
     FileInfo,
@@ -506,16 +507,27 @@ class HuggingFaceSource:
             return [c.commit_id for c in self.api.list_repo_commits(repo)]
         from huggingface_hub.utils import build_hf_headers, paginate
 
+        validate_repo_id(repo)
         pages = paginate(f"{self.endpoint}/api/models/{repo}/commits/main", params={},
                          headers=build_hf_headers(token=self.token))
         return [str(item["id"]) for item in islice(pages, max(limit, 0))]
 
+    def _file_url(self, repo: str, revision: str | None, path: str) -> str:
+        """The address of a repository's file. The request carries the user's token, and both
+        names can come from the caller, so neither may lead to another address of the source:
+        HFValidationError for a name that is none, and a revision is one escaped segment."""
+        validate_repo_id(repo)
+        revision = revision or "main"
+        if revision in (".", ".."):
+            raise SourceNotFound(f"{repo} has no revision {revision}", repo, revision)
+        return f"{self.endpoint}/{repo}/resolve/{quote(revision, safe='')}/{quote(path)}"
+
     def repo_config(self, repo: str, revision: str | None = None,
                     path: str = "config.json") -> dict | None:
         """The repository's `config.json` at `path`, or None when it has none."""
-        url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/{quote(path)}"
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         with _reading(repo, revision):
+            url = self._file_url(repo, revision, path)
             r = httpx.get(url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S)
             if r.status_code == 404:
                 return None
@@ -534,7 +546,8 @@ class HuggingFaceSource:
     def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
         """The first `limit` bytes of a file at a commit, or None when there is no such file
         or commit. Never reads on, also when the source ignores the range."""
-        url = f"{self.endpoint}/{repo}/resolve/{revision}/{quote(path)}"
+        with _reading(repo, revision):
+            url = self._file_url(repo, revision, path)
         headers = {"Range": f"bytes=0-{limit - 1}", "Accept-Encoding": "identity"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -569,9 +582,9 @@ class HuggingFaceSource:
 
     def card(self, repo: str, revision: str | None = None) -> str:
         """The README at `revision` (default: main), or "" when the repository has none."""
-        url = f"{self.endpoint}/{repo}/resolve/{revision or 'main'}/README.md"
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         with _reading(repo, revision):
+            url = self._file_url(repo, revision, "README.md")
             r = httpx.get(url, headers=headers, follow_redirects=True, timeout=30)
             if r.status_code < 400:
                 return r.text

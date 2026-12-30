@@ -40,6 +40,10 @@ export interface FileInfo {
   sha256: string | null;
 }
 
+// How a variant's size compares with the memory budget. Null: no verdict, because the size does
+// not tell the memory it needs (a video model).
+export type Fit = "fits" | "tight" | "too-large" | null;
+
 export interface Variant {
   id: string; // unique on a model page
   repo: string; // the repository this variant downloads from
@@ -48,7 +52,7 @@ export interface Variant {
   format: string;
   quantization: string | null;
   total_bytes: number;
-  fit: "fits" | "tight" | "too-large";
+  fit: Fit;
   files: FileInfo[];
   dependencies: FileInfo[];
   include: string[];
@@ -70,7 +74,7 @@ export interface Variant {
 
 export interface TableInfo extends FileInfo {
   total_bytes: number; // the variant with this table (or projector)
-  fit: "fits" | "tight" | "too-large";
+  fit: Fit;
 }
 
 export interface ModelDetail {
@@ -85,7 +89,7 @@ export interface ModelDetail {
   context_length: number | null;
   capabilities: string[];
   languages: string[];
-  best_fit: string | null; // a variant id
+  best_fit: string | null; // a variant id; null for a video model, whose variants have no fit
   repos: string[];
 }
 

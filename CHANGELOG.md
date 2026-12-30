@@ -4,15 +4,16 @@ What each release of ModelHarbor contains, for the people who use it. Terms are 
 
 ## Unreleased
 
-This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.0.0rc4 and 1.0.0rc5 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.0.0rc4, 1.0.0rc5 and 1.0.0rc6 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
 
 ### Find and download models
 
 - Search Hugging Face by text, format (MLX, GGUF, Safetensors), model type and size, and sort the results. Repositories of one author that hold the same model in another quantization or format show as one model.
-- Read the model card and see each variant with its size and whether it fits the memory of your inference host.
+- Read the model card and see each variant with its size and whether it fits the memory of your inference host. A video model gets no such verdict, because its size does not show the memory it needs.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
 - For models with vision projectors or companion tables, choose the one to download with them.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
+- See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
 
 ### Keep a library
 
@@ -55,7 +56,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash, Basalt and mlx-serve have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
 - The Engines page says when oMLX has not listed a new copy after looking again. It does not wait for a model oMLX cannot list, one with no `config.json` at the top, such as some image models.
-- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist, with the context length each states, and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 - The Engines page shows the address clients use as you typed it in an engine's settings. For an engine behind Berth it shows Berth's.

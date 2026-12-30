@@ -2,7 +2,7 @@
 
 # HTTP API
 
-`ModelHarbor` 1.0.0rc5. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
+`ModelHarbor` 1.0.0rc6. The running service also serves this schema at `/openapi.json` and `/docs`. Access: reads are open; with `MODELHARBOR_ADMIN_TOKEN` set or `oidc` configured, every other route needs the token (as `X-Admin-Token` or a bearer token) or a signed-in browser, except the listed open ones; `/api/agent/` routes take an agent token ([plan](../plan.md), "Known gaps", "Access control"). Every route answers `403` to a host name the service does not know, and every route that is not a read to a page of another origin ([README](../../README.md#security)).
 
 Routes: [agent](#agent), [agents](#agents), [assistant](#assistant), [auth](#auth), [automation](#automation), [catalog](#catalog), [downloads](#downloads), [engines](#engines), [found](#found), [jobs](#jobs), [other](#other), [results](#results), [settings](#settings), [sources](#sources), [tiers](#tiers).
 
@@ -1987,7 +1987,7 @@ A vision projector a GGUF variant may be downloaded with.
 | `sha256` | string \| null | no |  |
 | `blob_id` | string \| null | no |  |
 | `total_bytes` | integer | no | `0` |
-| `fit` | string | no | `""` |
+| `fit` | string \| null | no | `""` |
 
 ### ProviderTest
 
@@ -2239,7 +2239,7 @@ A companion table a split build may be downloaded with.
 | `sha256` | string \| null | no |  |
 | `blob_id` | string \| null | no |  |
 | `total_bytes` | integer | no | `0` |
-| `fit` | string | no | `""` |
+| `fit` | string \| null | no | `""` |
 
 ### TagChangeOut
 
@@ -2503,7 +2503,7 @@ The last update check (docs/tiering.md, "Updates").
 | `format` | string | yes |  |
 | `quantization` | string \| null | yes |  |
 | `total_bytes` | integer | yes |  |
-| `fit` | string | yes |  |
+| `fit` | string \| null | yes |  |
 | `files` | list[[FileInfo](#fileinfo)] | yes |  |
 | `dependencies` | list[[FileInfo](#fileinfo)] | yes |  |
 | `include` | list[string] | yes |  |

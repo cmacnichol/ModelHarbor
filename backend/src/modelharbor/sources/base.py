@@ -58,21 +58,24 @@ class TableInfo(FileInfo):
     """A companion table a split build may be downloaded with."""
 
     total_bytes: int = 0   # the variant with this table
-    fit: str = ""          # the fit badge of the variant with this table
+    fit: str | None = ""   # the fit badge of the variant with this table
 
 
 class ProjectorInfo(FileInfo):
     """A vision projector a GGUF variant may be downloaded with."""
 
     total_bytes: int = 0   # the variant with this projector (and a split build's suggested table)
-    fit: str = ""          # the fit badge of the variant with this projector
+    fit: str | None = ""   # the fit badge of the variant with this projector
 
 
 _FITS = ("fits", "tight", "too-large")
 
 
-def _worse(*fits: str) -> str:
-    """The least favourable of these fit badges; an empty one says nothing."""
+def _worse(*fits: str | None) -> str | None:
+    """The least favourable of these fit badges; an empty one says nothing. None, no verdict,
+    when one of them has none."""
+    if None in fits:
+        return None
     return max(fits, key=lambda f: _FITS.index(f) if f in _FITS else -1)
 
 
@@ -84,7 +87,7 @@ class VariantInfo(BaseModel):
     format: str
     quantization: str | None
     total_bytes: int
-    fit: str
+    fit: str | None     # None: the size does not tell the memory it needs (a video model)
     files: list[FileInfo]
     dependencies: list[FileInfo]
     include: list[str]
@@ -161,7 +164,8 @@ class ModelDetail(BaseModel):
     context_length: int | None = None   # tokens the model was trained for
     capabilities: list[str] = []        # vision, tools, reasoning, embedding
     languages: list[str] = []
-    best_fit: str | None = None         # id of the largest variant that fits the memory budget
+    # The id of the largest variant that fits the memory budget; always None for a video model.
+    best_fit: str | None = None
     repos: list[str] = []               # every repository whose variants are listed
 
     @model_validator(mode="after")
@@ -304,3 +308,19 @@ def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
     if detail.summary.model_type == "unknown":
         detail.summary.model_type = read_base_type(source, detail) or "unknown"
     return detail
+
+
+def read_model(source: Source, repo: str, revision: str | None,
+               memory_budget_gb: float) -> ModelDetail:
+    """A model as it is shown or recommended: its type settled first (`fill_model_type`), and
+    then its verdicts. A video model has none, on any variant (docs/model-browser.md, "Fit
+    badge")."""
+    detail = fill_model_type(source, source.detail(repo, revision, memory_budget_gb))
+    if detail.summary.model_type != "video":
+        return detail
+    no_verdict = {"fit": None}
+    return detail.model_copy(update={"best_fit": None, "variants": [
+        v.model_copy(update=no_verdict | {
+            "tables": [t.model_copy(update=no_verdict) for t in v.tables],
+            "projectors": [p.model_copy(update=no_verdict) for p in v.projectors]})
+        for v in detail.variants]})
