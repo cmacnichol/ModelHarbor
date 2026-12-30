@@ -766,7 +766,7 @@ class PrepareIn(BaseModel):
 
 
 @router.get("/serving/inventory")
-def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
+def serving_inventory(agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
     """Every model the front door may serve, by alias, with every matching draft. Paths are
     relative to the serving tier's root."""
     tier = _serving_for(session, agent)
@@ -779,7 +779,7 @@ def serving_inventory(agent: AgentDep, session: SessionDep) -> dict:
                 or not serving.listed(art)):
             continue
         try:
-            models.append(serving.describe(art, tier).inventory(session, tier, changing))
+            models.append(serving.describe(art, tier, cfg).inventory(session, tier, changing))
         except moves.MoveError:
             # Prepare gives the reason to a caller who asks for this alias explicitly.
             continue
@@ -821,7 +821,7 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if art is None:
             raise moves.MoveError(f"unknown alias {body.alias!r}")
         _eligible(session, art, tier)
-        parts = serving.describe(art, tier).parts(body.draft)
+        parts = serving.describe(art, tier, cfg).parts(body.draft)
         members = serving.members(art, parts)
 
         def ready() -> Response | None:
@@ -852,16 +852,19 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
                 Copy.id.in_(dispatch.changing(session, tier)),
                 Copy.state == CopyState.verified,
                 Copy.artifact_id.in_([art.id, *members])))
-                    ) | serving.awaiting_view(tier, parts):
-            return preparing(held)   # or for the view that was taken away meanwhile
+                    ) | serving.awaiting_view(tier, parts, cfg):
+            return preparing(held)   # or for a view that is still to be made
         req = _prepare_move(session, tier, art, members, agent)
         wake(request)
         st = moves.status(session, req, cfg, jobq.current_proposal(session, cfg.policy.idle_days))
+        session.expire_all()   # the copy may have ended since it was read
         if (done := ready()) is not None:
             return done
         # A block that passes by itself is a wait: the front door unloaded the model, and the
         # guard rests on the last report until the next one (issue 334).
         if st.phase in {"pending", "blocked", "failed", "cancelled", "done"} and not st.passes:
+            if held := serving.awaiting_view(tier, parts, cfg):
+                return preparing(held)   # it ended just now, and its view comes next
             return JSONResponse({"state": "refused", "reason": st.reason
                                  or "the required copies are not verified"}, status_code=409)
         return preparing({a.id for a in moves.missing_on(session, art, tier, members)},

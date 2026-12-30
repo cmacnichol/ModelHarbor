@@ -13,6 +13,9 @@ from concurrent.futures import Future, wait
 from typing import Any
 
 TIMED_OUT = "tier access check timed out"
+# The `write_why` of an agent run without --execute. The service reads it: no other field
+# of a report tells a dry run.
+DRY_RUN = "not checked: a dry run writes no file"
 
 
 class Probes:
