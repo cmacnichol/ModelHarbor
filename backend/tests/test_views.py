@@ -43,6 +43,8 @@ from modelharbor.agent.scan import Found, FoundFile, list_tier, recognise
 from modelharbor.agent.spec import OPS, VIEWS, VIEWS_HIDDEN, VIEWS_ROOT, JobSpec, Place
 from modelharbor.agent.transfer import FileSpec, TransferError
 from modelharbor.catalog import found as found_models
+from modelharbor.catalog import serving
+from modelharbor.catalog.models import Agent as AgentRow
 from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
@@ -51,14 +53,18 @@ from modelharbor.catalog.models import (
     Dependency,
     DependencyKind,
     FoundModel,
+    MoveRequest,
     Tier,
+    TierReadOnly,
     TransferJob,
     utcnow,
 )
 from modelharbor.db import new_session
+from modelharbor.tiers import dispatch, moves
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import views as wanted_views
 from modelharbor.tiers.engines import ModelReport, resolve_model
+from modelharbor.tiers.moves import MoveError
 
 BUILD = {"mlx-8bit/config.json": b"{}", "mlx-8bit/model.safetensors": b"w" * 64,
          "mlx-8bit/tokenizer.json": b"plain", "mlx-8bit/extra/vision.safetensors": b"v" * 8,
@@ -650,17 +656,25 @@ def _library(client, alias: str = "m") -> dict:
 
 
 def test_a_build_is_offered_by_its_view_once_that_exists(host):
-    client, agent, _, roots = host
+    client, agent, settings, roots = host
     art = _catalog(roots, ("flash",))
-    assert _offer(agent) == {} and _ask(agent)[0] == 409   # step 1: only a copy, and too deep
-    _assign(client, art, "ssd")
+    for draft in (None, "m"):             # no view yet, but one can be made (issue 443)
+        assert _ask(agent, draft=draft)[0] == 202
+    listed = _offer(agent)["m"]
+    assert listed["on_serving_tier"] is False and "files" not in listed
+    assert [d["on_serving_tier"] for d in listed["drafts"]] == [False]
+    with new_session() as session:        # what the front door asked for is queued
+        jobq.reconcile(session, settings.policy.idle_days)
+    assert _jobs(client)[-1][:3] == ("copy", "ssd", "queued") and _ask(agent)[0] == 202
     with new_session() as session:   # as the agent would, but without its pass afterwards
         seen = []
         agent.tend_views, real = lambda force=False: seen.append(_ask(agent)[0]), agent.tend_views
         assert agent.once() is True
         session.rollback()
     assert _copies(client) == {"flash": "verified", "ssd": "verified"}
-    assert seen == [409, 409] and _offer(agent) == {}       # verified, and still not offered
+    assert seen == [202, 202]              # verified, and still waiting for its view
+    assert _offer(agent)["m"]["on_serving_tier"] is False
+    assert _ask(agent, draft="m")[0] == 202
     agent.tend_views = real
     agent.tend_views()
 
@@ -684,7 +698,8 @@ def test_a_linked_draft_is_offered_by_its_view(host):
     with new_session() as session:
         session.add(Dependency(artifact_id=model, requires_id=draft, kind=DependencyKind.draft))
         session.commit()
-    assert _ask(agent, draft="d")[0] == 409
+    assert _ask(agent, draft="d")[0] == 202
+    assert _offer(agent)["m"]["drafts"][0]["on_serving_tier"] is False
     agent.once()
     name, = _names(BUILD, alias="d", repo="org/d")
     assert list(_seen(roots["ssd"])) == [name]   # not one for a model oMLX finds, or never gets
@@ -712,7 +727,7 @@ def _deletions(monkeypatch, look) -> None:
     monkeypatch.setattr(executor, "remove_files", deleting)
 
 
-def test_a_removal_takes_the_view_first_and_offers_nothing(host, monkeypatch):
+def test_a_removal_takes_the_view_first_and_offers_no_path(host, monkeypatch):
     client, agent, settings, roots = host
     _catalog(roots, ("ssd", "flash"))
     agent.once()
@@ -723,7 +738,8 @@ def test_a_removal_takes_the_view_first_and_offers_nothing(host, monkeypatch):
     assert agent.once() is True
     assert seen and all(s == ({}, 202) for s in seen)
     assert _copies(client) == {"flash": "verified"}
-    assert _ask(agent)[0] == 409 and _offer(agent) == {}
+    listed = _offer(agent)["m"]            # to be asked for again, as any model
+    assert listed["on_serving_tier"] is False and "files" not in listed
 
 
 def test_a_build_stays_listed_while_its_update_has_no_copy_yet(host):
@@ -857,6 +873,218 @@ def test_views_broken_by_hand_go_and_come_back_with_their_files(host):
     assert _ask(agent)[0] == 200 and _library(client)["not_offered"] is None
 
 
+# ------------------------------------------------------------------ offered before the copy
+TOO_DEEP = "oMLX looks for models at most 2 folders below hf"
+
+
+def _refused(agent, alias: str = "m", draft: str | None = None) -> str:
+    status, body = _ask(agent, alias, draft)
+    assert (status, body["state"]) == (409, "refused"), body
+    return body["reason"]
+
+
+def _edit(name: str, **values) -> None:
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == name)).one()
+        for key, value in values.items():
+            setattr(tier, key, value)
+        session.commit()
+
+
+def test_a_linked_draft_with_only_a_colder_copy_is_brought_with_its_view(host):
+    client, agent, settings, roots = host
+    model = _catalog(roots, ("ssd",), {"config.json": b"{}", "model.safetensors": b"x"})
+    draft = _catalog(roots, ("flash",), BUILD, alias="d", repo="org/d", format="safetensors")
+    with new_session() as session:
+        session.add(Dependency(artifact_id=model, requires_id=draft, kind=DependencyKind.draft))
+        session.commit()
+    listed, = _offer(agent)["m"]["drafts"]
+    assert (listed["alias"], listed["on_serving_tier"]) == ("d", False) and "file" not in listed
+    assert _ask(agent, draft="d")[0] == 202
+    with new_session() as session:
+        jobq.reconcile(session, settings.policy.idle_days)
+    seen, tend = [], agent.tend_views
+    agent.tend_views = lambda force=False: seen.append(_ask(agent, draft="d")[0])
+    assert agent.once() is True
+    assert _copies(client, "d")["ssd"] == "verified" and seen and set(seen) == {202}
+    tend(force=True)
+    name, = _names(BUILD, alias="d", repo="org/d")
+    assert _ask(agent, draft="d")[1]["files"] == {
+        "model": "models/hf/org/m", "draft": f"models/{VIEWS_ROOT}/{name}"}
+
+
+@pytest.mark.parametrize("on", [("flash",), ("ssd", "flash")])
+@pytest.mark.parametrize("how", ["older", "read-only", "read-only here", "dry run",
+                                 "write refused", "protocol", "revoked", "nobody"])
+def test_a_build_nobody_can_make_a_view_of_is_refused_at_once(world, on, how):  # noqa: F811
+    """With a copy on the serving tier too: a `202` for it would never end."""
+    client, settings, roots = world
+    agent_id, token = _add_agent(client)
+    _markers(client, token, roots)
+    art = _catalog(roots, on)
+    agent = _host(client, token, roots, execute=how != "dry run",
+                  read_only=("ssd",) if how == "read-only" else ())
+    if how == "older":
+        hello = agent.client.hello
+        agent.client.hello = lambda body: hello(body | {"ops": [o for o in OPS if o != VIEWS]})
+    agent.hello()
+    with new_session() as session:
+        host, tier = session.get(AgentRow, agent_id), session.scalars(
+            select(Tier).where(Tier.name == "ssd")).one()
+        if how == "read-only here":
+            session.add(TierReadOnly(tier_id=tier.id, agent_id=agent_id))
+        elif how == "write refused":
+            ssd = host.tiers["ssd"] | {"write": False, "write_why": "Permission denied"}
+            host.tiers = host.tiers | {"ssd": ssd}
+        elif how == "nobody":
+            tier.agent_id = None
+        session.commit()
+        if how in ("protocol", "revoked"):   # refused before it can ask anything
+            host.protocol = 4 if how == "protocol" else host.protocol
+            host.revoked = how == "revoked"
+            with pytest.raises(MoveError, match=TOO_DEEP):
+                serving.describe(session.get(Artifact, art), tier, settings)
+            return
+    assert _offer(agent) == {}
+    for draft in (None, "m"):
+        assert TOO_DEEP in _refused(agent, draft=draft)
+    with new_session() as session:   # nothing is copied for it
+        assert session.scalars(select(MoveRequest)).all() == []
+
+
+@pytest.mark.parametrize("on", [("flash",), ("ssd", "flash")])
+def test_an_agent_that_is_only_away_is_waited_for(host, on):
+    client, agent, settings, roots = host
+    art = _catalog(roots, on)
+    with new_session() as session:
+        row = session.scalars(select(AgentRow)).one()
+        row.active, row.last_ping = False, utcnow() - dt.timedelta(days=1)
+        assert not dispatch.connected(row, settings)
+        # It asks the service here, which would count as contact: look at the rule itself.
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        model = serving.describe(session.get(Artifact, art), tier, settings)
+        assert serving.awaiting_view(tier, model.required, settings) == (
+            {art} if "ssd" in on else set())
+
+
+def test_the_local_agent_must_be_able_to_write_there(world):  # noqa: F811
+    client, settings, roots = world
+    _, token = _add_agent(client)
+    _markers(client, token, roots)
+    agent = _host(client, token, roots)
+    agent.hello()
+    _catalog(roots, ("flash",))
+    _edit("ssd", agent_id=None, local_agent=True, local_root=None)
+    settings.local_roots = {}
+    assert TOO_DEEP in _refused(agent)                         # no root on this machine
+    settings.local_roots = {"ssd": str(roots["ssd"].parent)}
+    assert _offer(agent)["m"]["on_serving_tier"] is False
+    _edit("ssd", local_access={"read": True, "write": False, "write_why": "Permission denied"})
+    assert TOO_DEEP in _refused(agent)
+    _edit("ssd", local_access=None, local_read_only=True)
+    assert TOO_DEEP in _refused(agent) and _offer(agent) == {}
+
+
+def test_a_serving_copy_recorded_outside_the_tier_is_refused(host):
+    _, agent, _, roots = host
+    art = _catalog(roots, ("ssd", "flash"))
+    with new_session() as session:
+        session.scalars(select(Copy).join(Tier).where(
+            Copy.artifact_id == art, Tier.name == "ssd")).one().path_mismatch = True
+        session.commit()
+    agent.once()
+    assert _kept(art) is None            # the pass does not look at it
+    assert TOO_DEEP in _refused(agent) and _offer(agent) == {}
+
+
+def test_a_view_that_failed_is_refused_while_its_copy_is_there(host, monkeypatch):
+    client, agent, settings, roots = host
+    _catalog(roots, ("flash",))
+    monkeypatch.setattr(views, "make_link", lambda *_: (_ for _ in ()).throw(
+        OSError(1, "Operation not permitted")))
+    assert _ask(agent)[0] == 202
+    with new_session() as session:
+        jobq.reconcile(session, settings.policy.idle_days)
+    assert agent.once() is True and _copies(client)["ssd"] == "verified"
+    assert "no view of it could be made: " in _refused(agent) and _offer(agent) == {}
+    _to_flash(client, settings)
+    assert agent.once() is True and _copies(client) == {"flash": "verified"}
+    assert _offer(agent)["m"]["on_serving_tier"] is False   # the reason went with the copy
+    assert _ask(agent)[0] == 202
+
+
+def test_a_drafter_without_its_view_is_withheld_and_the_model_is_not(host):
+    _, agent, _, roots = host
+    _catalog(roots, ("ssd",))
+    main, mtp = _names()
+    claimed = agent.client.claim_views(True)
+    agent.client.report_views(claimed["claim"], [main], {mtp: "it broke"})
+    assert _ask(agent)[0] == 200 and _offer(agent)["m"]["drafts"] == []
+    assert "no view of it could be made: it broke" in _refused(agent, draft="m")
+
+
+def test_an_update_that_can_have_no_view_is_refused(host):
+    """The older revision had one. That says nothing of files a view cannot show."""
+    _, agent, _, roots = host
+    old = _catalog(roots, ("ssd",), BUILD)
+    agent.once()
+    new = _catalog(roots, ("flash",), NEW | {"LICENSE": b""}, alias="new", revision="b" * 40)
+    with new_session() as session:
+        session.get(Artifact, old).superseded_by_id = new
+        session.flush()
+        session.get(Artifact, new).alias = "m"
+        session.commit()
+    assert TOO_DEEP in _refused(agent) and _offer(agent) == {}
+
+
+def test_a_part_that_never_gets_a_view_is_not_waited_for(host):
+    """Views are made for MLX models and their drafts, not for what else a model needs."""
+    _, agent, _, roots = host
+    model = _catalog(roots, ("ssd",), {"config.json": b"{}", "model.safetensors": b"x"})
+    needs = _catalog(roots, ("ssd",), BUILD, alias="t", repo="org/t", format="safetensors")
+    with new_session() as session:
+        session.add(Dependency(artifact_id=model, requires_id=needs,
+                               kind=DependencyKind.tokenizer))
+        session.commit()
+    agent.once()
+    assert _kept(needs) is None and TOO_DEEP in _refused(agent)
+
+
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_copy_that_ends_while_prepare_answers_is_a_wait(host, monkeypatch, begun):
+    """Its view comes next: after the first look at the views, before the answer."""
+    _, agent, _, roots = host
+    art = _catalog(roots, ("flash",))
+    _put(roots["ssd"], BUILD | MTP)
+    if begun:   # prepare has then read the copy's record before it changes
+        with new_session() as session:
+            session.add(Copy(artifact_id=art, path=DEEP, state=CopyState.transferring,
+                             tier=session.scalars(select(Tier).where(Tier.name == "ssd")).one()))
+            session.commit()
+    real, phases = moves.status, []
+
+    def ended(session, req, *args):
+        with new_session() as other:
+            tier = other.scalars(select(Tier).where(Tier.name == "ssd")).one()
+            row = other.scalars(select(Copy).where(
+                Copy.artifact_id == art, Copy.tier_id == tier.id)).first()
+            if row is None:
+                row = Copy(artifact_id=art, tier=tier, path=DEEP)
+                other.add(row)
+            row.state = CopyState.verified
+            other.get(MoveRequest, req.id).state = "done"
+            other.commit()
+        session.refresh(req)
+        phases.append((out := real(session, req, *args)).phase)
+        return out
+
+    monkeypatch.setattr(moves, "status", ended)
+    assert _ask(agent)[0] == 202 and phases == ["done"]
+    assert _ask(agent)[0] == 202 and phases == ["done"]   # and now from the start
+    agent.tend_views(force=True)
+    assert _ask(agent)[0] == 200
+
+
 # ------------------------------------------------------------------ who makes them, and when
 def test_an_older_agent_keeps_step_one_and_changes_no_build_that_has_a_view(host):
     client, agent, settings, roots = host
@@ -977,7 +1205,7 @@ def test_a_report_after_the_tier_was_let_go_is_not_kept(host):
     for claim in (claimed["claim"], "", "other"):
         with pytest.raises(Refused, match="409"):
             agent.client.report_views(claim, _names(), {})
-    assert _kept(art)["ready"] == [] and _ask(agent)[0] == 409
+    assert _kept(art)["ready"] == [] and _ask(agent)[0] == 202   # the next pass looks again
 
 
 def test_the_local_agent_follows_the_same_rules(world, links, monkeypatch):  # noqa: F811

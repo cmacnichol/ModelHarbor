@@ -20,7 +20,7 @@ import secrets
 from collections.abc import Iterable
 
 from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.spec import VIEWS
 from modelharbor.agent.views import ViewFile, ViewSpec
@@ -110,11 +110,6 @@ def problem(row: Copy | None, build: str) -> str | None:
     return _known(row)["problems"].get(build)
 
 
-def coming(row: Copy | None) -> bool:
-    """It had a view, which an agent took away for a job and makes again after it."""
-    return _known(row)["made"]
-
-
 def take_back(session: Session, job: TransferJob) -> None:
     """`job` may now change its files, and its agent takes away every view that leads to one
     first: none of those counts until it is reported again."""
@@ -174,14 +169,35 @@ def held(session: Session, now: dt.datetime | None = None) -> set[int]:
     return set(session.scalars(select(Tier.id).where(Tier.views_until > (now or utcnow()))))
 
 
+def _drafts(session: Session) -> set[int]:
+    """The artifacts an MLX model has as its draft."""
+    return set(session.scalars(select(Dependency.requires_id).join(
+        Artifact, Artifact.id == Dependency.artifact_id).where(
+        Dependency.kind == DependencyKind.draft, Artifact.format == "mlx")))
+
+
+def possible(artifact: Artifact, build: str, tier: Tier, settings: Settings) -> bool:
+    """Whether a view of the build comes by itself once the artifact has a verified copy on
+    `tier`, or with the one it has: `_wanted` picks that copy, the build has a view's name,
+    and an agent makes views there. The front door waits for it, so when in doubt: no."""
+    from modelharbor.tiers import dispatch
+
+    if build not in names(artifact) or not dispatch.may_run(tier, VIEWS, settings):
+        return False
+    if any(c.tier_id == tier.id and c.state == CopyState.verified
+           and dispatch.folder_of(c) is None for c in artifact.copies):
+        return False   # recorded outside the tier root: no pass looks at it
+    session = object_session(artifact)
+    return artifact.format == "mlx" or (
+        session is not None and artifact.id in _drafts(session))
+
+
 def _wanted(session: Session, tier: Tier) -> list[tuple[Copy, dict[str, str]]]:
     """The verified copies that need views, with their names by build. Only what the front
     door could be offered: a model oMLX serves or a draft of one, out of its reach."""
     from modelharbor.catalog import serving
 
-    drafts = set(session.scalars(select(Dependency.requires_id).join(
-        Artifact, Artifact.id == Dependency.artifact_id).where(
-        Dependency.kind == DependencyKind.draft, Artifact.format == "mlx")))
+    drafts = _drafts(session)
     out = []
     for row in session.scalars(select(Copy).where(
             Copy.tier_id == tier.id, Copy.state == CopyState.verified,

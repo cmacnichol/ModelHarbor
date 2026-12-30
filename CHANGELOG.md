@@ -21,6 +21,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Image models for MLX, and the video models `mlx-serve` can read (LTX-Video and MiniMax-H3), name `mlx-serve` as their engine. Other MLX video models name none, instead of oMLX, which makes no videos. The update check corrects models added earlier.
+- See why a model is not offered to the front door, and select several models to set them to **Automatic** in one step, after a preview of what that would copy and remove.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
 - See when the source has a newer revision and update to it. An update replaces the older files on every tier that holds them. **Hold revision** keeps a model at its commit.
@@ -54,7 +55,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash, Basalt and mlx-serve have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
 - The Engines page says when oMLX has not listed a new copy after looking again. It does not wait for a model oMLX cannot list, one with no `config.json` at the top, such as some image models.
-- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 - The Engines page shows the address clients use as you typed it in an engine's settings. For an engine behind Berth it shows Berth's.

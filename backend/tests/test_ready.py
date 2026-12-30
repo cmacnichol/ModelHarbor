@@ -32,6 +32,7 @@ from modelharbor.agent.listener import ReadyListener
 from modelharbor.agent.local import Worker, copy_dir
 from modelharbor.app import create_app
 from modelharbor.catalog.models import (
+    Agent,
     Artifact,
     ArtifactFile,
     Copy,
@@ -1352,17 +1353,29 @@ BUILD = ("mlx-8bit/config.json", "mlx-8bit/model.safetensors")
 MTP = ("mlx-8bit-mtp/config.json", "mlx-8bit-mtp/model.safetensors")
 
 
+def _older_agent() -> None:
+    """The serving tier's file work is `ai-01`'s, whose hello did not list `views`."""
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        tier.agent = session.scalars(select(Agent).where(Agent.name == "ai-01")).one()
+        tier.local_agent = False
+        session.commit()
+
+
 @pytest.mark.parametrize("on", [("ssd",), ("flash",)])
-@pytest.mark.parametrize("files, where", [
-    (BUILD, "hf/org/build/mlx-8bit"),
-    (BUILD + MTP, "hf/org/build/mlx-8bit"),                  # with its bundled draft
-    (("weights/config.json", "weights/model.safetensors"), "hf/org/build/weights"),
-    (("LICENSE", *BUILD), "a folder inside hf/org/build"),   # no model at the top either
+@pytest.mark.parametrize("files, where, older", [
+    (BUILD, "hf/org/build/mlx-8bit", True),
+    (BUILD + MTP, "hf/org/build/mlx-8bit", True),            # with its bundled draft
+    (("weights/config.json", "weights/model.safetensors"), "hf/org/build/weights", True),
+    # No view can show these, whoever would make it. Nor is there a model at the top.
+    (("LICENSE", *BUILD), "a folder inside hf/org/build", False),
     ((*BUILD, "mlx-4bit/config.json", "mlx-4bit/model.safetensors"),
-     "a folder inside hf/org/build"),
+     "a folder inside hf/org/build", False),
 ])
-def test_an_mlx_build_omlx_cannot_reach_is_not_offered(env, on, files, where):
+def test_an_mlx_build_omlx_cannot_reach_is_not_offered(env, on, files, where, older):
     client, _, token, sc = env
+    if older:
+        _older_agent()
     _files(_add("build", on=on), *files)
     assert _inventory(sc) == {}
     for draft in (None, "build"):
@@ -1400,15 +1413,18 @@ def test_a_build_is_judged_by_the_folder_its_serving_copy_has(env):
 
 
 @pytest.mark.parametrize("format", ["mlx", "safetensors"])
-def test_a_linked_draft_omlx_cannot_reach_is_not_listed(env, draft_pair, format):
+@pytest.mark.parametrize("files, older", [(BUILD, True), (("LICENSE", *BUILD), False)])
+def test_a_linked_draft_omlx_cannot_reach_is_not_listed(env, draft_pair, format, files, older):
     client, _, token, sc = env
+    if older:
+        _older_agent()
     model, draft = draft_pair
     _link(model, _add("other-draft"))
-    _files(draft, *BUILD, format=format)
+    _files(draft, *files, format=format)
     assert [d["alias"] for d in _inventory(sc)["target"]["drafts"]] == ["other-draft"]
     refused = _prepare(client, token, "target", "matching-draft")
     assert refused.status_code == 409
-    assert "hf/org/matching-draft/mlx-8bit" in refused.json()["reason"]
+    assert "hf/org/matching-draft" in refused.json()["reason"]
     assert _moves() == []
     assert _prepare(client, token, "target").status_code == 202   # the model itself is served
 
@@ -1426,6 +1442,7 @@ def test_the_library_says_why_a_build_is_not_offered(env, draft_pair):
         session.get(Artifact, old).superseded_by_id = gguf
         session.commit()
     assert set(_shown(client).values()) == {None}   # no agent lists a front door
+    _older_agent()
 
     r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": [
         {"name": "berth", "type": "berth", "reachable": False, "models": []}]})
@@ -1473,7 +1490,7 @@ def test_the_library_says_that_an_assignment_keeps_a_model_back(env, draft_pair)
 
 
 @pytest.mark.parametrize("files, format, needs, reason", [
-    (BUILD, "mlx", None, "oMLX looks for models at most 2 folders below hf"),
+    (("LICENSE", *BUILD), "mlx", None, "oMLX looks for models at most 2 folders below hf"),
     (("m-Q4_K_M.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf"), "gguf", None,
      "more than one projector in the lock"),
     (("Q4_K_M/m-Q4_K_M.gguf", "m-PLE-FP8.gguf"), "gguf", None, "companion table"),
@@ -1481,6 +1498,8 @@ def test_the_library_says_that_an_assignment_keeps_a_model_back(env, draft_pair)
     ((), "mlx", None, "has no files in its lock"),
     (("model.safetensors",), "mlx", "two", "more than one required tokenizer"),
     (("model.safetensors",), "mlx", "removed", "required tokenizer tok0 is unavailable"),
+    # Only models and drafts get a view, so this part never does.
+    (("model.safetensors",), "mlx", "too deep", "tok0 cannot be served: its model files are in"),
 ])
 def test_a_second_reason_is_named_with_the_assignment_and_is_the_one_prepare_gives(
         env, files, format, needs, reason):
@@ -1495,6 +1514,8 @@ def test_a_second_reason_is_named_with_the_assignment_and_is_the_one_prepare_giv
         with new_session() as session:
             session.get(Artifact, deps[0]).removed_at = utcnow()
             session.commit()
+    if needs == "too deep":
+        _files(deps[0], *BUILD, format="safetensors")
     _assign_to("flash", model)
     first, _, second = _shown(client)["m"].partition(" once this is solved too: ")
     assert first == "it is assigned to flash; Automatic or the serving tier ssd would offer it"
