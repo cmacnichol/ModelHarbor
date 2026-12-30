@@ -53,12 +53,19 @@ def expected(artifact: Artifact) -> list[str]:
     return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
 
 
+def splash_draft(artifact: Artifact) -> bool:
+    """Whether Splash can draft with this artifact: a DFlash2 draft is safetensors, one of
+    the table's or one whose engines name Splash, and not Denied for it."""
+    named = [*(artifact.engines or []), *(artifact.compatible_engines or [])]
+    return (artifact.format != "gguf"
+            and splash.ENGINE not in (artifact.incompatible_engines or [])
+            and (splash.is_splash_draft(artifact) or splash.ENGINE in named))
+
+
 def has_draft(artifact: Artifact) -> bool:
     """Whether the artifact has a linked DFlash2 draft, which Splash can use."""
     return any(
-        d.kind == DependencyKind.draft and not d.requires.removed
-        and d.requires.format != "gguf"   # a DFlash2 draft is safetensors
-        and (splash.is_splash_draft(d.requires) or splash.ENGINE in (d.requires.engines or []))
+        d.kind == DependencyKind.draft and not d.requires.removed and splash_draft(d.requires)
         for d in artifact.dependencies)
 
 

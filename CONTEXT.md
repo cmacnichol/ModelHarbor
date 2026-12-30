@@ -96,6 +96,9 @@ An artifact with no source to download it from again: found on a tier and matche
 `manifests/<alias>.yml` and `.sha256` on the flash share: the record of one completed download.
 _Avoid_: "manifest" alone
 
+**Draft**:
+An artifact whose role is draft: a speculative-decoding draft, served only with a model that depends on it, never on its own. Every other artifact has the role model (`target` in the API and the registry). ModelHarbor marks a new entry it can tell is one; the user corrects it.
+
 **Dependency**:
 Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a vision projector (`mmproj`), a companion table, a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
