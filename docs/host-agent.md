@@ -1042,6 +1042,16 @@ Whether a view can really be made shows only after the copy. If it fails, the bu
 
 The `engines` of a model and of each draft is the hint from "Engine support", below. So are a model's `suggested_engines`, and the `incompatible_engines` that models and drafts have.
 
+**Context length** (issue 449). A model may have `context_length`: the most tokens it was made for, prompt and answer together, as its own files state it. It says nothing of what an engine or this host can give. Drafts have none.
+
+- **It is left out when it is not known**, and the model is listed all the same. It is never a guess.
+- **Only for models with a source** (user decision 2026-12-29). A [local artifact](../CONTEXT.md#sources-and-catalog), one imported without a match, never has the field, even when its files state a length: no agent reads it from a tier, at a scan or at an import. Matching the model to a repository when it is imported gives it one.
+- **Where it is read.** The service reads the artifact's own file at the source, at the lock's commit: `<architecture>.context_length` in the first 256 KiB of the GGUF file (the first shard), or `max_position_embeddings`, else `model_max_length`, in the build's `config.json`, under `text_config` first and else at its top. Lengths named elsewhere in a config (vision, drafter, rope scaling) do not count. The Hub's GGUF metadata is not used, since it is for a repository and not for one file. No weights are downloaded.
+- **RoBERTa models** (`roberta`, `xlm-roberta`, `camembert`), such as many embedding models and rerankers, get none from a `config.json`: the number there counts two positions that no token can use.
+- **A commit gone from the source** is read at the latest commit, when the file there is the locked one by its hash; otherwise the length stays unknown.
+- **When.** On a worker pass, for at most 10 current artifacts that have none recorded, those from before this was built included. It is read once per revision: a new one is read again. A read that failed is tried again after 6 hours, and a rate limit stops the reads as it does the [update check](tiering.md#update-check). Files that state no length are not read again.
+- A Berth that does not know the field ignores it; using it is [Berth issue 175](https://github.com/cmacnichol/Berth/issues/175).
+
 ### Views for builds oMLX cannot reach
 
 Built 2026-12-23 (issue 268, step 3). A **view** is a folder `mlx-views/<name>` in the serving tier's model folder that holds one symbolic link for each file of one build. oMLX's whole model list fails while it sees a view whose files are gone (seen on macOS), so the order of the steps below matters.

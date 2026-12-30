@@ -264,6 +264,12 @@ class Source(Protocol):
         `base_models`: `catalog/drafts.py` finds no family by them without."""
         ...
 
+    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
+        """The first `limit` bytes of a file at a commit, and no more; None when the source
+        has no such file or commit. Optional: without it no context length is read
+        (`catalog/context_length.py`)."""
+        ...
+
     def base_models(self, repo: str) -> list[str]:
         """The base models the repository's card names."""
         ...

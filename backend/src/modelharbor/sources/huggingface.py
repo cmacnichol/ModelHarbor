@@ -531,6 +531,34 @@ class HuggingFaceSource:
                 return None
             return config if isinstance(config, dict) else None
 
+    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
+        """The first `limit` bytes of a file at a commit, or None when there is no such file
+        or commit. Never reads on, also when the source ignores the range."""
+        url = f"{self.endpoint}/{repo}/resolve/{revision}/{quote(path)}"
+        headers = {"Range": f"bytes=0-{limit - 1}", "Accept-Encoding": "identity"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        with _reading(repo, revision), httpx.stream(
+                "GET", url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S) as r:
+            if r.status_code == 404:
+                return None
+            if r.status_code in (401, 403):
+                raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
+            if r.status_code == 429:
+                raise SourceRateLimited(
+                    f"the source answered 429 Too Many Requests for {repo}",
+                    hubnet.retry_after(r.headers) if hubnet else None, repo, revision)
+            if r.status_code >= 400:
+                raise SourceUnavailable(
+                    f"the source did not answer for {repo} (HTTP {r.status_code})",
+                    repo, revision)
+            data = bytearray()
+            for chunk in r.iter_bytes(64 * 2**10):
+                data += chunk
+                if len(data) >= limit:
+                    break
+            return bytes(data[:limit])
+
     def base_models(self, repo: str) -> list[str]:
         """The base models the repository's card names."""
         with _reading(repo):

@@ -87,6 +87,8 @@ class Model:
             "format": self.artifact.format, "engines": engine_types(self.artifact),
             "suggested_engines": engine_support.suggested(self.artifact),
             "incompatible_engines": engine_support.incompatible(self.artifact),
+            # Left out when not known: empty (not read) and 0 (none stated) alike.
+            **({"context_length": length} if (length := self.artifact.context_length) else {}),
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
             "dependencies": [part.entry() | {"role": role}

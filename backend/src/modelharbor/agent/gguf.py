@@ -247,15 +247,28 @@ def parse(data: bytes) -> dict[str, Any] | None:
     """The hint in a GGUF header, or None: not GGUF, a version this does not read, metadata
     that does not end within `data`, an unknown value type, absurd counts or lengths, or no
     field worth keeping. Never raises for any input."""
-    steps = _header()
+    hint: dict[str, Any] | None = _at_once(_header(), data)
+    return hint
+
+
+def context_length(data: bytes) -> int | None:
+    """The `<architecture>.context_length` in the start of a GGUF file, or None: not GGUF, or
+    the key is not within `data`. The file need not be there up to the end of its metadata:
+    the key comes before the tokenizer, within the first 4 KB of 41 real files (2026-12-29).
+    Not a hint: it is read from the source's file at the lock's commit, never at a scan."""
+    length: int | None = _at_once(_context_length(), data)
+    return length
+
+
+def _at_once(steps: _Steps, data: bytes) -> Any:
+    """What the parser returns for `data`, all there is; None when it needs more or fails."""
     try:
         next(steps)
         if data:
             steps.send(bytes(data))     # all of it at once; asking again means it ran out
         return None
     except StopIteration as done:
-        hint: dict[str, Any] | None = done.value
-        return hint
+        return done.value
     except _ERRORS:
         return None
     finally:
@@ -353,6 +366,35 @@ def _header() -> _Steps:
     if found:
         hint["repos"] = list(dict.fromkeys(found))[:REPOS_MAX]
     return hint or None
+
+
+def _context_length() -> _Steps:
+    """Ends as soon as the architecture and its context length are both read."""
+    r = _Reader()
+    yield from r.wait(_HEADER.size)
+    magic, version, _, count = _HEADER.unpack_from(r.data, 0)
+    r.pos = _HEADER.size
+    if magic != _MAGIC or version not in _VERSIONS:
+        return None
+    arch: str | None = None
+    lengths: dict[str, int] = {}
+    for _ in range(count):
+        n = yield from r.num(_U64)
+        if n > _KEY_MAX:
+            return None
+        yield from r.wait(n)
+        key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
+        r.pos += n
+        vtype = yield from r.num(_U32)
+        if key == "general.architecture" and vtype == _STRING:
+            arch = yield from r.string(keep=_KEEP_BYTES)
+        elif key.endswith(".context_length") and vtype in _INT:
+            lengths[key] = yield from r.num(_INT[vtype])
+        else:
+            yield from r.value(vtype)
+        if arch is not None and (found := lengths.get(f"{arch}.context_length")) is not None:
+            return found
+    return None
 
 
 def checked(hint: Any) -> dict[str, Any] | None:

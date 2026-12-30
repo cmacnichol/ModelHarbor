@@ -269,6 +269,10 @@ class Artifact(Base):
     # Empty: no source read has settled it (a local artifact, not checked yet, or the base
     # model could not be read); "unknown": one did, and found no type.
     model_type: Mapped[str | None] = mapped_column(String(20))
+    # The most tokens the model was made for, prompt and answer together, as its own files
+    # at the source state it (catalog/context_length.py). 0: they were read and state none.
+    # Empty: not read yet, or a local artifact, which has no source to read.
+    context_length: Mapped[int | None] = mapped_column()
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)
