@@ -56,7 +56,7 @@ def _tiers_of(client) -> dict[str, str | None]:
 def _jobs() -> dict[int, tuple[str, str, str, str, str]]:
     with new_session() as session:
         return {j.id: (j.op, j.artifact.label, j.tier.name, j.rule, j.state.value)
-                for j in session.scalars(select(TransferJob))}
+                for j in session.scalars(select(TransferJob).order_by(TransferJob.id))}
 
 
 def _actions(p: dict) -> set[tuple[str, str, str, str, str]]:
