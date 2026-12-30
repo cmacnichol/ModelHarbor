@@ -105,6 +105,8 @@ class World:
             TierConfig(name=n, level=i, role=r, host="ai-01", root=str(tmp_path / n),
                        budget_gb=1) for i, (n, r) in enumerate(TIERS, start=1)])
         self.settings.llm.enabled = False
+        # A released job's back-off must outlast a slow machine; run() ends it itself.
+        self.settings.agents.poll_interval_s = 600
         self.hub, self.berth = Hub(), Berth()
         app = create_app(self.settings)
         app.state.hf = self.hub
