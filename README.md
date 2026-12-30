@@ -113,6 +113,10 @@ To see whether snapshots exist:
 tmutil listlocalsnapshots /System/Volumes/Data
 ```
 
+## Integration with Berth
+
+[Berth](https://github.com/cmacnichol/Berth) is a front door for the inference engines on one host: it receives model requests, has ModelHarbor make the model's files ready, loads it and forwards the request. The host agent on that machine is what connects the two, over loopback. To set it up: [Integration with Berth](docs/guides/berth.md).
+
 ## Run with Docker
 
 One image runs the service (`modelharbor`, the default command) and carries the host agent (`modelharbor-agent`). It runs standalone on SQLite with one volume, or against PostgreSQL (the `postgres` extra is installed) with `MODELHARBOR_DATABASE_URL` and `PGPASSWORD` in the environment.
