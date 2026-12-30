@@ -5,13 +5,14 @@ import type { Artifact } from "./api";
 import { worksWith } from "./engineChoice.ts";
 import { MODEL_TYPES, isModelType, knownTypeLabel, type ModelType } from "./modelType.ts";
 
-export type Flag = "protected" | "in_use" | "held" | "update" | "superseded" | "removed";
+export type Flag = "protected" | "in_use" | "held" | "update" | "draft" | "superseded" | "removed";
 
 export const FLAGS: { id: Flag; label: string; hint: string }[] = [
   { id: "protected", label: "Protected", hint: "Cannot be downloaded again; cannot be removed until the mark is cleared" },
   { id: "in_use", label: "In use", hint: "An engine has it loaded, or a profile or workload points to it" },
   { id: "held", label: "Held", hint: "Its revision is fixed with Hold revision" },
   { id: "update", label: "Update available", hint: "The update check found a newer commit with different files" },
+  { id: "draft", label: "Draft", hint: "A speculative-decoding draft: served only with a model it is linked to" },
   { id: "superseded", label: "Superseded", hint: "Its alias moved to a newer revision" },
   { id: "removed", label: "Removed", hint: "Removed from the library, or being removed (shows removed models)" },
 ];
@@ -65,6 +66,7 @@ const FLAG_TEST: Record<Flag, (a: Artifact) => boolean> = {
   in_use: (a) => a.in_use.length > 0,
   held: (a) => a.held,
   update: (a) => a.update?.state === "available",
+  draft: (a) => a.role === "draft",
   superseded: (a) => a.superseded,
   removed: (a) => a.removed !== null,
 };

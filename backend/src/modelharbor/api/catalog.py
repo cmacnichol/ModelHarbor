@@ -15,7 +15,14 @@ from sqlalchemy.orm import Session, object_session, selectinload
 from modelharbor.api import deps
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
-from modelharbor.catalog import engine_support, library_dates, limits, serving, updates
+from modelharbor.catalog import (
+    draft_links,
+    engine_support,
+    library_dates,
+    limits,
+    serving,
+    updates,
+)
 from modelharbor.catalog import tags as tagging
 from modelharbor.catalog.artifact_type import asks_first
 from modelharbor.catalog.follow import dependents
@@ -87,6 +94,7 @@ class EngineSupportOut(BaseModel):
     state: Literal["incompatible", "verified", "compatible", "unknown"]
     last_seen: str | None  # when an engine of the type last reported it loaded
     works: bool = False    # the user set the type as working with it
+    needs_draft: bool = False  # splash only: not offered until the model has a linked draft
 
 
 class UpdateOut(BaseModel):
@@ -336,7 +344,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
             for f in serving.projectors_to_choose(a)],
         engine_support=[EngineSupportOut(
             type=s.type, state=s.state.value,
-            last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works)
+            last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works,
+            needs_draft=s.needs_draft)
             for s in engine_support.support(a)],
     )
 
@@ -385,6 +394,8 @@ class ArtifactPatch(BaseModel):
     # The same for the types the user sets as working with it. These are suggested to the
     # front door. A type is in one of the two lists at most.
     compatible_engines: list[str] | None = None
+    # What the model is: a draft is served only with a model it is linked to.
+    role: Literal["target", "draft"] | None = None
 
 
 class RevisionOut(BaseModel):
@@ -468,6 +479,11 @@ def change_artifact(
             art.tags = tagging.normalise(session, body.tags or []) or None
         except tagging.TagError as e:
             raise HTTPException(422, str(e)) from e
+    if body.role is not None:
+        try:
+            draft_links.set_role(session, art, body.role)
+        except draft_links.LinkError as e:
+            raise HTTPException(e.status, e.detail) from e
     if ENGINE_FIELDS & body.model_fields_set:
         if art.superseded:
             raise HTTPException(409, "the engine types of a superseded artifact are read-only")
@@ -486,15 +502,80 @@ def change_artifact(
                                 "working: change both lists in one request")
     session.commit()
     session.expire_all()
-    if body.model_fields_set - {"note", "tags", "held", *ENGINE_FIELDS}:
+    if body.model_fields_set - {"note", "tags", "held", "role", *ENGINE_FIELDS}:
         reconcile(session, cfg.policy.idle_days)
         wake(request)
+    return _reread(session, cfg, artifact_id)
+
+
+def _reread(session: Session, cfg: Settings, artifact_id: int) -> ArtifactOut:
     rows = session.scalars(select(Artifact).options(selectinload(Artifact.copies))).all()
     labels = {a.id: a.label for a in rows}
     art = session.get(Artifact, artifact_id)
     return _out(art, labels, dependents(session), Usage.read(session, cfg),
                 archive_states(session, [art], cfg.policy.idle_days, cfg),
                 library_dates.of_aliases(session, [art.alias]))
+
+
+class DraftRef(BaseModel):
+    id: int
+    label: str
+
+
+class DraftsOut(BaseModel):
+    linked: list[DraftRef]      # the drafts the model depends on
+    candidates: list[DraftRef]  # the drafts that could be linked to it
+
+
+class DraftIn(BaseModel):
+    draft_id: int
+
+
+def _artifact(session: Session, artifact_id: int) -> Artifact:
+    art = session.get(Artifact, artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {artifact_id}")
+    return art
+
+
+def _ref(a: Artifact) -> DraftRef:
+    return DraftRef(id=a.id, label=a.label)
+
+
+@router.get("/artifacts/{artifact_id}/drafts", response_model=DraftsOut)
+def model_drafts(artifact_id: int, session: SessionDep) -> DraftsOut:
+    art = _artifact(session, artifact_id)
+    return DraftsOut(linked=[_ref(d) for d in draft_links.linked(art)],
+                     candidates=[_ref(d) for d in draft_links.candidates(session, art)])
+
+
+@router.post("/artifacts/{artifact_id}/drafts", response_model=ArtifactOut)
+def link_draft(artifact_id: int, body: DraftIn, request: Request, session: SessionDep,
+               cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Link a draft to the model. The draft then follows the model's tier, and the click
+    approves the transfers that takes, as an assignment does."""
+    art = _artifact(session, artifact_id)
+    draft = _artifact(session, body.draft_id)
+    try:
+        draft_links.link(session, art, draft)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return _reread(session, cfg, artifact_id)
+
+
+@router.delete("/artifacts/{artifact_id}/drafts/{draft_id}", response_model=ArtifactOut)
+def unlink_draft(artifact_id: int, draft_id: int, session: SessionDep,
+                 cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Take the link away. Both keep their copies and assignments."""
+    try:
+        draft_links.unlink(session, _artifact(session, artifact_id), draft_id)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    return _reread(session, cfg, artifact_id)
 
 
 class TagRenameIn(BaseModel):

@@ -8,7 +8,7 @@ import { chosen, withChoice, type EngineChoice } from "../engineChoice";
 const MEANING: Record<Support["state"], string> = {
   incompatible: "You set this type to Denied for the model",
   verified: "An engine of this type reported this exact model loaded",
-  compatible: "Allowed by you, or expected from the registry entry or the model's format; not seen loaded",
+  compatible: "Allowed by you, expected from the registry entry or the model's format, or a linked Splash draft; not seen loaded",
   unknown: "Nothing is known; it may still work",
 };
 const BADGE: Record<Support["state"], string> = {
@@ -44,6 +44,7 @@ export default function EngineSupport({ artifact: a, onSaved }: {
           <li key={r.type}>
             <span className="mono">{r.type}</span>
             <span className={BADGE[r.state]} title={MEANING[r.state]}>{r.state}</span>
+            {r.needs_draft && <span className="warn-text">needs a linked DFlash2 draft</span>}
             {r.last_seen && <span className="muted" title={r.last_seen}>seen loaded {since(r.last_seen)}</span>}
             <select value={chosen(r)} disabled={saving || a.superseded}
               aria-label={`Whether ${r.type} is allowed for ${a.label}`}

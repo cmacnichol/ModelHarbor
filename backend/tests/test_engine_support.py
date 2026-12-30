@@ -22,12 +22,21 @@ from test_ready import MTP, _add, _files, _inventory, _link, draft_pair, env  # 
 from test_tags import _removed, removal_env  # noqa: F401
 
 from modelharbor.app import create_app
+from modelharbor.catalog import engine_support
 from modelharbor.catalog.importer import supersede
 from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, EngineEvidence, Tier
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 
 TYPES = {"llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio"}
+
+
+@pytest.fixture(autouse=True)
+def _no_draft_rule(request, monkeypatch):
+    """Most tests here are about states in general, with splash as one of the types. The rule
+    that Splash needs a linked draft has its own tests, marked `draft_rule`."""
+    if "draft_rule" not in request.node.name:
+        monkeypatch.setattr(engine_support, "lacks_draft", lambda artifact: False)
 
 
 def _loaded(kind: str, folder: str, file: str | None = None, **kw) -> dict:
@@ -504,3 +513,73 @@ def test_an_artifact_with_evidence_can_be_deleted(client):
             select(Artifact).where(Artifact.alias == "big-draft")).one())
         session.commit()
         assert session.scalars(select(EngineEvidence)).all() == []
+
+
+# ------------------------------------------------------------------ Splash needs its draft
+def _draft(alias: str = "d", engines: tuple[str, ...] = ("splash",), **change) -> int:
+    draft = _add(alias, on=("ssd",))
+    with new_session() as session:
+        art = session.get(Artifact, draft)
+        art.format, art.role, art.engines = "safetensors", "draft", list(engines)
+        for name, value in change.items():
+            setattr(art, name, value)
+        session.commit()
+    return draft
+
+
+def _splash(client) -> dict:
+    return next(r for r in _arts(client)["m"]["engine_support"] if r["type"] == "splash")
+
+
+def test_draft_rule_a_linked_draft_alone_marks_the_model_compatible(env):  # noqa: F811
+    client, _, _, sc = env
+    model = _add("m", on=("ssd",))
+    _link(model, _draft())
+    assert _states(client, "m") == {"omlx": "compatible", "splash": "compatible"}
+    found = _inventory(sc)["m"]
+    assert found["engines"] == ["omlx", "splash"] and found["suggested_engines"] == []
+
+    _mark(client, "m", "splash")                  # Denied still wins
+    assert _splash(client)["state"] == "incompatible"
+    assert "splash" not in _inventory(sc)["m"]["engines"]
+
+
+def test_draft_rule_splash_is_supported_only_with_a_linked_draft(env):  # noqa: F811
+    client, _, token, sc = env
+    model = _add("m", on=("ssd",))
+    _report(client, token, _loaded("splash", "hf/org/m"))
+    _set(client, "m", compatible_engines=["splash"])
+    row, found = _splash(client), _inventory(sc)["m"]
+    assert (row["state"], row["needs_draft"], row["works"]) == ("unknown", True, True)
+    assert "splash" not in found["engines"] + found["suggested_engines"]
+    assert "splash" not in found["incompatible_engines"]   # not offered is not ruled out
+
+    _link(model, _draft())
+    row, found = _splash(client), _inventory(sc)["m"]
+    assert (row["state"], row["needs_draft"]) == ("verified", False)
+    assert "splash" in found["engines"] and found["suggested_engines"] == ["splash"]
+
+
+@pytest.mark.parametrize("change", [{"removed_at": dt.datetime.now(dt.UTC)}, {"format": "gguf"}])
+def test_draft_rule_a_draft_splash_cannot_use_does_not_count(env, change):  # noqa: F811
+    client = env[0]
+    model = _add("m", on=("ssd",))
+    _link(model, _draft(**change))
+    _set(client, "m", compatible_engines=["splash"])
+    assert _splash(client)["needs_draft"]
+
+
+def test_draft_rule_another_engines_draft_does_not_count_and_a_draft_needs_none(env):  # noqa: F811
+    client = env[0]
+    model = _add("m", on=("ssd",))
+    _link(model, _draft(engines=("llama-cpp",)))
+    _set(client, "m", compatible_engines=["splash"])
+    assert _splash(client)["needs_draft"]
+    _set(client, "d", compatible_engines=["splash"])
+    assert _states(client, "d")["splash"] == "compatible"
+
+
+def test_draft_rule_says_nothing_of_a_model_nothing_names_splash_for(env):  # noqa: F811
+    client = env[0]
+    _add("m", on=("ssd",))
+    assert not _splash(client)["needs_draft"]

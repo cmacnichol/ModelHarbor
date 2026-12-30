@@ -96,6 +96,9 @@ An artifact with no source to download it from again: found on a tier and matche
 `manifests/<alias>.yml` and `.sha256` on the flash share: the record of one completed download.
 _Avoid_: "manifest" alone
 
+**Draft**:
+An artifact whose role is draft: a speculative-decoding draft, served only with a model that depends on it, never on its own. Every other artifact has the role model (`target` in the API and the registry). ModelHarbor marks a new entry it can tell is one; the user corrects it.
+
 **Dependency**:
 Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a vision projector (`mmproj`), a companion table, a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
@@ -214,6 +217,7 @@ One running process of an engine.
 
 **Engine support**:
 Whether an artifact works with an engine type, in one of four states. **Incompatible**: the user set the type to Denied, and nothing else does. **Verified**: an engine of that type reported this exact artifact loaded. **Compatible**: the user set the type to Allowed, or its registry entry names it or, when that names none, the type is its format's default. **Unknown**: nothing is known, which does not mean unusable. The first that applies wins.
+A linked DFlash2 draft makes a model compatible with Splash, and Splash is never verified or compatible for one without it.
 An engine a model is made for, such as Basalt, is recorded here.
 _Avoid_: a tag or a model type for the engine a model is made for, "supported" for one of the states, "verified" alone here (a copy is verified by its hashes)
 
