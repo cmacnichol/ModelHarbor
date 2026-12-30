@@ -36,7 +36,7 @@ from modelharbor.agent.spec import (
     JobSpec,
 )
 from modelharbor.agent.transfer import Cancelled, TransferError, remove_staging
-from modelharbor.catalog import found, limits
+from modelharbor.catalog import context_length, found, limits
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
     Artifact,
@@ -804,6 +804,7 @@ class Worker:
         self.last_pass: object | None = None  # the local agent's heartbeat
         self._engines_read: float | None = None
         self._source_rest_until: float | None = None  # monotonic; see source_resting
+        self._lengths_later: dict[int, float] = {}    # context_length.fill's failed reads
         self._stop = threading.Event()
         self._wake = threading.Event()         # housekeeping: something changed
         self._files_wake = threading.Event()   # file work: a job or scan may be ready
@@ -935,6 +936,8 @@ class Worker:
         if not self.source_resting():
             self.check_updates(session)
         self.apply_updates(session)
+        if not self.source_resting():
+            self.read_context_lengths(session)
 
     def _run_jobs(self, session: Session, after: Callable[[], object]) -> None:
         """Run the local agent's queued jobs, one at a time, with `after` behind each. Each
@@ -997,6 +1000,20 @@ class Worker:
         except Exception:
             session.rollback()
             log.exception("update check failed")
+
+    def read_context_lengths(self, session: Session) -> None:
+        """Read the context length of artifacts that have none recorded, a few a pass. A
+        failure is logged and leaves the rest of the pass alone."""
+        if self.source is None:
+            return
+        try:
+            context_length.fill(session, self.source, self._lengths_later)
+        except SourceRateLimited as e:   # those read before it are committed
+            session.rollback()
+            self._rest_source(e)
+        except Exception:
+            session.rollback()
+            log.exception("reading context lengths failed")
 
     def apply_updates(self, session: Session) -> None:
         """Rule 11: apply or propose the updates the check found (tiers/apply_update.py).

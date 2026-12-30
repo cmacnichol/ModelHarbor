@@ -86,6 +86,7 @@ def forget_version(session: Session) -> None:
     of later migrations go, since no such build had them."""
     session.execute(text("DROP TABLE schema_version"))
     session.execute(text("ALTER TABLE transfer_job DROP COLUMN retries"))
+    session.execute(text("ALTER TABLE artifact DROP COLUMN context_length"))
 
 
 def drop_test_databases() -> None:

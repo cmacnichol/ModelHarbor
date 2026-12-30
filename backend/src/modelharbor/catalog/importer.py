@@ -222,6 +222,10 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     return new
 
 
+def _lock(files: list[ArtifactFile]) -> set[tuple[str, int, str | None]]:
+    return {(f.path, f.size, f.sha256) for f in files}
+
+
 def import_registry(session: Session, repo_root: Path) -> ImportReport:
     reg_path = repo_root / "storage" / "models.yml"
     lock_path = repo_root / "storage" / "models.lock.json"
@@ -323,6 +327,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             )
         if other_model:   # the alias was given to another model: the marks were not about it
             art.incompatible_engines = art.compatible_engines = None
+            art.context_length = None
         if art.repo != entry["repo"]:   # another repository: its type is not known yet
             art.model_type = None
         art.repo = entry["repo"]
@@ -366,6 +371,9 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
                 art.total_bytes = sum(f.get("size") or 0 for f in files)
                 report.warnings.append(f"{alias}: kept the projector {had[0]} chosen for it; "
                                        f"not taken from the lock: {', '.join(sorted(dropped))}")
+            if changed or _lock(art.files) != {
+                    (f["path"], f.get("size") or 0, f.get("sha256")) for f in files}:
+                art.context_length = None   # it was read from other files
             art.files.clear()
             session.flush()
             if changed:
