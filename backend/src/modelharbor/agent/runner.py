@@ -28,7 +28,7 @@ from modelharbor.agent.client import Refused, ServiceClient, Unreachable
 from modelharbor.agent.config import AgentConfig, TierPath
 from modelharbor.agent.fetch import Fetch
 from modelharbor.agent.mounts import mount_info
-from modelharbor.agent.probes import TIMED_OUT, Probes
+from modelharbor.agent.probes import DRY_RUN, TIMED_OUT, Probes
 from modelharbor.agent.scan import pages, scan_tier
 from modelharbor.agent.spec import (
     ACCESS_INTERVAL_S,
@@ -258,7 +258,7 @@ def check_access(root: Path, probe: str, read_only: bool = False,
     elif deadline is not None and time.monotonic() >= deadline:
         out["write_why"] = f"not checked: {TIMED_OUT}"
     elif not write:
-        out["write_why"] = "not checked: a dry run writes no file"
+        out["write_why"] = DRY_RUN
     elif held is not None and held():
         del out["write"], out["write_why"]
     else:
