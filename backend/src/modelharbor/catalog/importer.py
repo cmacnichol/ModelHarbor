@@ -229,6 +229,8 @@ def _lock(files: list[ArtifactFile]) -> set[tuple[str, int, str | None]]:
 def import_registry(session: Session, repo_root: Path) -> ImportReport:
     reg_path = repo_root / "storage" / "models.yml"
     lock_path = repo_root / "storage" / "models.lock.json"
+    from modelharbor.catalog.registry import ADDED, ASKED, FOUND  # it imports this module
+
     registry = yaml.safe_load(reg_path.read_text(encoding="utf-8"))
     lock = json.loads(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
     locked = lock.get("models", {})
@@ -411,7 +413,9 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
         # The draft dependency follows the draft alias to its current artifact.
         for d in list(art.dependencies):
             if (d.kind == DependencyKind.draft and d.requires_id != dep.id
-                    # Added by ModelHarbor, not by the registry (catalog/drafts.py).
+                    # Added by ModelHarbor or by the user, not by the registry: an
+                    # entry it made itself says so in its remark (catalog/registry.py).
+                    and not (d.requires.notes or "").startswith((ADDED, FOUND, ASKED))
                     and not splash.is_splash_draft(d.requires)):
                 art.dependencies.remove(d)
         if not any(d.requires_id == dep.id for d in art.dependencies):

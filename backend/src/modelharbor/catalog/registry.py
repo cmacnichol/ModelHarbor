@@ -149,6 +149,7 @@ def new_entry(session: Session, alias: str, format_: str, folder: str,
         raise EntryError(409, clash)
     art = Artifact(alias=alias, role="target",
                    engines=list(engines or (["llama-cpp"] if format_ == "gguf" else ["omlx"])))
+    art._fresh = True   # its role is still to be read (catalog/drafts.mark_role)
     session.add(art)
     return art
 
@@ -267,6 +268,7 @@ def _new_alias_entry(session: Session, repo: str, v: VariantInfo, revision: str,
         art.personal_use = entries[0].personal_use
         art.model_type = entries[0].model_type
         art.engines = list(entries[0].engines or art.engines)
+        art.role, art._fresh = entries[0].role, False   # the user's correction too
     return art
 
 
