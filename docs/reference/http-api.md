@@ -1367,6 +1367,7 @@ Whether the artifact works with one engine type (docs/host-agent.md, "Engine sup
 | `state` | "incompatible" \| "verified" \| "compatible" \| "unknown" | yes |  |
 | `last_seen` | string \| null | yes |  |
 | `works` | boolean | no | `false` |
+| `needs_draft` | boolean | no | `false` |
 
 ### EnginesIn
 

@@ -87,6 +87,7 @@ class EngineSupportOut(BaseModel):
     state: Literal["incompatible", "verified", "compatible", "unknown"]
     last_seen: str | None  # when an engine of the type last reported it loaded
     works: bool = False    # the user set the type as working with it
+    needs_draft: bool = False  # splash only: not offered until the model has a linked draft
 
 
 class UpdateOut(BaseModel):
@@ -334,7 +335,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
             for f in serving.projectors_to_choose(a)],
         engine_support=[EngineSupportOut(
             type=s.type, state=s.state.value,
-            last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works)
+            last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works,
+            needs_draft=s.needs_draft)
             for s in engine_support.support(a)],
     )
 

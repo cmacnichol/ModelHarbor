@@ -1059,8 +1059,10 @@ Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an
 |---|---|
 | Incompatible | The user set it so. Nothing else does, and a failed load does not |
 | Verified | An engine of that type reported this exact artifact loaded. The time it was last seen is kept; it does not expire |
-| Compatible | The user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`). An MLX model of the type image or video has no default, since oMLX makes neither |
+| Compatible | A [linked DFlash2 draft](#engine-support) (`splash` only), the user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`). An MLX model of the type image or video has no default, since oMLX makes neither |
 | Unknown | Otherwise |
+
+**Splash and its draft** (decided by the user, 2026-12-29). A model that depends on a DFlash2 draft is compatible with `splash`, and `splash` is verified or compatible for no other model. A DFlash2 draft here is a safetensors draft in the library, not removed, that is in the table of [Splash drafts](model-browser.md#splash-drafts) or whose engines name `splash`. Without one the state is Unknown, whatever the registry entry, the user or an engine's report says, so `engines` and `suggested_engines` leave `splash` out; it is not listed as incompatible. The user's setting and the reports are kept and count once a draft is linked. The Library then says that the type needs a linked draft. A draft itself needs none.
 
 Inventory's `engines` lists the verified and compatible types, those the user set as working first. An empty list means unknown, not unusable. Berth picks the engine.
 

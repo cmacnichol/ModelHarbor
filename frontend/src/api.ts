@@ -223,6 +223,7 @@ export interface EngineSupport {
   state: "incompatible" | "verified" | "compatible" | "unknown";
   last_seen: string | null; // when an engine of the type last reported it loaded
   works?: boolean; // the user set it as working; absent from an older service
+  needs_draft?: boolean; // splash only: not offered until the model has a linked draft
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
