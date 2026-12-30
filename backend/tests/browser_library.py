@@ -8,12 +8,24 @@ from browser_support import browser_page
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from playwright.sync_api import Dialog, Page, expect
+from sqlalchemy import select
 from test_downloads import REV, REV2, _artifact, _start
 from test_hold import _hold, _provisioning
 from test_import import REPO, Source, _headed, _make, _one, _put
 
 from modelharbor.agent.local import Worker
-from modelharbor.catalog.models import Artifact, ArtifactFile, JobState, TransferJob, utcnow
+from modelharbor.catalog.models import (
+    Artifact,
+    ArtifactFile,
+    Copy,
+    CopyState,
+    Dependency,
+    DependencyKind,
+    JobState,
+    Tier,
+    TransferJob,
+    utcnow,
+)
 from modelharbor.db import new_session
 
 Library = tuple[Page, TestClient, Worker, Source, Path]
@@ -260,6 +272,83 @@ def test_library_says_why_a_build_is_not_offered(library: Library, tmp_path: Pat
     page.screenshot(path=tmp_path / "not-offered.png")
     inspect("whole")
     expect(line).to_have_count(0)
+
+
+def test_several_models_are_set_to_automatic_after_a_preview(
+    library: Library, tmp_path: Path,
+) -> None:
+    page, client, _, _, _ = library
+    page.set_viewport_size({"width": 1400, "height": 900})
+    body = client.get("/api/automation").json()["settings"] | {"demand": "auto"}
+    assert client.put("/api/automation", json=body).status_code == 200
+    with new_session() as session:
+        ready = session.scalars(select(Tier).where(Tier.role == "ready")).first()
+        for alias in ("used", "quiet", "free", "draft"):
+            art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision=REV,
+                           total_bytes=1000, assigned_tier=None if alias == "free" else ready)
+            art.files = [ArtifactFile(path="model.safetensors", size=1000, sha256="a" * 64)]
+            art.copies = [Copy(tier=ready, path=f"hf/org/{alias}", state=CopyState.verified,
+                               verified_at=utcnow())]
+            session.add(art)
+        session.flush()
+        ids = {a.alias: a.id for a in session.scalars(select(Artifact))}
+        session.add(Dependency(artifact_id=ids["quiet"], requires_id=ids["draft"],
+                               kind=DependencyKind.draft))
+        session.commit()
+    assert client.post("/api/usage", json={"artifact": "used"}).status_code == 204
+    writes = []
+    page.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
+
+    page.goto("http://testserver/#library")
+    box = {a: page.get_by_role("checkbox", name=f"Select {a}", exact=False) for a in ids}
+    expect(box["free"]).to_be_disabled()
+    expect(box["free"]).to_have_accessible_name("Select free (not possible: already automatic)")
+    expect(box["draft"]).to_be_disabled()
+    expect(box["draft"]).to_have_attribute(
+        "title", "Cannot be selected: a dependency: it follows quiet")
+    # From the keyboard, and without changing which model the inspector shows.
+    panel = page.get_by_role("complementary", name="Inspector")
+    shown = panel.get_by_role("heading", level=2).inner_text()
+    box["used"].focus()
+    page.keyboard.press("Space")
+    expect(box["used"]).to_be_checked()
+    expect(panel.get_by_role("heading", level=2)).to_have_text(shown)
+    every = page.get_by_role("checkbox", name="Select every listed model", exact=False)
+    assert every.evaluate("b => b.indeterminate")
+    every.click()
+    expect(page.get_by_text("2 models selected")).to_be_visible()
+
+    # A filter leaves a hidden model out of the step.
+    search = page.get_by_role("searchbox", name="Filter models", exact=False)
+    search.fill("used")
+    expect(page.get_by_text("1 model selected · 1 more hidden by the filters")).to_be_visible()
+    page.get_by_role("button", name="Set to Automatic…").click()
+    step = page.get_by_role("group", name="Set models to Automatic")
+    expect(step).to_be_focused()
+    listed = step.get_by_role("list", name="Models to set to Automatic").get_by_role("listitem")
+    expect(listed).to_have_count(1)
+    search.fill("")
+    expect(listed).to_have_count(2)
+
+    queued = step.get_by_role("region", name="Queued at once").get_by_role("listitem")
+    expect(queued).to_have_count(1)
+    expect(queued).to_contain_text("used")
+    expect(step).to_contain_text("Their dependencies become automatic with them: draft.")
+    expect(step).to_contain_text("a full serving tier refuses such a copy")
+    page.screenshot(path=tmp_path / "automatic.png")
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.screenshot(path=tmp_path / "automatic-narrow.png")
+    page.set_viewport_size({"width": 1400, "height": 900})
+    assert writes == [] and client.get("/api/jobs").json()["jobs"] == []
+
+    step.get_by_role("button", name="Set 2 models to Automatic").click()
+    expect(page.get_by_text("Set 2 models to Automatic: ", exact=False)).to_be_visible()
+    expect(step).to_have_count(0)
+    expect(box["used"]).to_be_disabled()
+    assert [u.rsplit("/", 1)[-1] for u in writes] == ["automatic"]
+    assert all(_artifact(client, a)["assigned_tier"] is None for a in ids)
+    assert [(j["op"], j["artifact"], j["tier"]) for j in client.get("/api/jobs").json()["jobs"]
+            if j["state"] == "queued"] == [("copy", "used", "ssd")]
 
 
 def test_an_engine_type_is_set_and_cleared_in_the_inspector(library: Library) -> None:

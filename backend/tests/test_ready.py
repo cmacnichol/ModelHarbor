@@ -1431,9 +1431,81 @@ def test_the_library_says_why_a_build_is_not_offered(env, draft_pair):
         {"name": "berth", "type": "berth", "reachable": False, "models": []}]})
     assert r.status_code == 204, r.text
     shown = {alias: why for alias, why in _shown(client).items() if why}
-    assert set(shown) == {"build", "matching-draft"}   # the others are left out for another reason
+    assert set(shown) == {"build", "matching-draft", "retired"}   # not the superseded one
     assert shown["build"] == ("its model files are in hf/org/build/mlx-8bit, and oMLX looks for "
                               "models at most 2 folders below hf")
+    assert shown["retired"] == (
+        "it is retired (assigned to the archive tier archive); Automatic or the serving tier ssd "
+        "would offer it once this is solved too: retired cannot be served: its model files are in "
+        "hf/org/retired/mlx-8bit, and oMLX looks for models at most 2 folders below hf")
+
+
+def _front_door(client, token) -> None:
+    r = client.post("/api/agent/engines", headers=_auth(token), json={"engines": [
+        {"name": "berth", "type": "berth", "reachable": False, "models": []}]})
+    assert r.status_code == 204, r.text
+
+
+def _assign_to(tier: str, *ids: int) -> None:
+    with new_session() as session:
+        to = session.scalars(select(Tier).where(Tier.name == tier)).one()
+        for i in ids:
+            session.get(Artifact, i).assigned_tier = to
+        session.commit()
+
+
+def test_the_library_says_that_an_assignment_keeps_a_model_back(env, draft_pair):
+    client, _, token, sc = env
+    model, _ = draft_pair
+    assigned, pinned = _add("assigned"), _add("pinned")
+    _assign_to("flash", assigned, model)
+    _assign_to("ssd", pinned)
+    assert set(_shown(client).values()) == {None}   # no agent lists a front door
+    _front_door(client, token)
+    why = "it is assigned to flash; Automatic or the serving tier ssd would offer it"
+    # A dependency follows its model and says nothing of its own.
+    assert _shown(client) == {"assigned": why, "target": why, "matching-draft": None,
+                              "pinned": None}
+    r = client.post("/api/catalog/automatic", json={"ids": [assigned, model]})
+    assert r.status_code == 200, r.text
+    assert set(_shown(client).values()) == {None}
+    assert set(_inventory(sc)) == {"assigned", "target", "pinned"}
+
+
+@pytest.mark.parametrize("files, format, needs, reason", [
+    (BUILD, "mlx", None, "oMLX looks for models at most 2 folders below hf"),
+    (("m-Q4_K_M.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf"), "gguf", None,
+     "more than one projector in the lock"),
+    (("Q4_K_M/m-Q4_K_M.gguf", "m-PLE-FP8.gguf"), "gguf", None, "companion table"),
+    (("mmproj-F16.gguf",), "gguf", None, "has no GGUF target in its lock"),
+    ((), "mlx", None, "has no files in its lock"),
+    (("model.safetensors",), "mlx", "two", "more than one required tokenizer"),
+    (("model.safetensors",), "mlx", "removed", "required tokenizer tok0 is unavailable"),
+])
+def test_a_second_reason_is_named_with_the_assignment_and_is_the_one_prepare_gives(
+        env, files, format, needs, reason):
+    client, _, token, _ = env
+    _front_door(client, token)
+    model = _add("m")
+    _files(model, *files, format=format)
+    deps = [_add(f"tok{i}") for i in range(2 if needs == "two" else 1)] if needs else []
+    for dep in deps:
+        _link(model, dep, DependencyKind.tokenizer)
+    if needs == "removed":
+        with new_session() as session:
+            session.get(Artifact, deps[0]).removed_at = utcnow()
+            session.commit()
+    _assign_to("flash", model)
+    first, _, second = _shown(client)["m"].partition(" once this is solved too: ")
+    assert first == "it is assigned to flash; Automatic or the serving tier ssd would offer it"
+    assert reason in second
+
+    # Solved the first alone, the second stays, and prepare refuses for just that.
+    r = client.post("/api/catalog/automatic", json={"ids": [model]})
+    assert r.status_code == 200, r.text
+    assert _shown(client)["m"] is not None
+    refused = _prepare(client, token, "m")
+    assert refused.status_code == 409 and refused.json()["reason"] == second
 
 
 def test_a_bundled_draft_is_listed_under_the_models_own_alias(env, tmp_path):

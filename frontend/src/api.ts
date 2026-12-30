@@ -208,6 +208,24 @@ export interface Artifact {
   engine_support?: EngineSupport[]; // every engine type and its state; absent from an older service
 }
 
+// What setting several models to Automatic would do, or why the service refuses it now
+// (docs/tiering.md, "Setting several to automatic").
+export interface AutomaticPreview {
+  allowed: boolean;
+  refusals: string[];
+  models: { id: number; label: string; assigned_tier: string | null }[];
+  dependencies: string[]; // they follow the models, and become automatic too
+  actions: { op: string; artifact: string; tier: string; source_tier: string | null; bytes: number; rule: string;
+             reason: string; start: "now" | "approval" | "later"; note: string | null }[];
+  blocked: { op: string; artifact: string; tier: string; rule: string; reason: string }[];
+  withdrawn: { op: string; artifact: string; tier: string; state: "queued" | "proposed" }[];
+  warnings: string[];
+  archive_only: string[]; // the models whose only verified copy is on the archive tier
+  updates: string[]; // retired until now, with an update the update rule left alone
+  pressure: Mode;
+  window: boolean; // a housekeeping window is set
+}
+
 // What choosing one projector would remove, or why the service refuses it now.
 export interface ProjectorPreview {
   artifact: string;
@@ -943,6 +961,10 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ assigned_tier_id: tierId }),
     }),
+  automaticPreview: (ids: number[]) =>
+    req<AutomaticPreview>(`/api/catalog/automatic?${new URLSearchParams(ids.map((id) => ["ids", String(id)]))}`),
+  // The user's confirmed change: all of these models, or none when one is refused.
+  setAutomatic: (ids: number[]) => req<{ models: string[] }>("/api/catalog/automatic", post({ ids })),
   setProtected: (id: number, value: boolean) =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ protected: value }) }),
   setHeld: (id: number, value: boolean) =>

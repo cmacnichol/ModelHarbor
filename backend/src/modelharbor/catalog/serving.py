@@ -19,6 +19,7 @@ from modelharbor.catalog.models import (
     CopyState,
     DependencyKind,
     Tier,
+    TierRole,
 )
 from modelharbor.sources import splash
 from modelharbor.sources.variants import (
@@ -250,10 +251,36 @@ def awaiting_view(tier: Tier, parts: dict[str, Part]) -> set[int]:
             and views.shown(row, p.path) is None}
 
 
+def _gone(artifact: Artifact) -> bool:
+    return artifact.removed or artifact.superseded
+
+
+def refusal(artifact: Artifact, tier: Tier) -> str | None:
+    """Why prepare would refuse a current artifact set to automatic because of its files or
+    dependencies, whatever tier it is assigned to now. None when it would not."""
+    try:
+        return _described(artifact, tier, automatic=True).unavailable
+    except MoveError as error:
+        return str(error)
+
+
+def _assigned_elsewhere(artifact: Artifact, tier: Tier) -> str:
+    """Why a current model assigned to another tier than `tier`, the serving one, is not
+    offered, with what would still keep it back afterwards."""
+    home = artifact.assigned_tier
+    why = (f"it is retired (assigned to the archive tier {home.name})"
+           if home.role == TierRole.archive else f"it is assigned to {home.name}")
+    offer = f"Automatic or the serving tier {tier.name} would offer it"
+    second = refusal(artifact, tier)
+    return f"{why}; {offer}" + (f" once this is solved too: {second}" if second else "")
+
+
 def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | None:
-    """Why the front door is not offered this artifact because of its folder: as a model, or
-    as a draft of the `users` that depend on it; or because its lock has several projectors
-    and the user has not chosen one. None for one left out for another reason."""
+    """Why the front door is not offered this artifact: a model by its assignment, its files
+    or its dependencies; a draft of the `users` that depend on it by its folder alone. None
+    for a removed or superseded one, and for a dependency left out for another reason."""
+    if not users and not _gone(artifact) and not available(artifact, tier):
+        return _assigned_elsewhere(artifact, tier)
     if not users and available(artifact, tier) and (several := projectors_to_choose(artifact)):
         return (f"its lock has {len(several)} vision projectors, and it is served with one: "
                 "choose the one to keep")
@@ -262,9 +289,11 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | Non
                       for u in users if u.format == "mlx" for d in u.dependencies)
     else:
         offered = artifact.format == "mlx"
-    if not offered or not available(artifact, tier):
+    if not available(artifact, tier):
         return None
-    return unseen(artifact, tier, _primary(artifact))
+    if offered and (why := unseen(artifact, tier, _primary(artifact))) is not None:
+        return why
+    return None if users else refusal(artifact, tier)
 
 
 def _is_projector(path: str) -> bool:
@@ -319,6 +348,12 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
     if not available(artifact, tier):
         raise MoveError(f"{artifact.label} cannot be served: removed, superseded or "
                         "assigned elsewhere")
+    return _described(artifact, tier)
+
+
+def _described(artifact: Artifact, tier: Tier, automatic: bool = False) -> Model:
+    """`describe` without the artifact's own assignment. `automatic`: as if it had none, which
+    its dependencies then follow (catalog/follow.py), so theirs does not count either."""
     if not artifact.files:
         raise MoveError(f"{artifact.label} has no files in its lock")
     if (table := _companion_table(artifact)) is not None:
@@ -347,7 +382,7 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
             if role == "mmproj":
                 path = next((f.path for f in dep.files if _is_projector(f.path)), path)
             needs[role] = Part(dep, path, dep.total_bytes or 0)
-            if not available(dep, tier):
+            if _gone(dep) if automatic else not available(dep, tier):
                 unavailable = unavailable or (
                     f"required {role} {dep.label} is unavailable on the serving tier")
             seen.add(dep.id)

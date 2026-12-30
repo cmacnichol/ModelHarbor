@@ -1028,9 +1028,15 @@ How Berth learns which models exist, has them made ready, and reports what it us
 - A linked draft of an MLX model in such a folder is not listed, and prepare refuses it by name. The model itself is still offered. A draft in a build's own `-mtp` folder is as deep as the build, so it is never offered from `hf/<owner>/<repo>`. Only a repository without an owner (`hf/<repo>/<build folder>`) has both within reach.
 - GGUF models are not affected: `llama-server` gets the file's path.
 - Neither is a model known to work with `mlx-serve` and not with `omlx` (issue 436): it is offered by its own folder and gets no view, since `mlx-serve` loads the folder it is given.
-- The Library's inspector shows the reason once an agent lists a `berth` engine (`not_offered` in the catalog API), as it does for a model locked with several projectors. It stays empty for a model left out for another reason, such as a retired one.
+- The Library's inspector shows the reason once an agent lists a `berth` engine ("Why a model is not offered", below).
 
 Once its view exists, the build is offered like any other, with the view as its path; a linked draft and the drafter in the `-mtp` folder likewise, each by its own view. A build with no copy on the serving tier has no view, so prepare does not promote it: the user assigns it there first.
+
+**Why a model is not offered** (issue 444). Once an agent lists a `berth` engine, the Library's inspector gives the reason (`not_offered` in the catalog API):
+
+- A current model assigned to another tier than the serving one: that assignment, which Automatic or the serving tier would solve ([several models at once](tiering.md#setting-several-to-automatic)). For the archive tier it says that the model is retired. When prepare would still refuse the model once it is automatic, because of its files or its dependencies, that reason is named too. It comes from the checks prepare makes itself: no files in the lock, a companion table, no GGUF target, a build that oMLX cannot reach, several projectors, two dependencies in the same required role, or a required dependency that was removed or superseded.
+- Any other current model: the same reason from its files or dependencies.
+- A dependency only when it is a draft that oMLX cannot reach. A removed or superseded artifact: nothing.
 
 The `engines` of a model and of each draft is the hint from "Engine support", below. So are a model's `suggested_engines`, and the `incompatible_engines` that models and drafts have.
 

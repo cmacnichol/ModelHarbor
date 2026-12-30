@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
+from typing import Literal
 
 from sqlalchemy import and_, func, inspect, or_, select, text, update
 from sqlalchemy.orm import Session, selectinload
@@ -60,7 +61,7 @@ from modelharbor.tiers.policy import (
     size_text,
     waits_for_transfer,
 )
-from modelharbor.tiers.state import artifact_views, copy_routing, tier_specs
+from modelharbor.tiers.state import artifact_views, as_automatic, copy_routing, tier_specs
 
 log = logging.getLogger("modelharbor.jobs")
 
@@ -248,20 +249,20 @@ def propose_download(session: Session, artifact: Artifact, tier: Tier, reason: s
     return job
 
 
-def demand_aliases(session: Session, settings: auto.Automation,
-                   now: dt.datetime | None = None) -> tuple[str, ...]:
-    """Automatic artifacts used often enough lately to be wanted on the serving tier."""
+def _demanded(session: Session, settings: auto.Automation,
+              now: dt.datetime) -> list[Artifact]:
+    """Current artifacts used often enough lately to be wanted on the serving tier while they
+    are automatic."""
     from modelharbor.tiers.engines import requests_since
 
-    since = (now or utcnow()) - dt.timedelta(days=settings.demand_days)
+    since = now - dt.timedelta(days=settings.demand_days)
     counts = requests_since(session, since)  # engine reports and client usage reports
     wanted_ids = {i for i, n in counts.items() if n >= settings.demand_uses}
     if not wanted_ids:
-        return ()
-    arts = session.scalars(select(Artifact).where(
+        return []
+    return list(session.scalars(select(Artifact).where(
         Artifact.id.in_(wanted_ids), Artifact.superseded_by_id.is_(None),
-        Artifact.removed_at.is_(None), Artifact.assigned_tier_id.is_(None)))
-    return tuple(sorted(a.label for a in arts))
+        Artifact.removed_at.is_(None))))
 
 
 def current_proposal(session: Session, idle_days: int = 14,
@@ -269,31 +270,46 @@ def current_proposal(session: Session, idle_days: int = 14,
     """Everything that should happen in the background right now: the tier assignments,
     approved move requests and the automation rules that are not off. None when no tier
     serves. `idle_days` is the config default, used until the user saves their own."""
+    propose = proposer(session, idle_days, now)
+    return propose(()) if propose is not None else None
+
+
+def proposer(session: Session, idle_days: int = 14, now: dt.datetime | None = None,
+             ) -> Callable[[Collection[str]], Proposal] | None:
+    """`current_proposal` in two steps: this reads everything once, and the function it returns
+    evaluates it as if the artifacts with the given labels were automatic. That one reads and
+    writes nothing, so two of its proposals differ by those assignments alone."""
     specs = tier_specs(session)
     if not any(t.role == "serving" for t in specs):
         return None
+    now = now or utcnow()
     settings = auto.load(session)
     rules = settings.enabled()
-    trigger = Trigger(
-        "automation",
-        aliases=demand_aliases(session, settings, now) if "demand" in rules else (),
-        rules=rules,
-        moves=tuple(m for _, m in moves.approved_moves(session)),
-        evict=settings.may_evict(),
-    )
+    used = [(a.label, a.assigned_tier_id is None) for a in _demanded(session, settings, now)
+            ] if "demand" in rules else []
+    approved = tuple(m for _, m in moves.approved_moves(session))
+    evict = settings.may_evict()
     routes, no_copy = copy_routing(session)
-    return evaluate(specs, artifact_views(session), trigger, now=now,
-                    idle_days=settings.idle_days or idle_days,
-                    no_copy=no_copy, copy_routes=routes)
+    views = artifact_views(session)
+
+    def propose(automatic: Collection[str]) -> Proposal:
+        trigger = Trigger(
+            "automation", rules=rules, moves=approved, evict=evict,
+            aliases=tuple(sorted(x for x, free in used if free or x in automatic)))
+        return evaluate(specs, [as_automatic(v) if v.alias in automatic else v for v in views],
+                        trigger, now=now, idle_days=settings.idle_days or idle_days,
+                        no_copy=no_copy, copy_routes=routes)
+
+    return propose
 
 
-def _ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
+def ids(session: Session) -> tuple[dict[str, int], dict[str, int]]:
     arts = {a.label: a.id for a in session.scalars(select(Artifact))}
     tiers = {t.name: t.id for t in session.scalars(select(Tier))}
     return arts, tiers
 
 
-def _key(action: Action | Blocked, arts: dict[str, int], tiers: dict[str, int]) -> Key:
+def key_of(action: Action | Blocked, arts: dict[str, int], tiers: dict[str, int]) -> Key:
     return (action.op, arts[action.alias], tiers[action.tier])
 
 
@@ -303,11 +319,11 @@ def wanted(session: Session, idle_days: int = 14) -> tuple[dict[Key, Action], Pr
     proposal = current_proposal(session, idle_days)
     if proposal is None:
         return {}, None
-    arts, tiers = _ids(session)
-    return {_key(a, arts, tiers): a for a in proposal.actions}, proposal
+    arts, tiers = ids(session)
+    return {key_of(a, arts, tiers): a for a in proposal.actions}, proposal
 
 
-def _snoozed(last: TransferJob | None, settings: auto.Automation, rule: str) -> bool:
+def snoozed(last: TransferJob | None, settings: auto.Automation, rule: str) -> bool:
     """The user dismissed or cancelled this rule's last job recently: leave it alone."""
     if last is None or rule in auto.APPROVED_RULES or last.state != JobState.cancelled:
         return False
@@ -319,6 +335,38 @@ def _snoozed(last: TransferJob | None, settings: auto.Automation, rule: str) -> 
     if last.finished is None:
         return False
     return utcnow() - last.finished < dt.timedelta(days=settings.dismiss_days)
+
+
+Decision = Literal["queue", "propose", "hold"]
+
+
+def decide(action: Action, parent: JobState | None, settings: auto.Automation) -> Decision:
+    """What a pass does with a wanted action. A removal that only makes room for a promotion
+    follows that promotion's job, in state `parent`: it is not approved before the promotion
+    is."""
+    if action.enables is None:
+        return settings.decide(action.rule)
+    if parent in OPEN_JOB_STATES:
+        return "queue"
+    return "propose" if parent == JobState.proposed else "hold"
+
+
+def parent_key(action: Action, arts: dict[str, int], tiers: dict[str, int]) -> Key | None:
+    """The copy that a removal made only to fit it follows (`Action.enables`)."""
+    return ("copy", arts[action.enables], tiers[action.tier]) if action.enables else None
+
+
+def reviewed(job: TransferJob) -> bool:
+    """Whether each pass asks again if the job is still wanted: one nothing runs yet, unless
+    the user's click, or approval of a download in place of a copy, stands behind it."""
+    return job.state in (JobState.queued, JobState.proposed) and (
+        job.op not in USER_OPS or (job.rule == REDOWNLOAD and job.state == JobState.proposed))
+
+
+def unwanted(action: Action | None, decision: Decision | None) -> bool:
+    """A job nothing runs yet is withdrawn: no rule wants its action, or the promotion it
+    makes room for is not going ahead."""
+    return action is None or (action.enables is not None and decision == "hold")
 
 
 def change_open(session: Session, job: TransferJob, **values) -> bool:
@@ -355,32 +403,21 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         return out
     out.waiting, out.warnings = proposal.blocked, proposal.warnings
     settings = auto.load(session)
-    arts, tiers = _ids(session)
+    arts, tiers = ids(session)
     latest: dict[Key, TransferJob] = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
 
-    def decide(action: Action) -> str:
-        """queue, propose or hold. A removal that only makes room for a promotion follows
-        that promotion's job: it is not approved before the promotion is."""
-        if action.enables is None:
-            return settings.decide(action.rule)
-        parent = latest.get(("copy", arts.get(action.enables), tiers.get(action.tier)))
-        if parent is None:
-            return "hold"
-        if parent.state in OPEN_JOB_STATES:
-            return "queue"
-        return "propose" if parent.state == JobState.proposed else "hold"
+    def decision_on(action: Action) -> Decision:
+        parent = latest.get(parent_key(action, arts, tiers))
+        return decide(action, parent.state if parent is not None else None, settings)
 
     for job in jobs:
-        if job.state not in (JobState.queued, JobState.proposed):
-            continue
-        if job.op in USER_OPS and not (job.rule == REDOWNLOAD and job.state == JobState.proposed):
-            # The user's click (or approval of a download in place of a copy) stands.
+        if not reviewed(job):
             continue
         action = actions.get((job.op, job.artifact_id, job.tier_id))
         if job.op == "copy" and refresh_source(session, job, action, proposal):
             continue  # still wanted, but no verified source
-        decision = decide(action) if action is not None else None
-        if action is None or (action.enables is not None and decision == "hold"):
+        decision = decision_on(action) if action is not None else None
+        if unwanted(action, decision):
             why = ("no longer needed, or blocked by a guard" if action is None else
                    f"the promotion of {action.enables} it made room for is not going ahead")
             if change_open(session, job, state=JobState.cancelled, finished=utcnow(),
@@ -398,8 +435,8 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
             continue
         if last is not None and last.state == JobState.failed:
             continue  # it stays for the user's Retry: no pass makes it again
-        decision = decide(action)
-        if decision == "hold" or _snoozed(last, settings, action.rule):
+        decision = decision_on(action)
+        if decision == "hold" or snoozed(last, settings, action.rule):
             continue
         job = TransferJob(
             op=action.op, artifact_id=key[1], tier_id=key[2],
@@ -566,6 +603,24 @@ def _not_removed(job: TransferJob) -> None:
                          "again to restore it")
 
 
+def source_wait(job: TransferJob, action: Action | None,
+                proposal: Proposal | None) -> str | None:
+    """Why a copy job still wanted waits for a source, or None."""
+    if proposal is None or (action is not None and action.source_tier):
+        return None
+    # A download proposal cannot spend an existing copy approval. Keep that
+    # approval while the route is missing, until a download actually starts.
+    if job.state == JobState.queued and any(
+        a.rule == REDOWNLOAD and a.alias == job.artifact.label and a.tier == job.tier.name
+        for a in proposal.actions
+    ):
+        return "waiting: no agent can copy from a verified source"
+    return next((b.reason for b in proposal.blocked
+                 if b.op == "copy" and b.alias == job.artifact.label
+                 and b.tier == job.tier.name
+                 and (isinstance(b, SourceWait) or waits_for_transfer(b))), None)
+
+
 def refresh_source(session: Session, job: TransferJob, action: Action | None,
                    proposal: Proposal | None) -> bool:
     """Use the current policy route before choosing an agent. True if waiting for a source.
@@ -576,19 +631,7 @@ def refresh_source(session: Session, job: TransferJob, action: Action | None,
             return False
         source_id = session.scalars(select(Tier.id).where(Tier.name == action.source_tier)).one()
     else:
-        if proposal is None:
-            return False
-        detail = next((b.reason for b in proposal.blocked
-                       if b.op == "copy" and b.alias == job.artifact.label
-                       and b.tier == job.tier.name
-                       and (isinstance(b, SourceWait) or waits_for_transfer(b))), None)
-        # A download proposal cannot spend an existing copy approval. Keep that
-        # approval while the route is missing, until a download actually starts.
-        if job.state == JobState.queued and any(
-            a.rule == REDOWNLOAD and a.alias == job.artifact.label and a.tier == job.tier.name
-            for a in proposal.actions
-        ):
-            detail = "waiting: no agent can copy from a verified source"
+        detail = source_wait(job, action, proposal)
         if detail is None:
             return False
         source_id = None

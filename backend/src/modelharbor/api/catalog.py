@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, selectinload
@@ -38,8 +38,8 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import Source
 from modelharbor.sources.model_type import ModelType
+from modelharbor.tiers import automatic, projectors, removal, roots, unwatched
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import projectors, removal, roots, unwatched
 from modelharbor.tiers.dispatch import copy_filename_problem
 from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.state import InUse, in_use_reasons, with_dependencies
@@ -149,9 +149,8 @@ class ArtifactOut(BaseModel):
     removed: Literal["removing", "removed"] | None = None
     removed_at: str | None = None
     update: UpdateOut | None = None  # None until the update check has looked at it
-    # Why the front door is not offered it: a build in a folder oMLX does not look in, or
-    # several projectors in the lock (docs/host-agent.md, "Front door hooks"). None too while
-    # no agent lists a front door.
+    # Why the front door is not offered it: its assignment, or its files or dependencies
+    # (docs/host-agent.md, "Front door hooks"). None too while no agent lists a front door.
     not_offered: str | None = None
     # The vision projectors to choose one of, the default first; empty when its lock has none
     # or one (docs/tiering.md, "Choosing one projector").
@@ -428,13 +427,8 @@ def change_artifact(
         raise HTTPException(409, f"{art.label} was removed from the library: download it "
                             "again to restore it first")
     if "assigned_tier_id" in body.model_fields_set:
-        if art.superseded:
-            raise HTTPException(409, "a superseded artifact cannot be assigned to a tier")
-        using = dependents(session).get(art.id)
-        if using:
-            names = ", ".join(sorted(u.label for u in using))
-            raise HTTPException(409, f"{art.alias} is a dependency and follows {names}: "
-                                "change the tier of the model that uses it")
+        if why := automatic.assignment_refusal(art, dependents(session)):
+            raise HTTPException(409, why)
         tier = (session.get(Tier, body.assigned_tier_id)
                 if body.assigned_tier_id is not None else None)
         if body.assigned_tier_id is not None and tier is None:
@@ -493,6 +487,112 @@ def change_artifact(
     return _out(art, labels, dependents(session), Usage.read(session, cfg),
                 archive_states(session, [art], cfg.policy.idle_days, cfg),
                 library_dates.of_aliases(session, [art.alias]))
+
+
+class AutomaticModelOut(BaseModel):
+    id: int
+    label: str
+    assigned_tier: str | None
+
+
+class CausedOut(BaseModel):
+    """One action setting the models to automatic causes, for one of them or another model."""
+
+    op: str
+    artifact: str
+    tier: str
+    source_tier: str | None
+    bytes: int
+    rule: str
+    reason: str
+    # now: queued at once; approval: proposed, and the user approves it; later: no job yet
+    start: Literal["now", "approval", "later"]
+    note: str | None  # why it does not start, with `later`
+
+
+class CausedBlockOut(BaseModel):
+    op: str
+    artifact: str
+    tier: str
+    rule: str
+    reason: str
+
+
+class WithdrawnOut(BaseModel):
+    op: str
+    artifact: str
+    tier: str
+    state: Literal["queued", "proposed"]
+
+
+class AutomaticOut(BaseModel):
+    """What setting several models to automatic would do in the next evaluation, or why it is
+    refused (docs/tiering.md, "Setting several to automatic"). Things may change before the
+    user confirms."""
+
+    allowed: bool
+    refusals: list[str]
+    models: list[AutomaticModelOut]
+    dependencies: list[str]       # they follow the models, and become automatic too
+    actions: list[CausedOut]
+    blocked: list[CausedBlockOut]
+    withdrawn: list[WithdrawnOut]  # jobs that wait now and are no longer wanted
+    warnings: list[str]
+    archive_only: list[str]       # the models whose only verified copy is on the archive tier
+    updates: list[str]            # retired until now, with an update the update rule left alone
+    pressure: auto.Mode
+    window: bool                  # a housekeeping window is set
+
+
+class AutomaticIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)  # the models the user was shown
+
+
+class AutomaticDoneOut(BaseModel):
+    models: list[str]  # the labels of the models set to automatic
+
+
+@router.get("/automatic", response_model=AutomaticOut)
+def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1000)],
+                      session: SessionDep,
+                      cfg: Annotated[Settings, Depends(deps.settings)]) -> AutomaticOut:
+    """What setting these models to automatic would copy and remove, from the policy engine.
+    Changes nothing."""
+    p = automatic.preview(session, ids, cfg.policy.idle_days)
+    return AutomaticOut(
+        allowed=not p.refusals, refusals=p.refusals,
+        models=[AutomaticModelOut(id=a.id, label=a.label, assigned_tier=(
+            a.assigned_tier.name if a.assigned_tier else None)) for a in p.models],
+        dependencies=p.dependencies,
+        actions=[CausedOut(op=c.action.op, artifact=c.action.alias, tier=c.action.tier,
+                           source_tier=c.action.source_tier, bytes=c.action.bytes,
+                           rule=c.action.rule, reason=c.action.reason, start=c.start,
+                           note=c.note) for c in p.caused],
+        blocked=[CausedBlockOut(op=b.op, artifact=b.alias, tier=b.tier, rule=b.rule,
+                                reason=b.reason) for b in p.blocked],
+        withdrawn=[WithdrawnOut(op=j.op, artifact=j.artifact.label, tier=j.tier.name,
+                                state=j.state.value) for j in p.withdrawn],
+        warnings=p.warnings, archive_only=automatic.archive_only(p.models),
+        updates=automatic.updates_due(p.models, p.settings), pressure=p.settings.pressure,
+        window=bool(p.settings.window_start and p.settings.window_end))
+
+
+@router.post("/automatic", response_model=AutomaticDoneOut)
+def set_automatic(body: AutomaticIn, request: Request, session: SessionDep,
+                  cfg: Annotated[Settings, Depends(deps.settings)]) -> AutomaticDoneOut:
+    """Set several models to automatic, all of them or, when one is refused, none. The rules
+    are evaluated once, after all are changed."""
+    arts, refusals = automatic.find(session, body.ids)
+    if refusals:
+        raise HTTPException(409, "nothing was changed: " + "; ".join(refusals))
+    for art in arts:
+        art.assign(None, by_user=True)
+    out = AutomaticDoneOut(models=[a.label for a in arts])
+    session.commit()
+    session.expire_all()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return out
 
 
 class TagRenameIn(BaseModel):

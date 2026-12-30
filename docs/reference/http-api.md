@@ -579,6 +579,28 @@ Use of one model by hour of day and by day over 30 days, without the requests of
 
 Answers: `200` [UsageOut](#usageout) (application/json).
 
+### `GET /api/catalog/automatic`
+
+Access: open (a read).
+
+What setting these models to automatic would copy and remove, from the policy engine. Changes nothing.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `ids` | query | list[integer] | yes |  |
+
+Answers: `200` [AutomaticOut](#automaticout) (application/json).
+
+### `POST /api/catalog/automatic`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Set several models to automatic, all of them or, when one is refused, none. The rules are evaluated once, after all are changed.
+
+Body (application/json): [AutomaticIn](#automaticin)
+
+Answers: `200` [AutomaticDoneOut](#automaticdoneout) (application/json).
+
 ### `GET /api/catalog/by-repo/{repo}`
 
 Access: open (a read).
@@ -1206,6 +1228,45 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `incompatible_engines` | list[string] \| null | no |  |
 | `compatible_engines` | list[string] \| null | no |  |
 
+### AutomaticDoneOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `models` | list[string] | yes |  |
+
+### AutomaticIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `ids` | list[integer] | yes |  |
+
+### AutomaticModelOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `id` | integer | yes |  |
+| `label` | string | yes |  |
+| `assigned_tier` | string \| null | yes |  |
+
+### AutomaticOut
+
+What setting several models to automatic would do in the next evaluation, or why it is refused (docs/tiering.md, "Setting several to automatic"). Things may change before the user confirms.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `allowed` | boolean | yes |  |
+| `refusals` | list[string] | yes |  |
+| `models` | list[[AutomaticModelOut](#automaticmodelout)] | yes |  |
+| `dependencies` | list[string] | yes |  |
+| `actions` | list[[CausedOut](#causedout)] | yes |  |
+| `blocked` | list[[CausedBlockOut](#causedblockout)] | yes |  |
+| `withdrawn` | list[[WithdrawnOut](#withdrawnout)] | yes |  |
+| `warnings` | list[string] | yes |  |
+| `archive_only` | list[string] | yes |  |
+| `updates` | list[string] | yes |  |
+| `pressure` | "off" \| "propose" \| "auto" | yes |  |
+| `window` | boolean | yes |  |
+
 ### Automation
 
 | Field | Type | Required | Default |
@@ -1273,6 +1334,32 @@ What its agent can read from the engine or do to it, by its last answer. A name 
 | `version` | integer | yes |  |
 | `supported` | list[string] | yes |  |
 | `unsupported` | list[string] | yes |  |
+
+### CausedBlockOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `op` | string | yes |  |
+| `artifact` | string | yes |  |
+| `tier` | string | yes |  |
+| `rule` | string | yes |  |
+| `reason` | string | yes |  |
+
+### CausedOut
+
+One action setting the models to automatic causes, for one of them or another model.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `op` | string | yes |  |
+| `artifact` | string | yes |  |
+| `tier` | string | yes |  |
+| `source_tier` | string \| null | yes |  |
+| `bytes` | integer | yes |  |
+| `rule` | string | yes |  |
+| `reason` | string | yes |  |
+| `start` | "now" \| "approval" \| "later" | yes |  |
+| `note` | string \| null | yes |  |
 
 ### ClaimIn
 
@@ -2403,6 +2490,15 @@ The last update check (docs/tiering.md, "Updates").
 | `artifact` | string | yes |  |
 | `tier` | string | yes |  |
 | `reason` | string | yes |  |
+
+### WithdrawnOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `op` | string | yes |  |
+| `artifact` | string | yes |  |
+| `tier` | string | yes |  |
+| `state` | "queued" \| "proposed" | yes |  |
 
 ### WorkloadOut
 

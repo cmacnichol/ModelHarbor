@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from sqlalchemy import func, select
@@ -273,6 +273,13 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
         )
         for a in rows
     ]
+
+
+def as_automatic(view: ArtifactView) -> ArtifactView:
+    """The view of an artifact in the library once it is set to automatic. Only retired and
+    removed ones are releasable (release.leaving), and it is then no longer retired."""
+    return replace(view, policy="cached", home=None,
+                   releasable=view.releasable and view.removed)
 
 
 def _copier_lacks(agent: Agent, source: Tier, dest: Tier) -> str | None:

@@ -1,5 +1,5 @@
 // Library: every artifact and its copies per tier (phase 1 fills copies from NAS manifests).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   gb,
@@ -18,6 +18,7 @@ import LibraryFilters from "../components/LibraryFilters";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
+import SetAutomatic from "../components/SetAutomatic";
 import SplashDraft from "../components/SplashDraft";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
@@ -26,6 +27,7 @@ import { checkedMessage } from "../checkNow";
 import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, authorOf, byAuthor, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
+import { cannotSelect, models, selection } from "../setAutomatic";
 import { appliesItself, asksFirstText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
 
@@ -89,16 +91,32 @@ function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: st
 }
 
 // A column header that sorts the list; the Sort models menu shows and sets the same sort.
-function SortTh({ label, k, sort, onSort, className }: {
-  label: string; k: SortKey; sort: SortState | null; onSort: (k: SortKey) => void; className?: string;
+function SortTh({ label, k, sort, onSort, className, children }: {
+  label: string; k: SortKey; sort: SortState | null; onSort: (k: SortKey) => void; className?: string; children?: ReactNode;
 }) {
   const on = sort?.key === k;
   return (
     <th className={className} aria-sort={on ? (sort.desc ? "descending" : "ascending") : "none"}>
+      {children}
       <button className="link sort" onClick={() => onSort(k)}>
         {label}<span aria-hidden="true">{on ? (sort.desc ? " ↓" : " ↑") : ""}</span>
       </button>
     </th>
+  );
+}
+
+// Selects every model listed that can be, or none; half ticked while only some are.
+function SelectAll({ able, chosen, onPick }: { able: number[]; chosen: number; onPick: (ids: number[], on: boolean) => void }) {
+  const box = useRef<HTMLInputElement>(null);
+  const all = able.length > 0 && chosen === able.length;
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = chosen > 0 && !all;
+  });
+  return (
+    <input ref={box} type="checkbox" className="pick" checked={all} disabled={able.length === 0}
+      aria-label="Select every listed model that is assigned to a tier"
+      title={able.length === 0 ? "No listed model is assigned to a tier" : "Select every listed model that is assigned to a tier"}
+      onChange={() => onPick(able, !all)} />
   );
 }
 
@@ -180,6 +198,17 @@ export default function Library({ visible, feed, onAddress }: {
   const listed = (sorted ?? []).filter((a) => isListed(a, showRemoved, filters));
   const shown = apply(sorted ?? [], filters, showRemoved);
   const current = shown.find((a) => a.id === selected) ?? shown[0];
+
+  // Models selected to set to Automatic together. Only those listed now count: a filter that
+  // hides one leaves it out, and the confirmation names each.
+  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const { chosen, hidden } = selection(rows ?? [], shown, picked);
+  const pick = (ids: number[], on: boolean) =>
+    setPicked((old) => new Set(on ? [...old, ...ids] : [...old].filter((id) => !ids.includes(id))));
+  useEffect(() => {
+    if (chosen.length === 0) setConfirming(false);
+  }, [chosen.length]);
 
   const transfersFor = allTransfers ? undefined : current;
   const activeInTab = transfersFor ? transfersOf(feed.groups, transfersFor)[0].count : feed.active.count;
@@ -696,13 +725,40 @@ export default function Library({ visible, feed, onAddress }: {
       {rows && rows.length > 0 && listed.length === 0 && !filtering && (
         <p className="muted">No models are visible. Try Show superseded in Filters or Show removed.</p>
       )}
+      {(chosen.length > 0 || hidden > 0) && (
+        <div className="row toolbar selection">
+          <span role="status">
+            {models(chosen.length)} selected
+            {hidden > 0 && <span className="muted"> · {hidden} more hidden by the filters and left out</span>}
+          </span>
+          {chosen.length > 0 && !confirming && (
+            <button className="primary" onClick={() => setConfirming(true)}>Set to Automatic…</button>
+          )}
+          <button onClick={() => { setPicked(new Set()); setConfirming(false); }}>Clear selection</button>
+        </div>
+      )}
+      {confirming && chosen.length > 0 && (
+        <SetAutomatic
+          chosen={chosen}
+          onCancel={() => setConfirming(false)}
+          onDone={(labels) => {
+            setConfirming(false);
+            pick(chosen.map((a) => a.id), false);
+            setNote(`Set ${models(labels.length)} to Automatic: ${labels.join(", ")}. Transfers lists what follows.`);
+            load();
+          }}
+        />
+      )}
       <div className="library-workspace">
         <div className="catalog-scroll">
           {rows && shown.length > 0 && (
             <table className="library library-models">
               <thead>
                 <tr>
-                  <SortTh label="Alias / Repository" k="alias" sort={sort} onSort={onSort} />
+                  <SortTh label="Alias / Repository" k="alias" sort={sort} onSort={onSort}>
+                    <SelectAll able={shown.filter((a) => cannotSelect(a) === null).map((a) => a.id)}
+                      chosen={chosen.length} onPick={pick} />
+                  </SortTh>
                   <SortTh label="Author" k="author" sort={sort} onSort={onSort} />
                   <th>Format</th>
                   <SortTh label="Size" k="size" sort={sort} onSort={onSort} className="num" />
@@ -714,9 +770,18 @@ export default function Library({ visible, feed, onAddress }: {
                   <tr key={a.id} className={a.removed === "removed" ? "removed" : a.superseded ? "superseded" : ""}
                     data-selected={isShown(a)}
                     onClick={(e) => {
-                      if (!(e.target as Element).closest("button, a")) inspect(a.id);
+                      if (!(e.target as Element).closest("button, a, input")) inspect(a.id);
                     }}>
                     <td>
+                      <input
+                        type="checkbox"
+                        className="pick"
+                        aria-label={`Select ${a.label}${cannotSelect(a) ? ` (not possible: ${cannotSelect(a)})` : ""}`}
+                        title={cannotSelect(a) ? `Cannot be selected: ${cannotSelect(a)}` : "Select, to set several models to Automatic"}
+                        disabled={cannotSelect(a) !== null}
+                        checked={picked.has(a.id) && cannotSelect(a) === null}
+                        onChange={(e) => pick([a.id], e.target.checked)}
+                      />
                       <button className="link alias-toggle" aria-expanded={isSelected(a)}
                         onClick={() => inspect(a.id)}>{a.label}</button>
                       {(a.note || !a.superseded) && (
