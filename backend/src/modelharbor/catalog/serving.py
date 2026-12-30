@@ -20,6 +20,7 @@ from modelharbor.catalog.models import (
     DependencyKind,
     Tier,
 )
+from modelharbor.config import Settings
 from modelharbor.sources import splash
 from modelharbor.sources.variants import (
     MTP_SUFFIX,
@@ -28,7 +29,6 @@ from modelharbor.sources.variants import (
     projector_order,
 )
 from modelharbor.tiers import dispatch, roots, views
-from modelharbor.tiers.jobs import replaced_copies
 from modelharbor.tiers.moves import MoveError
 
 OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX looks for models
@@ -232,36 +232,45 @@ def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
             f"{OMLX_LEVELS} folders below hf")
 
 
-def unseen(artifact: Artifact, tier: Tier, path: str) -> str | None:
-    """Why the front door is not offered the model at `path`: oMLX does not reach it and no
-    view shows it (tiers/views.py). None also while a view it had is being made again."""
+def unseen(artifact: Artifact, tier: Tier, path: str, settings: Settings) -> str | None:
+    """Why the front door is not offered the model at `path`: oMLX does not reach it, no view
+    shows it and none is to come (tiers/views.py). None while one is: the copy on `tier`
+    waits for its view, or is still to be made (issue 443)."""
     why = out_of_reach(artifact, tier, path)
     if why is None:
         return None
     row = _on(artifact, tier)
     if views.shown(row, path) is not None:
         return None
-    if (problem := views.problem(row, path)) is not None:
+    # What went wrong with a copy that is gone, or is being made again, says nothing of the next.
+    if (row is not None and row.state == CopyState.verified
+            and (problem := views.problem(row, path)) is not None):
         return f"{why}; no view of it could be made: {problem}"
-    session = object_session(artifact)
-    older = replaced_copies(session, artifact, tier) if session is not None else []
-    return None if any(views.coming(c) for c in (row, *older)) else why
+    return None if views.possible(artifact, path, tier, settings) else why
 
 
 def _on(artifact: Artifact, tier: Tier) -> Copy | None:
     return next((c for c in artifact.copies if c.tier_id == tier.id), None)
 
 
-def awaiting_view(tier: Tier, parts: dict[str, Part]) -> set[int]:
-    """The artifacts of these parts that have a verified copy on `tier` whose view is not
-    there now."""
-    return {p.artifact.id for p in parts.values()
-            if (row := _on(p.artifact, tier)) is not None and row.state == CopyState.verified
-            and out_of_reach(p.artifact, tier, p.path) is not None
-            and views.shown(row, p.path) is None}
+def awaiting_view(tier: Tier, parts: dict[str, Part], settings: Settings) -> set[int]:
+    """The artifacts of these parts that have a verified copy on `tier` whose view is still
+    to come. Raises MoveError for a part that needs a view and gets none: nothing would end
+    the wait for it."""
+    waiting = set()
+    for part in parts.values():
+        art, row = part.artifact, _on(part.artifact, tier)
+        if out_of_reach(art, tier, part.path) is None or views.shown(row, part.path) is not None:
+            continue
+        if (why := unseen(art, tier, part.path, settings)) is not None:
+            raise MoveError(f"{art.label} cannot be served: {why}")
+        if row is not None and row.state == CopyState.verified:
+            waiting.add(art.id)
+    return waiting
 
 
-def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | None:
+def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
+             settings: Settings) -> str | None:
     """Why the front door is not offered this artifact because of its folder: as a model, or
     as a draft of the `users` that depend on it; or because its lock has several projectors
     and the user has not chosen one. None for one left out for another reason."""
@@ -277,7 +286,7 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact]) -> str | Non
         offered = artifact.format == "mlx"
     if not offered or not available(artifact, tier):
         return None
-    return unseen(artifact, tier, _primary(artifact))
+    return unseen(artifact, tier, _primary(artifact), settings)
 
 
 def _is_projector(path: str) -> bool:
@@ -324,7 +333,7 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
     return out
 
 
-def describe(artifact: Artifact, tier: Tier) -> Model:
+def describe(artifact: Artifact, tier: Tier, settings: Settings) -> Model:
     """`artifact` as the front door may load it from `tier`. Raises MoveError when it cannot
     be served or its lock does not say which file plays which role."""
     if not available(artifact, tier):
@@ -339,7 +348,8 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
     if artifact.format == "gguf" and not primary:
         raise MoveError(f"{artifact.label} has no GGUF target in its lock")
     # Of the formats the front door serves, only MLX goes to oMLX.
-    if artifact.format == "mlx" and (why := unseen(artifact, tier, primary)) is not None:
+    if artifact.format == "mlx" and (
+            why := unseen(artifact, tier, primary, settings)) is not None:
         raise MoveError(f"{artifact.label} cannot be served: {why}")
 
     needs: dict[str, Part] = {}
@@ -380,7 +390,7 @@ def describe(artifact: Artifact, tier: Tier) -> Model:
         own += bundled.bytes
     hidden = {} if artifact.format != "mlx" else {
         p.artifact.alias: why for p in drafts
-        if (why := unseen(p.artifact, tier, p.path)) is not None}
+        if (why := unseen(p.artifact, tier, p.path, settings)) is not None}
     drafts = [p for p in drafts if p.artifact.alias not in hidden]
     model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
     return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable, hidden)

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session, object_session
 
-from modelharbor.agent.probes import TIMED_OUT
+from modelharbor.agent.probes import DRY_RUN, TIMED_OUT
 from modelharbor.agent.scan import Found
 from modelharbor.agent.spec import (
     IMPORT,
@@ -334,6 +334,22 @@ def tier_runner(tier: Tier, need: str, op: str, settings: Settings,
     if local:
         return None, f"waiting: {local}"
     return None, f"waiting: no agent works on {tier.name}: {ways_out(tier)}"
+
+
+def may_run(tier: Tier, op: str, settings: Settings) -> bool:
+    """Whether work that writes the tier (`op`) gets done there without anybody changing
+    something: the tier's agent, connected or not, or the local agent runs `op` and may write
+    the tier. Not one that is too old, has the tier read-only, only makes a dry run or was
+    refused by its last write check. One that is away or does not reach the tier now may."""
+    agent = tier.agent
+    if (agent is not None and not too_old(agent, settings) and supports(agent, op)
+            and access.configured_writer(tier, agent)):
+        info = _info(agent, tier)
+        if info.get("write") is not False and info.get("write_why") != DRY_RUN:
+            return True
+    return (access.configured_writer(tier, None)
+            and roots.local_root(tier, settings) is not None
+            and (tier.local_access or {}).get("write") is not False)
 
 
 def scan_runner(scan: Scan, settings: Settings,

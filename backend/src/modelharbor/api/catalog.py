@@ -183,6 +183,7 @@ class Usage:
     in_use: dict[int, list[InUse]]
     offered_from: Tier | None = None   # the serving tier, when an agent lists a front door
     unwatched: unwatched.Unwatched | None = None
+    settings: Settings | None = None
 
     @classmethod
     def read(cls, session: Session, cfg: Settings) -> Usage:
@@ -199,7 +200,7 @@ class Usage:
                    in_use=with_dependencies(session, in_use_reasons(session)),
                    offered_from=session.scalars(select(Tier).where(
                        Tier.role == TierRole.serving)).first() if front_doors(session) else None,
-                   unwatched=unwatched.serving_tier(session, cfg))
+                   unwatched=unwatched.serving_tier(session, cfg), settings=cfg)
 
     def unknown(self, a: Artifact) -> str | None:
         return self.unwatched.reason if removal.use_unknown(
@@ -335,8 +336,9 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         removed=("removing" if a.copies else "removed") if a.removed else None,
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
         update=update_out(a),
-        not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []))
-        if usage and usage.offered_from else None,
+        not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []),
+                                     usage.settings)
+        if usage and usage.offered_from and usage.settings else None,
         choose_projector=[] if a.superseded or a.removed else [
             FileOut(path=f.path, size=f.size, sha256=f.sha256)
             for f in serving.projectors_to_choose(a)],
