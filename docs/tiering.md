@@ -45,6 +45,18 @@ Assigning is the approval for moving that artifact. Every worker pass evaluates 
 - **Remove**: only the artifact's own files are deleted, and a file that another artifact's copy on the same tier also lists (a projector shared by two quantizations) is kept, its path compared without case; emptied folders are pruned up to the tier's model folder, never that folder itself. Files the lock does not list are never deleted.
 - A job that is no longer wanted (the assignment changed) is cancelled while queued. A job left running by a stopped service is marked failed at the next start, and its unfinished copy record is cleared so a retry starts clean.
 
+### Setting several to automatic
+
+The Library's table selects several models and sets them to automatic in one step (issue 444; `GET` and `POST /api/catalog/automatic`). A dependency, a superseded or a removed artifact and one that is already automatic cannot be selected. A selected model that the filters hide is left out, and the confirmation names every model it is for. The change is one request: all of them, or none when one is refused. The rules are evaluated once, after all are changed, and it counts as the user's own change of each assignment.
+
+Before the user confirms, the step shows what the change would cause. The policy engine evaluates twice on state read once: as things are, and as if the models, and the dependencies that follow them, were automatic. The step lists the difference, other models included:
+
+- Copies and removals, by what happens to them: queued at once, proposed, or not now (outside the housekeeping window, dismissed lately, or its last job failed).
+- Actions a guard or missing room now blocks, with the reason, and waiting jobs that would be withdrawn.
+- What can follow later: a copy to the serving tier that a front door asks for, what a full serving tier does with it, the models that have only an archive copy, and the retired models whose recorded update the `update` rule would no longer leave alone.
+
+The preview changes nothing and takes no lock. It covers the next evaluation only: a later one can do more (the removal after a copy to a ready tier), and things can change before the user confirms.
+
 ## Rules
 
 Each action carries the name of the rule that made it (in brackets). A worker pass evaluates them in this order: 10, 1, 8, 7, 5, 9, approved move requests ("Move requests"), 12, 13, then 2, 3 and 6 when they are not off, and 4 last when it is not off. Rule 11 reads the source, so it runs on the worker pass outside the policy engine, after the update check. Evaluate on the Tiers page runs one trigger: `schedule` runs 10, 1, 8, 7, 3, 5, 9, 12, 13, 6 and 4; `demand` and `idle` run that rule and then 4; `watermark` runs 4; `manual` promotes or demotes the artifacts it names and then runs 4 (with none named, it runs like `schedule`). Rules 6 and 9, and the archive parts of 3 and 4, apply only while an archive tier exists.
