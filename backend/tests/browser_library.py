@@ -234,10 +234,11 @@ def test_library_tags(library: Library, tmp_path: Path) -> None:
 def test_library_says_why_a_build_is_not_offered(library: Library, tmp_path: Path) -> None:
     page, client, _, _, _ = library
     with new_session() as session:
-        for alias, folder in (("build", "mlx-8bit/"), ("whole", "")):
+        # A file beside the build: no view can show it.
+        for alias, folder, more in (("build", "mlx-8bit/", ("LICENSE",)), ("whole", "", ())):
             art = Artifact(alias=alias, repo=f"org/{alias}", format="mlx", revision=REV)
-            art.files = [ArtifactFile(path=folder + f, size=10, sha256="a" * 64)
-                         for f in ("config.json", "model.safetensors")]
+            art.files = [ArtifactFile(path=f, size=10, sha256="a" * 64)
+                         for f in (folder + "config.json", folder + "model.safetensors", *more)]
             session.add(art)
         session.commit()
     panel = page.get_by_role("complementary", name="Inspector")
@@ -256,7 +257,7 @@ def test_library_says_why_a_build_is_not_offered(library: Library, tmp_path: Pat
         "engines": [{"name": "berth", "type": "berth", "reachable": False, "models": []}]})
     assert r.status_code == 204, r.text
     inspect("build")
-    expect(line).to_contain_text("its model files are in hf/org/build/mlx-8bit")
+    expect(line).to_contain_text("its model files are in a folder inside hf/org/build")
     page.screenshot(path=tmp_path / "not-offered.png")
     inspect("whole")
     expect(line).to_have_count(0)
