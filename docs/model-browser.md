@@ -167,6 +167,19 @@ The model page and the Transfers page both show progress, Cancel and Retry.
 
 A model already in the library gets its draft with **Get Splash draft** in the Library (`POST /api/downloads/drafts`), or by downloading it to another tier. Import, registry import and updates look for no draft; a new revision keeps the draft the older one had. A registry import keeps a draft it did not name.
 
+## Draft models
+
+An artifact's **role** is model or draft (issues 445 to 448). A new entry from a download, a requested download or an import gets the role draft when it is one (`sources/draft_detect.py`):
+
+- GGUF: every weight file is named as a draft ("Variant parsing").
+- Anything else: the build's `config.json` declares a draft or speculator architecture (DFlash, DFlash2, Eagle3, DSpark, Gemma's assistant) or an MTP, DSpark or assistant model type. A DFlash2 draft Splash can load, so one that is not quantized (Muse Glimmer's `fractional_q4` excepted), also gets the engines `splash`.
+
+One config is read, and a source that does not answer leaves the entry a model. A local import without a source has the file names only. An entry the library already had keeps its role: no update check, newer revision or later download changes it, and nothing was changed for entries from before this. The user corrects it in the Library (**Mark as draft**, **Not a draft**). A registry import sets the role its registry states.
+
+**Linking** is in the model's inspector in the Library, under **Drafts** (`/api/catalog/artifacts/{id}/drafts`): it offers the drafts whose format works with the model's, GGUF with GGUF, other formats with each other, and a Splash draft also with a GGUF model. A linked draft is a dependency, so it follows the model's tier, and the click that links it approves the transfers that takes. Unlinking moves nothing; it is refused while the draft is in use. The role cannot change while a link depends on it. A registry import keeps a link made in ModelHarbor, unless it is to another entry of the registry and the registry names a draft of its own.
+
+A draft is marked **draft** in the list, has the Library filter Draft, and is never offered to a front door as a model of its own ([host-agent.md](host-agent.md#front-door-hooks)).
+
 ## Repository author and dates
 
 - **Repository author** is the owner part of the artifact's repository name (issue 420): the **Author** column of the model list, sortable like Alias and Size, and **Repository author** in Model details. A local artifact has no source and shows "—". The text box of [Filtering the Library](#filtering-the-library) finds an author because it matches the repository name. A list too narrow for the column (on a phone, or beside the inspector in a small window) leaves it to Model details.
