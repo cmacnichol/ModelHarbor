@@ -241,6 +241,13 @@ export interface EngineSupport {
   state: "incompatible" | "verified" | "compatible" | "unknown";
   last_seen: string | null; // when an engine of the type last reported it loaded
   works?: boolean; // the user set it as working; absent from an older service
+  needs_draft?: boolean; // splash only: not offered until the model has a linked draft
+}
+
+// The drafts a model depends on, and those that could be linked to it.
+export interface ModelDrafts {
+  linked: { id: number; label: string }[];
+  candidates: { id: number; label: string }[];
 }
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
@@ -1006,6 +1013,13 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getDraft: (artifactId: number) => req<Draft>("/api/downloads/drafts", post({ artifact_id: artifactId })),
+  modelDrafts: (id: number) => req<ModelDrafts>(`/api/catalog/artifacts/${id}/drafts`),
+  linkDraft: (id: number, draftId: number) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}/drafts`, post({ draft_id: draftId })),
+  unlinkDraft: (id: number, draftId: number) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}/drafts/${draftId}`, { method: "DELETE" }),
+  setRole: (id: number, role: "target" | "draft") =>
+    req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ role }) }),
   // The update check: every artifact, or one; answers the artifacts checked, and those a rate
   // limit kept it from.
   checkUpdates: (artifactId?: number) =>

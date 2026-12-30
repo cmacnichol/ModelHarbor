@@ -775,7 +775,7 @@ def serving_inventory(agent: AgentDep, session: SessionDep, cfg: SettingsDep) ->
     models = []
     for art in session.scalars(select(Artifact).where(
             Artifact.superseded_by_id.is_(None)).order_by(Artifact.alias)):
-        if (art.id in excluded or not serving.available(art, tier)
+        if (art.id in excluded or art.role == "draft" or not serving.available(art, tier)
                 or not serving.listed(art)):
             continue
         try:
@@ -821,6 +821,9 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if art is None:
             raise moves.MoveError(f"unknown alias {body.alias!r}")
         _eligible(session, art, tier)
+        if art.role == "draft":
+            raise moves.MoveError(f"{body.alias!r} is a draft: it is served with its model, "
+                                  "not on its own")
         parts = serving.describe(art, tier, cfg).parts(body.draft)
         members = serving.members(art, parts)
 

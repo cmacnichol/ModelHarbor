@@ -79,7 +79,7 @@ class Model:
             path = files(session, tier, {"draft": part}, changing)
             drafts.append(part.entry() | {
                 "engines": bundled_engines(self.artifact) if part.artifact is self.artifact
-                else draft_engines(part.artifact),
+                else draft_engines(part.artifact, self.artifact),
                 # Its own: they decide whether it may run on the engine its model gets.
                 "incompatible_engines": engine_support.incompatible(part.artifact),
                 "on_serving_tier": path is not None,
@@ -160,10 +160,19 @@ def engine_types(artifact: Artifact) -> list[str]:
     return engine_support.hint(artifact)
 
 
-def draft_engines(artifact: Artifact) -> list[str]:
+def can_draft_for(draft: Artifact, model: Artifact) -> bool:
+    """Whether the formats of a draft and a model work together. Splash reads its safetensors
+    draft beside a GGUF model too."""
+    if model.format in splash.FORMATS and (
+            splash.is_splash_draft(draft) or engine_support.splash_draft(draft)):
+        return True
+    return (draft.format == "gguf") == (model.format == "gguf")
+
+
+def draft_engines(artifact: Artifact, model: Artifact) -> list[str]:
     """The types a linked draft works with. A DFlash2 draft is Splash's alone, so that the
-    front door offers it to no other engine."""
-    if splash.is_splash_draft(artifact):
+    front door offers it to no other engine; so is any safetensors draft of a GGUF model."""
+    if splash.is_splash_draft(artifact) or (artifact.format == "gguf") != (model.format == "gguf"):
         return [t for t in (splash.ENGINE,) if t not in (artifact.incompatible_engines or [])]
     return engine_types(artifact)
 
@@ -290,6 +299,8 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
     """Why the front door is not offered this artifact: a model by its assignment, its files
     or its dependencies; a draft of the `users` that depend on it by its folder alone. None
     for a removed or superseded one, and for a dependency left out for another reason."""
+    if not users and artifact.role == "draft":
+        return None   # never offered as a model of its own
     if not users and not _gone(artifact) and not available(artifact, tier):
         return _assigned_elsewhere(artifact, tier, settings)
     if not users and available(artifact, tier) and (several := projectors_to_choose(artifact)):
@@ -340,9 +351,7 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
     for link in artifact.dependencies:
         draft = link.requires
         if (link.kind != DependencyKind.draft or not available(draft, tier)
-                # Splash reads its safetensors draft beside a GGUF model too.
-                or not (splash.is_splash_draft(draft) and artifact.format in splash.FORMATS
-                        or (draft.format == "gguf") == (artifact.format == "gguf"))
+                or not can_draft_for(draft, artifact)
                 # The contract has no role for a draft's own dependencies.
                 or any(d.kind != DependencyKind.draft for d in draft.dependencies)
                 or _companion_table(draft) is not None):

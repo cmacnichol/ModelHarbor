@@ -15,6 +15,7 @@ import {
 import ArtifactControls, { inUseShort, inUseText } from "../components/ArtifactControls";
 import EngineSupport from "../components/EngineSupport";
 import LibraryFilters from "../components/LibraryFilters";
+import DraftLinks from "../components/DraftLinks";
 import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
@@ -426,6 +427,7 @@ export default function Library({ visible, feed, onAddress }: {
         {(a.format === "gguf" || a.format === "mlx") && a.role !== "draft" && !a.superseded && !a.removed && (
           <SplashDraft key={`draft-${a.id}`} artifact={a} onDone={load} />
         )}
+        <DraftLinks key={`links-${a.id}`} artifact={a} onChanged={load} />
         <RevisionHistory key={a.id} artifact={a} />
         <h3>Copies</h3>
         <div className="tier-cell">
@@ -821,6 +823,9 @@ export default function Library({ visible, feed, onAddress }: {
                     <td>
                       {knownTypeLabel(a.model_type) && (
                         <span className="badge type" title={MODEL_TYPE_HINT}>{knownTypeLabel(a.model_type)}</span>
+                      )}
+                      {a.role === "draft" && (
+                        <span className="badge" title="Served only with a model it is linked to">draft</span>
                       )}
                       {a.superseded && (
                         <span className="badge" title={`superseded by ${a.superseded_by ?? "a newer revision"}`}>

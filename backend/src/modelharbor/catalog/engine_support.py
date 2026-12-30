@@ -1,6 +1,7 @@
 """Engine support: which engine types an artifact works with (issue 235; CONTEXT.md). Two
 facts are stored, what the user set and the loads engines reported; the states follow from
-them and the registry entry. Choosing the engine is the front door's (ADR 0007)."""
+them and the registry entry. A linked DFlash2 draft makes a model compatible with Splash, and
+without one Splash is never named for it. Choosing the engine is the front door's (ADR 0007)."""
 
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ from pathlib import PurePosixPath
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
-from modelharbor.catalog.models import Artifact, EngineEvidence
+from modelharbor.catalog.models import Artifact, DependencyKind, EngineEvidence
+from modelharbor.sources import splash
 from modelharbor.sources.engine_hint import has_default
 from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
 
@@ -29,7 +31,7 @@ class State(StrEnum):
     incompatible = "incompatible"   # the user set it so; nothing else does
     verified = "verified"           # an engine of the type reported this artifact loaded
     compatible = "compatible"       # the user or the registry entry names it, else the
-                                    # format's default
+                                    # format's default; or Splash's draft is linked
     unknown = "unknown"
 
 
@@ -39,6 +41,7 @@ class Support:
     state: State
     last_seen: dt.datetime | None   # last reported loaded, kept under the user's mark
     works: bool = False             # the user set it as working
+    needs_draft: bool = False       # would be verified or compatible with a linked draft
 
 
 def expected(artifact: Artifact) -> list[str]:
@@ -50,6 +53,30 @@ def expected(artifact: Artifact) -> list[str]:
     return list(dict.fromkeys("llama-server" if n in LLAMA_ENGINES else n for n in names))
 
 
+def splash_draft(artifact: Artifact) -> bool:
+    """Whether Splash can draft with this artifact: a DFlash2 draft is safetensors, one of
+    the table's or one whose engines name Splash, and not Denied for it."""
+    named = [*(artifact.engines or []), *(artifact.compatible_engines or [])]
+    return (artifact.format != "gguf"
+            and splash.ENGINE not in (artifact.incompatible_engines or [])
+            and (splash.is_splash_draft(artifact) or splash.ENGINE in named))
+
+
+def has_draft(artifact: Artifact) -> bool:
+    """Whether the artifact has a linked DFlash2 draft, which Splash can use."""
+    return any(
+        d.kind == DependencyKind.draft and not d.requires.removed and splash_draft(d.requires)
+        for d in artifact.dependencies)
+
+
+def lacks_draft(artifact: Artifact) -> bool:
+    """Whether Splash may not be named for the artifact: it has no linked draft, and is not a
+    draft itself."""
+    if artifact.role == "draft" or splash.is_splash_draft(artifact):
+        return False
+    return not has_draft(artifact)
+
+
 def support(artifact: Artifact) -> list[Support]:
     """The state of every type that can be named for the artifact, the expected ones first."""
     named = expected(artifact)
@@ -57,10 +84,16 @@ def support(artifact: Artifact) -> list[Support]:
     works = artifact.compatible_engines or []
     lock = _lock_id(artifact) if artifact.engine_evidence else None
     seen = {e.engine_type: e.seen for e in artifact.engine_evidence if e.lock == lock}
-    return [Support(t, State.incompatible if t in marked else State.verified if t in seen
-                    else State.compatible if t in named or t in works else State.unknown,
-                    seen.get(t), t in works)
-            for t in dict.fromkeys([*named, *ENGINE_TYPES, *works, *marked])]
+    drafted = has_draft(artifact)
+    out = []
+    for t in dict.fromkeys([*named, *ENGINE_TYPES, *works, *marked]):
+        state = (State.incompatible if t in marked else State.verified if t in seen
+                 else State.compatible if t in named or t in works
+                 or (t == splash.ENGINE and drafted) else State.unknown)
+        needs = (t == splash.ENGINE and state in (State.verified, State.compatible)
+                 and lacks_draft(artifact))
+        out.append(Support(t, State.unknown if needs else state, seen.get(t), t in works, needs))
+    return out
 
 
 def hint(artifact: Artifact) -> list[str]:
@@ -74,7 +107,7 @@ def suggested(artifact: Artifact) -> list[str]:
     """The types the user set as working, and nothing worked out here: the engines to suggest
     to the front door, whose own setting for the model comes before them."""
     return [s.type for s in support(artifact)
-            if s.works and s.state is not State.incompatible]
+            if s.works and not s.needs_draft and s.state is not State.incompatible]
 
 
 def incompatible(artifact: Artifact) -> list[str]:

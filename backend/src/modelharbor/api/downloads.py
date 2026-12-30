@@ -293,6 +293,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     kind.ask(before)
     art = _entry(session, body, v, revision, license_)
     kind.record(art)
+    drafts.mark_role(src, art)
     try:   # the entry as resolved: the alias may have gone back to an earlier revision
         _check_same_table(art, v, revision, body.table)
         _check_same_projector(art, revision, body.projector)
@@ -417,6 +418,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
         session.rollback()
         raise HTTPException(e.status, e.payload()) from e
     kind.record(art)
+    drafts.mark_role(src, art)
     if not art.files:
         session.rollback()
         raise HTTPException(422, "the source lists no files for this variant")

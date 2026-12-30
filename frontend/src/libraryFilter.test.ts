@@ -240,3 +240,8 @@ test("the author is the repository's owner, none for a local artifact, and sorts
   // The filter box finds an author through the repository name.
   assert.equal(matches(rows[0], f({ text: "unsl" })), true);
 });
+
+test("the draft flag keeps drafts only", () => {
+  assert.equal(matches(art({ role: "draft" }), f({ flags: ["draft"] })), true);
+  assert.equal(matches(art({ role: "target" }), f({ flags: ["draft"] })), false);
+});

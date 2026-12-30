@@ -24,6 +24,7 @@ from modelharbor.catalog.models import (
     TransferJob,
 )
 from modelharbor.catalog.registry import EntryError, resolve_entry, suggest_alias
+from modelharbor.sources import draft_detect
 from modelharbor.sources.base import ModelDetail, Source, SourceError
 from modelharbor.sources.splash import (
     ENGINE,
@@ -57,6 +58,21 @@ def linked(artifact: Artifact) -> Artifact | None:
                      is_splash_draft(d.requires) or ENGINE in (d.requires.engines or []))), None)
 
 
+def mark_role(source: Source | None, artifact: Artifact) -> None:
+    """Give a new entry the role draft when it is one; an entry the library had keeps its
+    role, which the user may have set. A DFlash2 draft Splash can load names Splash."""
+    if not getattr(artifact, "_fresh", False):
+        return
+    artifact._fresh = False
+    found = draft_detect.detect(source, artifact.repo, artifact.revision, artifact.format,
+                                [f.path for f in artifact.files])
+    if found is None:
+        return
+    artifact.role = "draft"
+    if found.splash:
+        artifact.engines = [ENGINE]
+
+
 def add(session: Session, source: Source, artifact: Artifact, tier: Tier,
         detail: ModelDetail | None = None) -> Added | None:
     """Link `artifact` to its family's draft and queue the draft's download to `tier` when
@@ -64,7 +80,8 @@ def add(session: Session, source: Source, artifact: Artifact, tier: Tier,
 
     Call it with the session clean, after the model's own download is committed: it commits,
     and a failure here never takes that download back. It returns a note, not an error."""
-    if artifact.format not in FORMATS or artifact.removed or artifact.superseded:
+    if (artifact.format not in FORMATS or artifact.removed or artifact.superseded
+            or artifact.role == "draft"):
         return None
     try:
         draft = linked(artifact)

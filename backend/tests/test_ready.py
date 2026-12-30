@@ -1474,15 +1474,19 @@ def _assign_to(tier: str, *ids: int) -> None:
 def test_the_library_says_that_an_assignment_keeps_a_model_back(env, draft_pair):
     client, _, token, sc = env
     model, _ = draft_pair
-    assigned, pinned = _add("assigned"), _add("pinned")
-    _assign_to("flash", assigned, model)
+    assigned, pinned, loose = _add("assigned"), _add("pinned"), _add("loose-draft")
+    with new_session() as session:
+        session.get(Artifact, loose).role = "draft"
+        session.commit()
+    _assign_to("flash", assigned, model, loose)
     _assign_to("ssd", pinned)
     assert set(_shown(client).values()) == {None}   # no agent lists a front door
     _front_door(client, token)
     why = "it is assigned to flash; Automatic or the serving tier ssd would offer it"
-    # A dependency follows its model and says nothing of its own.
+    # A dependency follows its model and says nothing of its own. Automatic would not have a
+    # draft offered either, linked or not.
     assert _shown(client) == {"assigned": why, "target": why, "matching-draft": None,
-                              "pinned": None}
+                              "pinned": None, "loose-draft": None}
     r = client.post("/api/catalog/automatic", json={"ids": [assigned, model]})
     assert r.status_code == 200, r.text
     assert set(_shown(client).values()) == {None}

@@ -16,8 +16,8 @@ from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source, source_http_error
+from modelharbor.catalog import drafts, limits
 from modelharbor.catalog import found as store
-from modelharbor.catalog import limits
 from modelharbor.catalog import match as matching
 from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
@@ -374,6 +374,7 @@ def _local_entry(session: Session, row: FoundModel, body: ImportIn) -> Artifact:
     for f in files:
         art.files.append(ArtifactFile(path=f["path"], size=f["size"],
                                       sha256=kept.get(f["path"])))
+    drafts.mark_role(None, art)   # no source: GGUF names alone can say it is a draft
     return art
 
 
@@ -470,6 +471,7 @@ def _matched_entry(session: Session, row: FoundModel, body: ImportIn, src: Sourc
     art = resolve_entry(session, repo, v, revision, detail.license, body.alias, older=older,
                         note=FOUND, new_alias=body.new_alias)
     kind.record(art)
+    drafts.mark_role(src, art)
     return art
 
 

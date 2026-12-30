@@ -491,6 +491,43 @@ Body (application/json): [ArtifactPatch](#artifactpatch)
 
 Answers: `200` [ArtifactOut](#artifactout) (application/json).
 
+### `GET /api/catalog/artifacts/{artifact_id}/drafts`
+
+Access: open (a read).
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Answers: `200` [DraftsOut](#draftsout) (application/json).
+
+### `POST /api/catalog/artifacts/{artifact_id}/drafts`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Link a draft to the model. The draft then follows the model's tier, and the click approves the transfers that takes, as an assignment does.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Body (application/json): [modelharbor__api__catalog__DraftIn](#modelharbor__api__catalog__draftin)
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
+### `DELETE /api/catalog/artifacts/{artifact_id}/drafts/{draft_id}`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Take the link away. Both keep their copies and assignments.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+| `draft_id` | path | integer | yes |  |
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
 ### `GET /api/catalog/artifacts/{artifact_id}/history`
 
 Access: open (a read).
@@ -689,7 +726,7 @@ Access: admin token or a signed-in browser, when either is set up.
 
 Get the Splash draft of a model the library already has. The click approves the draft's download.
 
-Body (application/json): [DraftIn](#draftin)
+Body (application/json): [modelharbor__api__downloads__DraftIn](#modelharbor__api__downloads__draftin)
 
 Answers: `200` [DraftOut](#draftout) (application/json).
 
@@ -1227,6 +1264,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `tags` | list[string] \| null | no |  |
 | `incompatible_engines` | list[string] \| null | no |  |
 | `compatible_engines` | list[string] \| null | no |  |
+| `role` | "target" \| "draft" \| null | no |  |
 
 ### AutomaticDoneOut
 
@@ -1427,13 +1465,6 @@ A request for a download, from an MCP client or an API client: it waits for the 
 | `source` | "api" \| "mcp" | no | `"api"` |
 | `note` | string \| null | no |  |
 
-### DraftIn
-
-| Field | Type | Required | Default |
-|---|---|---|---|
-| `artifact_id` | integer | yes |  |
-| `tier_id` | integer \| null | no |  |
-
 ### DraftOut
 
 The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash has none for it.
@@ -1443,6 +1474,20 @@ The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash h
 | `alias` | string \| null | no |  |
 | `job` | [JobOut](#jobout) \| null | no |  |
 | `note` | string \| null | no |  |
+
+### DraftRef
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `id` | integer | yes |  |
+| `label` | string | yes |  |
+
+### DraftsOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `linked` | list[[DraftRef](#draftref)] | yes |  |
+| `candidates` | list[[DraftRef](#draftref)] | yes |  |
 
 ### EngineSupportOut
 
@@ -1454,6 +1499,7 @@ Whether the artifact works with one engine type (docs/host-agent.md, "Engine sup
 | `state` | "incompatible" \| "verified" \| "compatible" \| "unknown" | yes |  |
 | `last_seen` | string \| null | yes |  |
 | `works` | boolean | no | `false` |
+| `needs_draft` | boolean | no | `false` |
 
 ### EnginesIn
 
@@ -2553,6 +2599,19 @@ A front door's workloads as it last reported them. They are from its last answer
 | `artifact` | string \| null | yes |  |
 | `loaded` | boolean | yes |  |
 | `busy` | boolean | yes |  |
+
+### modelharbor__api__catalog__DraftIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `draft_id` | integer | yes |  |
+
+### modelharbor__api__downloads__DraftIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `artifact_id` | integer | yes |  |
+| `tier_id` | integer \| null | no |  |
 
 ### modelharbor__api__engines__EngineOut
 
