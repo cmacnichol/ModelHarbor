@@ -30,6 +30,8 @@ _MLX_QUANT = re.compile(
 _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 _PART = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+# The text files a tokenizer is read from.
+_TOKENIZER_TEXT = ("merges.txt", "vocab.txt", "tokens.txt")
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".npz", ".pt", ".pth", ".onnx")
 
 
@@ -78,6 +80,14 @@ class Variant:
         own = {gguf_quant(f.path) for f in self.files}
         same = [t for t in self.tables if gguf_quant(t.path) in own]
         return min(same or self.tables, key=lambda t: (t.size or 0, t.path))
+
+
+def is_doc(path: str) -> bool:
+    """A file of a repository that no variant needs: a page, a picture or a text file, but
+    not the text files of a tokenizer, in whatever folder. Many models have no other form of
+    their tokenizer (issue 455)."""
+    path = path.lower()
+    return path.endswith(_DOC_SUFFIXES) and path.rsplit("/", 1)[-1] not in _TOKENIZER_TEXT
 
 
 def gguf_quant(path: str) -> str | None:
@@ -268,7 +278,7 @@ def group_variants(
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 
     if fmt != "gguf":
-        payload = [f for f in visible if not f.path.lower().endswith(_DOC_SUFFIXES)]
+        payload = [f for f in visible if not is_doc(f.path)]
         if not has_weights(payload):  # an adapter, or no weights at all: nothing to serve
             return []
         return _by_place(repo, fmt, payload) or [
@@ -311,7 +321,7 @@ def _mixed_mlx(repo: str, files: list[RepoFile], tags: list[str] | None) -> list
     places: dict[str, list[RepoFile]] = {}
     for f in files:
         path = f.path.lower()
-        if path.endswith(_DOC_SUFFIXES) and not path.endswith(("merges.txt", "vocab.txt")):
+        if is_doc(path):
             continue
         if path.endswith(_WEIGHT_SUFFIXES) and not path.endswith((".safetensors", ".npz")):
             continue
@@ -516,14 +526,23 @@ def best_fit(variants: list[tuple[str, int, str]]) -> str | None:
     return max(fitting)[1] if fitting else None
 
 
+def says_vision(pipeline_tag: str | None, tags: Iterable[str]) -> bool:
+    """Whether a repository says itself, by its task or a source tag, that its model reads
+    images."""
+    return pipeline_tag in ("image-text-to-text", "visual-question-answering") \
+        or not {"vision", "multimodal"}.isdisjoint(t.lower() for t in tags)
+
+
 def capabilities(pipeline_tag: str | None, tags: list[str], chat_template: str,
-                 has_projector: bool) -> list[str]:
-    """What the model can do, read from repo metadata. A hint: templates vary."""
-    tags = [t.lower() for t in tags]
+                 has_projector: bool, audio: bool = False) -> list[str]:
+    """What the model can do, read from repo metadata. A hint: templates vary. A projector
+    means vision, but not for an `audio` model or one whose task is to hear: llama.cpp keeps
+    their sound encoder or decoder in an ``mmproj`` file too (issue 455)."""
     found = []
-    if has_projector or pipeline_tag in ("image-text-to-text", "visual-question-answering") \
-            or "vision" in tags or "multimodal" in tags:
+    sound = audio or pipeline_tag == "audio-text-to-text"
+    if says_vision(pipeline_tag, tags) or (has_projector and not sound):
         found.append("vision")
+    tags = [t.lower() for t in tags]
     if "tools" in chat_template or "tool_call" in chat_template or "function-calling" in tags:
         found.append("tools")
     if "<think>" in chat_template or "enable_thinking" in chat_template \

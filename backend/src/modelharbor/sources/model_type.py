@@ -75,6 +75,32 @@ def model_type(task: str | None, *repos: str) -> ModelType:
 VIDEO_CONFIGS = frozenset(("audiovideo", "minimax_h3", "ti2v", "cogvideox-fun-inpaint"))
 
 
+# Audio models by the `model_type` in their `config.json` or the architecture of their GGUF
+# files, for a repository that names no task (issue 455). Without punctuation, since one model
+# is written in several ways (`qwen3_tts`, `qwen3-tts`, `qwen3tts`). Only names no chat model
+# has: conversions of audio models also say `qwen3`, `qwen3vl`, `llama`, `dense` or `mimo`.
+AUDIO_CONFIGS = frozenset((
+    # speech to text
+    "whisper", "parakeet", "qwen3asr", "cohereasr", "cohereasrv2", "nemotronasr", "sensevoice",
+    "funasrnano", "granitespeech", "granitespeech5ctc", "granitespeechnar", "voxtralrealtime",
+    "mosstranscribediarize",
+    # text to speech
+    "qwen3tts", "kokoro", "chatterbox", "chatterboxturbo", "vibevoice", "vibevoicestreaming",
+    "kugelaudio", "audiodit", "voxcpm2", "zonos3", "pockettts", "tinyvoca", "dia", "drama3",
+    "fishdrama3", "mossttsdelay", "mossttslocal", "gradiumphonontts",
+    # sound to sound, music, voice activity
+    "deepfilternet", "mossformer2se", "samaudio", "lfmaudio", "acestep", "stableaudio3",
+    "silerovad", "sortformer", "nemotrondiarization"))
+# The MLX library that runs audio models, as a repository's library or a source tag.
+AUDIO_LIBRARY = "mlx-audio"
+
+
+def type_by_library(library: str | None, tags: Sequence[str] = ()) -> ModelType:
+    """The type of a model made for a library of one type: "audio" for mlx-audio, else
+    "unknown". For a repository that names no task: a task comes first."""
+    return "audio" if AUDIO_LIBRARY in (library, *tags) else "unknown"
+
+
 def config_type(config: object) -> str | None:
     """The `model_type` a repository's `config.json` names, or None."""
     named = config.get("model_type") if isinstance(config, dict) else None
@@ -82,17 +108,24 @@ def config_type(config: object) -> str | None:
 
 
 def type_by_config(named: str | None) -> ModelType:
-    """The type of a model whose `config.json` names this `model_type`: "unknown" for all but
-    the known video models. For a repository that names no task: a task comes first."""
-    return "video" if named and named.lower() in VIDEO_CONFIGS else "unknown"
+    """The type of a model whose `config.json` names this `model_type`, or whose GGUF files
+    this architecture: "unknown" for all but the known video and audio models. For a
+    repository that names no task: a task comes first."""
+    named = (named or "").lower()
+    if named in VIDEO_CONFIGS:
+        return "video"
+    return "audio" if re.sub(r"[^a-z0-9]", "", named) in AUDIO_CONFIGS else "unknown"
 
 
 def search_tasks(kind: ModelType) -> list[tuple[str, str]]:
-    """What to ask the source for to find models of this type: each task `model_type` can
-    give it for, with a word to add to the search text ("" for none). The tasks that make a
-    reranker only by name are searched with that word, or other models would fill the list.
-    Empty for Other and Unknown, which no search can find."""
+    """What to ask the source for to find models of this type: each source tag, which is a
+    task `model_type` can give it for or the library `type_by_library` knows, with a word to
+    add to the search text ("" for none). The tasks that make a reranker only by name are
+    searched with that word, or other models would fill the list. Empty for Other and
+    Unknown, which no search can find."""
     asks = [(task, "") for task in TASKS.get(kind, ())]
     if kind == "reranker":
         asks += [(task, _RERANKER_WORD) for task in _RERANKER_TASKS]
+    if kind == "audio":
+        asks.append((AUDIO_LIBRARY, ""))
     return asks

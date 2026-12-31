@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, model_validator
 
 from modelharbor.sources.model_type import ModelType
+from modelharbor.sources.variants import says_vision
 
 log = logging.getLogger(__name__)
 
@@ -307,6 +308,10 @@ def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
     request when the repository names a task itself."""
     if detail.summary.model_type == "unknown":
         detail.summary.model_type = read_base_type(source, detail) or "unknown"
+        if detail.summary.model_type == "audio" and not says_vision(
+                detail.summary.pipeline_tag, detail.summary.tags):
+            # Read before the type was known, from a projector that is for sound.
+            detail.capabilities = [c for c in detail.capabilities if c != "vision"]
     return detail
 
 

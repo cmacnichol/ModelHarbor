@@ -45,6 +45,7 @@ from modelharbor.sources.model_type import (
     model_type,
     search_tasks,
     type_by_config,
+    type_by_library,
 )
 from modelharbor.sources.variants import (
     RepoFile,
@@ -141,6 +142,7 @@ def _summary(m: Any) -> ModelSummary:
     library = getattr(m, "library_name", None)
     repo = m.id
     task = getattr(m, "pipeline_tag", None)
+    kind = model_type(find_task(task, tags), repo)
     return ModelSummary(
         repo=repo,
         author=getattr(m, "author", None) or repo.split("/")[0],
@@ -148,7 +150,7 @@ def _summary(m: Any) -> ModelSummary:
         likes=getattr(m, "likes", None),
         last_modified=getattr(m, "last_modified", None),
         pipeline_tag=task,
-        model_type=model_type(find_task(task, tags), repo),
+        model_type=type_by_library(library, tags) if kind == "unknown" else kind,
         library=library,
         formats=_formats(tags, library),
         gated=getattr(m, "gated", None),
@@ -461,8 +463,9 @@ class HuggingFaceSource:
         summary = _summary(info)
         config = getattr(info, "config", None) or {}
         named = config_type(config)
+        gguf = getattr(info, "gguf", None) or {}
         if summary.model_type == "unknown":
-            summary.model_type = type_by_config(named)
+            summary.model_type = type_by_config(named or gguf.get("architecture"))
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,
@@ -472,7 +475,6 @@ class HuggingFaceSource:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
         base = card.get("base_model") or []
-        gguf = getattr(info, "gguf", None) or {}
         safetensors = getattr(info, "safetensors", None)
         languages = card.get("language") or []
         return ModelDetail(
@@ -482,7 +484,7 @@ class HuggingFaceSource:
             context_length=gguf.get("context_length"),
             capabilities=capabilities(
                 getattr(info, "pipeline_tag", None), tags, _chat_template(gguf, config),
-                any(is_projector(f.path) for f in files),
+                any(is_projector(f.path) for f in files), summary.model_type == "audio",
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
             best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit) for v in variants]),

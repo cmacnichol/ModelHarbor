@@ -10,8 +10,9 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Search Hugging Face by text, format (MLX, GGUF, Safetensors), model type and size, and sort the results. Repositories of one author that hold the same model in another quantization or format show as one model.
 - Read the model card and see each variant with its size and whether it fits the memory of your inference host. A video model gets no such verdict, because its size does not show the memory it needs.
+- Speech, transcription and other audio models show as **Audio**, also most of those whose repository names no task, and can be searched for by that type.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
-- For models with vision projectors or companion tables, choose the one to download with them.
+- For models with projectors or companion tables, choose the one to download with them.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
 - See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
 
