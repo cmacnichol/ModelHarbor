@@ -854,7 +854,9 @@ def build(client: httpx.Client) -> MCPServer:
         """Look on the source for newer revisions, as Check now in the Library does: of one
         model (`model`, its alias), or of every current one when empty. It records what it
         finds. It moves nothing itself, but with the update rule on automatic (see
-        get_automation) an update found can then be applied without the user.
+        get_automation) an update found can then be applied without the user. When its
+        latest_revision is the model's own commit, it is no newer revision: `files` are files
+        the model lacks at that commit, which are added to its copies.
 
         `checked` has each model's result. `rate_limited` true means the source refused more
         reads: the models in `not_reached` keep their earlier result; do not ask again before

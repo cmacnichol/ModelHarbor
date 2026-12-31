@@ -1,9 +1,11 @@
 """The update check (docs/tiering.md, "Updates", "Update check").
 
 An update is a newer commit of a current artifact's variant whose files differ from the
-lock. This module only looks and records what it saw on the artifact (`update_*`); it
-queues nothing, moves no alias and changes no lock but for filling in blob ids a lock
-written before they were recorded lacks, and the model type (catalog/artifact_type.py).
+lock. At the lock's own commit the variant can list files the lock lacks (an older version did
+not lock them): those are recorded too, as files to add to the entry. This module only looks
+and records what it saw on the artifact (`update_*`); it queues nothing, moves no alias and
+changes no lock but for filling in blob ids a lock written before they were recorded lacks, and
+the model type (catalog/artifact_type.py).
 Metadata calls only: one source request per repository at its latest commit, plus one at the
 lock's own commit when blob ids must be filled in, and one for the base model when neither
 the repository nor the artifact has a type.
@@ -321,6 +323,32 @@ def filtered_variant(art: Artifact, v: VariantInfo) -> VariantInfo:
                                 "total_bytes": total})
 
 
+def missing_at_commit(art: Artifact) -> bool:
+    """The last check found files the lock lacks at its own commit: they are added to the
+    entry (tiers/missing_files.py), which is no update to another commit."""
+    return (art.update_state in ("available", "retired") and bool(art.update_files)
+            and bool(art.revision) and art.update_revision == art.revision)
+
+
+def files_to_add(art: Artifact, v: VariantInfo) -> list[Any]:
+    """The files `v`, the artifact's variant at the lock's own commit, lists and the lock
+    lacks. Raises LockDiffers when anything else is different: a commit does not change, so
+    that is not a file an older version left out, and nothing is done about it by itself."""
+    now = variant_files(art, v)
+    have = {f.path for f in art.files}
+    other = [p for p in compare(art.files, now) if p in have]
+    if other:
+        raise LockDiffers(f"{len(other)} locked file{'' if len(other) == 1 else 's'} of "
+                          f"{art.repo} differ{'s' if len(other) == 1 else ''} from the source at "
+                          f"the same commit {(art.revision or '?')[:8]} ({', '.join(other)}). "
+                          "Nothing is changed by itself")
+    return sorted((f for f in now if f.path not in have), key=lambda f: f.path)
+
+
+class LockDiffers(LookupError):
+    """A file of the lock is gone or different at the lock's own commit. The message says so."""
+
+
 def variant_files(art: Artifact, v: VariantInfo) -> list[Any]:
     """The variant's files and projector, as the artifact selects them (`filtered_variant`)."""
     f = filtered_variant(art, v)
@@ -399,12 +427,18 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
             return
         if at_lock is not None:
             _backfill(art, at_lock)
-    if commit == art.revision:
-        _record(art, "current", commit, [], now)
+    if commit == art.revision and not art.files:
+        _record(art, "current", commit, [], now)   # nothing is locked, so nothing is missing
         return
     try:
         v = own_projectors(art, v)
-    except ProjectorGone as e:
+        if commit == art.revision:
+            missing = [f.path for f in files_to_add(art, v)]
+            # Held does not matter: the commit stays.
+            _record(art, "current" if not missing else "retired" if retired(art)
+                    else "available", commit, missing, now)
+            return
+    except (ProjectorGone, LockDiffers) as e:
         _record_error(art, str(e), now)
         return
     changed = compare(art.files, variant_files(art, v))

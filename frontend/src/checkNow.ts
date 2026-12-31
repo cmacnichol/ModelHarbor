@@ -2,6 +2,7 @@
 // models checked, and at a rate limit those it did not reach, which keep their previous result.
 // Pure, so the text is unit-tested.
 import type { Artifact, UpdateCheck } from "./api";
+import { missingFiles } from "./updateText.ts";
 
 const models = (n: number) => `${n} model${n === 1 ? "" : "s"}`;
 const names = (rows: Artifact[]) => rows.map((x) => x.label).join(", ");
@@ -19,6 +20,8 @@ export function checkedMessage(out: UpdateCheck, one?: Artifact | null): string 
   const failed = out.checked.filter((x) => x.update?.state === "error");
   if (one) {
     if (out.not_reached.length) return `${one.label}: not checked: the source is limiting requests.${wait}`;
+    if (found.length && missingFiles(found[0]))
+      return `${one.label}: the source lists files this model lacks at its own commit.`;
     if (found.length) return `${one.label}: an update is on the source.`;
     if (failed.length) return `${one.label}: not checked: ${failed[0].update?.error ?? "the source did not answer"}.`;
     return `${one.label}: no update.`;

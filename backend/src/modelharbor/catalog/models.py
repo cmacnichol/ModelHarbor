@@ -478,11 +478,24 @@ class Copy(Base):
     # projectors the user gave up when choosing one (tiers/projectors.py). Their removal is
     # approved; the list is emptied once an agent has deleted them.
     extra_files: Mapped[list[dict] | None] = mapped_column(JSON)
+    # Files of its artifact's lock this copy does not have yet, as {path, size}: those the
+    # update check found missing from the entry at its own commit, until a transfer job has
+    # added them (tiers/missing_files.py). The copy stays verified. Read through `lacking`.
+    missing_files: Mapped[list[dict] | None] = mapped_column(JSON)
     # The views an agent made of this copy's builds (tiers/views.py): None before the first.
     views: Mapped[dict | None] = mapped_column(JSON)
 
     artifact: Mapped[Artifact] = relationship(back_populates="copies")
     tier: Mapped[Tier] = relationship(back_populates="copies")
+
+    @property
+    def lacking(self) -> dict[str, int]:
+        """Path -> size of the files in the lock that this copy still lacks. A registry
+        import may have taken one out of the lock again: that one is not missing."""
+        if not self.missing_files:
+            return {}
+        lock = {f.path for f in self.artifact.files}
+        return {f["path"]: f["size"] for f in self.missing_files if f["path"] in lock}
 
 
 class EngineProfile(Base):
@@ -537,7 +550,7 @@ class TransferJob(Base):
     __tablename__ = "transfer_job"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    op: Mapped[str] = mapped_column(String(10))  # copy | remove | download | import | trim
+    op: Mapped[str] = mapped_column(String(10))  # copy | remove | download | import | trim | repair
     artifact_id: Mapped[int] = mapped_column(ForeignKey("artifact.id"), index=True)
     tier_id: Mapped[int] = mapped_column(ForeignKey("tier.id"))
     source_tier_id: Mapped[int | None] = mapped_column(ForeignKey("tier.id"))
@@ -572,6 +585,9 @@ class TransferJob(Base):
     # commit it downloads. It stays on the current artifact, moving no alias, until the user
     # approves it; a dismissed one keeps the commit so that commit is not proposed again.
     revision: Mapped[str | None] = mapped_column(String(64))
+    # The lock paths this claim was given, but for a removal: what the copy lacks once it is
+    # done follows from them. Empty: not recorded, which counts as every file of the lock.
+    files: Mapped[list[str] | None] = mapped_column(JSON)
     # An import that wrote its artifact's registry entry: when the import ends with no copy,
     # the entry goes with the job unless something else uses it (tiers/jobs.drop_import_entry).
     wrote_entry: Mapped[bool | None] = mapped_column(Boolean)

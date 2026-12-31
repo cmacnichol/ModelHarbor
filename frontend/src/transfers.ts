@@ -23,8 +23,10 @@ export function transferTimes({ started, finished }: Pick<Job, "started" | "fini
 }
 
 // What a job or a waiting action does, in words. `trim` removes the projector files a choice
-// gave up; the copy stays (docs/tiering.md, "Choosing one projector").
-export const opText = (op: string): string => (op === "trim" ? "remove projector files" : op);
+// gave up; the copy stays (docs/tiering.md, "Choosing one projector"). `repair` adds the files a
+// copy lacks and touches no other (docs/tiering.md, "Files missing at the same commit").
+export const opText = (op: string): string =>
+  op === "trim" ? "remove projector files" : op === "repair" ? "add missing files" : op;
 
 export interface TransferGroup {
   label: string;

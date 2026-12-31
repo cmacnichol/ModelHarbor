@@ -16,6 +16,11 @@ Set to automatic, the rule still only proposes the update of an embedding model,
 model whose type the source could not settle (`asks_first`), with a warning that indexes may
 have to be rebuilt (`_proposal_reason`). An empty type is read from the source before the
 rule decides.
+
+Files missing from the entry at its own commit (`updates.missing_at_commit`) go the same way:
+the click, the approval and the rule in each mode. Nothing is superseded then; the lock is
+completed and jobs add those files to every copy (tiers/missing_files.py). Being held does not
+matter, since the commit stays. Its proposal is a `repair` job.
 """
 
 from __future__ import annotations
@@ -40,10 +45,11 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
-from modelharbor.catalog.registry import EntryError, check_held, resolve_entry
+from modelharbor.catalog.registry import EntryError, check_held, check_source, resolve_entry
 from modelharbor.sources.base import Source, SourceError, SourceRateLimited, no_waiting
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import jobs as jobq
+from modelharbor.tiers import missing_files
 from modelharbor.tiers.policy import UPDATE
 from modelharbor.tiers.store import default_tier, list_tiers
 
@@ -56,6 +62,8 @@ APPLICABLE = ("available", "retired")
 # What the proposed update of an embedding model warns of. ModelHarbor tracks no indexes.
 REBUILD = ("indexes built with the older revision may have to be rebuilt, even when the "
            "vector size is the same")
+REBUILD_FILES = ("the added files can change how text is split into tokens, so indexes built "
+                 "without them may have to be rebuilt")
 
 
 class UpdateError(Exception):
@@ -94,7 +102,8 @@ def check(session: Session, art: Artifact) -> str:
             check_held(session, art, commit)
         except EntryError as e:   # the same payload a Download of that commit answers
             raise UpdateError(e.status, e.payload()) from e
-    if art.update_state not in APPLICABLE or not commit or commit == art.revision:
+    if art.update_state not in APPLICABLE or not commit or (
+            commit == art.revision and not updates.missing_at_commit(art)):
         raise UpdateError(409, f"{art.label} has no update to apply: check for updates first")
     return commit
 
@@ -140,7 +149,10 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     update rule applies it, and AsksFirst is raised for a model it may only propose. With
     `job`, a proposed update of this artifact: it is re-pointed to the new artifact and
     queued. Flushes; the caller commits, or rolls back on UpdateError, AsksFirst or
-    SourceError (raised before anything is written, but for an entry the source refuses)."""
+    SourceError (raised before anything is written, but for an entry the source refuses).
+    For files missing at the entry's own commit, `_complete` does it, on the same artifact."""
+    if updates.missing_at_commit(art):
+        return _complete(session, source, art, reason, job, by_user)
     commit, tier = _may_apply(session, art)
     detail = updates.repo_detail(source, art.repo, commit)
     v = updates.variant_for(art, detail.variants)
@@ -208,6 +220,50 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     return new, job
 
 
+def _may_complete(session: Session, art: Artifact) -> None:
+    """UpdateError when the missing files cannot be added to the entry now."""
+    check(session, art)
+    if why := missing_files.wait(session, art):
+        raise UpdateError(409, why)
+
+
+def _complete(session: Session, source: Source, art: Artifact, reason: str,
+              job: TransferJob | None, by_user: bool) -> tuple[Artifact, TransferJob]:
+    """`apply` for files missing at the lock's own commit: read the variant there, add the
+    files to the entry and queue the jobs that bring them to each copy. The artifact stays
+    the same, and so do its commit and every file it had."""
+    _may_complete(session, art)
+    revision = art.revision
+    detail = updates.repo_detail(source, art.repo, revision)
+    v = updates.variant_for(art, detail.variants)
+    if v is None:
+        raise UpdateError(409, updates.no_variant(art, detail, _short(revision)))
+    kind = SourceType(source, detail)
+    kind.ask(art)
+    session.expire_all()   # what the user did during the reads counts (issue 349)
+    if (not updates.missing_at_commit(art) or art.revision != revision
+            or not by_user and not _wanted(art)
+            or job is not None and job.state != JobState.proposed):
+        raise UpdateError(409, f"{art.label} changed while the source was read")
+    _may_complete(session, art)
+    if not by_user and asks_first(kind.of(art)):
+        raise AsksFirst(kind)
+    try:
+        files = updates.files_to_add(art, updates.own_projectors(art, v))
+        check_source(art.repo, v, revision or "")
+    except (updates.ProjectorGone, updates.LockDiffers) as e:
+        raise UpdateError(409, str(e)) from e
+    except EntryError as e:
+        raise UpdateError(e.status, e.payload()) from e
+    if not files:
+        raise UpdateError(409, f"{art.label} lacks no file of the source: check for updates "
+                               "again")
+    missing_files.complete(session, art, files)
+    kind.record(art)
+    session.flush()
+    return art, missing_files.queue(session, art, reason, job)
+
+
 def approve(session: Session, source: Source, job: TransferJob) -> Artifact:
     """The user approves a proposed update: apply it, and commit. Raises UpdateError or
     SourceError, having rolled back."""
@@ -219,6 +275,7 @@ def approve(session: Session, source: Source, job: TransferJob) -> Artifact:
                                "the latest: check for updates again")
     try:
         new, _ = apply(session, source, art,
+                       "Missing files approved by the user" if job.op == jobq.REPAIR else
                        f"Update to {_short(job.revision)} approved by the user", job,
                        by_user=True)
     except (UpdateError, SourceError):
@@ -231,15 +288,17 @@ def approve(session: Session, source: Source, job: TransferJob) -> Artifact:
 # ------------------------------------------------------------------ rule 11
 def _wanted(art: Artifact) -> bool:
     """A current artifact the rule may update: an update available, not held, retired or
-    removed."""
-    return (updates.checkable(art) and art.update_state == "available" and not art.held
+    removed; or files missing at its own commit, held or not."""
+    return (updates.checkable(art) and art.update_state == "available"
             and not updates.retired(art) and bool(art.update_revision)
-            and art.update_revision != art.revision)
+            and (updates.missing_at_commit(art)
+                 or art.update_revision != art.revision and not art.held))
 
 
 def _jobs_for(session: Session, art: Artifact, commit: str) -> list[TransferJob]:
     return list(session.scalars(select(TransferJob).where(
         TransferJob.artifact_id == art.id, TransferJob.rule == UPDATE,
+        TransferJob.op == (jobq.REPAIR if commit == art.revision else jobq.DOWNLOAD),
         TransferJob.revision == commit).order_by(TransferJob.id)))
 
 
@@ -263,13 +322,17 @@ def _proposal_reason(art: Artifact, commit: str, automatic: bool) -> str:
     """What a proposed update says, with the warning for an embedding model. `automatic`:
     the rule is, and an empty type is the reason it asks: the source did not settle it."""
     files = len(art.update_files or [])
-    text = (f"Update to {_short(commit)}: {files} file{'' if files == 1 else 's'} changed on "
-            "the source")
+    many, rebuild = "" if files == 1 else "s", REBUILD
+    text = f"Update to {_short(commit)}: {files} file{many} changed on the source"
+    if commit == art.revision:
+        rebuild = REBUILD_FILES
+        text = (f"Add {files} file{many} of the source this model lacks. Its commit and its "
+                "other files stay")
     if art.model_type == "embedding":
-        text += f". Embedding model: {REBUILD}"
+        text += f". Embedding model: {rebuild}"
     elif automatic and art.model_type is None:
         text += (". The source did not settle the model type, so the update rule asks first. "
-                 f"For an embedding model, {REBUILD}")
+                 f"For an embedding model, {rebuild}")
     return limits.cut(text, TransferJob.reason)
 
 
@@ -284,11 +347,14 @@ def _propose(session: Session, art: Artifact, commit: str, pending: TransferJob 
             pending.reason = reason
             session.commit()
         return None
-    tier = landing_tier(session, art)
+    repair = commit == art.revision
+    tier = missing_files.first_tier(session, art) if repair else landing_tier(session, art)
     if tier is None:
         return None
-    job = TransferJob(op=jobq.DOWNLOAD, artifact=art, tier=tier, rule=UPDATE, revision=commit,
-                      state=JobState.proposed, bytes_total=art.total_bytes or 0, reason=reason)
+    # How much is missing is read from the source when it is approved.
+    job = TransferJob(op=jobq.REPAIR if repair else jobq.DOWNLOAD, artifact=art, tier=tier,
+                      rule=UPDATE, revision=commit, state=JobState.proposed,
+                      bytes_total=0 if repair else art.total_bytes or 0, reason=reason)
     session.add(job)
     session.commit()
     return job
@@ -379,6 +445,9 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
             continue
         if _open_download(session, art.alias) is not None:
             continue   # another download of the alias is open: one at a time
+        repair = updates.missing_at_commit(art)
+        if repair and missing_files.wait(session, art) is not None:
+            continue   # looked at again on a later pass
         if automatic and art.model_type is None and (
                 pending is None
                 or pending.reason != _proposal_reason(art, commit, automatic)):
@@ -400,6 +469,7 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
         try:
             with no_waiting():
                 _, job = apply(session, source, art,
+                               "Missing files: the update rule is automatic" if repair else
                                f"Update to {_short(commit)}: the update rule is automatic",
                                pending)
         except SourceRateLimited:

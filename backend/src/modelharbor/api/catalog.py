@@ -64,6 +64,9 @@ class CopyOut(BaseModel):
     # Projector files it still has beyond the lock, until a transfer job has removed them
     # (docs/tiering.md, "Choosing one projector").
     extra_files: list[str] = []
+    # Files of the lock it does not have yet, until a transfer job has added them
+    # (docs/tiering.md, "Files missing at the same commit").
+    missing_files: list[str] = []
 
 
 class FileOut(BaseModel):
@@ -318,7 +321,8 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
                         path=roots.shown(c.tier, c.path),
                         filename_problem=copy_filename_problem(c),
                         path_mismatch=bool(c.path_mismatch),
-                        extra_files=[f["path"] for f in c.extra_files or ()])
+                        extra_files=[f["path"] for f in c.extra_files or ()],
+                        missing_files=sorted(c.lacking))
                 for c in a.copies],
         dependencies=[labels.get(d.requires_id, "?") for d in a.dependencies],
         follows=[] if a.superseded or a.removed
@@ -963,8 +967,8 @@ def update_status(session: SessionDep,
 
 
 class UpdateAppliedOut(BaseModel):
-    artifact: ArtifactOut  # the new current artifact the alias moved to
-    job: JobOut            # its download to the landing tier
+    artifact: ArtifactOut  # the current artifact: the one the alias moved to, if it moved
+    job: JobOut            # its download to the landing tier, or the first of its repairs
 
 
 @router.post("/artifacts/{artifact_id}/update", response_model=UpdateAppliedOut,
@@ -977,7 +981,11 @@ def apply_update(artifact_id: int, request: Request, session: SessionDep,
     hottest ready tier holding the older revision (else the default download tier; a
     retired artifact: the archive tier). The same click approves the copies that replace
     the older revision on every other tier (rule 12) and the archive copy (rule 9). A held
-    artifact is refused with `detail.held`, as Download refuses it."""
+    artifact is refused with `detail.held`, as Download refuses it.
+
+    When the recorded update is of files the entry lacks at its own commit (`latest_revision`
+    is the artifact's revision), nothing moves and held does not matter: the files join its
+    lock, and a job adds them to each verified copy (rule 14)."""
     from modelharbor.api.sources import reading_source
     from modelharbor.tiers import apply_update as au
 

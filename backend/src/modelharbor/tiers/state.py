@@ -270,6 +270,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
                 | spoiled.get((a.alias, a.repo), set()) & _on(a, CopyState.partial)),
             extras={c.tier.name: sum(f["size"] for f in c.extra_files)
                     for c in a.copies if c.extra_files},
+            lacks={c.tier.name: c.lacking for c in a.copies if c.lacking},
         )
         for a in rows
     ]

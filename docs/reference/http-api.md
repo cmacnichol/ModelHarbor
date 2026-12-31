@@ -596,7 +596,7 @@ Answers: `200` [RemovalOut](#removalout) (application/json).
 
 Access: admin token or a signed-in browser, when either is set up.
 
-Update (in the Library): approve the artifact's recorded update now. The alias moves to the update's commit, as a Download of it would, and the download is queued to the hottest ready tier holding the older revision (else the default download tier; a retired artifact: the archive tier). The same click approves the copies that replace the older revision on every other tier (rule 12) and the archive copy (rule 9). A held artifact is refused with `detail.held`, as Download refuses it.
+Update (in the Library): approve the artifact's recorded update now. The alias moves to the update's commit, as a Download of it would, and the download is queued to the hottest ready tier holding the older revision (else the default download tier; a retired artifact: the archive tier). The same click approves the copies that replace the older revision on every other tier (rule 12) and the archive copy (rule 9). A held artifact is refused with `detail.held`, as Download refuses it. When the recorded update is of files the entry lacks at its own commit (`latest_revision` is the artifact's revision), nothing moves and held does not matter: the files join its lock, and a job adds them to each verified copy (rule 14).
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -928,7 +928,7 @@ Answers: `200` [TransferStats](#transferstats) (application/json).
 
 Access: admin token or a signed-in browser, when either is set up.
 
-Approve a job an automation rule proposed. Dismiss one with /cancel. A proposed update (rule `update`) reads the variant at its commit from the source and moves the alias, as a click on Update does; the job then downloads the new artifact.
+Approve a job an automation rule proposed. Dismiss one with /cancel. A proposed update (rule `update`) reads the variant at its commit from the source and moves the alias, as a click on Update does; the job then downloads the new artifact, or adds the files its entry lacked at its own commit.
 
 | Parameter | In | Type | Required | Default |
 |---|---|---|---|---|
@@ -1416,6 +1416,7 @@ One action setting the models to automatic causes, for one of them or another mo
 | `filename_problem` | string \| null | no |  |
 | `path_mismatch` | boolean | no | `false` |
 | `extra_files` | list[string] | no | `[]` |
+| `missing_files` | list[string] | no | `[]` |
 
 ### Created
 

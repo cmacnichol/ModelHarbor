@@ -30,6 +30,7 @@ const RULES: { key: "demand" | "idle" | "pressure" | "archive"; label: string; h
 const UPDATE_HELP =
   "Download a newer commit of a model whose files changed on the source; it then replaces the older " +
   "revision on every tier that holds it. Starts automatic. Held and retired models are never updated by it. " +
+  "It also adds files the source lists that a model lacks at its own commit, to a held model too. " +
   "With Automatic, an embedding model's update still waits for your approval, since indexes built with the older " +
   "revision may have to be rebuilt, and so does one whose model type the source has not settled.";
 const MAX_INTERVAL = 8760; // hours: one year
