@@ -85,7 +85,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - One inference host and one serving tier.
 - No user accounts or roles. With neither an admin token nor sign-in, whoever reaches the service can use all of it. Reads stay open even with them.
 - Hugging Face is the only source, and gated repositories are untested.
-- An update downloads every file of the model again, unchanged ones included.
+- An update transfers only the files that changed, and needs room only for those. This was tested on Linux, not yet on Windows, macOS or a network share; an older agent still transfers every file.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
 - The read speed of a drive is measured on Linux and macOS. On Windows there is none.
 - On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.

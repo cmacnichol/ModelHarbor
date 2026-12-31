@@ -23,7 +23,7 @@ from modelharbor.catalog.models import (
     TierRole,
 )
 from modelharbor.config import GB
-from modelharbor.tiers import access, release
+from modelharbor.tiers import access, release, reuse
 from modelharbor.tiers.engines import counted, reported_twice, workload_use
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
@@ -217,6 +217,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
     # that replacement is still to be finished.
     older: dict[tuple[str, str], set[str]] = {}
     spoiled: dict[tuple[str, str], set[str]] = {}
+    replaced: dict[tuple[str, str], list[Copy]] = {}   # their copies, for `kept`
     current = {(a.alias, a.repo): a for a in rows if not a.superseded}
     # When each artifact last became the current revision.
     since: dict[int, dt.datetime] = dict(session.execute(
@@ -231,8 +232,18 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             return set()
         return {c.tier.name for c in a.copies if c.verified_at and c.verified_at <= became}
 
+    def kept(a: Artifact) -> dict[str, int]:
+        have = _on(a, CopyState.verified)
+        by_tier: dict[str, list[Copy]] = {}
+        for c in replaced.get((a.alias, a.repo), ()) if not a.superseded else ():
+            if c.tier.name not in have:
+                by_tier.setdefault(c.tier.name, []).append(c)
+        sizes = {t: reuse.unchanged_bytes(a, copies) for t, copies in by_tier.items()}
+        return {t: n for t, n in sizes.items() if n}
+
     for a in rows:
         if a.superseded:
+            replaced.setdefault((a.alias, a.repo), []).extend(a.copies)
             for state, held in ((CopyState.verified, older), (CopyState.partial, spoiled)):
                 held.setdefault((a.alias, a.repo), set()).update(_on(a, state))
     return [
@@ -271,6 +282,7 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             extras={c.tier.name: sum(f["size"] for f in c.extra_files)
                     for c in a.copies if c.extra_files},
             lacks={c.tier.name: c.lacking for c in a.copies if c.lacking},
+            kept=kept(a),
         )
         for a in rows
     ]

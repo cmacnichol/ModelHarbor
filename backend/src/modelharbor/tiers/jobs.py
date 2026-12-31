@@ -40,7 +40,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import GB
 from modelharbor.tiers import automation as auto
-from modelharbor.tiers import moves, release, retries
+from modelharbor.tiers import moves, release, retries, reuse
 from modelharbor.tiers.policy import (
     OCCUPYING,
     PROJECTOR,
@@ -99,10 +99,17 @@ def _room(session: Session, tier: Tier,
     """Room left on a tier and what limits it, by catalog arithmetic: under its high-water
     mark (the same limit promotion uses), or for the archive tier the copies' limit, up to
     its budget and the free space an agent reports (`policy.archive_room`). None when nothing
-    limits it. `excluding` leaves one artifact's own copy out of the count."""
+    limits it. `excluding` leaves one artifact's own copy out of the count. The files an
+    update on its way shares with the older revision it replaces there count once: otherwise
+    two updates that wait on a tier would each keep the other from starting."""
+    def shared(c: Copy) -> int:
+        if c.state == CopyState.verified or c.artifact.superseded:
+            return 0
+        return reuse.unchanged_bytes(c.artifact, replaced_copies(session, c.artifact, tier))
+
     used = sum(
         (c.artifact.total_bytes or 0) + sum(f["size"] for f in c.extra_files or ())
-        - sum(c.lacking.values())
+        - sum(c.lacking.values()) - shared(c)
         for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
         if c.state.value in OCCUPYING and c.artifact_id != excluding
     )
@@ -174,16 +181,19 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
         return in_use or (
             ("room", f"waiting: making room on {job.tier.name}") if making_room else None)
     room = _room(session, job.tier, excluding=job.artifact_id)
-    if room is None or job.bytes_total <= room[0] or (in_use and making_room):
+    # The unchanged files of an older revision stay where they are (the agent checks them).
+    need = max(0, job.bytes_total - reuse.unchanged_bytes(
+        job.artifact, replaced_copies(session, job.artifact, job.tier)))
+    if room is None or need <= room[0] or (in_use and making_room):
         return in_use
     # A download does not wait for removals; it starts once there is room. Removals queued
     # on the tier may make it, so it is a wait for room; with none, nothing queued will, and
     # that is said before the in-use guard, which ends by itself.
     kind: JobWait = "room" if making_room else "guard"
     if job.tier.role == TierRole.archive:
-        return kind, archive_wait(job.tier.name, room, job.bytes_total)
+        return kind, archive_wait(job.tier.name, room, need)
     return kind, (f"waiting: {job.tier.name} has {size_text(max(room[0], 0))} free under "
-                  f"its budget and this needs {size_text(job.bytes_total)}")
+                  f"its budget and this needs {size_text(need)}")
 
 
 def _in_use(session: Session, job: TransferJob, replaced: list[Copy],

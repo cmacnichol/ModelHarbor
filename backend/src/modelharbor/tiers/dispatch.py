@@ -56,7 +56,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.filenames import filename_problem, model_path_problem
-from modelharbor.tiers import access, release, retries, roots, views
+from modelharbor.tiers import access, release, retries, reuse, roots, views
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
@@ -828,6 +828,7 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
                     # Retry and release keep the first claim time, even if unknown on old jobs.
                     started=case((TransferJob.attempts == 0, now), else_=TransferJob.started),
                     finished=None, attempts=TransferJob.attempts + 1, bytes_done=0,
+                    bytes_kept=None,
                     detail=None, wait_reason=None, not_before=None,
                     # The local agent records every first change (LocalReport.confirm).
                     untouched=True if agent is None else None,
@@ -964,6 +965,9 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         spec.resume_from = previous_staging
     # The lock may get another file while this runs, which the copy then lacks.
     job.files = [f.path for f in spec.files]
+    if job.op in ("copy", jobq.DOWNLOAD):
+        spec.reuse = reuse.unchanged_files(
+            artifact, jobq.replaced_copies(session, artifact, tier))
     row = _copy_row(session, artifact.id, tier.id)
     if row is None:
         session.add(Copy(artifact_id=artifact.id, tier_id=tier.id, path=folder,
@@ -1125,7 +1129,9 @@ def space_seen(session: Session, settings: Settings, agent: Agent | None,
         if who is None or who.agent_id != (agent.id if agent else None):
             continue
         room = free(job.tier)
-        if room is not None and room >= space_needed(job.bytes_total or 0):
+        # What the agent counted as staying where it is needs no room (reuse).
+        need = max(0, (job.bytes_total or 0) - (job.bytes_kept or 0))
+        if room is not None and room >= space_needed(need):
             _end_back_off(job)
 
 
@@ -1165,6 +1171,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     cancelling = job.state == JobState.cancelling or late_cancel
     status = result.status
     repair = job.op == jobq.REPAIR   # its copy stays what it was, whatever the result
+    if job.op in ("copy", jobq.DOWNLOAD):
+        job.bytes_kept = min(result.bytes_kept, job.bytes_total or 0) or None
     if status == "done" and tier.role == TierRole.serving and not repair:
         tier.serving_change = secrets.token_hex(16)
     if job.op in ("remove", jobq.TRIM) and status == "done":

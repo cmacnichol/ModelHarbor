@@ -15,7 +15,7 @@ import shutil
 import socket
 import stat
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -226,6 +226,75 @@ def _copy_one(src: Path, dst: Path, spec: FileSpec, progress: Callable[[int], No
         raise TransferError(f"size mismatch for {spec.path}: {size} != {spec.size}")
 
 
+@dataclass(frozen=True)
+class KeptFile:
+    """A file a job leaves where it is, as it was when its hash was read."""
+
+    target: Path
+    size: int
+    mtime_ns: int
+    sha256: str
+
+
+def _regular_inside(path: Path, root: Path) -> os.stat_result | None:
+    """The status of `path` when it is a regular file, no link, whose real place is under
+    `root` (from real_path); else None."""
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return st if stat.S_ISREG(st.st_mode) and under(real_path(path), root) else None
+
+
+def keep_unchanged(dst_dir: Path, files: list[FileSpec], reuse: Mapping[str, str],
+                   stop_at: Path, progress: Callable[[int], None] = lambda n: None,
+                   status: Callable[[str], None] = lambda text: None) -> dict[str, KeptFile]:
+    """Which of `files` are already in `dst_dir` as the lock wants them, by lock path. `reuse`
+    maps the lock paths to look at to the sha256 each must have: the unchanged files of the
+    older revision this job replaces in place. One is kept when it is a regular file inside
+    the tier root `stop_at`, of the locked size, and its bytes have that sha256; every other
+    one is left out, and the caller transfers it. Writes nothing. A kept file's size goes to
+    `progress` once it is checked; both callbacks may raise to stop."""
+    root = real_path(stop_at)
+    kept: dict[str, KeptFile] = {}
+    for i, spec in enumerate(files, start=1):
+        want = reuse.get(spec.path, "").lower()
+        if not want or (spec.sha256 and spec.sha256.lower() != want):
+            continue
+        target = dst_dir / safe_relative(spec.path)
+        status(f"checking file {i} of {len(files)}, already in place: {target.name}")
+        try:
+            st = _regular_inside(target, root)
+            if st is None or st.st_size != spec.size:
+                continue
+            digest = hashlib.sha256()
+            with target.open("rb") as f:
+                while chunk := f.read(CHUNK):
+                    digest.update(chunk)
+                    progress(0)   # a cancel or a stop does not wait for a large file
+        except OSError as e:
+            if network_error(e):   # the share, not the file: nothing is known about it
+                e.filename = e.filename or str(plain_path(target))
+                raise
+            continue
+        if digest.hexdigest() == want:
+            kept[spec.path] = KeptFile(target, st.st_size, st.st_mtime_ns, want)
+            progress(spec.size)
+    return kept
+
+
+def check_kept(kept: Mapping[str, KeptFile], stop_at: Path) -> None:
+    """Raise when a kept file is no longer as it was when it was hashed (by its size and
+    modification time), or no longer a regular file inside the tier root. Called just before
+    the first file changes: a download can take hours after that hash."""
+    root = real_path(stop_at) if kept else stop_at
+    for path, was in kept.items():
+        st = _regular_inside(was.target, root)
+        if st is None or (st.st_size, st.st_mtime_ns) != (was.size, was.mtime_ns):
+            raise TransferError(f"{path} changed on the tier after it was checked; no file was "
+                                "replaced")
+
+
 PLACING = ".modelharbor-place"
 
 
@@ -256,25 +325,34 @@ def place(staging: Path, dst_dir: Path, rels: list[Path]) -> None:
     remove_staging(staging)
 
 
+def _moved(files: list[FileSpec], kept: Collection[str]) -> list[Path]:
+    """The files a job places: all but those it keeps where they are."""
+    return [safe_relative(f.path) for f in files if f.path not in kept]
+
+
 def copy_verified(src_dir: Path, staging: Path, dst_dir: Path, files: list[FileSpec],
                   progress: Callable[[int], None] = lambda n: None,
                   status: Callable[[str], None] = lambda text: None,
-                  before_place: Callable[[], None] = lambda: None) -> None:
+                  before_place: Callable[[], None] = lambda: None,
+                  kept: Collection[str] = ()) -> None:
     """Copy `files` from src_dir into `staging`, check each against the lock, then place
     them in dst_dir. Staging is deleted whether or not the copy succeeds: a copy does not
     resume. `status` receives a short line saying what is being done now. `before_place`
-    runs just before the first file is renamed into place and may raise to stop."""
+    runs just before the first file is renamed into place and may raise to stop. The lock
+    paths in `kept` stay as they are in dst_dir (see keep_unchanged)."""
     if not files:
         raise TransferError("the artifact has no locked file list")
     rels = [safe_relative(f.path) for f in files]
     remove_staging(staging)
     try:
         for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
+            if spec.path in kept:
+                continue
             status(f"copying and verifying file {i} of {len(files)}: {rel.name}")
             _copy_one(src_dir / rel, staging / rel, spec, progress)
         status("moving the files into place")
         before_place()
-        place(staging, dst_dir, rels)
+        place(staging, dst_dir, _moved(files, kept))
     finally:
         remove_staging(staging)
 
@@ -300,11 +378,13 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
                       progress: Callable[[int], None] = lambda n: None,
                       checkpoint: Callable[[], None] = lambda: None,
                       status: Callable[[str], None] = lambda text: None,
-                      before_place: Callable[[], None] = lambda: None) -> dict[str, str]:
+                      before_place: Callable[[], None] = lambda: None,
+                      kept: Mapping[str, KeptFile] | None = None) -> dict[str, str]:
     """Fetch `files` into `staging`, check each against the lock, then place them in
     dst_dir. Files a previous attempt left complete in staging are not fetched again.
     Returns the sha256 of every file. `checkpoint` runs before each file and may raise to
-    stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir.
+    stop. On failure staging is kept so a retry resumes; nothing reaches dst_dir. Files in
+    `kept` stay as they are in dst_dir and are not fetched (see keep_unchanged).
 
     `progress` is given exactly each file's size in total, whatever the source reports: a
     source may report more than it wrote (one that counts transferred and written bytes
@@ -315,9 +395,12 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
     rels = [safe_relative(f.path) for f in files]  # every path is checked before any fetch
     if staging.exists() or staging.is_symlink():
         drop_links(staging)  # the source's own partial files there are resumed, so no link
-    hashes: dict[str, str] = {}
+    kept = kept or {}
+    hashes = {path: k.sha256 for path, k in kept.items()}
     total = len(files)
     for i, (spec, rel) in enumerate(zip(files, rels, strict=True), start=1):
+        if spec.path in kept:
+            continue
         target = staging / rel
         if target.is_file():
             status(f"checking file {i} of {total} from an earlier attempt: {rel.name}")
@@ -355,7 +438,7 @@ def download_verified(fetch_one: Callable[[str, Path, Callable[[int], None]], No
     status("moving the files into place")
     checkpoint()
     before_place()
-    place(staging, dst_dir, rels)
+    place(staging, dst_dir, _moved(files, kept))
     return hashes
 
 
