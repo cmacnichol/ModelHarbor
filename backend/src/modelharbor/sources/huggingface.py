@@ -474,6 +474,10 @@ class HuggingFaceSource:
         gguf = getattr(info, "gguf", None) or {}
         if summary.model_type == "unknown":
             summary.model_type = type_by_config(named or gguf.get("architecture"))
+        elif summary.model_type == "audio" and not find_task(summary.pipeline_tag, tags):
+            # Only the library said so: the config may say which kind of sound.
+            kind = type_by_config(named)
+            summary.model_type = kind if kind in SOUND else "audio"
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,

@@ -106,6 +106,11 @@ def test_a_model_page_knows_an_audio_model_that_names_no_task():
     assert _read("c/whisper-asr-fp16", safe, tags=["mlx"], config={"model_type": "whisper"})[0] \
         == "transcription"
     assert _read("c/asr-8bit", safe, tags=["mlx"], library="mlx-audio")[0] == "audio"
+    # The config says more than the library, also when it is not among the source tags.
+    assert _read("c/asr-8bit", safe, tags=["mlx"], library="mlx-audio",
+                 config={"model_type": "whisper"})[0] == "transcription"
+    assert _read("c/m-8bit", safe, tags=["mlx"], task="audio-to-audio", library="mlx-audio",
+                 config={"model_type": "whisper"})[0] == "audio"
     assert _read("g/Qwen3-TTS-GGUF", PAIR, gguf={"architecture": "qwen3tts"})[0] == "speech"
     # The repository's own task comes first.
     assert _read("c/m", safe, task="text-generation", library="mlx-audio",
