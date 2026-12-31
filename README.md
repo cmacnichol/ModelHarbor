@@ -123,7 +123,7 @@ One image runs the service (`modelharbor`, the default command) and carries the 
 
 ### Install a release
 
-Each release is published as the image `ghcr.io/cmacnichol/modelharbor:<version>`, with the version of its tag without the `v` (`1.0.0rc6`). There is no `latest`: a new version changes the database when it starts, so [back it up](docs/guides/backup.md) before an upgrade.
+Each release is published as the image `ghcr.io/cmacnichol/modelharbor:<version>`, with the version of its tag without the `v` (`1.0.0rc7`). There is no `latest`: a new version changes the database when it starts, so [back it up](docs/guides/backup.md) before an upgrade.
 
 ```sh
 docker pull ghcr.io/cmacnichol/modelharbor:<version>
