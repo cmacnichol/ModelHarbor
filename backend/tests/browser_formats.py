@@ -115,3 +115,28 @@ def test_a_video_model_shows_sizes_and_no_fit(tmp_path):
         page.goto("http://testserver/#model/org/image")
         expect(page.locator(".model-page .fit")).to_have_count(2)
         expect(page.get_by_text("Fit compares size")).to_be_visible()
+
+
+def test_several_separate_model_files_are_said_before_the_download(tmp_path):
+    client, _, source, _ = _make(tmp_path, _tiers(tmp_path))
+    source.card = lambda repo, revision: "Card"
+    source.search = lambda *args, **kwargs: []
+
+    def detail(repo, revision, memory_budget_gb):
+        rows = [VariantInfo(repo=REPO, revision=REV, key=q, format="gguf", quantization=q,
+                            fit="fits", files=[], dependencies=[], include=[],
+                            total_bytes=size * 10**9, separate_files=count)
+                for q, size, count in (("Q8_0", 4, 0), ("F16", 138, 65))]
+        return ModelDetail(summary=ModelSummary(repo=repo, family=REPO), revision=REV,
+                           license="mit", variants=rows, repos=[REPO], best_fit=f"{REPO}#Q8_0")
+
+    source.detail = detail
+    with browser_page(client) as page:
+        page.goto(f"http://testserver/#model/{REPO}")
+        panel = page.locator(".add-panel")
+        expect(panel).to_contain_text("Q8_0")
+        expect(panel).not_to_contain_text("separate model files")
+        page.get_by_role("radio", name="F16").click()
+        expect(panel).to_contain_text("65 separate model files")
+        expect(panel).to_contain_text("138.0 GB in total")
+        expect(page.get_by_role("button", name="Download", exact=True)).to_be_enabled()

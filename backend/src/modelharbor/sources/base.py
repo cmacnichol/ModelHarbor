@@ -106,6 +106,9 @@ class VariantInfo(BaseModel):
     # `total_bytes`. Empty and None for a repository without a projector.
     projectors: list[ProjectorInfo] = []
     projector: str | None = None
+    # Model files that are not parts of one numbered set, when there are several (issue 457);
+    # else 0. Parts of one model or different models: the page says so before a download.
+    separate_files: int = 0
     # The engines the repository says it is for (sources/engine_hint.py), by the registry's
     # names; empty: it names none, and a new entry starts with the format's default.
     engines: list[str] = []

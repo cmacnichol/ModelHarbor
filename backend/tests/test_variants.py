@@ -471,3 +471,50 @@ def test_drafts_beside_a_model_are_neither_variants_nor_part_of_one():
     # A repository of drafts only is the place to get one.
     alone = group_variants("org/m-MTP-GGUF", drafts[:2])
     assert sorted(x.key for x in alone) == ["Q4_K", "Q8_0"]
+
+
+def _separate(repo, *paths, tags=None):
+    return {v.key: v.separate_files
+            for v in group_variants(repo, [RepoFile(p, 1) for p in paths], tags)}
+
+
+def test_several_models_of_one_quantization_are_counted_and_stay_one_variant():
+    paths = ["a/one-F16.gguf", "b/two-F16.gguf", "b/two-Q8_0.gguf",
+             "c/three-F16-00001-of-00002.gguf", "c/three-F16-00002-of-00002.gguf"]
+    assert _separate("org/pack-GGUF", *paths) == {"F16": 3, "Q8_0": 0}   # a set counts once
+
+
+def test_one_model_file_with_its_shards_projector_and_drafts_is_not_several():
+    assert _separate("org/m-GGUF", "Q8_0/m-Q8_0-00001-of-00002.gguf",
+                     "Q8_0/m-Q8_0-00002-of-00002.gguf", "mmproj-m-F16.gguf",
+                     "mmproj-m-Q8_0.gguf", "mtp-m-Q8_0.gguf") == {"Q8_0": 0}
+
+
+def test_a_split_build_is_not_several_model_files():
+    assert _separate("org/m-GGUF", "m-Q8_0-main.gguf", "m-ngram-Q8_0.gguf",
+                     "m-ngram-BF16.gguf") == {"Q8_0": 0}
+
+
+def test_ggml_files_of_several_sizes_are_counted():
+    assert _separate("org/whisper", "ggml-tiny.bin", "ggml-base.bin",
+                     "ggml-base-encoder.mlmodelc.zip") == {"default": 2}
+
+
+def test_a_config_at_the_top_of_another_format_says_it_is_one_model():
+    assert _separate("org/m", "config.json", "model.safetensors", "onnx/model.onnx",
+                     "training_args.bin") == {"default": 0}
+    assert _separate("org/image", "model_index.json", "unet/config.json",
+                     "unet/model.safetensors", "vae/model.safetensors") == {"default": 0}
+    assert _separate("org/m-mlx", "mlx-4bit/config.json", "mlx-4bit/a.safetensors",
+                     "mlx-4bit/b.safetensors", "mlx-8bit/a.safetensors",
+                     "mlx-8bit/b.safetensors") == {"mlx-4bit": 0, "mlx-8bit": 2}
+
+
+def test_a_config_in_one_of_several_folders_does_not_speak_for_the_others():
+    assert _separate("org/pack", "one/config.json", "one/model.safetensors",
+                     "two/model.safetensors") == {"default": 2}
+
+
+def test_numbered_safetensors_and_an_adapter_are_not_several():
+    assert _separate("org/m", "model-00001-of-00002.safetensors",
+                     "model-00002-of-00002.safetensors", "adapter_model.bin") == {"default": 0}

@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from os.path import commonprefix
 from typing import Any
 
 # Longest tokens first so IQ3_XXS wins over IQ3, Q4_K_M over Q4_K and the ARM repacks
@@ -29,6 +30,10 @@ _MLX_QUANT = re.compile(
 )
 _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 _PART = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+# A part's own number in any format's numbered set (``model-00001-of-00002.safetensors``).
+_NUMBERED = re.compile(r"\d{5}(-of-\d{5})(?!\d)", re.IGNORECASE)
+# The file that makes a folder of weights one model: Transformers and MLX, or Diffusers.
+_ONE_MODEL = ("config.json", "model_index.json")
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp")
 _SOUND_SUFFIXES = (".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a")
 # The text files a tokenizer is read from.
@@ -71,6 +76,24 @@ class Variant:
     def include(self) -> list[str]:
         """Registry include filter (storage/models.yml convention)."""
         return sorted({f.path for f in self.files + self.dependencies})
+
+    @property
+    def separate_files(self) -> int:
+        """How many model files the variant holds that are not parts of one numbered set (such
+        a set counts as one); 0 when there is only one, or when the layout says the files are
+        one model: a Strata build, or another format's `config.json` or `model_index.json` at
+        its top (issue 457). They can be parts of one model or different models; file names do
+        not tell, so this is for the page to say, never a reason to split or refuse."""
+        paths = [f.path for f in self.files]
+        if any(is_trunk(p) for p in paths):
+            return 0
+        if self.format != "gguf":
+            top = commonprefix([p.split("/")[:-1] for p in paths])   # the folder they share
+            if any("/".join([*top, name]) in paths for name in _ONE_MODEL):
+                return 0
+        sets = {_NUMBERED.sub(r"\1", p) for p in paths
+                if p.lower().endswith(_WEIGHT_SUFFIXES) and not is_adapter(p)}
+        return len(sets) if len(sets) > 1 else 0
 
     @property
     def suggested_table(self) -> RepoFile | None:

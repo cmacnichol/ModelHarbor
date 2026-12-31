@@ -67,6 +67,9 @@ export interface Variant {
   // older service.
   projectors?: TableInfo[];
   projector?: string | null;
+  // How many model files it holds that are not parts of one numbered set, when several;
+  // else 0 (see separateFiles.ts). Absent from an older service.
+  separate_files?: number;
   // The format its entry in the library is recorded with, when the source labels the same
   // files with another one (modelLink.ts, isRecordedAs). Absent from an older service.
   library_format?: string | null;
