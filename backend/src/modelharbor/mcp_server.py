@@ -55,6 +55,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from modelharbor import buildinfo
 from modelharbor.agent.client import explain
 from modelharbor.listen import ListenRefused, is_loopback
+from modelharbor.sources.base import TypeFilter
 
 MCP_TOKEN_ENV = "MODELHARBOR_MCP_TOKEN"
 
@@ -562,14 +563,24 @@ def build(client: httpx.Client) -> MCPServer:
         return stats | {"groups": [g | {"notes": _figure_notes(g)} for g in stats["groups"]]}
 
     @server.tool()
-    def search_models(query: str, format: str = "any", limit: int = 10) -> list[dict]:  # noqa: A002
+    def search_models(
+        query: str, format: str = "any", limit: int = 10,  # noqa: A002
+        type: TypeFilter = "any",  # noqa: A002
+    ) -> list[dict]:
         """Search the model source (Hugging Face) for repositories. `format`: any, gguf,
         mlx or safetensors. Returns each repository with its model type (`model_type`:
         text, embedding, reranker, image, video, speech, transcription, audio, other or
         unknown; what it produces, a hint from the source), formats, quantizations,
-        downloads and likes. Use get_source_model for a repository's variants and card."""
+        downloads and likes. Use get_source_model for a repository's variants and card.
+        `type` lists only repositories of that model type. A repository that names no task on
+        the source is left out then (but for some models for sound), so an empty result does
+        not prove that there is no such model. A type also sends one search per task and
+        format to the source, up to 33, which counts against its rate limit: leave it at any
+        unless the type matters."""
         params: dict[str, Any] = {"q": query, "format": format,
                                   "limit": max(1, min(limit, 50))}
+        if type != "any":
+            params["type"] = type
         return [{k: m.get(k) for k in ("repo", "author", "downloads", "likes", "pipeline_tag",
                                         "model_type", "formats", "quantizations", "members",
                                         "gated")}
