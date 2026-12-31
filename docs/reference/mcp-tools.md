@@ -186,12 +186,18 @@ mlx or safetensors. Returns each repository with its model type (`model_type`:
 text, embedding, reranker, image, video, speech, transcription, audio, other or
 unknown; what it produces, a hint from the source), formats, quantizations,
 downloads and likes. Use get_source_model for a repository's variants and card.
+`type` lists only repositories of that model type. A repository that names no task on
+the source is left out then (but for some models for sound), so an empty result does
+not prove that there is no such model. A type also sends one search per task and
+format to the source, up to 33, which counts against its rate limit: leave it at any
+unless the type matters.
 
 | Parameter | Type | Required | Default |
 |---|---|---|---|
 | `query` | string | yes |  |
 | `format` | string | no | `"any"` |
 | `limit` | integer | no | `10` |
+| `type` | "any" \| "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "speech" \| "transcription" \| "audio" | no | `"any"` |
 
 ### get_source_model
 
