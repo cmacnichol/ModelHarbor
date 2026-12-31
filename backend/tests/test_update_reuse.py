@@ -96,7 +96,7 @@ def moved(env, monkeypatch):  # noqa: F811
         fetch(repo, revision, path, directory, progress)
 
     def copied(src, dst, spec, progress):
-        out.append(("copy", Path(dst).relative_to(root).parts[0], spec.path))
+        out.append(("copy", transfer.plain_path(dst).relative_to(root).parts[0], spec.path))
         copy_one(src, dst, spec, progress)
 
     worker.agent.fetch = fetched
@@ -484,7 +484,8 @@ class Rig:
         write = transfer._write_hashed
 
         def copied(src, dst, progress):
-            self.moved.append(Path(src).relative_to(self.roots["src"] / "m").as_posix())
+            name = transfer.plain_path(src).relative_to(self.roots["src"] / "m")
+            self.moved.append(name.as_posix())
             return write(src, dst, progress)
 
         def fetch(repo, revision, path, directory, progress):
@@ -601,7 +602,7 @@ def test_an_unreadable_listed_file_is_transferred_and_a_lost_share_is_not_read_a
     error = PermissionError(13, "no")
 
     def refuse(self, *args, **kw):
-        if self == rig.here / "sub" / "w" and args == ("rb",):
+        if transfer.plain_path(self) == rig.here / "sub" / "w" and args == ("rb",):
             raise error
         return opened(self, *args, **kw)
 
