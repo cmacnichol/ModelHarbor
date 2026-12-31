@@ -517,7 +517,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   ) : (
                     a.copies.map((c) => (
                       <span key={c.tier} className={`copy copy-${c.state}`} title={c.state}>
-                        {c.tier}
+                        {c.tier}{c.state === "missing" && " (missing)"}
                       </span>
                     ))
                   )}

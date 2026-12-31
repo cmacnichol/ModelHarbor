@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Artifact,
+    Copy,
     CopyState,
     Dependency,
     JobState,
@@ -72,6 +73,12 @@ def _in_use_text(r: InUse) -> str:
             "dependency": f"a dependency of {r.name}, which is in use"}[r.kind]
 
 
+def held(a: Artifact) -> list[Copy]:
+    """The copies that have files to delete: one marked missing has none, and its record goes
+    with the removal."""
+    return [c for c in a.copies if c.state != CopyState.missing]
+
+
 def users(session: Session, dep: Artifact) -> list[Artifact]:
     """Artifacts still in the library that need `dep`: not removed, and current or holding a
     copy (a superseded revision with copies still needs its draft)."""
@@ -79,7 +86,7 @@ def users(session: Session, dep: Artifact) -> list[Artifact]:
         Dependency, Dependency.artifact_id == Artifact.id).where(
         Dependency.requires_id == dep.id, Artifact.id != dep.id,
         Artifact.removed_at.is_(None)))
-    return sorted((a for a in rows if not a.superseded or a.copies), key=lambda a: a.label)
+    return sorted((a for a in rows if not a.superseded or held(a)), key=lambda a: a.label)
 
 
 def use_unknown(a: Artifact, found: Unwatched | None, in_use: dict[int, list[InUse]]) -> bool:
@@ -124,7 +131,7 @@ def plan(session: Session, art: Artifact, cfg: Settings) -> Plan:
         p.going.append(dep)
         stack.extend(d.requires for d in dep.dependencies)
 
-    serving = any(c.tier.role == TierRole.serving for g in p.going for c in g.copies)
+    serving = any(c.tier.role == TierRole.serving for g in p.going for c in held(g))
     if serving and (why := unknown_load(session)):
         p.refusals.append(why)
     # Every copy goes, so this holds without one on the serving tier too (ADR 0007).
@@ -135,10 +142,10 @@ def plan(session: Session, art: Artifact, cfg: Settings) -> Plan:
     # In use only because a front door has it loaded: the removal of the serving copy has it
     # released first (issue 267), so that is no refusal.
     releasable = (release.front_door_only(session, direct)
-                  if any(c.tier.role == TierRole.serving for c in art.copies) else set())
+                  if any(c.tier.role == TierRole.serving for c in held(art)) else set())
     for g in p.going:
         who = g.label if g is art else f"its dependency {g.label}"
-        for copy in g.copies:
+        for copy in held(g):
             if problem := copy_filename_problem(copy):
                 p.refusals.append(f"cannot safely remove {who} on {copy.tier.name}: {problem}")
         if g.protected:

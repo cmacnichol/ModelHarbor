@@ -1154,6 +1154,32 @@ Write the tier marker in a tier the local agent works (the Write marker button).
 
 Answers: `200` [TierOut](#tierout) (application/json).
 
+### `GET /api/tiers/{tier_id}/storage-replaced`
+
+Access: open (a read).
+
+What marking the tier's storage as replaced would do: the copies marked missing, those of models with no verified copy on another tier first, and what is copied back; or why it is refused. Changes nothing.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `tier_id` | path | integer | yes |  |
+
+Answers: `200` [StorageReplacedOut](#storagereplacedout) (application/json).
+
+### `POST /api/tiers/{tier_id}/storage-replaced`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+The user confirmed that the tier's storage was replaced or emptied: its copies are marked missing and every assignment stays, so the rules copy the models back. No file is deleted. `409` while a job or scan runs on the tier, or when the preview named by `token` is out of date; with nothing left to mark, it changes nothing.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `tier_id` | path | integer | yes |  |
+
+Body (application/json): [StorageReplacedIn](#storagereplacedin)
+
+Answers: `200` [StorageReplacedOut](#storagereplacedout) (application/json).
+
 ## Schemas
 
 ### AccessIn
@@ -1807,6 +1833,21 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 | `alias` | string | yes |  |
 | `tiers` | list[string] | yes |  |
 
+### LostCopyOut
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `artifact` | string | yes |  |
+| `artifact_id` | integer | yes |  |
+| `state` | string | yes |  |
+| `bytes` | integer | yes |  |
+| `removed` | boolean | yes |  |
+| `local` | boolean | yes |  |
+| `others` | list[string] | yes |  |
+| `back` | "now" \| "approval" \| "later" \| "waits" \| null | yes |  |
+| `source` | string \| null | yes |  |
+| `note` | string \| null | yes |  |
+
 ### MatchIn
 
 | Field | Type | Required | Default |
@@ -2229,6 +2270,27 @@ The latest test of one model with one preset, one prompt and one answer length. 
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
 | `release_check` | boolean | yes |  |
 
+### StorageReplacedIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `confirm` | string | yes |  |
+| `token` | string | yes |  |
+
+### StorageReplacedOut
+
+What marking a tier's storage as replaced does, and why it is refused now (docs/tiering.md, "Storage that was replaced"). The confirmation shows exactly this.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `tier` | string | yes |  |
+| `allowed` | boolean | yes |  |
+| `refusals` | list[string] | yes |  |
+| `copies` | list[[LostCopyOut](#lostcopyout)] | yes |  |
+| `bytes_back` | integer | yes |  |
+| `jobs_ended` | list[string] | yes |  |
+| `token` | string | yes |  |
+
 ### TableInfo
 
 A companion table a split build may be downloaded with.
@@ -2317,6 +2379,7 @@ One row of a tier's agent list: an agent that has the tier in its agent.yml, the
 | `agent` | string \| null | yes |  |
 | `agent_warning` | string \| null | yes |  |
 | `marker_written` | boolean | yes |  |
+| `marker_lost` | boolean | no | `false` |
 | `access_error` | string \| null | yes |  |
 | `has_agent` | boolean | yes |  |
 | `can_scan` | boolean | yes |  |

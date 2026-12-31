@@ -43,6 +43,7 @@ The storage tiers, hottest first: add, rename, re-level or remove a tier, set it
 - What a tier is, its roles and its budget: [tiering.md](../tiering.md), "Tiers and budgets", and the archive sections after it.
 - The folder and the root on each machine: [host-agent.md](../host-agent.md), "Tier paths".
 - Drive space and its warnings: [tiering.md](../tiering.md), "Drive space".
+- **Storage replaced…**, for a drive or share that was replaced or erased, marks the copies there missing so that the models are put back. It shows first what is lost and what is copied back: [tiering.md](../tiering.md#storage-that-was-replaced).
 - **Evaluate a trigger** shows the proposal the policy engine makes now, and changes nothing: [tiering.md](../tiering.md), "Rules" and "Guards".
 - Seeding tiers from `harbor.yml`: the `tiers[]` keys in the [configuration reference](../reference/config.md#tiers).
 

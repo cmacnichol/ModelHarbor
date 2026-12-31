@@ -49,6 +49,7 @@ from modelharbor.tiers.policy import (
     UPDATE,
     UPDATE_COPY,
     Action,
+    ArtifactView,
     Blocked,
     JobWait,
     Proposal,
@@ -289,10 +290,11 @@ def current_proposal(session: Session, idle_days: int = 14,
 
 
 def proposer(session: Session, idle_days: int = 14, now: dt.datetime | None = None,
-             ) -> Callable[[Collection[str]], Proposal] | None:
+             ) -> Callable[..., Proposal] | None:
     """`current_proposal` in two steps: this reads everything once, and the function it returns
-    evaluates it as if the artifacts with the given labels were automatic. That one reads and
-    writes nothing, so two of its proposals differ by those assignments alone."""
+    evaluates it as if the artifacts with the given labels were automatic, and with each view
+    put through `change` when given. That one reads and writes nothing, so two of its proposals
+    differ by that alone."""
     specs = tier_specs(session)
     if not any(t.role == "serving" for t in specs):
         return None
@@ -306,11 +308,13 @@ def proposer(session: Session, idle_days: int = 14, now: dt.datetime | None = No
     routes, no_copy = copy_routing(session)
     views = artifact_views(session)
 
-    def propose(automatic: Collection[str]) -> Proposal:
+    def propose(automatic: Collection[str],
+                change: Callable[[ArtifactView], ArtifactView] = lambda v: v) -> Proposal:
         trigger = Trigger(
             "automation", rules=rules, moves=approved, evict=evict,
             aliases=tuple(sorted(x for x, free in used if free or x in automatic)))
-        return evaluate(specs, [as_automatic(v) if v.alias in automatic else v for v in views],
+        return evaluate(specs, [change(as_automatic(v) if v.alias in automatic else v)
+                                for v in views],
                         trigger, now=now, idle_days=settings.idle_days or idle_days,
                         no_copy=no_copy, copy_routes=routes)
 
@@ -408,6 +412,7 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
                     .execution_options(synchronize_session=False))
     moves.settle(session)
     out.cancelled += _withdraw_failed_of_removed(session)
+    _forget_missing_of_removed(session)
     session.flush()
     # Read before the actions, since an agent may end a job in between: that one then still
     # counts as open here, and is not made a second time from copies read before it ended.
@@ -466,6 +471,14 @@ def reconcile(session: Session, idle_days: int = 14) -> Reconciled:
         (out.queued if decision == "queue" else out.proposed).append(job)
     session.commit()
     return out
+
+
+def _forget_missing_of_removed(session: Session) -> None:
+    """A copy marked missing has no file to delete, so the removal of its model is done there:
+    the record goes without a job (docs/tiering.md, "Storage that was replaced")."""
+    for row in session.scalars(select(Copy).join(Artifact).where(
+            Copy.state == CopyState.missing, Artifact.removed_at.is_not(None))).all():
+        row.artifact.copies.remove(row)   # delete-orphan
 
 
 def _withdraw_failed_of_removed(session: Session) -> list[TransferJob]:

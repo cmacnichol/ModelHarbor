@@ -761,7 +761,7 @@ def _removal_out(p: removal.Plan) -> RemovalOut:
             RemovalCopyOut(tier=c.tier.name, role=c.tier.role, state=c.state.value,
                            bytes=c.bytes or a.total_bytes,
                            path=roots.shown(c.tier, c.path))
-            for c in sorted(a.copies, key=lambda c: c.tier.level)])
+            for c in sorted(removal.held(a), key=lambda c: c.tier.level)])
 
     return RemovalOut(artifact=p.artifact.label, allowed=not p.refusals, refusals=p.refusals,
                       notes=[] if p.refusals else p.notes,
@@ -845,7 +845,7 @@ def projector_preview(artifact_id: int, session: SessionDep) -> ProjectorChoiceO
         projectors=[FileOut(path=f.path, size=f.size, sha256=f.sha256) for f in p.projectors],
         copies=[ProjectorCopyOut(tier=c.tier.name, role=c.tier.role, state=c.state.value,
                                  kept=sorted(paths & p.shared.get(c.id, set())))
-                for c in sorted(art.copies, key=lambda c: c.tier.level)])
+                for c in sorted(projectors.held(art), key=lambda c: c.tier.level)])
 
 
 @router.post("/artifacts/{artifact_id}/projector", response_model=ArtifactOut)

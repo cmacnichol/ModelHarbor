@@ -205,6 +205,10 @@ def matching_copies(session: Session, tier_name: str | None, folder: str | None,
     if file and len(hits) > 1:
         named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
         hits = named or hits
+    # One marked missing is what the engine has only when no other copy fits. The file it names
+    # goes first: an engine can still have a model loaded whose copy is missing.
+    gone = {c.artifact_id for c, _ in copies if c.state == CopyState.missing}
+    hits = [a for a in hits if a.id not in gone] or hits
     # While an update is copied its files are in staging: the folder still holds the older
     # revision, so that one is what an engine has loaded from it (issue 267).
     coming = {c.artifact_id for c, _ in copies if c.state == CopyState.transferring}
