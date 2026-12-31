@@ -37,8 +37,10 @@ TYPES = {
     "image": ["text-to-image", "image-to-image", "image-text-to-image",
               "unconditional-image-generation"],
     "video": ["text-to-video", "image-to-video", "image-text-to-video", "video-to-video"],
-    "audio": ["text-to-speech", "text-to-audio", "automatic-speech-recognition",
-              "audio-to-audio", "audio-classification", "voice-activity-detection"],
+    "speech": ["text-to-speech"],
+    "transcription": ["automatic-speech-recognition"],
+    "audio": ["text-to-audio", "audio-to-audio", "audio-classification",
+              "voice-activity-detection"],
     "other": ["object-detection", "robotics", "some-future-task"],
 }
 
@@ -206,7 +208,7 @@ def hub_client(settings):
 def test_the_page_endpoint_returns_the_base_models_type_and_the_raw_task(hub_client):
     client, _ = hub_client
     summary = client.get("/api/sources/hf/models/org/m-GGUF").json()["summary"]
-    assert summary["model_type"] == "audio" and summary["pipeline_tag"] is None
+    assert summary["model_type"] == "speech" and summary["pipeline_tag"] is None
 
 
 @pytest.mark.parametrize("error", [
@@ -228,7 +230,7 @@ def test_the_mcp_tools_return_the_type(hub_client):
     client, _ = hub_client
     [found] = _call(build(client), "search_models", query="m")
     assert found["model_type"] == "unknown"
-    assert _call(build(client), "get_source_model", repo="org/m-GGUF")["model_type"] == "audio"
+    assert _call(build(client), "get_source_model", repo="org/m-GGUF")["model_type"] == "speech"
 
 
 # ------------------------------------------------------------------ no fit for video (issue 437)

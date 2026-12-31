@@ -15,7 +15,8 @@ from typing import Literal
 
 # "download" only as rule `redownload`'s proposal, in place of a copy no agent can make.
 # "trim" removes the files a copy has beyond its lock (`ArtifactView.extras`); the copy stays.
-Op = Literal["copy", "remove", "download", "trim"]
+# "repair" adds the files of its lock a copy lacks (`ArtifactView.lacks`); the rest of it stays.
+Op = Literal["copy", "remove", "download", "trim", "repair"]
 TriggerKind = Literal["manual", "schedule", "watermark", "demand", "idle", "assignment",
                       "automation"]
 # Rules the user switches on for the automation pass; the assignment rules always run in it.
@@ -42,6 +43,9 @@ UPDATE_COPY = "update-copy"
 # Rule 13: remove the projector files the user gave up when choosing one for an artifact
 # locked with several (docs/tiering.md, "Choosing one projector").
 PROJECTOR = "projector"
+# Rule 14: add the files missing from an entry at its own commit to every copy that lacks them
+# (docs/tiering.md, "Files missing at the same commit").
+UPDATE_FILES = "update-files"
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,12 @@ class ArtifactView:
     # Tier -> bytes of the files its copy has that the lock no longer lists: the projectors
     # the user gave up, whose removal the choice approved (rule `projector`).
     extras: dict[str, int] = field(default_factory=dict)
+    # Tier -> path -> size of the lock's files its copy does not have yet (rule
+    # `update-files`). The copy counts as verified all the same.
+    lacks: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Tier -> bytes of the files a copy of this artifact there keeps, because the older revision
+    # it replaces in place has them unchanged (tiers/reuse.py). They take no further room.
+    kept: dict[str, int] = field(default_factory=dict)
     # In use only because a front door has it loaded, and the user retired it or removed the
     # model: its serving copy may go, once the front door released it (tiers/release.py).
     releasable: bool = False
@@ -310,8 +320,31 @@ class _Planner:
         return seen
 
     # ------------------------------------------------------------ helpers
+    def _older_there(self, alias: str, tier: str) -> set[str]:
+        """The older revisions of `alias` on `tier` with files a copy of it there keeps."""
+        if not self.arts[alias].kept.get(tier):
+            return set()
+        return {x for x in self.present[tier]
+                if x in self.arts and self.arts[x].replaced_by == alias}
+
+    def _takes(self, alias: str, tier: str, among: AbstractSet[str] | None = None) -> int:
+        """Bytes a copy of `alias` takes on `tier` beside what is there: all of it, but for
+        the files it keeps of an older revision there. `among` limits what counts as there."""
+        a = self.arts[alias]
+        older = self._older_there(alias, tier)
+        shared = older if among is None else older & among
+        return max(0, a.bytes - a.kept[tier]) if shared else a.bytes
+
+    def _update_keeps(self, alias: str, tier: str) -> bool:
+        """An older revision whose files a copy of the newer one, there or on its way, keeps:
+        taking it off to make room would make that copy need them again."""
+        new = self.arts[alias].replaced_by
+        return (new in self.arts and new in self.present[tier]
+                and alias in self._older_there(new, tier))
+
     def _usage(self, tier: str) -> int:
-        return sum(self.arts[a].bytes + self.arts[a].extras.get(tier, 0)
+        return sum(self._takes(a, tier) + self.arts[a].extras.get(tier, 0)
+                   - sum(self.arts[a].lacks.get(tier, {}).values())
                    for a in self.present[tier] if a in self.arts)
 
     def _usage_all(self) -> dict[str, int]:
@@ -339,6 +372,15 @@ class _Planner:
             if t.level > level and self._state(alias, t.name) == "verified"
             and alias in self.present[t.name]
         ]
+
+    def _stands_for(self, alias: str, other: str, tier: str) -> bool:
+        """The copy on `other` has every file the one on `tier` has."""
+        lacks = self.arts[alias].lacks
+        return not lacks.get(other, {}).keys() - lacks.get(tier, {}).keys()
+
+    def _whole_first(self, alias: str, tiers: list[str]) -> list[str]:
+        """`tiers` in the order given, those whose copy has every file of the lock first."""
+        return sorted(tiers, key=lambda t: bool(self.arts[alias].lacks.get(t)))
 
     @staticmethod
     def _last_active(a: ArtifactView) -> dt.datetime | None:
@@ -402,8 +444,11 @@ class _Planner:
         why = self._held(alias, tier)
         if why:
             return why
-        if not self._verified_colder(alias, tier) and self._leftover(alias, tier) is None:
+        colder = self._verified_colder(alias, tier)
+        if not colder and self._leftover(alias, tier) is None:
             return "no other verified copy on a colder tier"
+        if colder and not any(self._stands_for(alias, t, tier) for t in colder):
+            return "every verified copy on a colder tier still lacks files this one has"
         return self._required(alias, tier)
 
     def _leftover(self, alias: str, tier: str) -> str | None:
@@ -451,6 +496,7 @@ class _Planner:
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+            and not self._update_keeps(a, tier)
             and not (tier == self.hot and a in self.hot_keep)
             # With an archive tier, a current artifact leaves the serving tier only for a
             # verified copy on a ready tier: never to live on the archive alone.
@@ -540,8 +586,15 @@ class _Planner:
                 # Relief the tier needs anyway is plain pressure and does not wait for this
                 # promotion; only the further removals are made for it.
                 self.make_room(tier, high, keep, "pressure")
-                fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
+                need = min(need, self._takes(alias, tier))
+                fits = self.make_room(tier, high - need, keep | self._older_there(alias, tier),
+                                      "pressure", enables=alias)
+                if not fits and 0 < need < a.bytes:
+                    # Not beside the older revision: in its place, with every file.
+                    need = a.bytes
+                    fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
             else:
+                need = min(need, self._takes(alias, tier))
                 fits = self._usage(tier) + need <= high
             if not fits:
                 self._block("copy", alias, tier, rule,
@@ -554,7 +607,9 @@ class _Planner:
         # ready tiers, the hottest one that holds a copy, unless no configured agent reads it
         # and writes `tier`, when the next one is used. With none, the hottest; the job waits
         # and says why (docs/tiering.md, "Several ready tiers").
-        routed = [s for s in sources if (s, tier) not in self.no_copy]
+        # One that still lacks files of the lock is used only when no other can be: the new
+        # copy then lacks the same ones, until rule 14 adds them.
+        routed = self._whole_first(alias, [s for s in sources if (s, tier) not in self.no_copy])
         self.present[tier].add(alias)
         self.adding.add((alias, tier))
         self.p.actions.append(
@@ -573,6 +628,8 @@ class _Planner:
             return "being copied there in this evaluation"
         if tier == self.hot and alias in self.hot_keep:
             return "wanted there by the demand rule"
+        if self._update_keeps(alias, tier):
+            return "its update keeps files of it"
         if a.policy != "cached" and not a.superseded:
             return f"policy is {a.policy}"
         if tier == self.hot and self.archive is not None and not a.superseded \
@@ -681,13 +738,13 @@ class _Planner:
         if high is None or not self.may_evict:
             return set(ranked)
         counted = {x for x in self.present[self.hot] if self._stays_hot(x)}
-        used = sum(self.arts[x].bytes for x in counted)
+        used = sum(self._takes(x, self.hot, counted) for x in counted)
         chosen: set[str] = set()
         for alias in ranked:
             if not self._promotable(alias):
                 continue
             need = [x for x in self._with_deps(alias) if x not in counted]
-            size = sum(self.arts[x].bytes for x in need)
+            size = sum(self._takes(x, self.hot, counted) for x in need)
             if used + size > high:
                 continue
             counted.update(need)
@@ -722,6 +779,8 @@ class _Planner:
                 continue
             if (a.alias, self.hot) in self.adding or a.alias in self.hot_keep:
                 continue   # being promoted, or wanted there by the demand rule
+            if self._update_keeps(a.alias, self.hot):
+                continue   # a copy of the newer revision replaces it in place
             since = self._last_active(a)
             if since is None:
                 self.take_off(a.alias, "idle", "never used")
@@ -822,6 +881,7 @@ class _Planner:
             self.arts[a] for a in self.present[self.hot]
             if (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, self.hot) not in self.adding and a not in self.hot_keep
+            and not self._update_keeps(a, self.hot)
             and self._held(a, self.hot) is None and self._required(a, self.hot) is None
         ]
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)
@@ -845,16 +905,17 @@ class _Planner:
         """Why a copy of `a` does not fit on `tier`, or None. The archive takes copies up to
         its budget and the free space an agent reports; any other tier, up to high water.
         A partial copy of `a` there is counted already, and the new copy replaces its files."""
-        used = self._usage(tier) - (a.bytes if a.alias in self.present[tier] else 0)
+        need = self._takes(a.alias, tier)
+        used = self._usage(tier) - (need if a.alias in self.present[tier] else 0)
         if tier != self.archive:
             high = self._limit(tier, "high_water")
-            if high is not None and used + a.bytes > high:
+            if high is not None and used + need > high:
                 return f"not enough room on {tier} below the high-water mark"
             return None
-        planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
+        planned = sum(self._takes(x, t) for x, t in self.adding if t == tier)
         room = archive_room(self.tier[tier], used, planned)
-        if room is not None and a.bytes > room[0]:
-            return archive_wait(tier, room, a.bytes)
+        if room is not None and need > room[0]:
+            return archive_wait(tier, room, need)
         return None
 
     def take_off(self, alias: str, rule: str, reason: str) -> bool:
@@ -1031,8 +1092,9 @@ class _Planner:
             return
         self.present[tier].add(a.alias)
         self.adding.add((a.alias, tier))
+        source = self._whole_first(a.alias, [t.name for t in routed or src])[0]
         self.p.actions.append(Action("copy", a.alias, tier, a.bytes, rule, reason,
-                                     source_tier=(routed or src)[0].name))
+                                     source_tier=source))
 
     def _no_source(self, a: ArtifactView) -> str | None:
         """Why an artifact cannot be downloaded again from its source, or None."""
@@ -1127,6 +1189,37 @@ class _Planner:
             return "in use" if a.in_use else "in use as a dependency"
         return None
 
+    def rule_missing_files(self) -> None:
+        """Rule 14: a verified copy that lacks files of its lock gets those files and no other,
+        from the nearest verified copy that has them all and that an agent copies from, else
+        from the source. The approval was given when the lock was completed. Nothing is
+        replaced or removed, so no guard on the copy is about this, and what it adds is not
+        weighed against the budget (the agent checks the free space)."""
+        for a in sorted(self.arts.values(), key=lambda a: a.alias):
+            if not self._current(a):
+                continue
+            for tier in sorted((t for t in a.lacks if t in self.tier),
+                               key=lambda t: self.tier[t].level):
+                files = a.lacks[tier]
+                if not files or self._state(a.alias, tier) != "verified":
+                    continue
+                level = self.tier[tier].level
+                have = [t for t in self.tiers
+                        if t.name != tier and self._state(a.alias, t.name) == "verified"
+                        and a.alias in self.present[t.name] and self._route(t.name, tier)
+                        and not files.keys() & a.lacks.get(t.name, {}).keys()]
+                source = min(have, key=lambda t: abs(t.level - level), default=None)
+                if source is None and a.local:
+                    self._block("repair", a.alias, tier, UPDATE_FILES,
+                                "waiting: a local artifact has no source to download the "
+                                "missing files from")
+                    continue
+                n = len(files)
+                self.p.actions.append(Action(
+                    "repair", a.alias, tier, sum(files.values()), UPDATE_FILES,
+                    f"{n} file{'' if n == 1 else 's'} missing from this copy",
+                    source_tier=source.name if source is not None else None))
+
     # ------------------------------------------------------------ manual
     def manual(self, trig: Trigger) -> None:
         tier = trig.tier or self.hot
@@ -1194,6 +1287,7 @@ def evaluate(
         pl.rule_update_copies()
         pl.rule_leftovers()   # after every rule that copies a newer revision
         pl.rule_projector()
+        pl.rule_missing_files()
         if "demand" in trigger.rules:
             pl.rule_demand(trigger.aliases)
         if "idle" in trigger.rules:
@@ -1211,6 +1305,7 @@ def evaluate(
         pl.rule_update_copies()
         pl.rule_leftovers()
         pl.rule_projector()
+        pl.rule_missing_files()
         pl.rule_archive()
     if k != "assignment" and (k != "automation" or "pressure" in trigger.rules):
         pl.rule_pressure()

@@ -10,7 +10,13 @@ from modelharbor.app import create_app
 from modelharbor.sources import huggingface
 from modelharbor.sources.base import TypeFilter
 from modelharbor.sources.huggingface import HuggingFaceSource
-from modelharbor.sources.model_type import TASKS, model_type, search_tasks
+from modelharbor.sources.model_type import (
+    AUDIO_LIBRARY,
+    SOUND,
+    TASKS,
+    model_type,
+    search_tasks,
+)
 
 GB = 10**9
 TEXT_TASKS = len(TASKS["text"])
@@ -65,7 +71,9 @@ def test_a_type_asks_for_every_task_the_badge_gives_it_for():
     for kind in TASKS:
         shown = {t for t in tasks
                  if kind in (model_type(t, "org/m"), model_type(t, "org/m-reranker"))}
-        assert {t for t, _ in search_tasks(kind)} == shown
+        # The library that makes a model one for sound without a task is asked for beside them.
+        assert {t for t, _ in search_tasks(kind)} == shown | (
+            {AUDIO_LIBRARY} if kind in SOUND else set())
     assert search_tasks("other") == search_tasks("unknown") == []
 
 
@@ -79,7 +87,7 @@ def test_the_requests_of_a_type_are_its_tasks_times_the_formats():
         assert all(c["limit"] == 100 for c in src.api.calls)  # one page of the Hub's list
     # As docs/model-browser.md, "Filtering by model type", says; 33 is the most.
     assert counts == {"text": 33, "embedding": 9, "reranker": 15, "image": 12, "video": 12,
-                      "audio": 18}
+                      "speech": 6, "transcription": 6, "audio": 15}
     src = _source()
     src.search("m", ["any"], "downloads", 30, None, "image")
     # Sent side by side, so in any order.
@@ -122,6 +130,19 @@ def test_what_is_listed_follows_the_badge_and_not_the_task_searched():
                   ("chat", "text-generation", ["gguf", "feature-extraction"], 99, 1))
     assert _repos(src.search("", ["gguf"], "downloads", 30, None, "embedding")) == ["embed-GGUF"]
     assert _repos(src.search("", ["gguf"], "downloads", 30, None, "text")) == ["chat"]
+
+
+def test_an_audio_model_without_a_task_is_found_by_its_library():
+    src = _source(("asr-8bit", None, ["mlx", "mlx-audio"], 50, 1),
+                  ("tts", "text-to-speech", ["mlx", "mlx-audio"], 60, 1),
+                  ("chat", "text-generation", ["mlx", "mlx-audio"], 99, 1),
+                  ("whisper", None, ["mlx", "mlx-audio", "whisper"], 40, 1),
+                  ("vad", None, ["mlx", "mlx-audio", "silero_vad"], 30, 1),
+                  ("plain", None, ["mlx"], 98, 1))
+    found = {kind: _repos(src.search("", ["mlx"], "downloads", 30, None, kind)) for kind in SOUND}
+    # The config's `model_type` among the source tags says which; without a known one, Audio.
+    assert found == {"speech": ["tts"], "transcription": ["whisper"],
+                     "audio": ["asr-8bit", "vad"]}
 
 
 def test_rerankers_are_listed_under_reranker_only():

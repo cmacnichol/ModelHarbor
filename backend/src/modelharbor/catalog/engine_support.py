@@ -46,7 +46,7 @@ class Support:
 
 def expected(artifact: Artifact) -> list[str]:
     """The types the registry entry names, else the format's default, which an image or video
-    model has only as GGUF."""
+    model has only as GGUF and a model for sound never."""
     default = (DEFAULT_ENGINES.get(artifact.format)
                if has_default(artifact.format, artifact.model_type) else None)
     names = artifact.engines or ([default] if default else [])
@@ -115,6 +115,14 @@ def incompatible(artifact: Artifact) -> list[str]:
     door on their own: a type that is only missing from `hint` may be one nothing is known of,
     which it is free to try."""
     return [s.type for s in support(artifact) if s.state is State.incompatible]
+
+
+def files_added(artifact: Artifact, before: str) -> None:
+    """Files were added to the lock at its own commit: what was seen loaded is still the
+    artifact, so the evidence for the lock `before` (its `_lock_id`) counts for this one."""
+    for e in artifact.engine_evidence:
+        if e.lock == before:
+            e.lock = _lock_id(artifact)
 
 
 def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:

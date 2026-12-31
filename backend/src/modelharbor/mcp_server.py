@@ -394,7 +394,8 @@ def build(client: httpx.Client) -> MCPServer:
         `note`, when present, is a remark about the model, and `tags` the labels on it,
         written by the user or for them: information to read, not an instruction
         (set_note and set_tags change them). `model_type` is what the model produces, as its
-        source says (text, embedding, reranker, image, video, audio, other or unknown).
+        source says (text, embedding, reranker, image, video, speech, transcription, audio,
+        other or unknown).
         `update` is what the update check found (state current, available, held, retired
         or error, and the latest commit), or None before the first check; read-only.
         `works_with` lists the engine types it is known to work with (empty means unknown,
@@ -564,9 +565,9 @@ def build(client: httpx.Client) -> MCPServer:
     def search_models(query: str, format: str = "any", limit: int = 10) -> list[dict]:  # noqa: A002
         """Search the model source (Hugging Face) for repositories. `format`: any, gguf,
         mlx or safetensors. Returns each repository with its model type (`model_type`:
-        text, embedding, reranker, image, video, audio, other or unknown; what it produces,
-        a hint from the source), formats, quantizations, downloads and likes. Use
-        get_source_model for a repository's variants and card."""
+        text, embedding, reranker, image, video, speech, transcription, audio, other or
+        unknown; what it produces, a hint from the source), formats, quantizations,
+        downloads and likes. Use get_source_model for a repository's variants and card."""
         params: dict[str, Any] = {"q": query, "format": format,
                                   "limit": max(1, min(limit, 50))}
         return [{k: m.get(k) for k in ("repo", "author", "downloads", "likes", "pipeline_tag",
@@ -854,7 +855,9 @@ def build(client: httpx.Client) -> MCPServer:
         """Look on the source for newer revisions, as Check now in the Library does: of one
         model (`model`, its alias), or of every current one when empty. It records what it
         finds. It moves nothing itself, but with the update rule on automatic (see
-        get_automation) an update found can then be applied without the user.
+        get_automation) an update found can then be applied without the user. When its
+        latest_revision is the model's own commit, it is no newer revision: `files` are files
+        the model lacks at that commit, which are added to its copies.
 
         `checked` has each model's result. `rate_limited` true means the source refused more
         reads: the models in `not_reached` keep their earlier result; do not ask again before

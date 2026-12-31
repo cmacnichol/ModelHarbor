@@ -1,6 +1,6 @@
-"""Video models and the engines they are for (issue 436): the type by `config.json`, the
-engine hint by what mlx-serve reads, and entries recorded for oMLX by default. The names,
-tasks and file names are those of real repositories, read on 2026-12-29."""
+"""Models for video and sound and the engines they are for (issues 436 and 455): the type by
+`config.json`, the engine hint by what the engine reads, and entries recorded for oMLX by
+default. The names, tasks and file names are those of real repositories, read on 2026-12-29."""
 
 from __future__ import annotations
 
@@ -34,6 +34,22 @@ REPOS = {
     "org/ltx-builds-mlx": ("text-to-video", ["mlx"], "AudioVideo",
                            ("mlx-4bit/config.json", "mlx-4bit/connector.safetensors",
                             "mlx-4bit/transformer.safetensors")),
+    # For sound (issue 455): only an engine that knows the family.
+    "mlx-community/Qwen3-TTS-8bit": ("text-to-speech", ["mlx"], "qwen3_tts", PLAIN),
+    "mlx-community/Kokoro-82M-bf16": ("text-to-speech", ["mlx"], None, PLAIN),
+    "mlx-community/parakeet-tdt-0.6b-v3": (
+        "automatic-speech-recognition", ["mlx", "Parakeet"], None, PLAIN),
+    "org/unnamed-tts-mlx": ("text-to-speech", ["mlx"], None, PLAIN),
+    "mlx-community/chatterbox-mlx": ("text-to-speech", ["mlx"], "chatterbox", PLAIN),
+    "org/orpheus-mlx": ("text-to-speech", ["mlx"], "llama", PLAIN),
+    "mlx-community/silero-vad": ("voice-activity-detection", ["mlx"], "silero_vad", PLAIN),
+    "ddalcu/YuE2-3B-MLX-Serve-8bit": (
+        "text-to-audio", ["mlx"], "yue2", (*PLAIN, "vae.safetensors")),
+    "org/yue2-without-its-vae-mlx": ("text-to-audio", ["mlx"], "yue2", PLAIN),
+    "gradium/phonon": ("text-to-speech", [], "gradium_phonon_tts", PLAIN),
+    "Qwen/Qwen3-TTS": ("text-to-speech", [], "qwen3_tts", PLAIN),
+    "ggml-org/Kokoro-GGUF": ("text-to-speech", ["gguf"], None, ("k-Q8_0.gguf", "mmproj-k.gguf")),
+    "org/whisper-GGUF": ("automatic-speech-recognition", ["gguf"], None, ("w-Q8_0.gguf",)),
     "org/chat-mlx": ("text-generation", ["mlx"], "qwen3", PLAIN),
     # A task the repository names comes before its config.
     "org/tagged-text-mlx": ("text-generation", ["mlx"], "ti2v", PLAIN),
@@ -67,6 +83,19 @@ def _source() -> HuggingFaceSource:
 
 
 @pytest.mark.parametrize(("repo", "kind", "engines"), [
+    ("mlx-community/Qwen3-TTS-8bit", "speech", ["omlx", "mlx-serve"]),
+    ("mlx-community/Kokoro-82M-bf16", "speech", ["omlx"]),
+    ("mlx-community/parakeet-tdt-0.6b-v3", "transcription", ["omlx"]),
+    ("org/unnamed-tts-mlx", "speech", []),
+    ("mlx-community/chatterbox-mlx", "speech", ["omlx"]),
+    ("org/orpheus-mlx", "speech", []),
+    ("mlx-community/silero-vad", "audio", []),
+    ("ddalcu/YuE2-3B-MLX-Serve-8bit", "audio", SERVE),
+    ("org/yue2-without-its-vae-mlx", "audio", []),
+    ("gradium/phonon", "speech", SERVE),
+    ("Qwen/Qwen3-TTS", "speech", []),
+    ("ggml-org/Kokoro-GGUF", "speech", ["llama-cpp"]),
+    ("org/whisper-GGUF", "transcription", []),
     ("ddalcu/LTX-2.5-MLX-Serve-8bit", "video", SERVE),
     ("dgrauet/ltx-2.3-mlx-q4", "video", SERVE),
     ("notapalindrome/ltx23-mlx-av-q4", "video", SERVE),
@@ -144,6 +173,8 @@ def _check(client) -> None:
     ("ddalcu/MiniMax-H3-Image-MLX-Serve-8bit", "image", SERVE),
     ("Anes1032/Wan2.2-TI2V-5B-mlx-q8", "video", []),
     ("org/chat-mlx", "text", ["omlx"]),
+    ("mlx-community/chatterbox-mlx", "speech", ["omlx"]),
+    ("mlx-community/silero-vad", "audio", []),
 ])
 def test_the_update_check_corrects_an_entry_that_has_the_old_default(
         env, notes, repo, kind, engines):  # noqa: F811
@@ -155,6 +186,23 @@ def test_the_update_check_corrects_an_entry_that_has_the_old_default(
     assert _inventory(sc)["m"]["engines"] == engines
     _check(client)      # and stays so
     assert _entry() == (kind, engines)
+
+
+@pytest.mark.parametrize(("repo", "engines"), [
+    ("ggml-org/Kokoro-GGUF", ["llama-cpp"]), ("org/whisper-GGUF", [])])
+def test_a_gguf_model_for_sound_keeps_llama_server_only_with_a_projector(
+        env, repo, engines):  # noqa: F811
+    client, _, _, _ = env
+    _old(repo, engines=("llama-cpp",), format="gguf")
+    _check(client)
+    assert _entry()[1] == engines
+    assert _states(client) == ({"llama-server": "compatible"} if engines else {})
+    with new_session() as session:   # the user's word stands
+        art = session.scalars(select(Artifact)).one()
+        art.engines, art.compatible_engines = ["llama-cpp"], ["llama-server"]
+        session.commit()
+    _check(client)
+    assert _entry()[1] == ["llama-cpp"]
 
 
 @pytest.mark.parametrize("kept", [
@@ -172,6 +220,7 @@ def test_the_check_keeps_engines_that_someone_chose(env, kept):  # noqa: F811
 @pytest.mark.parametrize(("format_", "kind", "states"), [
     ("mlx", "video", {}), ("mlx", "image", {}), ("mlx", "text", {"omlx": "compatible"}),
     ("mlx", None, {"omlx": "compatible"}), ("gguf", "video", {"llama-server": "compatible"}),
+    ("mlx", "speech", {}), ("mlx", "audio", {}), ("gguf", "transcription", {}),
 ])
 def test_an_entry_that_names_no_engine_has_a_default_only_where_it_runs(
         env, format_, kind, states):  # noqa: F811

@@ -33,10 +33,13 @@ from modelharbor.agent.transfer import (
     Cancelled,
     FileSpec,
     HashMismatch,
+    KeptFile,
     TransferError,
+    check_kept,
     copy_verified,
     download_verified,
     import_verified,
+    keep_unchanged,
     long_path,
     network_error,
     plain_path,
@@ -216,6 +219,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
     """Run one job. Never raises for a job outcome: the result says what happened."""
     touched = False
     done = 0
+    kept: dict[str, KeptFile] = {}
+    bytes_kept = 0
     staging: Path | None = None
     shares: list[Path] = []
 
@@ -255,6 +260,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                 raise Released(f"an engine has a model in {spec.dest.dir} loaded")
             if not report.confirm():
                 raise Lost
+            if not touched:
+                check_kept(kept, dest_root)
             # Before any file changes, no view an engine can see leads to it (issue 268).
             views.hide_for(dest_root, [
                 f"{spec.dest.dir}/{p}" for p in
@@ -308,11 +315,27 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
         if not spec.staging:
             raise TransferError("the job has no staging folder")
         staging = inside(dest_root, spec.staging)
-        need = space_needed(spec.bytes, margin)
-        free = shutil.disk_usage(dest_root).free
-        if free < need:
-            raise Released(f"{spec.dest.tier} has {size_text(free)}{NO_SPACE}"
-                           f"{size_text(need)} with a {margin:.0%} margin")
+
+        def check_room(staying: int) -> None:
+            """Release the job when the files it transfers, all but `staying` bytes, do not
+            fit."""
+            nonlocal bytes_kept
+            bytes_kept = staying
+            need = space_needed(spec.bytes - staying, margin)
+            free = shutil.disk_usage(dest_root).free
+            if free < need:
+                raise Released(f"{spec.dest.tier} has {size_text(free)}{NO_SPACE}"
+                               f"{size_text(need)} with a {margin:.0%} margin")
+
+        def settle_kept() -> None:
+            """Find the listed files that stay where they are, and check the free space for
+            the others. Without room even if all of them stay, none is read."""
+            nonlocal kept
+            check_room(sum(f.size for f in spec.files if f.path in spec.reuse))
+            if spec.reuse:
+                kept = keep_unchanged(dst_dir, spec.files, spec.reuse, dest_root, progress,
+                                      report.status)
+                check_room(sum(k.size for k in kept.values()))
 
         hashes: dict[str, str] = {}
         if spec.op == "copy":
@@ -322,8 +345,9 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             check_marker(src_root, spec.source.tier, spec.markers.get(spec.source.tier))
             src_dir = inside(src_root, spec.source.dir)
             shares += [root for root in (src_root, dest_root) if mounts.on_share(root)]
+            settle_kept()
             copy_verified(src_dir, staging, dst_dir, spec.files, progress, report.status,
-                          before_place=irreversible)
+                          before_place=irreversible, kept=kept)
         else:
             if fetch is None:
                 raise TransferError("this agent has no source to download from")
@@ -337,13 +361,16 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
                         os.rename(earlier, staging)
                     except OSError:
                         pass  # start afresh; the old folder goes on the cleanup list
+            # After the rename, so a job that ends here leaves no staging nobody knows of.
+            settle_kept()
             src = spec.fetch
             hashes = download_verified(
                 lambda path, directory, rep: fetch(src.repo, src.revision, path, directory, rep),
                 staging, dst_dir, spec.files, progress, checkpoint, report.status,
-                before_place=irreversible)
+                before_place=irreversible, kept=kept)
         remove_older()
-        return JobResult("done", hashes=hashes, touched=True, bytes_done=spec.bytes)
+        return JobResult("done", hashes=hashes, touched=True, bytes_done=spec.bytes,
+                         bytes_kept=bytes_kept)
     except Cancelled:
         if staging is not None:
             remove_staging(staging)  # a cancelled download does not resume either
@@ -353,7 +380,8 @@ def run(spec: JobSpec, roots: Mapping[str, Path], report: Report,
             remove_staging(staging)
         return JobResult("released", "the agent stopped", touched=touched, bytes_done=done)
     except Released as e:
-        return JobResult("released", str(e), touched=touched, bytes_done=done)
+        return JobResult("released", str(e), touched=touched, bytes_done=done,
+                         bytes_kept=bytes_kept)
     except Lost:
         if staging is not None and spec.op == "copy":
             remove_staging(staging)

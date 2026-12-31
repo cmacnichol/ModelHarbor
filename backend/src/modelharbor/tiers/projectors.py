@@ -29,7 +29,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.catalog.serving import projectors_to_choose
 from modelharbor.tiers import dispatch
-from modelharbor.tiers.jobs import TRIM, USER_OPS
+from modelharbor.tiers.jobs import REPAIR, TRIM, USER_OPS
 
 
 class ChoiceError(Exception):
@@ -106,7 +106,7 @@ def choose(session: Session, art: Artifact, path: str, remove: list[str]) -> Pla
         art.total_bytes = max(0, art.total_bytes - sum(f.size or 0 for f in gone))
     _forget_changes(art, paths)
     for job in session.scalars(select(TransferJob).where(
-            TransferJob.artifact_id == art.id, TransferJob.op.not_in(("remove", TRIM)),
+            TransferJob.artifact_id == art.id, TransferJob.op.not_in(("remove", TRIM, REPAIR)),
             TransferJob.state.in_((JobState.proposed, JobState.queued, JobState.failed)))):
         job.bytes_total = art.total_bytes or 0
     session.flush()
@@ -118,7 +118,7 @@ def _give_up(copy: Copy, gone: list[ArtifactFile], shared: set[str]) -> None:
     on the tier lists: they stay, as that copy's own."""
     have = {f["path"]: f for f in copy.extra_files or ()}
     have |= {f.path: {"path": f.path, "size": f.size or 0} for f in gone
-             if f.path not in shared}
+             if f.path not in shared and f.path not in copy.lacking}
     copy.extra_files = list(have.values()) or None
 
 

@@ -86,7 +86,7 @@ _NO_TENSORS = 2**64         # `room` past the metadata when a file declares no t
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _INT = {t: struct.Struct(f) for t, f in
         {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}.items()}
-_STRING, _ARRAY = 8, 9
+_BOOL, _STRING, _ARRAY = 7, 8, 9
 _U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
 
@@ -109,6 +109,9 @@ _REPO_KEYS = ("general.repo_url", "general.source.repo_url",
               "general.source.huggingface.repository")
 _BASE_REPO = re.compile(r"^general\.base_model\.(\d{1,4})\.repo_url$")
 _FILE_TYPE = "general.file_type"
+# What a projector (`mmproj`) is for (llama.cpp's gguf-py constants.py, read 2026-12-31).
+_VISION = "clip.has_vision_encoder"
+_ENCODERS = (_VISION, "clip.has_audio_encoder", "clip.has_gen_audio_encoder")
 
 _PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
 _REPO_ID = re.compile(rf"^({_PART})/({_PART})$")
@@ -260,6 +263,14 @@ def context_length(data: bytes) -> int | None:
     return length
 
 
+def encoders(data: bytes) -> tuple[bool, bool] | None:
+    """Whether a projector holds an encoder for images and one for sound (either way, in or
+    out), by the `clip.has_*_encoder` keys in the start of its file. None: not GGUF, or its
+    metadata does not end within `data`, unless it said images before."""
+    found: tuple[bool, bool] | None = _at_once(_encoders(), data)
+    return found
+
+
 def _at_once(steps: _Steps, data: bytes) -> Any:
     """What the parser returns for `data`, all there is; None when it needs more or fails."""
     try:
@@ -395,6 +406,35 @@ def _context_length() -> _Steps:
         if arch is not None and (found := lengths.get(f"{arch}.context_length")) is not None:
             return found
     return None
+
+
+def _encoders() -> _Steps:
+    """Ends at the image encoder, which settles it, else at the end of the metadata."""
+    r = _Reader()
+    yield from r.wait(_HEADER.size)
+    magic, version, _, count = _HEADER.unpack_from(r.data, 0)
+    r.pos = _HEADER.size
+    if magic != _MAGIC or version not in _VERSIONS:
+        return None
+    sound = False
+    for _ in range(count):
+        n = yield from r.num(_U64)
+        if n > _KEY_MAX:
+            return None
+        yield from r.wait(n)
+        key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
+        r.pos += n
+        vtype = yield from r.num(_U32)
+        if key in _ENCODERS and vtype == _BOOL:
+            yield from r.wait(1)
+            has = r.data[r.pos] != 0
+            r.pos += 1
+            if has and key == _VISION:
+                return True, sound
+            sound = sound or has
+        else:
+            yield from r.value(vtype)
+    return False, sound
 
 
 def checked(hint: Any) -> dict[str, Any] | None:

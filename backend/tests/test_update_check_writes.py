@@ -175,7 +175,10 @@ def test_no_write_is_open_in_a_worker_pass(watched):
     _, hub, settings = watched
     ids = [_add(hub, f"m{n}", repo=repo, held=True) for n, repo in enumerate(REPOS)]
     Worker(settings, source=hub).tick()
-    assert len(hub.writable) == 8 and all(ok for *_, ok in hub.writable)
+    # Each repository at its latest commit, its base model, and, as the artifact is held, the
+    # lock's own commit, for files missing from the entry (issue 455).
+    assert len(hub.writable) == 12 and all(ok for *_, ok in hub.writable)
+    assert sorted(r for r, at, _ in hub.writable if at == REV) == sorted(REPOS)
     assert _states(ids) == ["held"] * 4
 
 

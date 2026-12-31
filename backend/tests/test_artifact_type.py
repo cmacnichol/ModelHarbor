@@ -292,6 +292,30 @@ def test_the_type_is_recorded_when_the_variant_is_gone_and_for_a_held_model(chec
     assert _stored("four") | _stored("eight") == {"four": "embedding", "eight": "embedding"}
 
 
+@pytest.mark.parametrize(("base", "kind"), [
+    ("unknown", "audio"), (SourceUnavailable("down"), "audio"), ("speech", "speech")])
+def test_a_type_from_before_audio_was_split_is_asked_for_again(checks, base, kind):  # noqa: F811
+    _, hub, _ = checks
+    four = _lock(hub, "four", GGUF, "Q4_K_M")
+    _put_type("audio", "four")
+    source = Typed(hub, base=base)
+    _check_at(hub, four)
+    assert _stored("four") == {"four": kind}
+    _check_at(hub, four)
+    assert source.reads == (1 if kind == "speech" else 2)   # once settled, not again
+
+
+def test_the_front_door_is_told_a_known_type_and_nothing_else(env):  # noqa: F811
+    _, _, _, sc = env
+    _add("m", on=("ssd",))
+    for kind in (None, "unknown"):
+        _put_type(kind)
+        assert "model_type" not in _inventory(sc)["m"]
+    for kind in ("speech", "transcription", "audio", "text", "other"):
+        _put_type(kind)
+        assert _inventory(sc)["m"]["model_type"] == kind
+
+
 def test_the_worker_pass_fills_in_the_types_of_an_existing_library(checks):  # noqa: F811
     _, hub, settings = checks
     Typed(hub, base="audio")
@@ -336,8 +360,9 @@ def test_the_catalog_and_mcp_return_the_type(env):  # noqa: F811
 
 def test_the_type_changes_nothing_that_decides_about_copies_or_serving(env):  # noqa: F811
     """The same policy, proposal, removal preview, in-use state and front-door inventory,
-    whatever the type. (The update rule, outside the policy engine, does read it, and an image
-    or video model has no default engine: test_video_engines.py.)"""
+    whatever the type. (The update rule, outside the policy engine, does read it, and a
+    model for images, video or sound has no default engine: test_video_engines.py. The inventory
+    names the type.)"""
     client, _, _, sc = env
     _set(client, archive="propose", idle="propose", demand="propose", pressure="propose")
     ids = [_add("m", on=("ssd", "flash")), _add("n", on=("flash",)), _add("o", on=("ssd",))]
@@ -354,11 +379,13 @@ def test_the_type_changes_nothing_that_decides_about_copies_or_serving(env):  # 
         with new_session() as session:
             proposal = current_proposal(session, now=utcnow().replace(hour=0, minute=0, second=0,
                                                                       microsecond=0))
-        return rows, proposal, _inventory(sc)
+        told = {alias: {k: v for k, v in m.items() if k != "model_type"}
+                for alias, m in _inventory(sc).items()}
+        return rows, proposal, told
 
     before = seen()
     assert before[1].actions and before[2]
-    for kind in ("text", "embedding", "reranker", "audio", "other", "unknown"):
+    for kind in ("text", "embedding", "reranker", "other", "unknown"):
         for alias in ("m", "n", "o"):
             _put_type(kind, alias)
         assert seen() == before

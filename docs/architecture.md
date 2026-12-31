@@ -50,6 +50,7 @@ flowchart LR
 | `llm/` | OpenAI-compatible client and assistant tasks with fixed prompts and JSON output | 0 |
 | `api/` | HTTP routes | 0 |
 | `tiers/jobs.py` | Transfer jobs: propose or queue the actions assignments, move requests and automation rules call for; approve, cancel, retry; queue downloads, and propose requested ones | 0, 2, 4 |
+| `tiers/reuse.py` | Which files an update keeps from the older revision it replaces, read from the two locks ([tiering.md](tiering.md#applying-an-update)) | 4 |
 | `tiers/dispatch.py` | Which agent runs a job, claims with leases, job descriptions, applying an agent's result | 3 |
 | `tiers/retries.py` | When a job that failed for a temporary reason runs again ([tiering.md](tiering.md#automatic-retries)) | 4 |
 | `tiers/transfer_stats.py` | Transfer statistics from the stored transfer jobs ([tiering.md](tiering.md#transfer-statistics)) | 4 |

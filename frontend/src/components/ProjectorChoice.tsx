@@ -1,5 +1,5 @@
 // Choosing one projector (docs/tiering.md, "Choosing one projector"), for a model locked with
-// several vision projectors: it is served with one, and the front door is not offered it until
+// several projectors: it is served with one, and the front door is not offered it until
 // the user chooses. The confirmation names every file that is removed and the copies it is
 // removed from; the service decides whether it is allowed.
 import { useEffect, useState } from "react";
@@ -47,7 +47,7 @@ export default function ProjectorChoice({ artifact: a, onChosen }: { artifact: A
 
   return (
     <div className="remove-model">
-      <strong>Vision projector</strong>
+      <strong>Projector</strong>
       <p className="muted small">
         This model is locked with {offered.length} projectors, and it is served with one: a front door is not offered it
         until you choose the one to keep. The weights are not downloaded again.

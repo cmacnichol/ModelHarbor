@@ -40,6 +40,7 @@ from modelharbor.catalog.models import (
     CLAIMED_JOB_STATES,
     Agent,
     Artifact,
+    ArtifactFile,
     Copy,
     CopyState,
     FoundModel,
@@ -55,7 +56,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.filenames import filename_problem, model_path_problem
-from modelharbor.tiers import access, release, retries, roots, views
+from modelharbor.tiers import access, release, retries, reuse, roots, views
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.paths import is_absolute, relative_under
 from modelharbor.tiers.policy import JobWait
@@ -377,7 +378,7 @@ def _runner(job: TransferJob, settings: Settings,
         session = object_session(job)
         keeps = session is not None and bool(import_keep(session, job))
         return tier_runner(tier, WRITE, IMPORT_KEEP if keeps else IMPORT, settings, now)
-    if job.op == "copy":
+    if job.op == "copy" or (job.op == jobq.REPAIR and source is not None):
         if source is None:
             return None, job.detail or "waiting: no verified source"
         # Reads the source, writes the destination: the destination tier's agent first,
@@ -568,21 +569,40 @@ def changed_copies(session: Session, job: TransferJob) -> list[Copy]:
     if job.op == "remove":   # a file another copy lists too is left where it is
         return [c for c in copies if c.artifact_id == own.id]
     replaced = {c.id for c in jobq.replaced_copies(session, own, job.tier)}
-    writes = {_join(own.library_folder, f.path).lower(): (f.size, (f.sha256 or "").lower())
-              for f in own.files}
+    repair = job.op == jobq.REPAIR   # it writes only files its own copy does not have
+    if repair:
+        replaced = set()
+    only = repairs(session, job) if repair else None
+    writes = {_join(own.library_folder, f.path).lower(): f
+              for f in own.files if only is None or f.path in only}
+
+    def differs(new: ArtifactFile, f: ArtifactFile) -> bool:
+        if repair and new.size == f.size and new.blob_id and new.blob_id == f.blob_id:
+            return False   # the same git blob: variants of one repository share small files
+        sha = (new.sha256 or "").lower()
+        return not sha or (new.size, sha) != (f.size, (f.sha256 or "").lower())
 
     def changes(copy: Copy) -> bool:
         folder = folder_of(copy)
         if folder is None:
             return False   # recorded outside the tier: never offered, and no job runs on it
+        lacking = copy.lacking   # a file that copy does not have is not changed
         for f in copy.artifact.files:
             new = writes.get(_join(folder, f.path).lower())
-            if new is not None and (not new[1] or new != (f.size, (f.sha256 or "").lower())):
+            if new is not None and f.path not in lacking and differs(new, f):
                 return True
         return False
 
     return [c for c in copies if c.id in replaced or (
         c.artifact_id != own.id and c.state != CopyState.missing and changes(c))]
+
+
+def repairs(session: Session, job: TransferJob) -> set[str]:
+    """The lock paths a repair adds: what its claim was given, or what the copy lacks now."""
+    if job.files is not None and job.state in CLAIMED_JOB_STATES:
+        return set(job.files)
+    row = _copy_row(session, job.artifact_id, job.tier_id)
+    return set(row.lacking) if row is not None else set()
 
 
 def changing(session: Session, tier: Tier) -> set[int]:
@@ -726,7 +746,10 @@ def hand_out_wait(session: Session, job: TransferJob,
 
 def wire_op(job: TransferJob) -> str:
     """The op an agent sees. It deletes the files it is told to, so removing a copy's extra
-    projector files is a removal that lists only those: any agent runs it."""
+    projector files is a removal that lists only those: any agent runs it. In the same way a
+    repair is a copy or a download that lists only the missing files."""
+    if job.op == jobq.REPAIR:
+        return "copy" if job.source_tier_id is not None else jobq.DOWNLOAD
     return "remove" if job.op == jobq.TRIM else job.op
 
 
@@ -739,17 +762,20 @@ def candidates(session: Session, settings: Settings, agent: Agent | None,
     plan = None
     for job in session.scalars(select(TransferJob).where(
             TransferJob.state == JobState.queued).order_by(TransferJob.id)):
-        if ops is not None and wire_op(job) not in ops:
-            continue
-        if job.op == "copy":
+        if job.op in ("copy", jobq.REPAIR):
             # A host may poll between worker passes. Pick the route before testing
             # agent access, held folders or scans, which all depend on the source.
             if plan is None:
                 plan = jobq.wanted(session, settings.policy.idle_days)
             actions, proposal = plan
             action = actions.get((job.op, job.artifact_id, job.tier_id))
-            if jobq.refresh_source(session, job, action, proposal):
+            if job.op == jobq.REPAIR:
+                if action is not None:
+                    jobq.refresh_repair(session, job, action)
+            elif jobq.refresh_source(session, job, action, proposal):
                 continue
+        if ops is not None and wire_op(job) not in ops:
+            continue
         who, _ = runner(job, settings, now)
         if who is None or who.agent_id != (agent.id if agent else None):
             continue
@@ -780,6 +806,9 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
             if job.op == "copy" and (action is None or job.source_tier is None or
                                      action.source_tier != job.source_tier.name):
                 continue  # recheck the route and guards on the next pass
+            if job.op == jobq.REPAIR and action is not None and action.source_tier != (
+                    job.source_tier.name if job.source_tier else None):
+                continue
             if action is None:
                 jobq.change_open(session, job, state=JobState.cancelled, finished=now,
                                  detail="no longer needed, or blocked by a guard")
@@ -799,10 +828,12 @@ def claim(session: Session, settings: Settings, agent: Agent | None = None,
                     # Retry and release keep the first claim time, even if unknown on old jobs.
                     started=case((TransferJob.attempts == 0, now), else_=TransferJob.started),
                     finished=None, attempts=TransferJob.attempts + 1, bytes_done=0,
+                    bytes_kept=None,
                     detail=None, wait_reason=None, not_before=None,
                     # The local agent records every first change (LocalReport.confirm).
                     untouched=True if agent is None else None,
-                    staging=staging if job.op in ("copy", jobq.DOWNLOAD) else None)
+                    files=None, staging=staging if job.op in (
+                        "copy", jobq.DOWNLOAD, jobq.REPAIR) else None)
             .execution_options(synchronize_session=False))
         session.commit()
         if got.rowcount != 1:
@@ -887,6 +918,8 @@ def describe(session: Session, job: TransferJob, settings: Settings,
                        by_user=release.by_user(job))
     if not artifact.files:
         raise _Fail("the artifact has no locked file list")
+    if job.op == jobq.REPAIR:
+        return _describe_repair(session, job, settings, markers, folders)
     spec = JobSpec(job=job.id, claim=job.claim_id or "", op=job.op,
                    dest=Place(tier.name, folder), files=_specs(artifact),
                    staging=job.staging, markers=markers, folders=folders,
@@ -919,18 +952,64 @@ def describe(session: Session, job: TransferJob, settings: Settings,
         if src_folder is None:
             raise _Fail(f"the copy on {source.name} is recorded outside the tier root")
         spec.source = Place(source.name, src_folder)
+        if lacking := src_row.lacking:
+            # It copies what is there: the new copy lacks the same files until rule 14 adds
+            # them, and stale files of an older revision are still told by the whole lock.
+            spec.files = [f for f in spec.files if f.path not in lacking]
+            job.bytes_total = sum(f.size for f in spec.files)
     elif job.op == jobq.DOWNLOAD:
         if not artifact.revision:
             raise _Fail("the artifact is not locked to a commit")
         spec.fetch = FetchFrom(artifact.repo, artifact.revision,
                                settings.sources.huggingface.endpoint)
         spec.resume_from = previous_staging
+    # The lock may get another file while this runs, which the copy then lacks.
+    job.files = [f.path for f in spec.files]
+    if job.op in ("copy", jobq.DOWNLOAD):
+        spec.reuse = reuse.unchanged_files(
+            artifact, jobq.replaced_copies(session, artifact, tier))
     row = _copy_row(session, artifact.id, tier.id)
     if row is None:
         session.add(Copy(artifact_id=artifact.id, tier_id=tier.id, path=folder,
                          state=CopyState.transferring))
     elif row.state != CopyState.verified:
         row.state, row.path, row.path_mismatch = CopyState.transferring, folder, None
+    return spec
+
+
+def _describe_repair(session: Session, job: TransferJob, settings: Settings,
+                     markers: dict, folders: dict) -> JobSpec:
+    """A copy or a download of nothing but the files the copy lacks. The copy stays verified,
+    whatever becomes of the job, and nothing is deleted."""
+    artifact, tier, source = job.artifact, job.tier, job.source_tier
+    row = _copy_row(session, artifact.id, tier.id)
+    if row is None or row.state != CopyState.verified:
+        raise _Fail(f"no verified copy on {tier.name} to add files to")
+    where = folder_of(row)
+    if where is None:
+        raise _Fail(f"the copy on {tier.name} is recorded outside the tier root")
+    lacking = row.lacking
+    files = [s for s in _specs(artifact) if s.path in lacking]
+    job.files, job.bytes_total = [s.path for s in files], sum(s.size for s in files)
+    spec = JobSpec(job=job.id, claim=job.claim_id or "", op=wire_op(job),
+                   dest=Place(tier.name, where), files=files, staging=job.staging,
+                   markers=markers, folders=folders)
+    if source is not None:
+        src_row = _copy_row(session, artifact.id, source.id)
+        if src_row is None or src_row.state != CopyState.verified \
+                or src_row.lacking.keys() & lacking.keys():
+            raise _Fail(f"the copy on {source.name} does not have the missing files")
+        src_folder = folder_of(src_row)
+        if src_folder is None:
+            raise _Fail(f"the copy on {source.name} is recorded outside the tier root")
+        spec.source = Place(source.name, src_folder)
+    else:
+        if not artifact.revision:
+            raise _Fail("the artifact is not locked to a commit")
+        spec.fetch = FetchFrom(artifact.repo, artifact.revision,
+                               settings.sources.huggingface.endpoint)
+    if tier.role == TierRole.serving and changed_copies(session, job):
+        spec.guard_serving, spec.alias = True, artifact.alias
     return spec
 
 
@@ -1050,14 +1129,20 @@ def space_seen(session: Session, settings: Settings, agent: Agent | None,
         if who is None or who.agent_id != (agent.id if agent else None):
             continue
         room = free(job.tier)
-        if room is not None and room >= space_needed(job.bytes_total or 0):
+        # What the agent counted as staying where it is needs no room (reuse).
+        need = max(0, (job.bytes_total or 0) - (job.bytes_kept or 0))
+        if room is not None and room >= space_needed(need):
             _end_back_off(job)
 
 
 def _mark_verified(row: Copy, job: TransferJob, now: dt.datetime) -> None:
-    """A successful placement needs fresh discovery even when it reused the folder."""
+    """A successful placement needs fresh discovery even when it reused the folder. The files
+    of the lock its claim was not given are what the copy lacks."""
     artifact, tier = job.artifact, job.tier
     row.state, row.verified_at, row.bytes = CopyState.verified, now, job.bytes_total
+    row.missing_files = None if job.files is None else [
+        {"path": f.path, "size": f.size or 0} for f in artifact.files
+        if f.path not in job.files] or None
     row.discovery_id = tier.serving_change if tier.role == TierRole.serving else None
     row.path, row.path_mismatch = artifact.library_folder, None
 
@@ -1085,14 +1170,19 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
     row = _copy_row(session, artifact.id, tier.id)
     cancelling = job.state == JobState.cancelling or late_cancel
     status = result.status
-    if status == "done" and tier.role == TierRole.serving:
+    repair = job.op == jobq.REPAIR   # its copy stays what it was, whatever the result
+    if job.op in ("copy", jobq.DOWNLOAD):
+        job.bytes_kept = min(result.bytes_kept, job.bytes_total or 0) or None
+    if status == "done" and tier.role == TierRole.serving and not repair:
         tier.serving_change = secrets.token_hex(16)
     if job.op in ("remove", jobq.TRIM) and status == "done":
         for held in _space_waits(session, tier):
             _end_back_off(held)
     if job.op == jobq.TRIM and row is not None and status == "done":
-        row.extra_files, row.bytes = None, artifact.total_bytes
-    if job.op not in ("remove", jobq.TRIM) and (status == "done" or result.touched):
+        row.extra_files = None
+        row.bytes = (artifact.total_bytes or 0) - sum(row.lacking.values())
+    if job.op not in ("remove", jobq.TRIM, jobq.REPAIR) and (
+            status == "done" or result.touched):
         _spoil(session, job)
 
     # An import ends through its own cleanup, also when an agent stopping during a cancel
@@ -1105,6 +1195,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         if job.op == "remove":
             if row is not None:
                 session.delete(row)
+        elif repair:
+            _repaired(job, row, result)
         elif job.op != jobq.TRIM:   # its copy is what it was, less the extra files
             if job.op == jobq.DOWNLOAD:
                 for f in artifact.files:
@@ -1124,7 +1216,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
         job.detail = ("the cancel came too late: the files were already in place"
                       if cancelling else (FINISHED_LATE if late else None))
     elif status == "cancelled" or (cancelling and status in ("failed", "released", "lost")):
-        if row is not None and row.state != CopyState.verified and job.op != jobq.TRIM:
+        if row is not None and row.state != CopyState.verified \
+                and job.op not in (jobq.TRIM, jobq.REPAIR):
             if result.touched:
                 row.state = CopyState.partial
             elif not artifact.removed:   # a removed model's record goes with its removal job
@@ -1140,7 +1233,7 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
                 row.state = CopyState.partial
             else:
                 session.delete(row)
-        if job.op == "copy":
+        if job.op in ("copy", jobq.REPAIR):
             _cleanup(session, tier.id, job.staging)
             job.staging = None
         job.state = JobState.queued
@@ -1159,6 +1252,8 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
                 else:
                     session.delete(row)
             _cleanup(session, tier.id, job.staging)
+        elif repair:
+            _cleanup(session, tier.id, job.staging)
         elif job.op == jobq.DOWNLOAD:
             if row is not None and row.state != CopyState.verified:
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
@@ -1175,6 +1270,19 @@ def apply(session: Session, job: TransferJob, claim_id: str, result: JobResult,
             job.claim_id = job.agent_id = None
             _await_retry(job, row)
     session.commit()
+
+
+def _repaired(job: TransferJob, row: Copy | None, result: JobResult) -> None:
+    """The files the claim was given are in place: the copy lacks them no more. An engine has
+    listed the model already, so nothing asks it to look again."""
+    given = set(job.files or ())
+    for f in job.artifact.files:
+        if f.path in given:
+            f.sha256 = f.sha256 or result.hashes.get(f.path)
+    if row is not None:   # it may have been removed since the claim ran out
+        row.missing_files = [
+            f for f in row.missing_files or () if f["path"] not in given] or None
+        row.bytes = max(0, (job.artifact.total_bytes or 0) - sum(row.lacking.values()))
 
 
 def _await_retry(job: TransferJob, row: Copy | None) -> None:
@@ -1276,7 +1384,7 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
             continue
         session.refresh(job)
         unconfirm(session, job)
-        if job.op == "copy":
+        if job.op in ("copy", jobq.REPAIR):
             _cleanup(session, job.tier_id, job.staging)
         if job.state == JobState.cancelling:
             job.state, job.detail = JobState.cancelled, (
@@ -1284,11 +1392,14 @@ def expire(session: Session, settings: Settings, now: dt.datetime | None = None)
         else:
             job.state, job.detail = JobState.failed, (
                 f"{LEASE_EXPIRED}; the copy records it could have changed are unconfirmed"
-                if job.op != jobq.TRIM else
-                f"{LEASE_EXPIRED}; some of the projector files may still be there")
+                if job.op not in (jobq.TRIM, jobq.REPAIR) else
+                f"{LEASE_EXPIRED}; some of the projector files may still be there"
+                if job.op == jobq.TRIM else
+                f"{LEASE_EXPIRED}; the copy stays as it was, some files may still be missing")
         job.finished = now
         # A lost agent is temporary. It keeps its claim id, for a late result.
-        if job.state == JobState.failed and not _begun(job) and retries.schedule(job, now):
+        if (job.state == JobState.failed and (job.op == jobq.REPAIR or not _begun(job))
+                and retries.schedule(job, now)):
             _await_retry(job, _copy_row(session, job.artifact_id, job.tier_id))
         expired.append(job.id)
         log.warning("job %s: %s", job.id, LEASE_EXPIRED)
@@ -1313,8 +1424,10 @@ def unconfirm(session: Session, job: TransferJob) -> None:
     """Nothing is known about the files a vanished claim touched: none of its records
     count as verified any more. One that was never told to go ahead (`untouched`) deleted
     and replaced nothing, so the copies it was about to change are as they were."""
-    if job.op == jobq.TRIM:
-        return   # it deletes no file of the lock, and its list stays until it is done
+    if job.op in (jobq.TRIM, jobq.REPAIR):
+        # A trim deletes no file of the lock, a repair writes only files the copy lacks: the
+        # list of either stays until it is done.
+        return
     row = _copy_row(session, job.artifact_id, job.tier_id)
     if job.op == "remove":
         # Some or all of the files may still be there: `partial`, not `missing`, so the

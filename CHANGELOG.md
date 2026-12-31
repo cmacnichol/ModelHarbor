@@ -10,8 +10,10 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Search Hugging Face by text, format (MLX, GGUF, Safetensors), model type and size, and sort the results. Repositories of one author that hold the same model in another quantization or format show as one model.
 - Read the model card and see each variant with its size and whether it fits the memory of your inference host. A video model gets no such verdict, because its size does not show the memory it needs.
+- Models for sound show as **Speech** (text to speech), **Transcription** (speech to text) or **Audio** (music and the rest), also most of those whose repository names no task, and can be searched for by each type. The update check corrects models already in the library.
+- When a GGUF repository also holds the original safetensors model, that can be picked too. It is never the one suggested.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
-- For models with vision projectors or companion tables, choose the one to download with them.
+- For models with projectors or companion tables, choose the one to download with them.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
 - See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
 
@@ -22,10 +24,12 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Image models for MLX, and the video models `mlx-serve` can read (LTX-Video and MiniMax-H3), name `mlx-serve` as their engine. Other MLX video models name none, instead of oMLX, which makes no videos. The update check corrects models added earlier.
+- Models for speech, transcription and audio name an engine only when that engine knows the model's family, instead of always oMLX or llama-server. The update check corrects models added earlier, and an engine type you set stays.
 - See why a model is not offered to the front door, and select several models to set them to **Automatic** in one step, after a preview of what that would copy and remove.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
 - See when the source has a newer revision and update to it. An update replaces the older files on every tier that holds them. **Hold revision** keeps a model at its commit.
+- Files an earlier version left out of a model, such as a tokenizer's `merges.txt`, are found by the update check and added to every copy by the update rule. Only those files are transferred, and the model stays available meanwhile.
 - Remove a model with all its copies, after a preview and after typing its name. It stays listed as removed, so it can be downloaded again under the same name. **Protected** marks a model that cannot be downloaded again and blocks its removal.
 
 ### Move models between storage tiers
@@ -83,7 +87,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - One inference host and one serving tier.
 - No user accounts or roles. With neither an admin token nor sign-in, whoever reaches the service can use all of it. Reads stay open even with them.
 - Hugging Face is the only source, and gated repositories are untested.
-- An update downloads every file of the model again, unchanged ones included.
+- An update transfers only the files that changed, and needs room only for those. This was tested on Linux, not yet on Windows, macOS or a network share; an older agent still transfers every file.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
 - The read speed of a drive is measured on Linux and macOS. On Windows there is none.
 - On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.

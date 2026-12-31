@@ -10,6 +10,8 @@ test("every known type has its label, in a list and on the page", () => {
     ["reranker", "Reranker"],
     ["image", "Image"],
     ["video", "Video"],
+    ["speech", "Speech"],
+    ["transcription", "Transcription"],
     ["audio", "Audio"],
     ["other", "Other"],
   ];
@@ -31,7 +33,7 @@ test("the filter offers Any first, then each type the source has tasks for, by i
   const types = TYPE_FILTERS.slice(1);
   assert.deepEqual(
     types.map((t) => t.value),
-    ["text", "embedding", "reranker", "image", "video", "audio"],
+    ["text", "embedding", "reranker", "image", "video", "speech", "transcription", "audio"],
   );
   for (const t of types) assert.equal(t.label, modelTypeLabel(t.value as ModelType));
 });

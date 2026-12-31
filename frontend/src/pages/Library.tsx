@@ -29,7 +29,7 @@ import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, authorOf, byAuthor, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
 import { cannotSelect, models, selection } from "../setAutomatic";
-import { appliesItself, asksFirstText, updateWarning } from "../updateText";
+import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
 
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
@@ -66,11 +66,11 @@ const interval = (hours: number) =>
 function autoUpdate(a: Artifact, jobs: Jobs | null): { label: string; reason: string } {
   const job = (jobs?.jobs ?? []).find(
     (j) =>
-      (j.rule === "update" || j.rule === "update-copy") &&
+      (j.rule === "update" || j.rule === "update-copy" || j.rule === "update-files") &&
       (j.artifact_id === a.id || j.artifact === a.alias) &&
       (j.state === "proposed" || j.state === "queued" || j.state === "running"),
   );
-  if (job) return { label: job.state, reason: `${job.op} to ${job.tier}${job.detail ? `: ${job.detail}` : ""}` };
+  if (job) return { label: job.state, reason: `${opText(job.op)} to ${job.tier}${job.detail ? `: ${job.detail}` : ""}` };
   const wait = (jobs?.waiting ?? []).find((w) => w.artifact === a.alias || w.artifact === a.label);
   if (wait) return { label: "waiting", reason: wait.reason };
   // The rule leaves an update alone while another download of the model is open.
@@ -311,7 +311,9 @@ export default function Library({ visible, feed, onAddress }: {
     try {
       const out = await api.applyUpdate(a.id);
       setNote(
-        `Updating ${a.label} to ${short(a.update?.latest_revision)}: downloading to ${out.job.tier}; the new revision then ` +
+        missingFiles(a)
+          ? `Adding the missing files to every copy of ${a.label}. Nothing else is transferred or replaced.`
+          : `Updating ${a.label} to ${short(a.update?.latest_revision)}: downloading to ${out.job.tier}; the new revision then ` +
           "replaces the older one on every other tier that holds it, each waiting while the model is in use.",
       );
     } catch (e) {
@@ -330,10 +332,23 @@ export default function Library({ visible, feed, onAddress }: {
     const files = changedFiles(u.files);
     if (u.state === "error")
       return (
-        <span className="badge" title={`The update check could not read the source: ${u.error ?? "no reason given"}`}>
+        <span className="badge" title={`The update check gave no result: ${u.error ?? "no reason given"}`}>
           not checked
         </span>
       );
+    const missing = missingFiles(a);
+    if (missing) {
+      const now = appliesItself(a, updateMode) ? autoUpdate(a, jobs) : null;
+      return (
+        <span
+          className={u.state === "retired" ? "badge" : "badge cap"}
+          title={[missingText(missing), now ? `The update rule adds ${missing.length === 1 ? "it" : "them"}: ${now.label}. ${now.reason}.` : asksFirstText(a, updateMode), now ? "" : updateWarning(a)]
+            .filter(Boolean).join(" ")}
+        >
+          files missing{now && ` · ${now.label}`}
+        </span>
+      );
+    }
     if (u.state === "held")
       return (
         <span
@@ -504,6 +519,9 @@ export default function Library({ visible, feed, onAddress }: {
                     {c?.path}
                     {c?.filename_problem && <div className="warn-text">{c.filename_problem}</div>}
                     {c?.path_mismatch && <div className="warn-text">{PATH_MISMATCH}</div>}
+                    {(c?.missing_files?.length ?? 0) > 0 && (
+                      <div className="muted">Still to be added: {c?.missing_files?.join(", ")}</div>
+                    )}
                     {(c?.extra_files?.length ?? 0) > 0 && (
                       <div className="muted">Still to be removed: {c?.extra_files?.join(", ")}</div>
                     )}
@@ -922,6 +940,19 @@ function UpdateText({ a, mode, jobs }: { a: Artifact; mode: Mode | null; jobs: J
   if (!u) return <span className="muted">Not checked yet.</span>;
   const checked = u.checked_at ? ` Checked ${since(u.checked_at)}.` : "";
   const files = changedFiles(u.files);
+  const missing = missingFiles(a);
+  if (missing) {
+    const now = appliesItself(a, mode) ? autoUpdate(a, jobs) : null;
+    return (
+      <span>
+        {missingText(missing)}{" "}
+        {now
+          ? `The update rule adds what is missing: ${now.label}. ${now.reason}.`
+          : `${asksFirstText(a, mode)} Update adds what is missing to every copy.`}{" "}
+        The commit and the other files stay.<span className="muted">{checked}</span>
+      </span>
+    );
+  }
   switch (u.state) {
     case "current":
       return <span className="muted">No update: the source has no newer commit with other files.{checked}</span>;

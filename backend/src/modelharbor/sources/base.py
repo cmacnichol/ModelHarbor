@@ -11,14 +11,18 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, model_validator
 
-from modelharbor.sources.model_type import ModelType
+from modelharbor.agent import gguf
+from modelharbor.sources.engine_hint import engines_for
+from modelharbor.sources.model_type import SOUND, ModelType, find_task
+from modelharbor.sources.variants import projector_precision, says_vision
 
 log = logging.getLogger(__name__)
 
 SortKey = Literal["best", "downloads", "likes", "updated", "trending"]
 FormatFilter = Literal["any", "gguf", "mlx", "safetensors"]
 # "any", or a model type a search can ask for: every one but Other and Unknown.
-TypeFilter = Literal["any", "text", "embedding", "reranker", "image", "video", "audio"]
+TypeFilter = Literal["any", "text", "embedding", "reranker", "image", "video", "speech",
+                     "transcription", "audio"]
 
 
 class ModelSummary(BaseModel):
@@ -302,20 +306,74 @@ def read_base_type(source: Source, detail: ModelDetail) -> ModelType | None:
         return None
 
 
+def sound_engines(detail: ModelDetail, v: VariantInfo, kind: str | None) -> list[str]:
+    """The engines of a variant of `detail`'s own repository. They were worked out for the
+    type the repository names; a model for sound known only by its base model's task names
+    those that know its family."""
+    if kind not in SOUND or detail.summary.model_type in SOUND:
+        return list(v.engines)
+    return engines_for(detail.summary.repo, v.format, detail.summary.tags, kind,
+                       detail.architecture, [f.path for f in v.files], bool(v.projectors))
+
+
 def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
     """`detail`, its unknown model type read from the base model (`read_base_type`); no
     request when the repository names a task itself."""
     if detail.summary.model_type == "unknown":
-        detail.summary.model_type = read_base_type(source, detail) or "unknown"
+        kind = read_base_type(source, detail) or "unknown"
+        if kind in SOUND:   # both were read before the type was known
+            detail.variants = [
+                v.model_copy(update={"engines": sound_engines(detail, v, kind)})
+                if v.repo in ("", detail.summary.repo) else v for v in detail.variants]
+            if not says_vision(detail.summary.pipeline_tag, detail.summary.tags):
+                detail.capabilities = [c for c in detail.capabilities if c != "vision"]
+        detail.summary.model_type = kind
     return detail
+
+
+PROJECTOR_BYTES = 64 * 2**10   # its metadata: a few KB, unless it holds voices or a dictionary
+
+
+def check_vision(source: Source, detail: ModelDetail) -> ModelDetail:
+    """`detail` without "vision" when that came from a projector alone and the projector's own
+    header says it is for sound (issue 455). At most one read, of the start of that file, and
+    only when neither a task nor a source tag says what the model reads. It is a hint: a header
+    that cannot be read changes nothing and never raises, and a rate limit is not waited out."""
+    s = detail.summary
+    if "vision" not in detail.capabilities or not detail.revision or says_vision(
+            s.pipeline_tag, s.tags) or find_task(s.pipeline_tag, s.tags):
+        return detail
+    offered = {p.path: p for v in detail.variants if v.repo in ("", s.repo)
+               for p in v.projectors}
+    first = next(iter(offered), None)
+    # One projector, in one or more precisions: of several, one could be for images.
+    if first is None or len({_unprecise(p) for p in offered}) != 1:
+        return detail
+    read = getattr(source, "file_start", None)
+    if read is None:
+        return detail
+    try:
+        with no_waiting():
+            data = read(s.repo, detail.revision, first, PROJECTOR_BYTES)
+    except Exception as e:
+        log.info("the projector of %s was not read for what it is for: %s", s.repo, e)
+        return detail
+    if data and gguf.encoders(data) == (False, True):
+        detail.capabilities = [c for c in detail.capabilities if c != "vision"]
+    return detail
+
+
+def _unprecise(path: str) -> str:
+    return path.lower().replace((projector_precision(path) or "").lower(), "")
 
 
 def read_model(source: Source, repo: str, revision: str | None,
                memory_budget_gb: float) -> ModelDetail:
-    """A model as it is shown or recommended: its type settled first (`fill_model_type`), and
-    then its verdicts. A video model has none, on any variant (docs/model-browser.md, "Fit
-    badge")."""
-    detail = fill_model_type(source, source.detail(repo, revision, memory_budget_gb))
+    """A model as it is shown or recommended: its type settled first (`fill_model_type`), then
+    whether it sees (`check_vision`) and its verdicts. A video model has none, on any
+    variant (docs/model-browser.md, "Fit badge")."""
+    detail = check_vision(source, fill_model_type(
+        source, source.detail(repo, revision, memory_budget_gb)))
     if detail.summary.model_type != "video":
         return detail
     no_verdict = {"fit": None}

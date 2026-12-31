@@ -13,7 +13,7 @@ import VariantPicker from "../components/VariantPicker";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
-import { appliesItself, asksFirstText, updateWarning } from "../updateText";
+import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -49,7 +49,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   // The companion table the user chose for a split build, by variant id; a variant not in
   // it shows its initial selection (variantTable.ts).
   const [tables, setTables] = useState<Record<string, string>>({});
-  // The vision projector the user chose, by variant id, in the same way (projectorChoice.ts).
+  // The projector the user chose, by variant id, in the same way (projectorChoice.ts).
   const [projectors, setProjectors] = useState<Record<string, string>>({});
   const [advice, setAdvice] = useState<string | null>(null);
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.summarize>> | null>(null);
@@ -356,7 +356,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 )}
                 {(chosenVariant.projectors?.length ?? 0) > 1 && (
                   <label className="table-choice small">
-                    Vision projector
+                    Projector
                     <select
                       value={chosenVariant.projector ?? ""}
                       disabled={projectorFixed(chosenVariant, inLibrary(chosenVariant))}
@@ -370,7 +370,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     </select>
                     <span className="muted">
                       {!projectorFixed(chosenVariant, inLibrary(chosenVariant))
-                        ? `The model reads images through one projector. Only this one downloads; the ${video ? "size above includes" : "size and fit above include"} it.`
+                        ? `The model uses one projector, for images or sound. Only this one downloads; the ${video ? "size above includes" : "size and fit above include"} it.`
                         : lockedProjectors(inLibrary(chosenVariant)).length > 1
                           ? "The model in your library is locked at this commit with several projectors: choose one in the Library."
                           : "The model in your library is locked at this commit, with the projector it has."}
@@ -475,7 +475,15 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 <div className="small muted">
                   {a.quantization ?? a.format} · {gb(a.total_bytes)} · {a.assigned_tier ?? "automatic"}
                 </div>
-                {!a.superseded && !a.removed && a.update && ["available", "held", "retired"].includes(a.update.state) && (
+                {!a.superseded && !a.removed && missingFiles(a) && (
+                  <div className="small warn-text">
+                    {missingText(missingFiles(a) ?? [])}{" "}
+                    {appliesItself(a, updateMode)
+                      ? "The update rule adds what is missing to every copy."
+                      : `Update in the Library adds what is missing to every copy. ${asksFirstText(a, updateMode)} ${updateWarning(a)}`}
+                  </div>
+                )}
+                {!a.superseded && !a.removed && a.update && !missingFiles(a) && ["available", "held", "retired"].includes(a.update.state) && (
                   <div
                     className="small warn-text"
                     title={

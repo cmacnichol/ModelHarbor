@@ -158,9 +158,11 @@ def approve(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep
             src: Annotated[Source, Depends(deps.hf_source)]) -> JobOut:
     """Approve a job an automation rule proposed. Dismiss one with /cancel. A proposed update
     (rule `update`) reads the variant at its commit from the source and moves the alias, as
-    a click on Update does; the job then downloads the new artifact."""
+    a click on Update does; the job then downloads the new artifact, or adds the files its
+    entry lacked at its own commit."""
     job = _get(session, job_id)
-    if job.rule == UPDATE and job.op == jobq.DOWNLOAD and job.state.value == "proposed":
+    if job.rule == UPDATE and job.op in (jobq.DOWNLOAD, jobq.REPAIR) \
+            and job.state.value == "proposed":
         from modelharbor.api.sources import reading_source
         from modelharbor.tiers import apply_update as au
 

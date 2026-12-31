@@ -6,6 +6,8 @@ export type ModelType =
   | "reranker"
   | "image"
   | "video"
+  | "speech"
+  | "transcription"
   | "audio"
   | "other"
   | "unknown";
@@ -16,6 +18,8 @@ const LABEL: Record<ModelType, string> = {
   reranker: "Reranker",
   image: "Image",
   video: "Video",
+  speech: "Speech",
+  transcription: "Transcription",
   audio: "Audio",
   other: "Other",
   unknown: "Unknown type",
@@ -28,7 +32,7 @@ export const isModelType = (type: string): type is ModelType => (MODEL_TYPES as 
 export type TypeFilter = "any" | Exclude<ModelType, "other" | "unknown">;
 export const TYPE_FILTERS: { value: TypeFilter; label: string }[] = [
   { value: "any", label: "Any type" },
-  ...(["text", "embedding", "reranker", "image", "video", "audio"] as const).map((value) => ({
+  ...(["text", "embedding", "reranker", "image", "video", "speech", "transcription", "audio"] as const).map((value) => ({
     value,
     label: LABEL[value],
   })),
