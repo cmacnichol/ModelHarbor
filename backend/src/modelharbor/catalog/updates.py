@@ -37,6 +37,7 @@ from modelharbor.sources.base import (
     no_waiting,
 )
 from modelharbor.sources.variants import (
+    _DOC_SUFFIXES,
     build_folder,
     has_weights,
     is_projector,
@@ -332,11 +333,18 @@ def missing_at_commit(art: Artifact) -> bool:
 
 def files_to_add(art: Artifact, v: VariantInfo) -> list[Any]:
     """The files `v`, the artifact's variant at the lock's own commit, lists and the lock
-    lacks. Raises LockDiffers when anything else is different: a commit does not change, so
-    that is not a file an older version left out, and nothing is done about it by itself."""
+    lacks. Raises LockDiffers when a file they share is different, or when files are missing
+    from both: a commit does not change, so that is not only a file an older version left out,
+    and nothing is done about it by itself. A lock that only has more files than the variant
+    lists lacks nothing, and a page or a hidden file in it (a registry import's README.md)
+    never counts: no variant lists those."""
     now = variant_files(art, v)
-    have = {f.path for f in art.files}
+    have, listed = {f.path for f in art.files}, {f.path for f in now}
     other = [p for p in compare(art.files, now) if p in have]
+    if listed <= have:
+        other = [p for p in other if p in listed]
+    other = [p for p in other if p in listed or not (
+        p.lower().endswith(_DOC_SUFFIXES) or p.startswith(".") or "/." in p)]
     if other:
         raise LockDiffers(f"{len(other)} locked file{'' if len(other) == 1 else 's'} of "
                           f"{art.repo} differ{'s' if len(other) == 1 else ''} from the source at "
@@ -408,9 +416,24 @@ class _Answer:
 
 def _reads_lock_commit(art: Artifact, latest: ModelDetail) -> bool:
     """Whether checking `art` against `latest` needs the source at the lock's own commit:
-    blob ids are missing, and the latest commit, which would give them, is another one."""
+    the latest commit is another one, and blob ids are missing or the artifact is held. A held
+    one takes no newer commit, so files missing from its entry are only found at its own."""
     v = variant_for(art, latest.variants)
-    return v is not None and _commit(latest, v) != art.revision and bool(_needs_blob_ids(art))
+    return (v is not None and _commit(latest, v) != art.revision
+            and (art.held or bool(_needs_blob_ids(art))))
+
+
+def _missing_when_held(art: Artifact, detail: Any) -> list[str]:
+    """The files missing from the entry of a held artifact, by `detail`, the source at its own
+    commit. None when that could not be read or something else is different: its newer commit
+    is what there is to show then."""
+    v = variant_for(art, detail.variants) if isinstance(detail, ModelDetail) else None
+    if v is None or not art.files:
+        return []
+    try:
+        return [f.path for f in files_to_add(art, own_projectors(art, v))]
+    except (ProjectorGone, LockDiffers):
+        return []
 
 
 def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.datetime) -> None:
@@ -440,6 +463,9 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
             return
     except (ProjectorGone, LockDiffers) as e:
         _record_error(art, str(e), now)
+        return
+    if art.held and (missing := _missing_when_held(art, answer.at_commit.get(art.revision))):
+        _record(art, "retired" if retired(art) else "available", art.revision, missing, now)
         return
     changed = compare(art.files, variant_files(art, v))
     if not changed:

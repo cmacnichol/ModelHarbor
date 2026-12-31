@@ -210,6 +210,7 @@ def test_nothing_happens_when_something_else_differs_at_the_same_commit(env, cha
             {"merges.txt": MERGES} if change == "both" else {})}
     else:
         del hub.commits[REV]["config.json"]
+        _missing(hub)   # with none missing there is nothing to add, and no error
     _set(client, update="auto")
     _run(worker)
     up = _current(client)["update"]
@@ -338,6 +339,21 @@ def test_a_held_entry_is_completed_and_stays_held(env):
     _check(client)
     assert _current(client)["update"]["state"] == "held"
     assert client.post(f"/api/catalog/artifacts/{art}/update").status_code == 409
+
+
+def test_a_held_entry_behind_the_latest_commit_is_completed_at_its_own(env):
+    client, worker, hub, root = env
+    art = _lacking(hub, ("flash", "archive"), held=True)
+    weights = _stat(root, "flash")
+    hub.commit(REV2)
+    _set(client, update="auto")
+    _run(worker)
+    cur = _current(client)
+    assert (cur["id"], cur["held"], cur["revision"]) == (art, True, REV)
+    assert _whole(root, "flash", "archive") and _stat(root, "flash") == weights
+    assert hub.fetched == ["a/merges.txt"]   # at the lock's commit, and nothing newer
+    _check(client)
+    assert _current(client)["update"]["state"] == "held"   # the newer commit shows again
 
 
 def test_a_retired_entry_is_completed_by_the_click_alone(env):
@@ -711,6 +727,25 @@ def test_the_check_names_only_files_that_were_added():
     assert updates.missing_at_commit(art)
     art.update_revision = REV2
     assert not updates.missing_at_commit(art)
+
+
+@pytest.mark.parametrize(("lock", "listed", "missing"), [
+    (("a", "README.md", ".gitattributes"), ("a",), []),
+    (("a", "README.md", ".gitattributes"), ("a", "merges.txt"), ["merges.txt"]),
+    (("a", "b"), ("a",), []),            # the variant was grouped otherwise: nothing to add
+    (("a", "b"), ("a", "c"), None),      # another set of files: not only one left out
+])
+def test_locked_files_the_variant_does_not_list(lock, listed, missing):
+    art = Artifact(alias="m", repo="org/m", format="mlx", revision=REV)
+    art.files = [ArtifactFile(path=p, size=1, sha256="1" * 64) for p in lock]
+    v = VariantInfo(key="default", format="mlx", quantization=None, fit="fits", dependencies=[],
+                    files=[FileInfo(path=p, size=1, sha256="1" * 64) for p in listed],
+                    include=list(listed), total_bytes=len(listed))
+    if missing is None:
+        with pytest.raises(updates.LockDiffers):
+            updates.files_to_add(art, v)
+    else:
+        assert [f.path for f in updates.files_to_add(art, v)] == missing
 
 
 def test_the_columns_are_added_to_an_older_database(tmp_path):
