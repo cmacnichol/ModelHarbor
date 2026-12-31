@@ -203,11 +203,13 @@ def test_a_file_the_older_copy_still_lacks_is_not_listed(env, moved, wire):  # n
     _update(client, old)
     _run(worker)
     assert wire["specs"][0]["reuse"] == {}
-    assert sorted(moved) == [("download", SMALL), ("download", BIG)]
+    assert sorted(m for m in moved if m[0] == "download") == [("download", SMALL),
+                                                              ("download", BIG)]
     assert (_folder(root, "flash") / SMALL).read_bytes() == CONFIG
     with new_session() as session:
         new = session.scalars(select(Artifact).where(Artifact.revision == REV2)).one()
-        assert [(c.state, c.missing_files) for c in new.copies] == [(CopyState.verified, None)]
+        assert [(c.state, c.missing_files) for c in new.copies] == [
+            (CopyState.verified, None)] * 2   # and the archive's
 
 
 def test_a_kept_file_is_no_leftover_of_the_older_revision(env, moved):  # noqa: F811
