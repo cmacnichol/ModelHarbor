@@ -27,6 +27,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
 - See when the source has a newer revision and update to it. An update replaces the older files on every tier that holds them. **Hold revision** keeps a model at its commit.
+- Files an earlier version left out of a model, such as a tokenizer's `merges.txt`, are found by the update check and added to every copy by the update rule. Only those files are transferred, and the model stays available meanwhile.
 - Remove a model with all its copies, after a preview and after typing its name. It stays listed as removed, so it can be downloaded again under the same name. **Protected** marks a model that cannot be downloaded again and blocks its removal.
 
 ### Move models between storage tiers

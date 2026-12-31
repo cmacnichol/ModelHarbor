@@ -288,8 +288,9 @@ def test_variant_for_follows_a_build_whose_include_spans_the_root_and_a_pack():
 
 
 def test_an_artifact_downloaded_as_the_trunk_alone_before_this(tmp_path):
-    """`Q4_K_M` used to be the trunk file alone. It is the build's variant now: at a newer
-    commit the pack, table and profile show as added, an update."""
+    """`Q4_K_M` used to be the trunk file alone. It is the build's variant now: at the same
+    commit the pack, table and profile show as missing files (issue 455), and at a newer one
+    as added, an update."""
     _, _, hub, _ = _env(tmp_path)
     now = dt.datetime(2026, 12, 19, tzinfo=dt.UTC)
     with new_session() as s:
@@ -299,10 +300,12 @@ def test_an_artifact_downloaded_as_the_trunk_alone_before_this(tmp_path):
         s.add(art)
         s.commit()
         updates.check(s, hub, [art], now)
-        assert art.update_state == "current"
+        assert (art.update_state, art.update_revision) == ("available", REV)
+        assert updates.missing_at_commit(art)
+        assert sorted(art.update_files) == sorted(p for p in Q4_FILES if p != Q4)
         hub.revision = REV2
         updates.check(s, hub, [art], now)
-        assert art.update_state == "available"
+        assert art.update_state == "available" and not updates.missing_at_commit(art)
         assert sorted(art.update_files) == sorted(p for p in Q4_FILES if p != Q4)
 
 

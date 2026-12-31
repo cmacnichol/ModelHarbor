@@ -50,11 +50,11 @@ _Avoid_: "model" when the exact revision and variant matter
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
 **Update**:
-A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. A newer commit with the same files is not an update. Applying one supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
+A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. A newer commit with the same files is not an update, and neither is adding **missing files**: files the source's variant has at the artifact's own commit and its lock lacks. Applying an update supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
 _Avoid_: "new version" for a commit whose files did not change
 
 **Held**:
-An artifact fixed at a commit by the user (directly or through an MCP client) or by a registry import that restores a superseded revision. A different commit requires releasing the hold or adding a new alias through Download or Import.
+An artifact fixed at a commit by the user (directly or through an MCP client) or by a registry import that restores a superseded revision. A different commit requires releasing the hold or adding a new alias through Download or Import. Missing files are added all the same, since the commit stays.
 _Avoid_: "pinned" for this (pinned is a storage policy), "locked" (the lock is the resolved commit and files)
 
 **Alias**:
@@ -175,14 +175,14 @@ An event that makes the policy engine evaluate: a worker pass (every `jobs.inter
 The policy engine's output: an ordered list of promote/demote actions, plus blocked actions with reasons. A proposal changes nothing until approved and executed by an agent. The actions a tier assignment calls for are approved by the assignment itself, and those of an automation rule set to automatic by that setting; every other action waits for the user, and so does a download from the source in place of a copy no agent can make, whatever approved the copy it replaces.
 
 **Automation rule**:
-A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions, with one exception: the update of an embedding model, or of one whose model type the source has not settled, is still only proposed and waits for the user.
+A rule the policy engine may act on without a tier assignment: demand, idle, pressure, archive (which copies any artifact without an archive copy to the archive tier) or update (which applies updates and adds missing files). The user sets each to off, propose or automatic; each starts in propose, except update, which starts automatic. Automatic is the user's approval for that rule's actions, with one exception: the update of an embedding model, or of one whose model type the source has not settled, is still only proposed and waits for the user.
 
 **Move request**:
 A request, from the user, an API client, an agent, the front door or an MCP client, to move one artifact to one tier (once, or as an assignment) or to set it back to automatic placement. The user decides per kind of requester whether a request is approved at once or waits for them.
 _Avoid_: "move" alone for what happens to the copies (say which copies stay)
 
 **Transfer job**:
-One approved action queued for an agent: copy an artifact to a tier, remove a copy, remove the projector files a copy has beyond its lock, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, confirming Remove model the removal of that model's copies, and confirming the choice of one projector the removal of that model's other projector files. States: proposed (an automation rule, or a download in place of a copy no agent can make, proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. A job that failed for a temporary reason goes back to queued by itself, at most 3 times, before it stays failed. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
+One approved action queued for an agent: copy an artifact to a tier, remove a copy, remove the projector files a copy has beyond its lock, add the missing files of its lock to a copy, download an artifact from its source to a tier, or import a found model on the tier it is on. Clicking Download approves that one download, clicking Import that one import, confirming Remove model the removal of that model's copies, and confirming the choice of one projector the removal of that model's other projector files. States: proposed (an automation rule, or a download in place of a copy no agent can make, proposes it and it waits for the user), queued, running, done, failed (the user retries it), cancelled. A job that failed for a temporary reason goes back to queued by itself, at most 3 times, before it stays failed. An action a guard blocks is not a job; it is **waiting** and is queued when the guard clears.
 _Avoid_: "task"
 
 **In use**:

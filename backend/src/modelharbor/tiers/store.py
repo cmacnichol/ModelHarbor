@@ -229,6 +229,14 @@ def _check_archive(session: Session, tier: Tier) -> None:
         Tier.role == TierRole.archive.value, Tier.id != tier.id,
         Copy.state == CopyState.verified, Copy.path_mismatch.is_not(True),
     ).with_for_update())
+    covered = set(covered)
+    for row in session.scalars(select(Copy).where(
+            Copy.tier_id == tier.id, Copy.artifact_id.in_(covered))):
+        # An archive copy that still lacks files the one here has does not stand for it.
+        archived = next(c for c in row.artifact.copies if c.tier_id != tier.id
+                        and c.tier.role == TierRole.archive)
+        if archived.lacking.keys() - row.lacking.keys():
+            covered.discard(row.artifact_id)
     missing = affected.difference(covered)
     if missing:
         raise TierError(f"{len(missing)} of {len(affected)} copies on {tier.name} lack a "

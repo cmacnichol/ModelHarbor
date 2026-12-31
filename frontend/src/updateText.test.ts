@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Artifact, UpdateState } from "./api.ts";
-import { appliesItself, asksFirstText, updateWarning } from "./updateText.ts";
+import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "./updateText.ts";
 
 const art = (model_type: Artifact["model_type"], update: Partial<UpdateState> | null) => ({
   model_type,
@@ -35,4 +35,20 @@ test("the warning about indexes is for an embedding model only", () => {
   assert.match(updateWarning(art("embedding", { asks_first: true })), /may have to be rebuilt/);
   for (const type of ["text", "reranker", "unknown", undefined] as const)
     assert.equal(updateWarning(art(type, { asks_first: true })), "");
+});
+
+test("files missing at the model's own commit are no newer revision", () => {
+  const own = "a".repeat(40);
+  const lacks = (update: Partial<UpdateState>, type: Artifact["model_type"] = "text") => ({
+    ...art(type, { latest_revision: own, files: ["merges.txt"], ...update }), revision: own,
+  });
+  assert.deepEqual(missingFiles(lacks({})), ["merges.txt"]);
+  assert.deepEqual(missingFiles(lacks({ state: "retired" })), ["merges.txt"]);
+  assert.equal(missingFiles(lacks({ latest_revision: "b".repeat(40) })), null);
+  assert.equal(missingFiles(lacks({ state: "current", files: [] })), null);
+  assert.equal(missingFiles(lacks({ state: "error" })), null);
+  assert.equal(missingText(["merges.txt"]), "The source lists a file this model lacks at its own commit: merges.txt.");
+  assert.match(missingText(["a", "b"]), /lists 2 files this model lacks/);
+  assert.doesNotMatch(missingText(["a"]) + updateWarning(lacks({}, "embedding")), /revision/);
+  assert.match(updateWarning(lacks({}, "embedding")), /may have to be rebuilt/);
 });

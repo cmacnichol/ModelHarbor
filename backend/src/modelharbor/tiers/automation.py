@@ -16,7 +16,13 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Setting
-from modelharbor.tiers.policy import PROJECTOR, REDOWNLOAD, UPDATE, UPDATE_COPY
+from modelharbor.tiers.policy import (
+    PROJECTOR,
+    REDOWNLOAD,
+    UPDATE,
+    UPDATE_COPY,
+    UPDATE_FILES,
+)
 
 KEY = "automation"
 Mode = Literal["off", "propose", "auto"]
@@ -101,12 +107,15 @@ class Automation(BaseModel):
         (`redownload`) is always proposed: no mode, assignment or request approves it."""
         if rule == REDOWNLOAD:
             return "propose"
-        if rule == UPDATE_COPY and self.update == "auto" and not self.in_window(now):
+        if (rule in (UPDATE_COPY, UPDATE_FILES) and self.update == "auto"
+                and not self.in_window(now)):
             # The copies of an automatic update wait for the window, as the update does.
             # With the rule not automatic, an update is approved by the user's click or
             # approval, and its copies start at once.
             return "hold"
-        if rule in APPROVED_RULES:
+        # UPDATE_FILES was approved with the entry's missing files (tiers/missing_files.py). It
+        # is not one of APPROVED_RULES, so cancelling its job keeps it quiet for dismiss_days.
+        if rule in APPROVED_RULES or rule == UPDATE_FILES:
             return "queue"
         if self.mode(rule) != "auto":
             return "propose"

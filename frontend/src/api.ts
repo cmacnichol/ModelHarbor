@@ -188,6 +188,7 @@ export interface Artifact {
     path_mismatch: boolean;
     filename_problem?: string | null;
     extra_files?: string[]; // projector files given up and not removed yet
+    missing_files?: string[]; // files of the lock not added to it yet
   }[];
   dependencies: string[];
   files?: { path: string; size: number; sha256: string | null }[]; // the lock
@@ -254,11 +255,12 @@ export interface ModelDrafts {
   candidates: { id: number; label: string }[];
 }
 
-// An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update").
+// An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update"),
+// or, with the artifact's own commit as latest_revision, the files its entry lacks there.
 export interface UpdateState {
   state: "current" | "available" | "held" | "retired" | "error";
   latest_revision: string | null;
-  files: string[]; // the files that changed
+  files: string[]; // the files that changed, or that are missing
   checked_at: string | null;
   error: string | null; // the source's reason, with state "error"
   // With the update rule on automatic, this update still waits for the user; absent from an older service.
@@ -352,7 +354,7 @@ export const NOTE_MAX = 4000;
 
 export interface Job {
   id: number;
-  op: "copy" | "remove" | "download" | "import" | "trim";
+  op: "copy" | "remove" | "download" | "import" | "trim" | "repair";
   artifact: string;
   artifact_id: number;
   tier: string;

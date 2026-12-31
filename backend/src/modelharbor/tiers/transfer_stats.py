@@ -29,8 +29,9 @@ from modelharbor.catalog.models import JobState, Tier, TransferJob, utcnow
 from modelharbor.tiers.dispatch import FINISHED_LATE
 
 DEFAULT_DAYS = 30
-OPS = ("download", "import", "copy", "remove", "trim")   # the order they are listed in
-MOVES_DATA = ("download", "import", "copy")      # a removal reads and writes no data: no speed
+OPS = ("download", "import", "copy", "remove", "trim", "repair")   # the order they are listed in
+# A removal reads and writes no data: no speed.
+MOVES_DATA = ("download", "import", "copy", "repair")
 
 
 @dataclass(frozen=True)

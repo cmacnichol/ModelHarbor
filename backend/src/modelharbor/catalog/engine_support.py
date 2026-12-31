@@ -117,6 +117,14 @@ def incompatible(artifact: Artifact) -> list[str]:
     return [s.type for s in support(artifact) if s.state is State.incompatible]
 
 
+def files_added(artifact: Artifact, before: str) -> None:
+    """Files were added to the lock at its own commit: what was seen loaded is still the
+    artifact, so the evidence for the lock `before` (its `_lock_id`) counts for this one."""
+    for e in artifact.engine_evidence:
+        if e.lock == before:
+            e.lock = _lock_id(artifact)
+
+
 def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
     """Whether `path`, as an engine named it, is this artifact's own model in its copy's
     `folder` (both relative to the tier root). More than the in-use guard asks for: another

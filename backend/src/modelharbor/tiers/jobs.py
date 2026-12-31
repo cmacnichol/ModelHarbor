@@ -86,6 +86,9 @@ IMPORT = "import"
 USER_OPS = (DOWNLOAD, IMPORT)
 # Remove the projector files a copy has beyond its lock; the copy stays (rule `projector`).
 TRIM = "trim"
+# Add the files of its lock a copy lacks, and touch nothing else of it (rule `update-files`,
+# tiers/missing_files.py): a copy from another tier or, without a source tier, a download.
+REPAIR = "repair"
 # A download an MCP or API client asked for (POST /api/downloads/requests): only ever
 # proposed, and the user's approval of it is the Download click.
 DOWNLOAD_REQUEST = "download-request"
@@ -99,6 +102,7 @@ def _room(session: Session, tier: Tier,
     limits it. `excluding` leaves one artifact's own copy out of the count."""
     used = sum(
         (c.artifact.total_bytes or 0) + sum(f["size"] for f in c.extra_files or ())
+        - sum(c.lacking.values())
         for c in session.scalars(select(Copy).where(Copy.tier_id == tier.id))
         if c.state.value in OCCUPYING and c.artifact_id != excluding
     )
@@ -159,7 +163,7 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
         return None  # the planner checks the remaining removal guards at claim time
     why = _in_use(session, job, replaced, shared if serving else [])
     in_use: tuple[JobWait, str] | None = ("in_use", f"waiting: {why}") if why else None
-    if job.op == IMPORT:
+    if job.op in (IMPORT, REPAIR):   # a few small files wait for no room to be made
         return in_use
     making_room = session.scalar(select(func.count()).select_from(TransferJob).where(
         TransferJob.op == "remove", TransferJob.tier_id == job.tier_id,
@@ -359,6 +363,8 @@ def parent_key(action: Action, arts: dict[str, int], tiers: dict[str, int]) -> K
 def reviewed(job: TransferJob) -> bool:
     """Whether each pass asks again if the job is still wanted: one nothing runs yet, unless
     the user's click, or approval of a download in place of a copy, stands behind it."""
+    if job.op == REPAIR and job.state == JobState.proposed:
+        return False   # the update rule's: apply_update.run withdraws it
     return job.state in (JobState.queued, JobState.proposed) and (
         job.op not in USER_OPS or (job.rule == REDOWNLOAD and job.state == JobState.proposed))
 
@@ -645,6 +651,15 @@ def refresh_source(session: Session, job: TransferJob, action: Action | None,
     return source_id is None
 
 
+def refresh_repair(session: Session, job: TransferJob, action: Action) -> None:
+    """Where a queued repair takes its files from now: another copy may have got them since,
+    or lost them. None is the source. Never rewrites a job that was claimed meanwhile."""
+    source = session.scalars(select(Tier.id).where(
+        Tier.name == action.source_tier)).one() if action.source_tier else None
+    if (job.source_tier_id, job.bytes_total) != (source, action.bytes):
+        change_open(session, job, source_tier_id=source, bytes_total=action.bytes)
+
+
 def _refresh_copy(session: Session, job: TransferJob, idle_days: int) -> None:
     """Approval and Retry keep the exact artifact and destination, not the source."""
     if job.op != "copy":
@@ -661,8 +676,9 @@ def approve(session: Session, job: TransferJob, idle_days: int = 14) -> None:
     if job.state != JobState.proposed:
         raise ValueError(f"a {job.state.value} job cannot be approved")
     _not_removed(job)
-    if job.rule == UPDATE and job.op == DOWNLOAD:
-        # It moves the alias: approved through apply_update.approve, which reads the source.
+    if job.rule == UPDATE and job.op in (DOWNLOAD, REPAIR):
+        # Approved through apply_update.approve, which reads the source and moves the alias or
+        # completes the lock.
         raise ValueError("an update is approved with POST /api/jobs/<id>/approve")
     if job.op == DOWNLOAD and job.rule == DOWNLOAD_REQUEST:
         _check_request(session, job)
@@ -752,6 +768,7 @@ def cancel(session: Session, job: TransferJob) -> None:
     allowed = {DOWNLOAD: (JobState.queued, JobState.proposed, JobState.running,
                           JobState.failed),
                IMPORT: (JobState.queued, JobState.running, JobState.failed),
+               REPAIR: (JobState.queued, JobState.proposed, JobState.running),
                "copy": (JobState.queued, JobState.proposed, JobState.running)}.get(
                    job.op, (JobState.queued, JobState.proposed))
     if job.state == JobState.cancelling:
@@ -880,14 +897,15 @@ def fail_interrupted(session: Session, staging_dir: str = ".modelharbor-staging"
             _end_import(session, job, begun, None if cancelling else job.detail)
             continue
         row = _copy_row(session, job)
-        if job.op == "copy" or (job.op == DOWNLOAD and cancelling):
+        if job.op in ("copy", REPAIR) or (job.op == DOWNLOAD and cancelling):
             # A copy does not resume, nor does a cancelled download: its staging goes.
             folder = job.staging or f"{staging_dir}/job{job.id}"
             if session.scalar(select(StagingCleanup).where(
                     StagingCleanup.tier_id == job.tier_id,
                     StagingCleanup.folder == folder)) is None:
                 session.add(StagingCleanup(tier_id=job.tier_id, folder=folder))
-        if row is not None and row.state == CopyState.transferring and job.op != TRIM:
+        if row is not None and row.state == CopyState.transferring \
+                and job.op not in (TRIM, REPAIR):
             if job.op == DOWNLOAD and not cancelling:
                 row.state = CopyState.partial  # staging is kept, so a retry resumes
             else:

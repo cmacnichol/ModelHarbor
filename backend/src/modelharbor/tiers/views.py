@@ -17,7 +17,7 @@ import datetime as dt
 import hashlib
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, object_session
@@ -72,14 +72,16 @@ def names(artifact: Artifact) -> dict[str, str]:
     return {b: name if b == build else name + MTP_SUFFIX for b in builds}
 
 
-def contents(artifact: Artifact, build: str) -> tuple[ViewFile, ...]:
-    """The links of one build's view. The files in its `tokenizer-compat` folder are shown at
-    the top, in place of those with the same name there."""
+def contents(artifact: Artifact, build: str,
+             lacking: Collection[str] = ()) -> tuple[ViewFile, ...]:
+    """The links of one build's view, but for the files the copy is `lacking`. The files in
+    its `tokenizer-compat` folder are shown at the top, in place of those with the same name
+    there."""
     own: dict[str, ViewFile] = {}
     instead: dict[str, ViewFile] = {}
     for f in sorted(artifact.files, key=lambda f: f.path):
         top, _, rel = f.path.partition("/")
-        if top != build or not rel:
+        if top != build or not rel or f.path in lacking:
             continue
         inner, _, name = rel.partition("/")
         if inner == TOKENIZER and name:
@@ -114,23 +116,29 @@ def take_back(session: Session, job: TransferJob) -> None:
     """`job` may now change its files, and its agent takes away every view that leads to one
     first: none of those counts until it is reported again."""
     from modelharbor.tiers import dispatch
+    from modelharbor.tiers.jobs import REPAIR
 
     tier = job.tier
     if tier.role != TierRole.serving:
         return
     changed = {c.id: c for c in dispatch.changed_copies(session, job)}
 
-    def files(folder: str | None, artifact: Artifact) -> set[str]:
-        return set() if folder is None else {folder_key(f"{folder}/{f.path}")
-                                             for f in artifact.files}
+    def files(folder: str | None, paths: Iterable[str]) -> set[str]:
+        return set() if folder is None else {folder_key(f"{folder}/{p}") for p in paths}
 
-    touched = files(job.artifact.library_folder, job.artifact)
-    for row in changed.values():
-        touched |= files(dispatch.folder_of(row), row.artifact)
+    def listed(artifact: Artifact) -> set[str]:
+        return {f.path for f in artifact.files}
+
+    # A repair writes the files its copy lacks, which that copy's own view does not lead to:
+    # the model stays offered, and the pass after the job links them.
+    touched = files(job.artifact.library_folder, dispatch.repairs(session, job)
+                    if job.op == REPAIR else listed(job.artifact))
+    for row in changed.values() if job.op != REPAIR else ():
+        touched |= files(dispatch.folder_of(row), listed(row.artifact))
     for row in session.scalars(select(Copy).where(Copy.tier_id == tier.id)):
         kept = _known(row)
-        if kept["ready"] and (row.id in changed
-                              or files(dispatch.folder_of(row), row.artifact) & touched):
+        if kept["ready"] and (row.id in changed or files(
+                dispatch.folder_of(row), listed(row.artifact) - row.lacking.keys()) & touched):
             row.views = kept | {"ready": []}
 
 
@@ -258,7 +266,7 @@ def claim(session: Session, settings: Settings, agent: Agent | None, force: bool
             "marker": tier.marker_id if tier.marker_written or agent else None,
             "lease_s": LEASE_S, "keep": sorted(keep),
             "views": [ViewSpec(name, dispatch.folder_of(row) or "",
-                               contents(row.artifact, build)).to_dict()
+                               contents(row.artifact, build, row.lacking)).to_dict()
                       for row, mine in wanted for build, name in mine.items()]}
 
 

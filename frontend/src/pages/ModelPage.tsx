@@ -13,7 +13,7 @@ import VariantPicker from "../components/VariantPicker";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
-import { appliesItself, asksFirstText, updateWarning } from "../updateText";
+import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
 
@@ -475,7 +475,15 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                 <div className="small muted">
                   {a.quantization ?? a.format} · {gb(a.total_bytes)} · {a.assigned_tier ?? "automatic"}
                 </div>
-                {!a.superseded && !a.removed && a.update && ["available", "held", "retired"].includes(a.update.state) && (
+                {!a.superseded && !a.removed && missingFiles(a) && (
+                  <div className="small warn-text">
+                    {missingText(missingFiles(a) ?? [])}{" "}
+                    {appliesItself(a, updateMode)
+                      ? "The update rule adds what is missing to every copy."
+                      : `Update in the Library adds what is missing to every copy. ${asksFirstText(a, updateMode)} ${updateWarning(a)}`}
+                  </div>
+                )}
+                {!a.superseded && !a.removed && a.update && !missingFiles(a) && ["available", "held", "retired"].includes(a.update.state) && (
                   <div
                     className="small warn-text"
                     title={
