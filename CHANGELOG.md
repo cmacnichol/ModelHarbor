@@ -10,7 +10,8 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Search Hugging Face by text, format (MLX, GGUF, Safetensors), model type and size, and sort the results. Repositories of one author that hold the same model in another quantization or format show as one model.
 - Read the model card and see each variant with its size and whether it fits the memory of your inference host. A video model gets no such verdict, because its size does not show the memory it needs.
-- Speech, transcription and other audio models show as **Audio**, also most of those whose repository names no task, and can be searched for by that type.
+- Models for sound show as **Speech** (text to speech), **Transcription** (speech to text) or **Audio** (music and the rest), also most of those whose repository names no task, and can be searched for by each type. The update check corrects models already in the library.
+- When a GGUF repository also holds the original safetensors model, that can be picked too. It is never the one suggested.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
 - For models with projectors or companion tables, choose the one to download with them.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
@@ -23,6 +24,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - See who published each model in a sortable **Author** column, and in Model details when the model was added to the library and last updated.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Image models for MLX, and the video models `mlx-serve` can read (LTX-Video and MiniMax-H3), name `mlx-serve` as their engine. Other MLX video models name none, instead of oMLX, which makes no videos. The update check corrects models added earlier.
+- Models for speech, transcription and audio name an engine only when that engine knows the model's family, instead of always oMLX or llama-server. The update check corrects models added earlier, and an engine type you set stays.
 - See why a model is not offered to the front door, and select several models to set them to **Automatic** in one step, after a preview of what that would copy and remove.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.

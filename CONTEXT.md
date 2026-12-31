@@ -36,7 +36,7 @@ A variant whose weights need exactly one companion table to serve. The user choo
 Source repositories by one author that hold the same model in another quantization, format or packaging. A fine-tune, and another author's conversion, are other models. The model browser shows a family as one model; each of its variants still belongs to exactly one repository.
 
 **Model type**:
-What a model produces: Text, Embedding, Reranker, Image, Video, Audio, Other (any other task) or Unknown (no task found). A chat model that also reads images is Text. A hint read from the source's task, not a guarantee.
+What a model produces: Text, Embedding, Reranker, Image, Video, Speech (text to speech), Transcription (speech to text), Audio (any other sound: music, sound to sound, voice detection), Other (any other task) or Unknown (no task found). A chat model that also reads images is Text. A hint read from the source's task, not a guarantee.
 _Avoid_: "type" for a capability (what a model can do, such as Vision), a registry entry's role, or a tag
 
 **Memory budget**:

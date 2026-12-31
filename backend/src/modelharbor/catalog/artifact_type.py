@@ -6,14 +6,14 @@ recorded, else its base model's task. So a source that cannot be read, or names 
 more, never clears a type. For display and search, and for one decision about copies: with
 the update rule on automatic, an update `asks_first` for an embedding model (tiers/
 apply_update.py). For one about engines: an image or video model has no default engine but
-as GGUF (catalog/engine_support.py). Nothing else that decides about copies or serving
-reads it.
+as GGUF, and a model for sound has none (catalog/engine_support.py).
+Nothing else that decides about copies or serving reads it.
 """
 
 from __future__ import annotations
 
 from modelharbor.catalog.models import Artifact
-from modelharbor.sources.base import ModelDetail, Source, read_base_type
+from modelharbor.sources.base import ModelDetail, Source, read_base_type, sound_engines
 from modelharbor.sources.engine_hint import has_default
 from modelharbor.sources.model_type import ModelType
 
@@ -38,9 +38,17 @@ def inherit(new: Artifact, old: Artifact) -> None:
         new.model_type = old.model_type
 
 
+def _settled(art: Artifact | None) -> bool:
+    """Whether the recorded type can stand when the repository names none. "audio" was one
+    type for every model for sound until issue 455 split it, so it is asked for again; a
+    source that says no more leaves it."""
+    return known(art) and art.model_type != "audio"
+
+
 class SourceType:
     """The type one read of a repository gives its artifacts. The base model is read at most
-    once, and only for an artifact without a type in a repository that names no task."""
+    once, and only for an artifact without a settled type in a repository that names no
+    task."""
 
     def __init__(self, source: Source, detail: ModelDetail):
         self._source, self._detail = source, detail
@@ -50,7 +58,7 @@ class SourceType:
     def ask(self, before: Artifact | None) -> None:
         """Make the read recording needs, if any, ahead of a database write: `before` is
         the entry the artifact continues, None for a new one."""
-        if self._detail.summary.model_type == "unknown" and not known(before) \
+        if self._detail.summary.model_type == "unknown" and not _settled(before) \
                 and not self._read:
             self._base, self._read = read_base_type(self._source, self._detail), True
 
@@ -58,10 +66,12 @@ class SourceType:
         """The type `record` leaves on `art`; None when nothing has settled it."""
         kind: ModelType | None = self._detail.summary.model_type
         if kind == "unknown":
-            if known(art):
+            if _settled(art):
                 return art.model_type
             self.ask(art)
             kind = self._base
+            if kind == "unknown" and known(art):
+                return art.model_type
         # None: the base could not be read, so nothing is settled
         return art.model_type if kind is None else kind
 
@@ -71,13 +81,14 @@ class SourceType:
         self._engines(art)
 
     def _engines(self, art: Artifact) -> None:
-        """An image or video model that names oMLX only as its format's default names what the
-        source's files are for instead, or no engine (issue 436): a new entry gets the default
-        before its type is known, and one from before the hint kept it."""
+        """A model without a default engine (`has_default`) that names one only as its format's
+        default names what the source's files are for instead, or no engine (issues 436 and
+        455): a new entry gets the default before its type is known, and one from before the
+        hint kept it."""
         from modelharbor.catalog import registry, updates  # they import this module
 
         if has_default(art.format, art.model_type) or not registry.named_by_default(art):
             return
         found = updates.variant_for(art, self._detail.variants)
         if found is not None:
-            art.engines = list(found.engines)
+            art.engines = sound_engines(self._detail, found, art.model_type)

@@ -1049,6 +1049,8 @@ Whether a view can really be made shows only after the copy. If it fails, the bu
 
 The `engines` of a model and of each draft is the hint from "Engine support", below. So are a model's `suggested_engines`, and the `incompatible_engines` that models and drafts have.
 
+**Model type** (issue 455). A model may have `model_type`: what it produces, `text`, `embedding`, `reranker`, `image`, `video`, `speech` (text to speech), `transcription` (speech to text), `audio` (any other sound) or `other`. It is the [type](model-browser.md#model-type) the Library shows, a hint from the source, and is left out while none is known. Drafts have none. A front door that does not know the field ignores it, and one that reads it should expect values it does not know.
+
 **Context length** (issue 449). A model may have `context_length`: the most tokens it was made for, prompt and answer together, as its own files state it. It says nothing of what an engine or this host can give. Drafts have none.
 
 - **It is left out when it is not known**, and the model is listed all the same. It is never a guess.
@@ -1084,7 +1086,7 @@ Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an
 |---|---|
 | Incompatible | The user set it so. Nothing else does, and a failed load does not |
 | Verified | An engine of that type reported this exact artifact loaded. The time it was last seen is kept; it does not expire |
-| Compatible | A linked DFlash2 draft (`splash` only, below), the user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`). An MLX model of the type image or video has no default, since oMLX makes neither |
+| Compatible | A linked DFlash2 draft (`splash` only, below), the user set it as working, or the registry entry names the type; when that names none, the type is the format's default (GGUF: `llama-server`, MLX: `omlx`). An MLX model of the type image or video has no default, since oMLX makes neither, and a model for sound (Speech, Transcription, Audio) has none in any format |
 | Unknown | Otherwise |
 
 **Splash and its draft** (decided by the user, 2026-12-29). A model that depends on a DFlash2 draft is compatible with `splash`, and `splash` is verified or compatible for no other model. A DFlash2 draft here is a safetensors draft in the library, not removed and not Denied for `splash`, that is in the table of [Splash drafts](model-browser.md#splash-drafts), or whose engines name `splash` or the user set it as working. Without one the state is Unknown, whatever the registry entry, the user or an engine's report says, so `engines` and `suggested_engines` leave `splash` out; it is not listed as incompatible. The user's setting and the reports are kept and count once a draft is linked. The Library then says that the type needs a linked draft. A draft itself needs none.
@@ -1103,6 +1105,15 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 
 - **Images.** An MLX model whose [type](model-browser.md#model-type) is image, by its repository's own task or tags, names `mlx-serve`, since oMLX makes no images (issue 372).
 - **Videos** (issue 436). An MLX model names `mlx-serve` when it has a layout that engine reads, by the `model_type` in its `config.json`: `minimax_h3`, or `AudioVideo` with `connector.safetensors` beside it (LTX-Video). These are mlx-serve's own rules at v26.12.6. It says that the layout fits, not that the model runs: LTX 2.3 also needs a text encoder from another repository.
+- **Speech, Transcription and Audio** (issue 455). A model names only the engines that know its family, and none when no engine does; the format's default is not assumed. That a family is known says that the engine recognises the model, not that it was seen running.
+
+| Files | Engine | When |
+|---|---|---|
+| GGUF | `llama-server` | The variant has a projector. llama.cpp keeps half of every such model it runs in an `mmproj` file made by its own converter ([its list](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal/tts.md)); a GGUF model without one is for another program, such as whisper.cpp or audio.cpp |
+| MLX | `omlx` | The `model_type` in `config.json` is one oMLX detects: the speech-to-text, text-to-speech and sound-to-sound models of the mlx-audio version it is built with, but not the names chat models share (`qwen3`, `llama`, `dense`, `mimo`). Kokoro and Parakeet are also known by the repository's name or tags when the config has no `model_type`, since oMLX detects those too |
+| MLX | `mlx-serve` | The `model_type` is one it claims (v27.1.1), with the file it waits for: Qwen3-TTS, Kokoro, Supertonic, Qwen3-ASR, Nemotron Transcribe, ACE-Step, YuE2, HeartMuLa, MiniMax Music 3, Stable Audio 3 |
+| Safetensors | `mlx-serve` | Phonon only (`gradium_phonon_tts`), which it reads as published |
+
 - **Any other image or video model** that is not GGUF, such as Wan, names no engine: which one runs it is not known, and oMLX does not.
 - **Basalt.** A source repository can say that it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
 
@@ -1113,7 +1124,7 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 | MLX in one of Basalt's own quantizations (MACaQ, QTIP, GSQ-RCO, PHOTON, FlatQuant, LIRQuant, Diff4Diff, Hadamard, by a source tag or the repository name) | `basalt` only: what undoes the packing is described only in Basalt's part of `config.json` |
 | Any other format | `basalt` only |
 
-An entry that already exists keeps the engines it has, also through an update; the user can set them. One exception (issue 436, which changes a decision of issue 372): an image or video model that names exactly `omlx`, because that was the default when it was added, gets what a new entry would. The update check does it, and so do Update and Download again. An entry a registry import wrote, and one with an engine type the user set, are left alone. Which entries a registry import wrote is told by their remark (`notes`), since nothing else records it.
+An entry that already exists keeps the engines it has, also through an update; the user can set them. One exception (issue 436, which changes a decision of issue 372): an image or video model that names exactly `omlx`, because that was the default when it was added, or a model for sound that names exactly its format's default (issue 455), gets what a new entry would. The update check does it, and so do Update and Download again. An entry a registry import wrote, and one with an engine type the user set, are left alone. Which entries a registry import wrote is told by their remark (`notes`), since nothing else records it.
 
 **What verifies a type** is stricter than what guards a file (step 10), because a guard may keep too much and evidence may not:
 

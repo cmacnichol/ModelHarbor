@@ -39,6 +39,7 @@ from modelharbor.sources.base import (
 )
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
+    SOUND,
     ModelType,
     config_type,
     find_task,
@@ -268,6 +269,13 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
     )
 
 
+def _candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
+    """The variants that may be the best fit: not the unquantized model a GGUF repository
+    keeps beside its quantizations, which is there to be picked, not to be suggested."""
+    gguf = {v.repo for v in variants if v.format == "gguf"}
+    return [v for v in variants if v.format != "safetensors" or v.repo not in gguf]
+
+
 class HuggingFaceSource:
     name = "huggingface"
 
@@ -423,7 +431,7 @@ class HuggingFaceSource:
         own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family = family_of(repo, own.summary.tags)
         own.summary.members = list(own.repos)
-        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in variants])
+        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in _candidates(variants)])
         return own
 
     def repo_detail(
@@ -469,7 +477,7 @@ class HuggingFaceSource:
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,
-                            [f.path for f in v.files])})
+                            [f.path for f in v.files], bool(v.projectors))})
                     for v in group_variants(repo, files, tags)]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
@@ -484,10 +492,11 @@ class HuggingFaceSource:
             context_length=gguf.get("context_length"),
             capabilities=capabilities(
                 getattr(info, "pipeline_tag", None), tags, _chat_template(gguf, config),
-                any(is_projector(f.path) for f in files), summary.model_type == "audio",
+                any(is_projector(f.path) for f in files), summary.model_type in SOUND,
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
-            best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit) for v in variants]),
+            best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit)
+                               for v in _candidates(variants)]),
             summary=summary,
             revision=info.sha,
             license=card.get("license") or next(

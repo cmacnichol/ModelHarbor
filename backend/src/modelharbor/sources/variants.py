@@ -30,9 +30,11 @@ _MLX_QUANT = re.compile(
 _SHARD = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 _PART = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _DOC_SUFFIXES = (".md", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp")
+_SOUND_SUFFIXES = (".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a")
 # The text files a tokenizer is read from.
 _TOKENIZER_TEXT = ("merges.txt", "vocab.txt", "tokens.txt")
-_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".npz", ".pt", ".pth", ".onnx")
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".npz", ".pt", ".pth", ".onnx",
+                    ".nemo")
 
 
 @dataclass
@@ -82,12 +84,20 @@ class Variant:
         return min(same or self.tables, key=lambda t: (t.size or 0, t.path))
 
 
+def is_sample(path: str) -> bool:
+    """A recording in a repository's `samples` folder: what a voice sounds like, which nothing
+    loads (issue 455). Only there: elsewhere a recording can be a voice the model speaks with."""
+    top, sep, _ = path.lower().partition("/")
+    return bool(sep) and top == "samples" and path.lower().endswith(_SOUND_SUFFIXES)
+
+
 def is_doc(path: str) -> bool:
     """A file of a repository that no variant needs: a page, a picture or a text file, but
     not the text files of a tokenizer, in whatever folder. Many models have no other form of
-    their tokenizer (issue 455)."""
+    their tokenizer (issue 455). A sample recording is one too."""
     path = path.lower()
-    return path.endswith(_DOC_SUFFIXES) and path.rsplit("/", 1)[-1] not in _TOKENIZER_TEXT
+    return is_sample(path) or (path.endswith(_DOC_SUFFIXES)
+                               and path.rsplit("/", 1)[-1] not in _TOKENIZER_TEXT)
 
 
 def gguf_quant(path: str) -> str | None:
@@ -302,6 +312,8 @@ def group_variants(
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
     mlx = _mixed_mlx(repo, visible, tags)
+    if not any(v.key == "default" for v in mlx):
+        mlx += _original(repo, visible)
     offered = _offer_tables(by_quant, tables)
     builds = strata_builds(visible, {v.key for v in [*offered, *mlx]})
     for v in [*offered, *builds]:   # a projector goes with the GGUF variants only
@@ -348,6 +360,32 @@ def _mixed_mlx(repo: str, files: list[RepoFile], tags: list[str] | None) -> list
         drafter = places.get(name + MTP_SUFFIX, []) if name else []
         result.append(Variant(key, "mlx", label, payload, drafter))
     return result
+
+
+_ORIGINAL = re.compile(r"model(?:-\d{5}-of-(\d{5}))?\.safetensors", re.IGNORECASE)
+
+
+def _original(repo: str, files: list[RepoFile]) -> list[Variant]:
+    """The safetensors model a GGUF repository keeps in its root beside the GGUF files (issue
+    455), when it is plainly one whole model: `config.json` and one complete set of weights
+    named `model` in the root, and no weights but GGUF files anywhere else. It has the files of
+    the root and of the folders without GGUF files, and no weights of another format."""
+    weights = [f.path for f in files if f.path.lower().endswith(_WEIGHT_SUFFIXES)
+               and not f.path.lower().endswith(".gguf")]
+    sets = Counter(m.group(1) for p in weights if (m := _ORIGINAL.fullmatch(p)))
+    if (len(sets) != 1 or any("/" in p for p in weights)
+            or not any(f.path == "config.json" for f in files)):
+        return []
+    [(shards, n)] = sets.items()
+    if n != int(shards or 1):
+        return []
+    gguf_folders = {f.path.partition("/")[0] for f in files
+                    if "/" in f.path and f.path.lower().endswith(".gguf")}
+    payload = [f for f in files if not is_doc(f.path)
+               and f.path.partition("/")[0] not in gguf_folders
+               and (f.path.lower().endswith(".safetensors")
+                    or not f.path.lower().endswith(_WEIGHT_SUFFIXES))]
+    return [Variant("default", "safetensors", mlx_quant(repo), payload)]
 
 
 # ------------------------------------------------------------------ Strata builds
@@ -534,12 +572,12 @@ def says_vision(pipeline_tag: str | None, tags: Iterable[str]) -> bool:
 
 
 def capabilities(pipeline_tag: str | None, tags: list[str], chat_template: str,
-                 has_projector: bool, audio: bool = False) -> list[str]:
+                 has_projector: bool, sound: bool = False) -> list[str]:
     """What the model can do, read from repo metadata. A hint: templates vary. A projector
-    means vision, but not for an `audio` model or one whose task is to hear: llama.cpp keeps
+    means vision, but not for a model for `sound` or one whose task is to hear: llama.cpp keeps
     their sound encoder or decoder in an ``mmproj`` file too (issue 455)."""
     found = []
-    sound = audio or pipeline_tag == "audio-text-to-text"
+    sound = sound or pipeline_tag == "audio-text-to-text"
     if says_vision(pipeline_tag, tags) or (has_projector and not sound):
         found.append("vision")
     tags = [t.lower() for t in tags]

@@ -10,7 +10,7 @@ import pytest
 from modelharbor.agent import gguf
 from modelharbor.agent.gguf import checked, parse, read_header, read_hint, repo_id
 
-U8, U32, U64, F32, STR, ARR = 0, 4, 10, 6, 8, 9
+U8, U32, U64, F32, BOOL, STR, ARR = 0, 4, 10, 6, 7, 8, 9
 
 
 def _s(text: str | bytes) -> bytes:
@@ -24,7 +24,7 @@ def _value(vtype: int, v) -> bytes:
     if vtype == ARR:
         etype, items = v
         return struct.pack("<IQ", etype, len(items)) + b"".join(_value(etype, x) for x in items)
-    return struct.pack({U8: "<B", U32: "<I", U64: "<Q", F32: "<f"}[vtype], v)
+    return struct.pack({U8: "<B", U32: "<I", U64: "<Q", F32: "<f", BOOL: "<?"}[vtype], v)
 
 
 def header(kvs: list[tuple[str, int, object]], version: int = 3, count: int | None = None,

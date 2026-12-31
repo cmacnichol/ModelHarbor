@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.spec import VIEWS_ROOT
 from modelharbor.agent.transfer import TransferError, checked_relative
-from modelharbor.catalog import engine_support
+from modelharbor.catalog import artifact_type, engine_support
 from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
@@ -88,6 +88,9 @@ class Model:
             "format": self.artifact.format, "engines": engine_types(self.artifact),
             "suggested_engines": engine_support.suggested(self.artifact),
             "incompatible_engines": engine_support.incompatible(self.artifact),
+            # What the model produces, a hint from its source. Left out when not known.
+            **({"model_type": self.artifact.model_type}
+               if artifact_type.known(self.artifact) else {}),
             # Left out when not known: empty (not read) and 0 (none stated) alike.
             **({"context_length": length} if (length := self.artifact.context_length) else {}),
             "on_serving_tier": found is not None,

@@ -46,7 +46,7 @@ class Support:
 
 def expected(artifact: Artifact) -> list[str]:
     """The types the registry entry names, else the format's default, which an image or video
-    model has only as GGUF."""
+    model has only as GGUF and a model for sound never."""
     default = (DEFAULT_ENGINES.get(artifact.format)
                if has_default(artifact.format, artifact.model_type) else None)
     names = artifact.engines or ([default] if default else [])

@@ -1078,7 +1078,7 @@ Access: open (a read).
 | `sort` | query | "best" \| "downloads" \| "likes" \| "updated" \| "trending" | no | `"best"` |
 | `limit` | query | integer | no | `30` |
 | `max_gb` | query | number \| null | no |  |
-| `type` | query | "any" \| "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" | no | `"any"` |
+| `type` | query | "any" \| "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "speech" \| "transcription" \| "audio" | no | `"any"` |
 
 Answers: `200` list[[ModelSummary](#modelsummary)] (application/json).
 
@@ -1223,7 +1223,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `revision` | string \| null | yes |  |
 | `format` | string | yes |  |
 | `quantization` | string \| null | yes |  |
-| `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
+| `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "speech" \| "transcription" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `role` | string | yes |  |
 | `total_bytes` | integer \| null | yes |  |
 | `added` | string \| null | no |  |
@@ -1855,7 +1855,7 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `likes` | integer \| null | no |  |
 | `last_modified` | string \| null | no |  |
 | `pipeline_tag` | string \| null | no |  |
-| `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
+| `model_type` | "text" \| "embedding" \| "reranker" \| "image" \| "video" \| "speech" \| "transcription" \| "audio" \| "other" \| "unknown" | no | `"unknown"` |
 | `library` | string \| null | no |  |
 | `formats` | list[string] | no | `[]` |
 | `gated` | boolean \| string \| null | no |  |

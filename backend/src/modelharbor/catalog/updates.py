@@ -41,6 +41,7 @@ from modelharbor.sources.variants import (
     build_folder,
     has_weights,
     is_projector,
+    is_sample,
     is_table,
     is_trunk,
     split_files,
@@ -336,15 +337,15 @@ def files_to_add(art: Artifact, v: VariantInfo) -> list[Any]:
     lacks. Raises LockDiffers when a file they share is different, or when files are missing
     from both: a commit does not change, so that is not only a file an older version left out,
     and nothing is done about it by itself. A lock that only has more files than the variant
-    lists lacks nothing, and a page or a hidden file in it (a registry import's README.md)
-    never counts: no variant lists those."""
+    lists lacks nothing, and a page, a sample recording or a hidden file in it (a registry
+    import's README.md) never counts: no variant lists those."""
     now = variant_files(art, v)
     have, listed = {f.path for f in art.files}, {f.path for f in now}
     other = [p for p in compare(art.files, now) if p in have]
     if listed <= have:
         other = [p for p in other if p in listed]
     other = [p for p in other if p in listed or not (
-        p.lower().endswith(_DOC_SUFFIXES) or p.startswith(".") or "/." in p)]
+        p.lower().endswith(_DOC_SUFFIXES) or is_sample(p) or p.startswith(".") or "/." in p)]
     if other:
         raise LockDiffers(f"{len(other)} locked file{'' if len(other) == 1 else 's'} of "
                           f"{art.repo} differ{'s' if len(other) == 1 else ''} from the source at "
@@ -467,7 +468,8 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
     if art.held and (missing := _missing_when_held(art, answer.at_commit.get(art.revision))):
         _record(art, "retired" if retired(art) else "available", art.revision, missing, now)
         return
-    changed = compare(art.files, variant_files(art, v))
+    # A sample recording an older version locked is no longer listed: not a change.
+    changed = compare([f for f in art.files if not is_sample(f.path)], variant_files(art, v))
     if not changed:
         state: State = "current"   # the same files at a newer commit: not an update
     elif art.held:

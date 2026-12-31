@@ -126,11 +126,12 @@ ASKED = "Requested by "    # and by whom
 
 
 def named_by_default(art: Artifact) -> bool:
-    """Whether `art` names oMLX only because its format's default was filled in (`new_entry`):
+    """Whether `art` names an engine only because its format's default was filled in (`new_entry`):
     a download, a download request or an import made it, by its remark (a registry import
     writes its own), and the user set no engine type."""
     ours = art.notes in (ADDED, FOUND) or (art.notes or "").startswith(ASKED)
-    return (ours and art.format != "gguf" and list(art.engines or []) == ["omlx"]
+    default = ["llama-cpp"] if art.format == "gguf" else ["omlx"]
+    return (ours and list(art.engines or []) == default
             and not art.compatible_engines and not art.incompatible_engines)
 
 
