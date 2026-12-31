@@ -35,6 +35,7 @@ import FoundPanel from "./FoundPanel";
 import { jobAgent, REDOWNLOAD, TransferPreview } from "./Transfers";
 import { opText, transfersOf } from "../transfers";
 import type { TransferFeed } from "../useTransfers";
+import { missingCopies } from "../storageReplaced";
 
 const SORTERS: Record<SortKey, (a: Artifact, b: Artifact) => number> = {
   alias: (a, b) => a.label.localeCompare(b.label),
@@ -483,6 +484,7 @@ export default function Library({ visible, feed, onAddress }: {
             </select>
           )}
         </div>
+        {missingCopies(a) && <p className="small warn-text">{missingCopies(a)?.text}</p>}
         <table className="copies">
           <thead>
             <tr>
@@ -516,7 +518,7 @@ export default function Library({ visible, feed, onAddress }: {
                     {c ? <span className={`copy copy-${c.state}`}>{c.state}</span> : <span className="muted">no copy</span>}
                   </td>
                   <td className="mono small path">
-                    {c?.path}
+                    {c?.state === "missing" ? <span className="muted">its files are gone: the storage was replaced</span> : c?.path}
                     {c?.filename_problem && <div className="warn-text">{c.filename_problem}</div>}
                     {c?.path_mismatch && <div className="warn-text">{PATH_MISMATCH}</div>}
                     {(c?.missing_files?.length ?? 0) > 0 && (
@@ -877,6 +879,9 @@ export default function Library({ visible, feed, onAddress }: {
                         <span className="badge use" title={`In use: ${a.in_use.map(inUseText).join("; ")}`}>
                           in use · {inUseShort(a.in_use)}
                         </span>
+                      )}
+                      {missingCopies(a) && (
+                        <span className="badge warn" title={missingCopies(a)?.text}>{missingCopies(a)?.label}</span>
                       )}
                       {a.copies.some((c) => c.filename_problem) && (
                         <span className="badge warn" title="See copy details for the affected paths">incompatible filename</span>

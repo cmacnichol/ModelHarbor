@@ -95,7 +95,9 @@ def seed_from_config(session: Session, settings: Settings) -> int:
 
 
 def copy_count(session: Session, tier: Tier) -> int:
-    query = select(func.count()).select_from(Copy).where(Copy.tier_id == tier.id)
+    """The copies on the tier: not the records of those marked missing, which have no file."""
+    query = select(func.count()).select_from(Copy).where(
+        Copy.tier_id == tier.id, Copy.state != CopyState.missing)
     return session.scalar(query) or 0
 
 
@@ -222,7 +224,7 @@ def _set_read_only_agents(session: Session, tier: Tier, agent_ids: set[int]) -> 
 def _check_archive(session: Session, tier: Tier) -> None:
     # A superseded revision has its own artifact id, even under the same alias.
     affected = set(session.scalars(select(Copy.artifact_id).where(
-        Copy.tier_id == tier.id).with_for_update()))
+        Copy.tier_id == tier.id, Copy.state != CopyState.missing).with_for_update()))
     if not affected:
         return
     covered = session.scalars(select(Copy.artifact_id).join(Tier).where(
@@ -283,7 +285,7 @@ def delete_tier(session: Session, tier: Tier, *, force: bool = False,
                         "finish first", conflict=True)
     if force:
         _check_archive(session, tier)
-        session.execute(delete(Copy).where(Copy.tier_id == tier.id))
+    session.execute(delete(Copy).where(Copy.tier_id == tier.id))   # not forced: only missing ones
     # What remains refers to the tier only as history: finished jobs, scans and move requests,
     # found models it reported, and staging folders no agent will reach once it is gone; and
     # the read-only settings of its agents.

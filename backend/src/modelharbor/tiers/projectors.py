@@ -24,6 +24,7 @@ from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
     Copy,
+    CopyState,
     JobState,
     TransferJob,
 )
@@ -52,6 +53,11 @@ class Plan:
     refusals: list[str] = field(default_factory=list)
 
 
+def held(art: Artifact) -> list[Copy]:
+    """The copies that have files: one marked missing has none to remove."""
+    return [c for c in art.copies if c.state != CopyState.missing]
+
+
 def plan(session: Session, art: Artifact) -> Plan:
     p = Plan(art, projectors_to_choose(art))
     if art.removed:
@@ -64,7 +70,7 @@ def plan(session: Session, art: Artifact) -> Plan:
         return p
     if art.protected:
         p.refusals.append(f"{art.label} is protected: clear Protected first")
-    for copy in art.copies:
+    for copy in held(art):
         if problem := dispatch.copy_filename_problem(copy):
             p.refusals.append(f"cannot safely remove files on {copy.tier.name}: {problem}")
         p.shared[copy.id] = dispatch.listed_elsewhere(session, copy)
@@ -95,7 +101,7 @@ def choose(session: Session, art: Artifact, path: str, remove: list[str]) -> Pla
     if set(remove) != {f.path for f in gone}:
         raise ChoiceError(f"confirm the files that are removed: "
                           f"{', '.join(f.path for f in gone)}", 422)
-    for copy in art.copies:
+    for copy in held(art):
         _give_up(copy, gone, p.shared[copy.id])
     paths = {f.path for f in gone}
     if any(i in paths for i in art.include or ()):   # a download's exact paths, not a pattern

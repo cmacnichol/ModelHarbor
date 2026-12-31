@@ -568,7 +568,8 @@ def changed_copies(session: Session, job: TransferJob) -> list[Copy]:
     copies = session.scalars(select(Copy).where(Copy.tier_id == job.tier.id)).all()
     if job.op == "remove":   # a file another copy lists too is left where it is
         return [c for c in copies if c.artifact_id == own.id]
-    replaced = {c.id for c in jobq.replaced_copies(session, own, job.tier)}
+    replaced = {c.id for c in jobq.replaced_copies(session, own, job.tier)
+                if c.state != CopyState.missing}
     repair = job.op == jobq.REPAIR   # it writes only files its own copy does not have
     if repair:
         replaced = set()
@@ -630,7 +631,8 @@ def _same(path: str) -> str:
 
 def stale_after(session: Session, artifact: Artifact, tier: Tier, folder: str) -> list[str]:
     """Files only the older revisions this artifact replaces in place had."""
-    replaced = jobq.replaced_copies(session, artifact, tier)
+    replaced = [c for c in jobq.replaced_copies(session, artifact, tier)
+                if c.state != CopyState.missing]
     if not replaced:
         return []
     keep = {f.path for f in artifact.files} | shared_paths(
@@ -739,7 +741,7 @@ def hand_out_wait(session: Session, job: TransferJob,
         return "guard", f"waiting: {problem}"
     if job.op not in ("remove", jobq.TRIM):
         for old in jobq.replaced_copies(session, art, job.tier):
-            if problem := copy_filename_problem(old):
+            if old.state != CopyState.missing and (problem := copy_filename_problem(old)):
                 return "guard", f"waiting: older revision contains an {problem}"
     return w
 

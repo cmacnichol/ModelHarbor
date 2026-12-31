@@ -10,7 +10,7 @@ the user confirms.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -106,8 +106,8 @@ def preview(session: Session, ids: Sequence[int], idle_days: int = 14,
             return out
         changed = {x for x, i in labels.items() if i in chosen | follow}
         old, new = propose(()), propose(changed)
-        before = _next_pass(jobs, old, settings, labels, tiers)
-        after = _next_pass(jobs, new, settings, labels, tiers)
+        before = next_pass(jobs, old, settings, labels, tiers)
+        after = next_pass(jobs, new, settings, labels, tiers)
 
         for key, c in after.caused.items():
             had = before.caused.get(key)
@@ -130,14 +130,16 @@ class _Pass:
     withdrawn: list[TransferJob] = field(default_factory=list)
 
 
-def _next_pass(jobs: Sequence[TransferJob], proposal: Proposal, settings: auto.Automation,
-               arts: dict[str, int], tiers: dict[str, int]) -> _Pass:
+def next_pass(jobs: Sequence[TransferJob], proposal: Proposal, settings: auto.Automation,
+              arts: dict[str, int], tiers: dict[str, int],
+              ended: Collection[int] = ()) -> _Pass:
     """What `jobs.reconcile` would do with this proposal, by the same decisions, on a list of
-    job states instead of the jobs. tests/test_automatic.py compares the two."""
+    job states instead of the jobs. tests/test_automatic.py compares the two. The jobs `ended`
+    count as withdrawn before the pass (tiers/storage.py)."""
     out = _Pass()
     actions = {jobq.key_of(a, arts, tiers): a for a in proposal.actions}
     last = {(j.op, j.artifact_id, j.tier_id): j for j in jobs}
-    state = {key: j.state for key, j in last.items()}
+    state = {key: JobState.cancelled if j.id in ended else j.state for key, j in last.items()}
 
     def decide(action: Action) -> jobq.Decision:
         return jobq.decide(action, state.get(jobq.parent_key(action, arts, tiers)), settings)
@@ -145,7 +147,7 @@ def _next_pass(jobs: Sequence[TransferJob], proposal: Proposal, settings: auto.A
     for job in jobs:
         key = (job.op, job.artifact_id, job.tier_id)
         action = actions.get(key)
-        if not jobq.reviewed(job) or (
+        if job.id in ended or not jobq.reviewed(job) or (
                 job.op == "copy" and jobq.source_wait(job, action, proposal) is not None):
             continue
         decision = decide(action) if action is not None else None

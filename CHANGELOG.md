@@ -54,6 +54,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - On macOS and Linux, an agent measures once by itself how fast the drive under each tier reads, while nothing else uses the host. For that it writes a test file of 4 GB and deletes it again. The Agents page and the HTTP API show the figure, or why there is none, such as for a network share.
 - The service has a built-in local agent for its own machine, so one installation without host agents is enough to start.
 - A tier has a marker file, so a share that is not mounted is not mistaken for an empty tier.
+- When a tier's drive or share was replaced or erased, **Storage replaced** on the Tiers page shows which models have no other copy and what will be copied back, then marks the lost copies missing so the models are put back. It deletes no file.
 - Host agents have to speak protocol 5: [which agents work with which service](docs/releasing.md#which-agents-work-with-which-service).
 
 ### See what the engines use

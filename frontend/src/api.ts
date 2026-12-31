@@ -613,7 +613,8 @@ export interface Tier {
   agent_id: number | null; // the host agent that does this tier's file work
   agent: string | null; // its name
   agent_warning: string | null; // it does not reach the tier, or is not connected
-  marker_written: boolean; // the tier marker is in the tier's model folder
+  marker_written: boolean; // the tier marker was written
+  marker_lost?: boolean; // the local agent no longer finds it: Write marker is offered again
   access_error: string | null; // a failed read or write check of the agent doing its file work
   has_agent: boolean; // an agent may write this tier now: imports and downloads run
   can_scan: boolean; // an agent may read this tier now: a scan runs (read-only is enough)
@@ -916,6 +917,30 @@ async function req<T>(path: string, init?: RequestInit, options: ReqOptions = {}
 const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 const enc = (repo: string) => repo.split("/").map(encodeURIComponent).join("/");
 
+// One copy that marking a tier's storage as replaced marks missing.
+export interface LostCopy {
+  artifact: string; // its label
+  artifact_id: number;
+  state: string;
+  bytes: number;
+  removed: boolean; // being removed from the library
+  local: boolean; // no source to download it from again
+  others: string[]; // tiers with a verified copy, hottest first
+  back: "now" | "approval" | "later" | "waits" | null; // what the next pass does for it
+  source: string | null;
+  note: string | null;
+}
+
+export interface StorageReplacedPreview {
+  tier: string;
+  allowed: boolean;
+  refusals: string[];
+  copies: LostCopy[]; // those with no other copy first
+  bytes_back: number; // copied back with no further approval
+  jobs_ended: string[];
+  token: string;
+}
+
 export const api = {
   // `type`: only models of that type; the assistant suggests none, so it is not a SearchFilter.
   search: (f: SearchFilters & { type?: TypeFilter }, limit = 40) => {
@@ -1085,6 +1110,10 @@ export const api = {
     return req<void>(`/api/tiers/${id}?${params}`, { method: "DELETE" });
   },
   removeTier: (id: number) => req<void>(`/api/tiers/${id}`, { method: "DELETE" }),
+  storageReplacedPreview: (id: number) => req<StorageReplacedPreview>(`/api/tiers/${id}/storage-replaced`),
+  // The user's confirmation; `token` names the preview it was shown.
+  storageReplaced: (id: number, confirm: string, token: string) =>
+    req<StorageReplacedPreview>(`/api/tiers/${id}/storage-replaced`, post({ confirm, token })),
   writeMarker: (id: number) => req<Tier>(`/api/tiers/${id}/marker`, { method: "POST" }),
   revisionHistory: (id: number) =>
     req<RevisionEntry[]>(`/api/catalog/artifacts/${id}/history`),

@@ -439,6 +439,7 @@ button.tag:hover { border-color: var(--accent); }
 .library-models .pick { margin: 0 8px 0 0; vertical-align: middle; accent-color: var(--accent); }
 .set-automatic { border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 6px; padding: 8px 12px; background: var(--panel); }
 .set-automatic p { margin: 6px 0; }
+.lost-copies { max-height: 12em; overflow-y: auto; margin: 4px 0; padding-left: 18px; overflow-wrap: anywhere; }
 .set-automatic-models { max-height: 7.5em; overflow-y: auto; }
 .set-automatic-preview { max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
 .library-models .repo { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; margin-top: 3px; }
