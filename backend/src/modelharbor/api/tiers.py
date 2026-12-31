@@ -9,18 +9,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from modelharbor.agent import executor
 from modelharbor.api import deps
+from modelharbor.api.jobs import wake
 from modelharbor.catalog import limits
 from modelharbor.catalog.models import Agent, Copy, CopyState, Tier, utcnow
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.tiers import access, dispatch, roots, space
+from modelharbor.tiers import access, dispatch, roots, space, storage
+from modelharbor.tiers.jobs import reconcile
 from modelharbor.tiers.policy import OCCUPYING, Trigger, evaluate, past_high_water
 from modelharbor.tiers.state import artifact_views, copy_routing, tier_spec, tier_specs
 from modelharbor.tiers.store import (
@@ -100,7 +102,10 @@ class TierOut(BaseModel):
     agent_id: int | None    # the host agent that does this tier's file work
     agent: str | None       # its name
     agent_warning: str | None  # it does not reach the tier, or is not connected
-    marker_written: bool    # the tier marker is in the tier root
+    marker_written: bool    # the tier marker was written
+    # The local agent does not find it in the model folder any more, and the tier has no
+    # verified copy, so Write marker writes it again.
+    marker_lost: bool = False
     # A failed read or write check of the agent that does this tier's file work now
     # ("Write failed: Permission denied"); jobs that need that access wait.
     access_error: str | None
@@ -308,6 +313,19 @@ def _storage_warning(session: Session, tier: Tier) -> str | None:
             "marker from the folder that is not this tier's")
 
 
+def _verified(session: Session, tier: Tier) -> list[Copy]:
+    return list(session.scalars(select(Copy).where(
+        Copy.tier_id == tier.id, Copy.state == CopyState.verified)))
+
+
+def _marker_lost(session: Session, tier: Tier, cfg: Settings) -> bool:
+    info = tier.local_access or {}
+    return (tier.local_agent and tier.marker_written is not None
+            and info.get("reached") is False and info.get("read") is not False
+            and access.read_only(tier, None) is None
+            and roots.local_root(tier, cfg) is not None and not _verified(session, tier))
+
+
 @router.get("", response_model=list[TierOut])
 def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
     rows = list_tiers(session)
@@ -349,6 +367,7 @@ def tiers(session: SessionDep, cfg: SettingsDep) -> list[TierOut]:
             local_agent=t.local_agent, agent_id=t.agent_id,
             agent=t.agent.name if t.agent else None, agent_warning=warning,
             marker_written=t.marker_written is not None,
+            marker_lost=_marker_lost(session, t, cfg),
             access_error=dispatch.access_error(t, cfg),
             has_agent=dispatch.tier_has_agent(t, cfg),
             can_scan=dispatch.tier_can_scan(t, cfg),
@@ -413,8 +432,7 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
         raise HTTPException(409, f"the local agent {roots.no_root_text(tier)}")
     if not _is_dir(base):
         raise HTTPException(409, f"the root of {tier.name} is not there: {base}")
-    verified = session.scalars(select(Copy).where(
-        Copy.tier_id == tier.id, Copy.state == CopyState.verified)).all()
+    verified = _verified(session, tier)
     if not _is_dir(root):
         if verified:
             raise HTTPException(409, f"the folder of {tier.name} is not there: {root}; the "
@@ -434,9 +452,91 @@ def write_marker(tier_id: int, session: SessionDep, cfg: SettingsDep) -> TierOut
         executor.write_marker(root, tier.marker_id or "", tier.name)
     except OSError as e:
         raise HTTPException(409, f"the marker could not be written: {e}") from e
+    if _marker_lost(session, tier, cfg):
+        tier.local_access = None   # the local agent looks again
     tier.marker_written = utcnow()
     session.commit()
     return next(t for t in tiers(session, cfg) if t.id == tier_id)
+
+
+class LostCopyOut(BaseModel):
+    artifact: str                 # its label
+    artifact_id: int
+    state: str                    # now, before it is marked missing
+    bytes: int
+    removed: bool                 # being removed from the library: nothing brings it back
+    local: bool                   # no source to download it from again
+    others: list[str]             # tiers with a verified copy, hottest first; empty: no other
+    # What the next pass does for it: "now" (no further approval), "approval" (a job is
+    # proposed), "later" (`note` says why), "waits" (`note` says for what), or null: no rule
+    # asks for it, so it comes back when it is requested or used.
+    back: Literal["now", "approval", "later", "waits"] | None
+    source: str | None            # the tier it is copied from; null: the model's source
+    note: str | None
+
+
+class StorageReplacedOut(BaseModel):
+    """What marking a tier's storage as replaced does, and why it is refused now
+    (docs/tiering.md, "Storage that was replaced"). The confirmation shows exactly this."""
+
+    tier: str
+    allowed: bool
+    refusals: list[str]
+    copies: list[LostCopyOut]     # marked missing; those with no other copy first
+    bytes_back: int               # copied back with no further approval
+    jobs_ended: list[str]         # jobs on the files that are gone, and failed copies
+    token: str                    # names this preview; the confirmation sends it
+
+
+class StorageReplacedIn(BaseModel):
+    confirm: str                  # the tier's name, as the confirmation showed it
+    token: str
+
+
+def _storage_out(p: storage.Plan) -> StorageReplacedOut:
+    def lost(x: storage.Lost) -> LostCopyOut:
+        art, back = x.copy.artifact, x.back
+        return LostCopyOut(
+            artifact=art.label, artifact_id=art.id, state=x.state,
+            bytes=art.total_bytes or 0, removed=art.removed, local=art.source == "local",
+            others=x.others, back=back.start if back else "waits" if x.waits else None,
+            source=back.action.source_tier if back else None,
+            note=back.note if back else x.waits)
+
+    return StorageReplacedOut(
+        tier=p.tier.name, allowed=not p.refusals, refusals=p.refusals,
+        copies=[lost(x) for x in p.copies], bytes_back=p.bytes_back,
+        jobs_ended=p.ended_text, token=p.token)
+
+
+@router.get("/{tier_id}/storage-replaced", response_model=StorageReplacedOut)
+def storage_replaced_preview(tier_id: int, session: SessionDep,
+                             cfg: SettingsDep) -> StorageReplacedOut:
+    """What marking the tier's storage as replaced would do: the copies marked missing, those
+    of models with no verified copy on another tier first, and what is copied back; or why it
+    is refused. Changes nothing."""
+    return _storage_out(storage.plan(session, _get(session, tier_id), cfg.policy.idle_days))
+
+
+@router.post("/{tier_id}/storage-replaced", response_model=StorageReplacedOut)
+def storage_replaced(tier_id: int, body: StorageReplacedIn, request: Request,
+                     session: SessionDep, cfg: SettingsDep) -> StorageReplacedOut:
+    """The user confirmed that the tier's storage was replaced or emptied: its copies are
+    marked missing and every assignment stays, so the rules copy the models back. No file is
+    deleted. `409` while a job or scan runs on the tier, or when the preview named by `token`
+    is out of date; with nothing left to mark, it changes nothing."""
+    tier = _get(session, tier_id)
+    if body.confirm != tier.name:
+        raise HTTPException(422, f"confirm with the tier's name, {tier.name}")
+    try:
+        out = _storage_out(storage.replaced(session, tier, body.token, cfg.policy.idle_days))
+    except TierError as e:
+        session.rollback()
+        raise _error(e) from e
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return out
 
 
 def _is_dir(path: str | Path) -> bool:

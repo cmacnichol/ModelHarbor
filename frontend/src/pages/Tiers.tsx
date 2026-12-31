@@ -7,6 +7,7 @@ import {
 
 import { removalPrompt } from "../tierRemoval";
 import { opText } from "../transfers";
+import StorageReplaced from "../components/StorageReplaced";
 
 const KINDS = ["manual", "schedule", "watermark", "demand", "idle"] as const;
 
@@ -374,6 +375,7 @@ export default function Tiers({ onTiers }: { onTiers: (tiers: Tier[]) => void })
   const [error, setError] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [replacing, setReplacing] = useState<number | null>(null); // the tier whose storage was replaced
   const [tierError, setTierError] = useState<string | null>(null);
   const [agents, setAgents] = useState<HostAgent[]>([]);
   const [pingS, setPingS] = useState(15);
@@ -572,7 +574,7 @@ export default function Tiers({ onTiers }: { onTiers: (tiers: Tier[]) => void })
                   {t.access_error}
                 </div>
               )}
-              {t.local_agent && t.local_root && !t.marker_written && (
+              {t.local_agent && t.local_root && (!t.marker_written || t.marker_lost) && (
                 <div className="small row">
                   <span className="warn-text">No tier marker in the model folder.</span>
                   <button onClick={() => marker(t)} disabled={editing !== null}
@@ -620,7 +622,15 @@ export default function Tiers({ onTiers }: { onTiers: (tiers: Tier[]) => void })
                           "Forget this tier only if every copy is verified on a separate archive tier"}>
                   Force Remove
                 </button>
+                <button onClick={() => setReplacing(t.id)} disabled={editing !== null || replacing !== null}
+                        title="Its drive or share was replaced or erased: mark its copies missing, so the models are put back">
+                  Storage replaced…
+                </button>
               </div>
+              {replacing === t.id && (
+                <StorageReplaced tier={t} onCancel={() => setReplacing(null)}
+                                 onDone={() => { setReplacing(null); setProposal(null); void reload(); }} />
+              )}
             </div>
           );
         })}

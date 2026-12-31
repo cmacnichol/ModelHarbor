@@ -202,6 +202,9 @@ def matching_copies(session: Session, tier_name: str | None, folder: str | None,
                 if where and folder.startswith(where + "/") and any(
                     f.path.lower().startswith(folder[len(where) + 1:] + "/")
                     for f in c.artifact.files)]
+    # One marked missing is what the engine has only when no other copy is recorded there.
+    gone = {c.artifact_id for c, _ in copies if c.state == CopyState.missing}
+    hits = [a for a in hits if a.id not in gone] or hits
     if file and len(hits) > 1:
         named = [a for a in hits if any(f.path.lower() == file.lower() for f in a.files)]
         hits = named or hits

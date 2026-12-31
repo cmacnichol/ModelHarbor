@@ -127,6 +127,7 @@ A file changed without a change of size is not found this way. A transfer job th
 |---|---|---|
 | A model's files are gone from every tier | You removed the model | **Remove model** again. Its jobs find no file and end |
 | Its files are gone from a hotter tier only | That copy was removed | Assign the model to the colder tier that has it. When the removal job is done, assign it back if you want it there |
+| A whole tier is empty, or most of its files are gone, and you did not remove them | Its storage was replaced or erased | **Storage replaced** on that tier's card on the Tiers page: it marks **every** copy on the tier missing and puts the models back. Then write the tier marker again ([tiering.md](../tiering.md#storage-that-was-replaced)). Where files are left, **Scan** the tier afterwards to import them |
 | Its files have other sizes | An update was applied | **Check now**, then **Update** in the Library: it downloads the newer revision again and replaces the files on every tier |
 | Files no copy covers | You downloaded or imported a model | **Scan** the tier in the Library and import what it finds ([tiering.md](../tiering.md#importing-models-already-on-a-tier)). Notes and tags written since are lost |
 | The Library says **removing** for a model you have brought back | You downloaded or imported it again | Before any agent runs, move its folder out of the tier's folder: the files would be deleted. When the removal jobs are done, move it back, scan and import |
