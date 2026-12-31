@@ -34,7 +34,8 @@ def test_type_filter(tmp_path):
         kind = page.get_by_label("Model type")
         expect(kind).to_have_value("any")
         assert kind.locator("option").all_text_contents() == [
-            "Any type", "Text", "Embedding", "Reranker", "Image", "Video", "Audio"]
+            "Any type", "Text", "Embedding", "Reranker", "Image", "Video", "Speech",
+            "Transcription", "Audio"]
         expect(page.get_by_text("any-model")).to_be_visible()
         expect(page.get_by_text(NOTE)).to_have_count(0)
 
