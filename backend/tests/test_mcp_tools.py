@@ -15,6 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_automation import _add, _call, env  # noqa: F401
 from test_downloads import REV2, Hub
+from test_type_filter import _source
 
 from modelharbor.agent.local import Worker
 from modelharbor.agent.spec import PROTOCOL
@@ -170,6 +171,44 @@ def test_search_and_source_model_read_the_source(env, hub):  # noqa: F811
     assert [v["key"] for v in model["variants"]] == ["Q4", "Q8"]
     assert model["license"] == "mit" and model["card"].startswith("# m")
     assert len(model["card"]) == 40 and model["card_truncated"]
+
+
+def test_search_models_with_a_type_lists_only_that_type(env):  # noqa: F811
+    client, _, _ = env
+    client.app.state.hf = _source(
+        ("chat", "text-generation", ["gguf"], 90, 1), ("plain", None, ["gguf"], 80, 1),
+        ("clip", "text-to-video", ["gguf"], 70, 1), ("paint", "text-to-image", ["gguf"], 60, 1),
+        ("say", "text-to-speech", ["gguf"], 50, 1))
+    server = build(client)
+
+    def found(**args) -> list[tuple[str, str]]:
+        return [(m["repo"], m["model_type"])
+                for m in _call(server, "search_models", query="", **args)]
+
+    assert found(type="video") == [("org/clip", "video")]
+    assert found(type="speech", format="gguf") == [("org/say", "speech")]
+    assert found(type="embedding") == []
+    assert len(found()) == len(found(type="any")) == 5
+
+
+def test_search_models_sends_a_type_only_when_one_is_chosen(env, hub):  # noqa: F811
+    client, _, _ = env
+    seen: list[httpx.Request] = []
+    client.event_hooks = {"request": [seen.append], "response": []}
+    server = build(client)
+    _call(server, "search_models", query="m")
+    _call(server, "search_models", query="m", type="any")
+    assert [dict(r.url.params) for r in seen] == [{"q": "m", "format": "any", "limit": "10"}] * 2
+
+
+@pytest.mark.parametrize("kind", ["other", "unknown", "music", ""])
+def test_search_models_refuses_a_type_that_is_not_offered(env, hub, kind):  # noqa: F811
+    client, _, _ = env
+    seen: list[httpx.Request] = []
+    client.event_hooks = {"request": [seen.append], "response": []}
+    with pytest.raises(ToolError, match="type"):
+        asyncio.run(build(client).call_tool("search_models", {"query": "m", "type": kind}))
+    assert seen == []   # refused before anything is asked
 
 
 # ------------------------------------------------------------------ set_engine_support

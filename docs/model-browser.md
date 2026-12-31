@@ -106,6 +106,7 @@ The Hub matches one task per search (checked 2026-12-23), so a type runs one sea
 - **The badge's mapping decides what is listed**, not the task searched for. A repository whose task field says another type is dropped, so a reranker with an embedding task is under Reranker and not under Embedding. In a family, only the members of that type are listed.
 - The size limit applies after the merge and before the result count is cut, as without a type. At most the first 120 repositories of the type have their sizes read (one request each), so a low limit can show fewer results than exist.
 - A repository that names no task, in its task field or its source tags, cannot be found this way (but for the `mlx-audio` tag), and the page says so while a type is chosen. The base model is not asked.
+- The MCP tool `search_models` takes the same `type`, `any` by default, with the same limits; its description tells the client about them.
 - The assistant's plain-language search suggests no type: confirming its filters sets the type back to Any.
 
 ## Download
