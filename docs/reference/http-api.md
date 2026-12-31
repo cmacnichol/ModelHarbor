@@ -2575,6 +2575,7 @@ The last update check (docs/tiering.md, "Updates").
 | `suggested_table` | string \| null | no |  |
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
+| `separate_files` | integer | no | `0` |
 | `engines` | list[string] | no | `[]` |
 | `library_format` | string \| null | no |  |
 

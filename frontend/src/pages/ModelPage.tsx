@@ -13,6 +13,7 @@ import VariantPicker from "../components/VariantPicker";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
+import { separateFilesText } from "../separateFiles";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
@@ -145,6 +146,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   const chosenVariant = useMemo(() => variants.find((v) => v.id === chosen) ?? null, [variants, chosen]);
   // The table that makes the chosen variant what it is shown as (null: it takes none).
   const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
+
+  const separateFiles =
+    chosenVariant && separateFilesText(chosenVariant.separate_files, gb(chosenVariant.total_bytes));
 
   async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
     setBusy(label);
@@ -335,6 +339,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                 </div>
+                {separateFiles && <p className="small warn-text">{separateFiles}</p>}
                 {(chosenVariant.tables?.length ?? 0) > 0 && (
                   <label className="table-choice small">
                     Companion table

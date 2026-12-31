@@ -266,6 +266,7 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
                     for p in v.projectors
                     for with_p in [total - (v.projectors[0].size or 0) + (p.size or 0)]],
         projector=v.projectors[0].path if v.projectors else None,
+        separate_files=v.separate_files,
     )
 
 
