@@ -13,6 +13,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - Models for sound show as **Speech** (text to speech), **Transcription** (speech to text) or **Audio** (music and the rest), also most of those whose repository names no task, and can be searched for by each type. The update check corrects models already in the library.
 - When a GGUF repository also holds the original safetensors model, that can be picked too. It is never the one suggested.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
+- When a download would fetch several separate model files, the model page says so first, with their number and total size. They can be parts of one model or different models that share a quantization.
 - For models with projectors or companion tables, choose the one to download with them.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
 - See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
