@@ -416,6 +416,21 @@ def test_a_missing_copy_does_not_make_a_loaded_model_ambiguous(env):
         assert [x.id for x in matching_copies(session, "ssd", folder)] == [a]
 
 
+def test_an_engine_that_names_the_file_of_a_missing_copy_has_that_model(env):
+    """It still has it loaded after the storage was replaced; the other variant is back."""
+    a, b = _add("a", on=("ssd",)), _add("b", on=("ssd",))
+    with new_session() as session:
+        session.get(Artifact, b).folder = folder = session.get(Artifact, a).library_folder
+        for art, name in ((a, "a.gguf"), (b, "b.gguf")):
+            session.get(Artifact, art).files[0].path = name
+        for c in session.scalars(select(Copy)):
+            c.path = folder
+            c.state = CopyState.missing if c.artifact_id == a else CopyState.verified
+        session.commit()
+        for name, art in (("a.gguf", a), ("b.gguf", b)):
+            assert [x.id for x in matching_copies(session, "ssd", folder, name)] == [art]
+
+
 def test_a_tier_with_only_missing_copies_can_be_removed(env):
     client, _, _ = env
     _add("m", on=("ssd", "flash"))
