@@ -10,6 +10,9 @@ decides the figures:
   run. So only a job done in its first claim is timed; the others count in every other figure.
 - A job whose lease ran out before its result arrived finished when the agent was heard again,
   not when the work ended, so it is not timed either.
+- A job that kept files of the older revision an update replaces (`bytes_kept`) transferred
+  less than its size, and read the kept files too, so it has no speed. Its size and its time
+  count as any other's.
 - `bytes_total` is 0 when the artifact's size was not known.
 - A failed import that had written its registry entry leaves no job (jobs.drop_import_entry),
   so the failed imports that are stored are only the least there were.
@@ -43,6 +46,7 @@ class EndedJob:
     done: bool
     bytes: int | None        # None: the size was not known
     seconds: float | None    # None: not known, see `run_seconds`
+    kept: bool = False       # it left some of its files where they were: no speed
 
 
 @dataclass
@@ -107,7 +111,7 @@ def summarize(jobs: Iterable[EndedJob], tiers: dict[int, tuple[str, int]]) -> li
         sizes = [j.bytes for j in done if j.bytes is not None]
         times = [j.seconds for j in done if j.seconds is not None]
         speeds = [j.bytes / j.seconds for j in done
-                  if j.bytes and j.seconds] if op in MOVES_DATA else []
+                  if j.bytes and j.seconds and not j.kept] if op in MOVES_DATA else []
         incomplete = op == "import"
         out.append(TransferGroup(
             op=op, source_tier_id=source,
@@ -134,7 +138,7 @@ def transfer_stats(session: Session, days: int = DEFAULT_DAYS,
     since = now - dt.timedelta(days=days) if days else None
     j = TransferJob
     query = select(j.op, j.source_tier_id, j.tier_id, j.state, j.bytes_total, j.attempts,
-                   j.started, j.finished, j.claim_id, j.lease_until,
+                   j.started, j.finished, j.claim_id, j.lease_until, j.bytes_kept,
                    (j.detail == FINISHED_LATE).label("late")).where(
         j.state.in_((JobState.done, JobState.failed)))
     if since is not None:
@@ -144,6 +148,7 @@ def transfer_stats(session: Session, days: int = DEFAULT_DAYS,
         done=r.state == JobState.done, bytes=r.bytes_total or None,
         seconds=run_seconds(attempts=r.attempts, started=r.started, finished=r.finished,
                             claim_id=r.claim_id, lease_until=r.lease_until, late=bool(r.late)),
+        kept=bool(r.bytes_kept),
     ) for r in session.execute(query)]
     tiers = {t.id: (t.name, t.level) for t in session.execute(
         select(Tier.id, Tier.name, Tier.level))}

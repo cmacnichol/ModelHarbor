@@ -549,6 +549,9 @@ class TransferJob(Base):
     detail: Mapped[str | None] = mapped_column(String(500))  # wait reason, step or error
     bytes_total: Mapped[int] = mapped_column(BigInteger, default=0)
     bytes_done: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Bytes of unchanged files an update's copy or download left where they were, as the
+    # agent's last result said (JobResult.bytes_kept). Empty: none.
+    bytes_kept: Mapped[int | None] = mapped_column(BigInteger)
     attempts: Mapped[int] = mapped_column(default=0)
     created: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)
     started: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)

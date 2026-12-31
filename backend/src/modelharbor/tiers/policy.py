@@ -154,6 +154,9 @@ class ArtifactView:
     # Tier -> bytes of the files its copy has that the lock no longer lists: the projectors
     # the user gave up, whose removal the choice approved (rule `projector`).
     extras: dict[str, int] = field(default_factory=dict)
+    # Tier -> bytes of the files a copy of this artifact there keeps, because the older revision
+    # it replaces in place has them unchanged (tiers/reuse.py). They take no further room.
+    kept: dict[str, int] = field(default_factory=dict)
     # In use only because a front door has it loaded, and the user retired it or removed the
     # model: its serving copy may go, once the front door released it (tiers/release.py).
     releasable: bool = False
@@ -310,8 +313,30 @@ class _Planner:
         return seen
 
     # ------------------------------------------------------------ helpers
+    def _older_there(self, alias: str, tier: str) -> set[str]:
+        """The older revisions of `alias` on `tier` with files a copy of it there keeps."""
+        if not self.arts[alias].kept.get(tier):
+            return set()
+        return {x for x in self.present[tier]
+                if x in self.arts and self.arts[x].replaced_by == alias}
+
+    def _takes(self, alias: str, tier: str, among: AbstractSet[str] | None = None) -> int:
+        """Bytes a copy of `alias` takes on `tier` beside what is there: all of it, but for
+        the files it keeps of an older revision there. `among` limits what counts as there."""
+        a = self.arts[alias]
+        older = self._older_there(alias, tier)
+        shared = older if among is None else older & among
+        return max(0, a.bytes - a.kept[tier]) if shared else a.bytes
+
+    def _update_keeps(self, alias: str, tier: str) -> bool:
+        """An older revision whose files a copy of the newer one, there or on its way, keeps:
+        taking it off to make room would make that copy need them again."""
+        new = self.arts[alias].replaced_by
+        return (new in self.arts and new in self.present[tier]
+                and alias in self._older_there(new, tier))
+
     def _usage(self, tier: str) -> int:
-        return sum(self.arts[a].bytes + self.arts[a].extras.get(tier, 0)
+        return sum(self._takes(a, tier) + self.arts[a].extras.get(tier, 0)
                    for a in self.present[tier] if a in self.arts)
 
     def _usage_all(self) -> dict[str, int]:
@@ -451,6 +476,7 @@ class _Planner:
             self.arts[a] for a in self.present[tier]
             if a not in keep and (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, tier) not in self.adding and self.removal_guard(a, tier) is None
+            and not self._update_keeps(a, tier)
             and not (tier == self.hot and a in self.hot_keep)
             # With an archive tier, a current artifact leaves the serving tier only for a
             # verified copy on a ready tier: never to live on the archive alone.
@@ -540,8 +566,15 @@ class _Planner:
                 # Relief the tier needs anyway is plain pressure and does not wait for this
                 # promotion; only the further removals are made for it.
                 self.make_room(tier, high, keep, "pressure")
-                fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
+                need = min(need, self._takes(alias, tier))
+                fits = self.make_room(tier, high - need, keep | self._older_there(alias, tier),
+                                      "pressure", enables=alias)
+                if not fits and 0 < need < a.bytes:
+                    # Not beside the older revision: in its place, with every file.
+                    need = a.bytes
+                    fits = self.make_room(tier, high - need, keep, "pressure", enables=alias)
             else:
+                need = min(need, self._takes(alias, tier))
                 fits = self._usage(tier) + need <= high
             if not fits:
                 self._block("copy", alias, tier, rule,
@@ -573,6 +606,8 @@ class _Planner:
             return "being copied there in this evaluation"
         if tier == self.hot and alias in self.hot_keep:
             return "wanted there by the demand rule"
+        if self._update_keeps(alias, tier):
+            return "its update keeps files of it"
         if a.policy != "cached" and not a.superseded:
             return f"policy is {a.policy}"
         if tier == self.hot and self.archive is not None and not a.superseded \
@@ -681,13 +716,13 @@ class _Planner:
         if high is None or not self.may_evict:
             return set(ranked)
         counted = {x for x in self.present[self.hot] if self._stays_hot(x)}
-        used = sum(self.arts[x].bytes for x in counted)
+        used = sum(self._takes(x, self.hot, counted) for x in counted)
         chosen: set[str] = set()
         for alias in ranked:
             if not self._promotable(alias):
                 continue
             need = [x for x in self._with_deps(alias) if x not in counted]
-            size = sum(self.arts[x].bytes for x in need)
+            size = sum(self._takes(x, self.hot, counted) for x in need)
             if used + size > high:
                 continue
             counted.update(need)
@@ -722,6 +757,8 @@ class _Planner:
                 continue
             if (a.alias, self.hot) in self.adding or a.alias in self.hot_keep:
                 continue   # being promoted, or wanted there by the demand rule
+            if self._update_keeps(a.alias, self.hot):
+                continue   # a copy of the newer revision replaces it in place
             since = self._last_active(a)
             if since is None:
                 self.take_off(a.alias, "idle", "never used")
@@ -822,6 +859,7 @@ class _Planner:
             self.arts[a] for a in self.present[self.hot]
             if (self.arts[a].policy == "cached" or self.arts[a].superseded)
             and (a, self.hot) not in self.adding and a not in self.hot_keep
+            and not self._update_keeps(a, self.hot)
             and self._held(a, self.hot) is None and self._required(a, self.hot) is None
         ]
         floor = dt.datetime.min.replace(tzinfo=dt.UTC)
@@ -845,16 +883,17 @@ class _Planner:
         """Why a copy of `a` does not fit on `tier`, or None. The archive takes copies up to
         its budget and the free space an agent reports; any other tier, up to high water.
         A partial copy of `a` there is counted already, and the new copy replaces its files."""
-        used = self._usage(tier) - (a.bytes if a.alias in self.present[tier] else 0)
+        need = self._takes(a.alias, tier)
+        used = self._usage(tier) - (need if a.alias in self.present[tier] else 0)
         if tier != self.archive:
             high = self._limit(tier, "high_water")
-            if high is not None and used + a.bytes > high:
+            if high is not None and used + need > high:
                 return f"not enough room on {tier} below the high-water mark"
             return None
-        planned = sum(self.arts[x].bytes for x, t in self.adding if t == tier)
+        planned = sum(self._takes(x, t) for x, t in self.adding if t == tier)
         room = archive_room(self.tier[tier], used, planned)
-        if room is not None and a.bytes > room[0]:
-            return archive_wait(tier, room, a.bytes)
+        if room is not None and need > room[0]:
+            return archive_wait(tier, room, need)
         return None
 
     def take_off(self, alias: str, rule: str, reason: str) -> bool:

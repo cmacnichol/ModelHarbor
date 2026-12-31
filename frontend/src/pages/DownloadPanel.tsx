@@ -224,7 +224,9 @@ export default function DownloadPanel({
           </p>
           {tooBig && (
             <p className="small warn-text wide">
-              This does not fit the tier's budget. The download will wait until there is room.
+              {oldCopies.includes(tier.name)
+                ? "This does not fit the tier's budget as a whole. The download will wait unless the files that changed fit."
+                : "This does not fit the tier's budget. The download will wait until there is room."}
             </p>
           )}
           {heldElsewhere && existing?.revision && variant.revision && (

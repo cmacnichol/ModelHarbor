@@ -53,6 +53,10 @@ from modelharbor.agent.transfer import FileSpec
 # A tier report may carry `read_speed`, `read_speed_at` and `read_speed_why` (read_speed.py,
 # issue 366). No new version: an agent that sends none has not measured, and a service that
 # does not know them has no `GET /api/agent/read-test` either, so the agent measures nothing.
+# A copy or download's description may carry `reuse`, the unchanged files of the older revision
+# it replaces in place, and its result `bytes_kept`, the size of those the agent kept (issue
+# 320). No new version: an agent that does not know the field transfers every file, and one
+# that sends no `bytes_kept` kept none.
 PROTOCOL = 5
 MIN_PROTOCOL = 5
 SCAN, IMPORT, VIEWS = "scan", "import", "views"
@@ -134,6 +138,9 @@ class JobSpec:
     # An import: lock paths whose file another copy on the tier needs where it is. They
     # are copied into `dest`, never moved (protocol 4).
     keep: list[str] = field(default_factory=list)
+    # A copy or download that replaces an older revision in place: lock path -> the sha256 the
+    # file already in `dest` must have to be kept there instead of transferred again.
+    reuse: dict[str, str] = field(default_factory=dict)
     # The artifact's alias, so the fresh engine read also finds a model
     # an engine started through `modelharbor-agent ready <alias>` (no folder to match).
     alias: str | None = None
@@ -174,6 +181,7 @@ class JobSpec:
             folders={str(k): str(v) for k, v in (data.get("folders") or {}).items()},
             on_disk={str(k): str(v) for k, v in (data.get("on_disk") or {}).items()},
             keep=[str(p) for p in data.get("keep") or []],
+            reuse={str(k): str(v) for k, v in (data.get("reuse") or {}).items()},
             alias=None if data.get("alias") is None else str(data["alias"]),
             v=int(data.get("v", PROTOCOL)),
             guard_serving=bool(data.get("guard_serving")),
@@ -199,6 +207,9 @@ class JobResult:
     # agent that sends neither has its failures wait for the user.
     temporary: bool = False
     retry_after: float | None = None
+    # A copy or download: the bytes of `reuse` files it left where they are. In a release for
+    # too little free space, those it counted as staying when it worked out the space needed.
+    bytes_kept: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -210,7 +221,8 @@ class JobResult:
                    bytes_done=int(data.get("bytes_done") or 0),
                    found_hashes=_hash_map(data.get("found_hashes")),
                    temporary=data.get("temporary") is True,
-                   retry_after=_seconds(data.get("retry_after")))
+                   retry_after=_seconds(data.get("retry_after")),
+                   bytes_kept=max(0, int(data.get("bytes_kept") or 0)))
 
 
 def _seconds(value: Any) -> float | None:
