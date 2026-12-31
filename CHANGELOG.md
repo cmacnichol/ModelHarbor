@@ -4,7 +4,7 @@ What each release of ModelHarbor contains, for the people who use it. Terms are 
 
 ## Unreleased
 
-This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.0.0rc4, 1.0.0rc5 and 1.0.0rc6 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
+This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.0.0rc4, 1.0.0rc5, 1.0.0rc6 and 1.0.0rc7 are candidates for it, tagged to be tried first. ModelHarbor is meant for one person running local models on a self-hosted setup: one inference host, optional network storage, and any number of machines that hold model files.
 
 ### Find and download models
 
@@ -61,7 +61,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash, Basalt and mlx-serve have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
 - The Engines page says when oMLX has not listed a new copy after looking again. It does not wait for a model oMLX cannot list, one with no `config.json` at the top, such as some image models.
-- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist, with the context length each states, and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
+- [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist, with the context length and model type each states, and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 - The Engines page shows the address clients use as you typed it in an engine's settings. For an engine behind Berth it shows Berth's.
@@ -88,7 +88,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - One inference host and one serving tier.
 - No user accounts or roles. With neither an admin token nor sign-in, whoever reaches the service can use all of it. Reads stay open even with them.
 - Hugging Face is the only source, and gated repositories are untested.
-- An update transfers only the files that changed, and needs room only for those. This was tested on Linux, not yet on Windows, macOS or a network share; an older agent still transfers every file.
+- An update transfers only the files that changed, and needs room only for those. This was tested on local folders, not yet on a network share; an older agent still transfers every file.
 - Free space is measured and shown, but the rule that makes room on the serving tier counts the budget you set, not the drive.
 - The read speed of a drive is measured on Linux and macOS. On Windows there is none.
 - On macOS, recovery from a network share that stops answering during a transfer is not verified. On Linux it is, but a copy that was writing can stay stuck until the share is back, and then starts over by itself.
