@@ -167,6 +167,8 @@ def wait(session: Session, job: TransferJob) -> tuple[JobWait, str] | None:
     if (serving and (removes or changed)
             and (why := engines.front_door_silent(session))):
         return "guard", f"waiting: {why}"   # the fresh read would release the job
+    if (serving and (removes or changed) and (why := engines.others_unknown(session))):
+        return "turn", f"waiting: {why}"    # so would it here, and a coming report ends it
     if removes:
         return None  # the planner checks the remaining removal guards at claim time
     why = _in_use(session, job, replaced, shared if serving else [])

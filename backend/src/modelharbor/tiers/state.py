@@ -24,7 +24,13 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import GB
 from modelharbor.tiers import access, release, reuse
-from modelharbor.tiers.engines import counted, reported_twice, workload_use
+from modelharbor.tiers.engines import (
+    counted,
+    front_doors,
+    holder,
+    reported_twice,
+    workload_use,
+)
 from modelharbor.tiers.policy import ArtifactView, TierSpec
 from modelharbor.tiers.store import list_tiers
 
@@ -47,11 +53,12 @@ def reported_space(session: Session, tier: Tier) -> tuple[int | None, int | None
 def unknown_load(session: Session) -> str | None:
     """The single serving tier is the only place engines read models (issue 181).
     An unidentified load guards that tier without attributing use to any artifact."""
-    row = session.execute(select(EngineState.engine, EngineState.model).where(
+    row = session.scalars(select(EngineState).where(
         EngineState.loaded.is_(True), EngineState.artifact_id.is_(None),
         counted(EngineState.agent_id)).order_by(EngineState.id).limit(1)).first()
     if row:
-        return f"{row.engine} has an unknown loaded model ({row.model}) on the serving tier"
+        return (f"{holder(row, set(front_doors(session)))} has an unknown loaded model "
+                f"({row.model}) on the serving tier")
     return None
 
 
@@ -109,13 +116,14 @@ def in_use_reasons(session: Session,
         add(i, InUse("loaded", "an engine"))
     # Engines' reports (docs/host-agent.md, step 10), by any agent, quiet ones included;
     # not those of an agent refused for its protocol (engines.counted), nor a load the
-    # engine's front door reports too, with the drafts it uses.
-    twice = reported_twice(session)
+    # engine's front door reports too, with the drafts it uses. A model a front door did not
+    # load is here as well: it does not say which drafts that one uses.
+    twice, doors = reported_twice(session), set(front_doors(session))
     for row in session.scalars(select(EngineState).where(
             EngineState.loaded.is_(True), EngineState.scoped.is_not(True),
             counted(EngineState.agent_id))):
         if (row.agent_id, row.engine, row.artifact_id) not in twice:
-            add(row.artifact_id, InUse("loaded", row.engine))
+            add(row.artifact_id, InUse("loaded", holder(row, doors)))
     for artifact, reason in front_door_use(session):
         add(artifact.id, reason)
     for p in session.scalars(select(EngineProfile).where(

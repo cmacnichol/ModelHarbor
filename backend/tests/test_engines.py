@@ -327,8 +327,8 @@ def gguf_wrapper(tmp_path, folder, monkeypatch):
     links = {}
     is_link, resolve = Path.is_symlink, Path.resolve
 
-    def link(name, parent=folder):
-        target = parent / name
+    def link(name, parent=folder, into=""):
+        target, name = parent / name, f"{into}/{name}" if into else name
         target.touch()
         try:
             (wrapper / name).symlink_to(target)
@@ -345,13 +345,33 @@ def gguf_wrapper(tmp_path, folder, monkeypatch):
     return wrapper, link
 
 
-@pytest.mark.parametrize("case", ["single", "projector", "two", "broken", "outside",
-                                  "regular", "projector-only", "mixed"])
-def test_omlx_gguf_links(roots, tmp_path, case, monkeypatch):
+GGUF_FOUND = {"single": "chat.Q8.gguf", "projector": "chat.Q8.gguf",
+              "projector-named-after": "chat.Q8.gguf",
+              "split": "chat.Q8-00001-of-00002.gguf",
+              "split-table": "chat.Q8-00001-of-00002.gguf"}
+
+
+@pytest.mark.parametrize("case", [*GGUF_FOUND, "two", "broken", "outside", "regular",
+                                  "projector-only", "mixed", "part-missing", "split-and-one",
+                                  "split-not-a-part", "split-outside"])
+def test_omlx_gguf_links(roots, tmp_path, berth, case, monkeypatch):
     folder = roots["mac-ssd"] / "hf/owner/repo"
     folder.mkdir(parents=True)
     wrapper, link = gguf_wrapper(tmp_path, folder, monkeypatch)
-    if case != "projector-only":
+    if case == "projector-named-after":
+        link("chat.mmproj-f16.gguf")
+    if case.startswith("split") or case == "part-missing":
+        (wrapper / "split").mkdir()
+        if case != "part-missing":
+            link("chat.Q8-00001-of-00002.gguf", into="split")
+        link("chat-PLE-00002-of-00002.gguf" if case == "split-table" else
+             "chat.Q8-00002-of-00002.gguf", tmp_path if case == "split-outside" else folder,
+             into="split")
+        link("mmproj-model.gguf")
+        if case == "split-not-a-part":
+            link("other.gguf", into="split")
+    if case in {"split-and-one"} or not (
+            case.startswith("split") or case in {"projector-only", "part-missing"}):
         link("chat.Q8.gguf", tmp_path if case == "outside" else folder)
     if case in {"projector", "projector-only", "mixed"}:
         link("mmproj-model.gguf", tmp_path if case == "mixed" else folder)
@@ -366,9 +386,14 @@ def test_omlx_gguf_links(roots, tmp_path, case, monkeypatch):
     r = engines.read(engine("omlx"), roots, client(routes))
     m = only(r)
     assert m["loaded"]
-    expected = ("mac-ssd", "hf/owner/repo", "chat.Q8.gguf") if case in {
-        "single", "projector"} else (None, None, None)
+    expected = ("mac-ssd", "hf/owner/repo", GGUF_FOUND[case]) if case in GGUF_FOUND else (
+        None, None, None)
     assert (m["tier"], m["dir"], m["file"]) == expected
+    # The same folder as Berth names it, for a model it did not load (issue 321).
+    behind = berth(_state() | {"engines": [{"name": "omlx", "type": "omlx", "others": [
+        {"model": "chat", "path": str(wrapper)}]}]})["behind"]
+    assert behind[0]["others"] == [dict(zip(
+        ("model", "tier", "dir", "file"), ("chat", *expected), strict=True))]
 
 
 def test_omlx_reports_model_folder_and_nested_activity(roots):

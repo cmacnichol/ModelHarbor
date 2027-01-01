@@ -9,18 +9,38 @@ from a live one.
 from __future__ import annotations
 
 import datetime as dt
+import time
 
 import httpx
 import pytest
 from sqlalchemy import select
+from test_apply_updates import OLD
 from test_changing_files import TOKEN
 from test_release_loaded import Berth, World
 
+from modelharbor.agent import engines as engine_io
 from modelharbor.agent.engines import adapters
-from modelharbor.catalog.models import UsageHour, utcnow
+from modelharbor.agent.read_speed import engines_hold
+from modelharbor.catalog.models import (
+    Agent,
+    Artifact,
+    Copy,
+    CopyState,
+    Dependency,
+    DependencyKind,
+    EngineState,
+    EngineStatus,
+    JobState,
+    Tier,
+    TransferJob,
+    UsageHour,
+    utcnow,
+)
 from modelharbor.config import EngineConfig
 from modelharbor.db import new_session
-from modelharbor.tiers.engines import requests_since
+from modelharbor.tiers import jobs
+from modelharbor.tiers.engines import EngineReport, fresh_guard, record, requests_since
+from modelharbor.tiers.state import in_use_ids
 
 REV = "a" * 40
 OMLX = "http://127.0.0.1:9"
@@ -211,3 +231,316 @@ def test_an_engine_beside_berth_keeps_its_own_counts(scene):
     scene.installed()
     scene.total = 2
     assert scene.counted() == 2
+
+
+# ------------------------------------------------------------------ models Berth did not load
+def _engine(others, name: str = "omlx", **kw) -> dict:
+    return {"name": name, "kind": "multi-model", "type": "omlx", "reachable": True,
+            "others": others, **kw}
+
+
+def _other(path, model: str = "m-GGUF") -> dict:
+    return {"model": model, "path": None if path is None else str(path)}
+
+
+def _loaded(scene) -> dict:
+    return _other(scene.root / "ssd/hf/org/m-GGUF")
+
+
+def _try(scene, passes: int = 1) -> None:
+    """The agent's jobs, past any back-off, with no regular engine report."""
+    scene.worker._engines_read = time.monotonic()
+    for _ in range(passes):
+        with new_session() as session:
+            for job in session.scalars(select(TransferJob)):
+                job.not_before = None
+            session.commit()
+        scene.worker.tick()
+        while scene.agent is not None and scene.agent.once():
+            scene.worker.tick()
+
+
+def _held(scene, reason: str) -> bool:
+    job = scene.ssd_job()
+    assert reason in (job["detail"] or ""), job
+    return job["state"] == "queued" and scene.weights() == OLD
+
+
+@pytest.fixture
+def quiet(scene):
+    """No regular report but those the test asks for."""
+    scene.settings.agents.engine_interval_s = 3600
+    scene.berth.engines = [_engine([])]
+    return scene
+
+
+ACTIONS = ["update", "remove", "retire"]
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_the_fresh_read_sees_a_model_berth_did_not_load(quiet, action):
+    art = quiet.installed()
+    quiet.start(action, art)
+    quiet.berth.engines = [_engine([_loaded(quiet)])]       # after the last report
+    _try(quiet, 2)
+    assert _held(quiet, "omlx behind berth has m loaded")
+    assert quiet.berth.released == []
+    quiet.berth.engines = [_engine([])]
+    _try(quiet)
+    assert quiet.finished(action)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("too", [False, True])
+def test_a_reported_model_berth_did_not_load_waits_and_is_never_released(scene, action, too):
+    """`too`: Berth's own load of it is there as well. A release would end only that one."""
+    art = scene.installed()
+    scene.berth.engines = [_engine([_loaded(scene)])]
+    if too:
+        scene.berth.load()
+    scene.watch()
+    if action == "remove":
+        said = scene.remove(art)
+        assert said.status_code == 409 and "loaded on omlx behind berth" in said.text
+        return
+    scene.start(action, art)
+    scene.run(2)
+    assert scene.weights() == OLD and scene.berth.released == []
+    scene.berth.engines = [_engine([])]
+    scene.run(3)
+    assert scene.finished(action) and scene.berth.unloaded == ["m"] * too
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_the_fresh_read_tells_berths_load_from_the_other_one(quiet, action):
+    """Berth has it loaded, and the engine has it once more: nothing is unloaded for it."""
+    art = quiet.installed()
+    quiet.berth.load()
+    quiet.start(action, art)
+    quiet.berth.engines = [_engine([_loaded(quiet)])]
+    _try(quiet, 2)
+    assert quiet.weights() == OLD and quiet.berth.released == []
+
+
+@pytest.mark.parametrize("where", [None, "elsewhere", "ssd/hf/org/gone"])
+@pytest.mark.parametrize("reported", [False, True])
+def test_an_unknown_model_guards_the_whole_serving_tier(quiet, where, reported):
+    art = quiet.installed()
+    quiet.start("retire", art)
+    quiet.berth.engines = [_engine([_other(where and quiet.root / where, "odd")])]
+    if reported:
+        quiet.watch()
+        assert quiet.remove(art).status_code == 409
+    _try(quiet, 2)
+    assert quiet.weights() == OLD and quiet.berth.released == []
+    if not reported:
+        assert _held(quiet, "omlx behind berth has an unknown loaded model (odd)")
+    quiet.berth.engines = [_engine([])]
+    quiet.watch()
+    _try(quiet, 2)
+    assert quiet.finished("retire")
+
+
+NOT_SAID = "omlx behind berth did not say which models it has loaded"
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("others", [None, {}, [{"path": None}], [7], "left out"])
+def test_others_that_are_not_known_hold_the_change(quiet, action, others):
+    art = quiet.installed()
+    quiet.start(action, art)
+    engine = _engine(others)
+    if others == "left out":      # with a type, so this Berth does say
+        del engine["others"]
+    quiet.berth.engines = [_engine([], "llama-server"), engine]
+    _try(quiet)
+    assert _held(quiet, NOT_SAID) and quiet.berth.released == []
+    quiet.berth.engines = [_engine([])]
+    _try(quiet)
+    assert quiet.finished(action)
+
+
+def test_a_waiting_job_is_not_started_while_others_are_not_known(quiet):
+    """Or an update would be copied and released again and again."""
+    art = quiet.installed()
+    quiet.berth.engines = [_engine(None)]
+    quiet.watch()
+    said = quiet.remove(art)
+    assert said.status_code == 409 and NOT_SAID in said.text
+    quiet.start("update", art)
+    _try(quiet, 3)
+    with new_session() as session:
+        job = session.get(TransferJob, quiet.ssd_job()["id"])
+        assert job.state == JobState.queued and not job.releases
+        assert jobs.wait(session, job) == ("turn", f"waiting: {NOT_SAID}")
+    assert quiet.weights() == OLD
+    quiet.berth.engines = [_engine([])]
+    quiet.watch()
+    _try(quiet, 2)
+    assert quiet.finished("update")
+
+
+def _states() -> set[tuple[str, str | None, bool]]:
+    with new_session() as session:
+        return {(r.model, r.backend, r.scoped) for r in session.scalars(select(EngineState))}
+
+
+def test_what_an_engine_had_loaded_stays_while_it_does_not_say(quiet):
+    """Of that engine only, and until it says otherwise. Berth being silent changes nothing."""
+    quiet.installed()
+    both = [_engine([_loaded(quiet)]), _engine([_other(None, "odd")], "second")]
+    quiet.berth.engines = both
+    quiet.watch()
+    was = {("m-GGUF", "omlx", False), ("odd", "second", False)}
+    assert _states() == was
+    quiet.berth.down = True
+    quiet.watch()
+    assert _states() == was
+    quiet.berth.down, quiet.berth.engines = False, [_engine(None), _engine([], "second")]
+    quiet.watch()
+    assert _states() == {("m-GGUF", "omlx", False)}
+    quiet.berth.engines = [_engine([])]
+    quiet.watch()
+    assert _states() == set()
+
+
+def test_while_berth_is_silent_nothing_reads_the_engine_in_its_place(quiet, monkeypatch):
+    art = quiet.installed()
+    quiet.start("retire", art)
+    quiet.berth.down = True
+    quiet.omlx_loaded = False      # a direct read would find nothing in the way
+    asked, real = [], adapters._get
+    monkeypatch.setattr(adapters, "_get", lambda http, url, *a, **kw: (
+        asked.append(url), real(http, url, *a, **kw))[1])
+    _try(quiet, 2)
+    assert _held(quiet, "berth did not answer")
+    assert asked and not any(url.startswith(OMLX) for url in asked)
+
+
+@pytest.mark.parametrize("engines", [
+    None, [], [{"name": "omlx", "kind": "multi-model", "reachable": True}]])
+def test_a_berth_that_does_not_say_changes_nothing(quiet, engines):
+    quiet.berth.engines = engines
+    art = quiet.installed()
+    quiet.start("retire", art)
+    _try(quiet)
+    assert quiet.finished("retire")
+
+
+@pytest.mark.parametrize("engines", [{}, ["omlx"], [{"type": "omlx", "others": []}]])
+def test_a_state_whose_engines_cannot_be_read_is_no_answer(quiet, engines):
+    art = quiet.installed()
+    quiet.start("retire", art)
+    quiet.berth.engines = engines
+    _try(quiet)
+    assert _held(quiet, "berth did not answer")
+
+
+def _needs(model: int, alias: str, kind: str) -> int:
+    with new_session() as session:
+        dep = Artifact(alias=alias, repo=f"org/{alias}", format="gguf", revision=REV)
+        ssd = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        session.add(Copy(artifact=dep, tier=ssd, path=dep.library_folder,
+                         state=CopyState.verified))
+        session.flush()
+        session.add(Dependency(artifact_id=model, requires_id=dep.id,
+                               kind=DependencyKind(kind)))
+        session.commit()
+        return dep.id
+
+
+@pytest.mark.parametrize("kind", ["draft", "projector"])
+def test_every_linked_draft_of_such_a_model_is_guarded(quiet, kind):
+    """Its engine does not name the draft it uses, unlike Berth for its own loads."""
+    art = quiet.installed()
+    dep = _needs(art, "helper", kind)
+    quiet.berth.load()
+    quiet.watch()
+    with new_session() as session:
+        assert in_use_ids(session) == ({art} if kind == "draft" else {art, dep})
+    others = [_engine([_loaded(quiet)])]
+
+    def fresh(engines, **kw):
+        quiet.berth.engines = engines
+        reports = engine_io.read_all([quiet.berth.engine], {"ssd": quiet.root / "ssd"},
+                                     counters=False)
+        with new_session() as session:
+            tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+            job = TransferJob(artifact=session.get(Artifact, dep), op="remove", tier=tier,
+                              agent_id=session.scalar(select(EngineStatus.agent_id)))
+            reason = fresh_guard(session, job, reports, **kw)
+            session.rollback()
+            return reason
+
+    for how in ({}, {"unload": True}, {"released": True}):
+        assert fresh(others, **how) == "helper is a dependency of m, which is in use"
+    if kind == "draft":
+        assert fresh([_engine([])]) is None
+    quiet.berth.engines = others
+    quiet.watch()
+    with new_session() as session:
+        assert in_use_ids(session) == {art, dep}
+        # An update moved the link to a newer revision: the engine has the older files open.
+        old = session.get(Artifact, dep)
+        old.superseded_by_id = old.id     # frees the alias for the insert
+        session.flush()
+        new = Artifact(alias="helper", repo=old.repo, format="gguf", revision="b" * 40)
+        session.add(new)
+        session.flush()
+        old.superseded_by_id = new.id
+        session.scalars(select(Dependency)).one().requires_id = new.id
+        session.commit()
+    assert "helper is a dependency" in fresh(others)
+
+
+def test_an_older_service_does_not_take_them_for_berths_own_loads(quiet):
+    """It reads `models` only: what is there is released for an action the user started."""
+    quiet.installed()
+    quiet.berth.load()
+    quiet.berth.engines = [_engine([_loaded(quiet), _other(None, "odd")])]
+    report = engine_io.read_all([quiet.berth.engine], {"ssd": quiet.root / "ssd"})[0]
+    assert [m["model"] for m in report["models"]] == ["m"]
+    assert report["behind"] == [{"name": "omlx", "type": "omlx", "reachable": True, "others": [
+        {"model": "m-GGUF", "tier": "ssd", "dir": "hf/org/m-GGUF", "file": None},
+        {"model": "odd", "tier": None, "dir": None, "file": None}]}]
+
+
+def test_an_older_agent_is_guarded_as_before(quiet):
+    """It sends no `behind`: what a newer one reported before it is no longer known."""
+    quiet.installed()
+    quiet.berth.load()
+    quiet.berth.engines = [_engine([_loaded(quiet)])]
+    quiet.watch()
+    with new_session() as session:
+        agent = session.scalars(select(Agent)).first()
+        report = {"name": "berth", "type": "berth", "workloads": [], "models": [
+            {"model": "m", "alias": "m", "revision": f"m@{REV}", "loaded": True}]}
+        record(session, agent, "ai-01", [EngineReport.from_dict(report)], 15)
+        rows = session.scalars(select(EngineState).where(EngineState.agent_id.is_not_distinct_from(
+            agent.id if agent else None))).all()
+        assert [(r.model, r.scoped) for r in rows] == [("m", True)]
+
+
+def test_a_report_on_the_engines_that_cannot_be_read_is_no_answer():
+    for broken in (7, [7], [{"type": "omlx"}], [{"name": "omlx", "others": [7]}],
+                   [{"name": "omlx", "others": [{}]}]):
+        report = EngineReport.from_dict({"name": "berth", "type": "berth", "workloads": [],
+                                         "models": [], "behind": broken})
+        assert not report.reachable and report.error
+
+
+def test_others_add_no_use_and_no_loaded_time(scene):
+    scene.berth.engines = [_engine([_loaded(scene)])]
+    scene.installed()
+    assert scene.counted() == 0 and scene.usage() == {}
+
+
+def test_others_hold_a_read_speed_test():
+    def hold(*engines):
+        return engines_hold([{"name": "berth", "reachable": True, "models": [],
+                              "capabilities": {"can": {"busy": True}}, "behind": [*engines]}])
+
+    quiet = {"name": "omlx", "type": "omlx", "reachable": True}
+    assert hold() is None and hold(quiet, {**quiet, "others": []}) is None
+    assert "omlx behind berth" in hold({**quiet, "others": None})
+    assert "omlx behind berth" in hold({**quiet, "others": [{"model": "m"}]})

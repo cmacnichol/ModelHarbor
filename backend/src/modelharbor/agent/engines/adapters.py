@@ -25,6 +25,7 @@ from modelharbor.agent.engines import Engine, adapter, by_id, locate
 from modelharbor.agent.engines.swap import config_commands, ready_alias
 from modelharbor.agent.views import is_view_path, name_in
 from modelharbor.listen import is_loopback
+from modelharbor.sources.variants import is_projector
 
 # ---------------------------------------------------------------- counters
 
@@ -438,20 +439,26 @@ def _omlx_ids(entries: Iterable[Any]) -> set[str]:
     return ids
 
 
-def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
-    """Identify one weight in an external oMLX gguf/<model> directory.
+_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
-    Every GGUF must link to the same managed folder. A projector alone, competing
-    weights or an unreadable link must leave the loaded model unidentified.
+
+def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
+    """Identify the model in an external oMLX gguf/<model> directory: its one weight, or the
+    first part of a split one, whose parts are all in `split/` (its gguf.py, read at 0.8.9).
+
+    Every GGUF must link to the same managed folder. A projector alone, competing weights, a
+    part that is missing or an unreadable link must leave the loaded model unidentified.
     """
     folder = Path(path)
     if (not folder.is_absolute() or folder.parent.name.lower() != "gguf"
             or folder.drive.startswith("\\\\") or ".." in folder.parts):
         return None
-    weight: str | None = None
+    weights: list[str] = []
+    parts: list[tuple[int, int, str]] = []   # (its number, how many there are, path)
     owner: tuple[str, str] | None = None
     try:
-        for link in folder.iterdir():
+        split = folder / "split"
+        for link in (*folder.iterdir(), *(split.iterdir() if split.is_dir() else ())):
             if link.suffix.lower() != ".gguf":
                 continue
             if not link.is_symlink():
@@ -463,14 +470,20 @@ def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
             if not found or (owner and owner != found[:2]):
                 return None
             owner = found[:2]
-            if target.name.lower().startswith("mmproj"):
-                continue
-            if weight is not None:
-                return None
-            weight = str(target)
+            if link.parent == split:
+                if not (part := _PART.search(target.name)):
+                    return None
+                parts.append((int(part[1]), int(part[2]), str(target)))
+            elif not is_projector(target.name):
+                weights.append(str(target))
     except (OSError, RuntimeError, ValueError):
         return None
-    return weight
+    parts.sort()
+    if parts and [p[:2] for p in parts] == [(n, len(parts)) for n in range(1, len(parts) + 1)]:
+        weights.append(parts[0][2])
+    elif parts:
+        return None
+    return weights[0] if len(weights) == 1 else None
 
 
 @adapter("omlx")
@@ -859,6 +872,11 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     reused, so the times of loads no longer listed are forgotten. `resident` is a load Berth
     keeps until the user unloads it or clears the mark there. A load's `engine` is the
     backend, by the name Berth's host config gives it.
+
+    `behind` is what Berth says of its engines (`engines` in its state): `others` are the
+    models one has in memory that Berth did not load, located by their path as in a direct
+    read, and None when Berth does not know. They are not in `models`, where an older service
+    would take them for Berth's own loads, which a release unloads.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -867,6 +885,7 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     workloads = [{"name": _berth_text(w, "name"), "alias": _berth_text(w, "alias"),
                   "draft": None if w["draft"] is None else _berth_text(w, "draft")}
                  for w in _berth_list(state, "workloads")]
+    behind = _berth_engines(state, roots)
     with _LOCK:
         before = _LAST_REQUEST.get(engine.name)
     asked: dict[str, Any] = {}     # only the loads this state lists
@@ -907,7 +926,44 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
     return {"models": list(models.values()), "workloads": workloads,
+            **({} if behind is None else {"behind": behind}),
             "capabilities": _can(busy=True, backend=True, requests=used_since is not None)}
+
+
+def _berth_engines(state: dict, roots: Mapping[str, Path]) -> list[dict] | None:
+    """The engines Berth says it has, each with `others`; without that key where Berth is
+    older and does not say. None when its state names no engines."""
+    if "engines" not in state:
+        return None
+    listed = _berth_list(state, "engines")
+    says = any("type" in e or "others" in e for e in listed)
+    return [{"name": _berth_text(e, "name"),
+             "type": e["type"] if isinstance(e.get("type"), str) else None,
+             "reachable": e.get("reachable") is True,
+             **({"others": _berth_others(e.get("others"), roots)} if says else {})}
+            for e in listed]
+
+
+def _berth_others(others: Any, roots: Mapping[str, Path]) -> list[dict] | None:
+    """Each model an engine has in memory that Berth did not load, with where its files are
+    (no folder when that is not known, so the service guards the whole tier). None: not known,
+    also when one of them cannot be read."""
+    if not isinstance(others, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("model"), str) and m["model"]
+            for m in others):
+        return None
+    out = []
+    for m in others:
+        path = m["path"] if isinstance(m.get("path"), str) else ""
+        directory = not path.lower().endswith(".gguf")
+        found = locate(path, roots, directory=directory)
+        view = name_in(path) if found and directory else None
+        if not found and directory and path and (weight := _omlx_gguf(path, roots)):
+            found = locate(weight, roots)
+        tier, folder, file = found or (None, None, None)
+        out.append({"model": m["model"], "tier": tier, "dir": folder, "file": file,
+                    **({"view": view} if view and not is_view_path(folder or "") else {})})
+    return out
 
 
 def _berth_requests(engine: Engine, state: dict) -> dict[tuple[str, str], int] | None:

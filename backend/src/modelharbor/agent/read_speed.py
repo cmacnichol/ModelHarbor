@@ -112,6 +112,10 @@ def engines_hold(reports: list[dict]) -> str | None:
                 return f"{name} is answering"
             if model.get("loaded") and not sees_busy:
                 return f"cannot tell whether {name} is answering: it does not say"
+        for engine in report.get("behind") or []:   # a front door's
+            if engine.get("others", []) != []:
+                return (f"cannot tell whether {engine.get('name')} behind {name} is answering "
+                        "with a model that was not loaded through it")
     return None
 
 

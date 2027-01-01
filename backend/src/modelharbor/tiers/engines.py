@@ -94,6 +94,30 @@ def _count(v: object) -> int:
 
 
 @dataclass
+class BehindReport:
+    """One engine behind a front door, as that said. `others`: the models in its memory that
+    the front door did not load. None: not known, or not `told`, which is an older front door
+    that never says."""
+
+    name: str
+    type: str | None = None
+    reachable: bool = False
+    others: list[ModelReport] | None = None
+    told: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict) -> BehindReport:
+        others = data.get("others")
+        return cls(
+            name=limits.cut(str(data["name"]), EngineState.backend) or "?",
+            type=data["type"] if isinstance(data.get("type"), str) else None,
+            reachable=data.get("reachable") is True, told="others" in data,
+            others=None if others is None else [
+                ModelReport(str(m["model"]), m.get("tier"), m.get("dir"), m.get("file"),
+                            view=m.get("view")) for m in others])
+
+
+@dataclass
 class EngineReport:
     name: str
     type: str
@@ -110,6 +134,7 @@ class EngineReport:
     front_door: str | None = None   # the front door on the same agent that it is behind
     error: str | None = None        # why it did not answer
     capabilities: dict | None = None  # what can be read from it; None: not known
+    behind: list[BehindReport] | None = None    # a front door's engines; None: not said
 
     @classmethod
     def from_dict(cls, data: dict) -> EngineReport:
@@ -123,8 +148,14 @@ class EngineReport:
         if reachable and not isinstance(workloads, list):
             # Not known is not none: its last report keeps guarding.
             reachable, error = False, "its report has no list of workloads"
+        behind = None
+        if reachable and kind == FRONT_DOOR and data.get("behind") is not None:
+            try:
+                behind = [BehindReport.from_dict(e) for e in data["behind"]]
+            except (KeyError, TypeError, AttributeError):
+                reachable, error = False, "its report on the engines behind it cannot be read"
         return cls(
-            name=str(data["name"]), type=kind, reachable=reachable,
+            name=str(data["name"]), type=kind, reachable=reachable, behind=behind,
             workloads=[{"name": str(w["name"]), "alias": w["alias"], "draft": w["draft"]}
                        for w in workloads or []] if reachable else [], loads=data.get("loads"),
             profile=text("profile"), url=text("url"), ui_url=text("ui_url"),
@@ -291,6 +322,10 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
     Another engine that does not answer holds the job too, unless it is known to be down or
     the front door it is behind answered (issue 295).
 
+    What an engine has in memory that the front door behind which it is did not load is
+    guarded as if the engine itself had reported it: the whole alias, with everything linked
+    to it, and no release ends it. When the front door does not know, the job is held.
+
     `unload`: the job's alias is about to be released for an action the user started, so
     what a front door has loaded does not hold it back yet; everything else does. `released`:
     it was, so this read replaces the front doors' last reports of what they have loaded."""
@@ -306,21 +341,22 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
     # workload would hold back each one's update for as long as it points to the other.
     shared = {a.id for a in changed if a.alias != alias}
     # A different agent can report a load after this job was claimed.
-    twice = reported_twice(session)
+    twice, doors = reported_twice(session), set(front_doors(session))
     for row in session.scalars(select(EngineState).join(Artifact).where(
             EngineState.loaded.is_(True), counted(EngineState.agent_id),
             EngineState.scoped.is_not(True),
             or_(Artifact.alias == alias, Artifact.id.in_(shared)))):
         if (row.agent_id, row.engine, row.artifact_id) not in twice:
-            return f"{row.engine} has {row.artifact.alias} loaded"
+            return f"{holder(row, doors)} has {row.artifact.alias} loaded"
     parsed = [EngineReport.from_dict(data) for data in reports]
     answered = {r.name for r in parsed if r.type == FRONT_DOOR and r.reachable}
-    for agent_id, name in front_doors(session):
+    for agent_id, name in sorted(doors, key=lambda k: (k[0] or 0, k[1])):
         if agent_id != job.agent_id or name not in answered:
             return f"{name} did not answer, so what it uses is not known"
     # Every front door has answered this read, so none of these is missed when `released`.
     use = [u for u in front_door_use(session) if not (released and u[1].kind == "loaded")]
     held: dict[str, set[int]] = {}   # what each front door has loaded, by this read
+    past: dict[int, list[InUse]] = {}   # what was loaded past it
     # Front doors first: what one has loaded decides what an engine behind it adds.
     for report in sorted(parsed, key=lambda r: r.type != FRONT_DOOR):
         if not report.reachable:
@@ -345,6 +381,23 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
                 return f"{report.name} has {art.alias} loaded"
         for w in report.workloads:
             use.extend(workload_use(session, w["name"], w["alias"], w["draft"]))
+        for engine in report.behind or ():
+            where = f"{engine.name} behind {report.name}"
+            if engine.told and engine.others is None:
+                return _not_said(where)
+            for m in engine.others or ():
+                art, _ = resolve_model(session, m)
+                if art is None:
+                    return f"{where} has an unknown loaded model ({m.model})"
+                past.setdefault(art.id, []).append(InUse("loaded", where))
+    if past:
+        # By alias: every revision shares one folder, and an update moves the links.
+        names = {a.alias: whys[0] for i, whys in with_dependencies(session, past).items()
+                 if (a := session.get(Artifact, i)) is not None}
+        for artifact in changed:
+            if why := names.get(artifact.alias):
+                return (f"{why.name} has {artifact.alias} loaded" if why.kind == "loaded" else
+                        f"{artifact.alias} is a dependency of {why.name}, which is in use")
     direct: dict[int, list[InUse]] = {}
     for artifact, why in use:
         direct.setdefault(artifact.id, []).append(why)
@@ -415,6 +468,30 @@ def reported_twice(session: Session) -> set[tuple[int | None, str, int]]:
                          door.artifact_id == EngineState.artifact_id,
                          door.scoped.is_(True), door.loaded.is_(True)))
         .where(EngineState.loaded.is_(True), EngineState.scoped.is_not(True)))}
+
+
+def holder(row: EngineState, doors: set[tuple[int | None, str]]) -> str:
+    """The engine that has a reported model loaded, as the user is told. A model that a front
+    door did not load is in the engine behind it, where a release does not reach it."""
+    if row.scoped is not True and row.backend and (row.agent_id, row.engine) in doors:
+        return f"{row.backend} behind {row.engine}"
+    return row.engine
+
+
+def _not_said(where: str) -> str:
+    return f"{where} did not say which models it has loaded"
+
+
+def others_unknown(session: Session) -> str | None:
+    """The engine whose loaded models a front door did not know at its last answer, as a
+    reason to change nothing on the serving tier. The next report that knows them ends it."""
+    for row in session.scalars(select(EngineStatus).where(
+            EngineStatus.type == FRONT_DOOR, counted(EngineStatus.agent_id))
+            .order_by(EngineStatus.id)):
+        for engine in row.behind or ():
+            if engine.get("others") == "unknown":
+                return _not_said(f"{engine['name']} behind {row.engine}")
+    return None
 
 
 def front_doors(session: Session) -> list[tuple[int | None, str]]:
@@ -564,8 +641,17 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else
             EngineState.agent_id == agent_id, EngineState.engine == report.name)).all()
+        # Not known is not none: what an engine behind a front door had loaded last stays.
+        silent = {e.name for e in report.behind or () if e.told and e.others is None}
         for row in old:
-            session.delete(row)
+            if row.scoped is True or row.backend not in silent or report.type != FRONT_DOOR:
+                session.delete(row)
+        for engine in report.behind or ():
+            for m in engine.others or ():     # no use is counted for them
+                session.add(EngineState(
+                    agent_id=agent_id, engine=report.name, backend=engine.name,
+                    model=limits.cut(m.model, EngineState.model), loaded=True, busy=False,
+                    artifact=resolve_model(session, m)[0], scoped=False, seen=now))
         for row in session.scalars(select(FrontDoorWorkload).where(
                 FrontDoorWorkload.agent_id.is_(None) if agent_id is None else
                 FrontDoorWorkload.agent_id == agent_id,
@@ -678,7 +764,7 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     if row.url != report.url or row.type != report.type:
         row.discovered = None
         row.discovery_polls = 0  # a previously refreshed URL may return
-        row.capabilities = None
+        row.capabilities = row.behind = None
     if row.type != report.type and report.type == FRONT_DOOR:
         row.answered = None   # what answered was another engine, which has no workloads
     row.type = limits.cut(report.type, EngineStatus.type) or "unknown"
@@ -692,6 +778,10 @@ def _status(session: Session, agent_id: int | None, report: EngineReport,
     if report.reachable:
         row.answered = now
         row.capabilities = report.capabilities
+        row.behind = None if report.behind is None else [
+            {"name": e.name, "type": e.type, "reachable": e.reachable,
+             "others": None if not e.told else "unknown" if e.others is None else "known"}
+            for e in report.behind]
     refresh.note_front_door(session, row, report.front_door)
     if row.type == "omlx" and (row.refreshed_change or row.front_door):
         seen = {(m.tier, m.dir) for m in report.models
