@@ -65,7 +65,7 @@ export interface Variant {
   // GGUF: the repository's vision projectors, the default first, and the one counted in
   // `dependencies`, `include` and `total_bytes` (see projectorChoice.ts). Absent from an
   // older service.
-  projectors?: TableInfo[];
+  projectors?: ProjectorInfo[];
   projector?: string | null;
   // How many model files it holds that are not parts of one numbered set, when several;
   // else 0 (see separateFiles.ts). Absent from an older service.
@@ -78,6 +78,11 @@ export interface Variant {
 export interface TableInfo extends FileInfo {
   total_bytes: number; // the variant with this table (or projector)
   fit: Fit;
+}
+
+export interface ProjectorInfo extends TableInfo {
+  // What its own header says it reads; null when it was not read, absent from an older service.
+  reads?: ("images" | "sound")[] | null;
 }
 
 export interface ModelDetail {

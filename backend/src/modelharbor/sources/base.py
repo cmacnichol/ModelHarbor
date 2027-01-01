@@ -13,8 +13,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from modelharbor.agent import gguf
 from modelharbor.sources.engine_hint import engines_for
-from modelharbor.sources.model_type import SOUND, ModelType, find_task
-from modelharbor.sources.variants import projector_precision, says_vision
+from modelharbor.sources.model_type import SOUND, ModelType
+from modelharbor.sources.variants import best_fit, projector_precision, says_vision
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +65,15 @@ class TableInfo(FileInfo):
     fit: str | None = ""   # the fit badge of the variant with this table
 
 
+Reads = Literal["images", "sound"]
+
+
 class ProjectorInfo(FileInfo):
     """A vision projector a GGUF variant may be downloaded with."""
+
+    # What its own header says it reads; empty: neither. None: not read, which is every
+    # projector outside a model page (`check_projectors`).
+    reads: list[Reads] | None = None
 
     total_bytes: int = 0   # the variant with this projector (and a split build's suggested table)
     fit: str | None = ""   # the fit badge of the variant with this projector
@@ -156,6 +163,13 @@ class VariantInfo(BaseModel):
             "dependencies": [*self.dependencies, chosen], "tables": [],
             "suggested_table": None, "include": sorted({*self.include, path}),
             "total_bytes": table.total_bytes, "fit": table.fit})
+
+
+def fit_candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
+    """The variants that may be the best fit: not the unquantized model a GGUF repository
+    keeps beside its quantizations, which is there to be picked, not to be suggested."""
+    gguf_repos = {v.repo for v in variants if v.format == "gguf"}
+    return [v for v in variants if v.format != "safetensors" or v.repo not in gguf_repos]
 
 
 class ModelDetail(BaseModel):
@@ -338,35 +352,84 @@ def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:
 
 
 PROJECTOR_BYTES = 64 * 2**10   # its metadata: a few KB, unless it holds voices or a dictionary
+PROJECTOR_READS = 4            # files read for one model page, all its repositories together
 
 
-def check_vision(source: Source, detail: ModelDetail) -> ModelDetail:
-    """`detail` without "vision" when that came from a projector alone and the projector's own
-    header says it is for sound (issue 455). At most one read, of the start of that file, and
-    only when neither a task nor a source tag says what the model reads. It is a hint: a header
-    that cannot be read changes nothing and never raises, and a rate limit is not waited out."""
+def check_projectors(source: Source, detail: ModelDetail) -> ModelDetail:
+    """`detail` after its projectors' own headers said what they read (issues 455 and 467):
+    "vision" added or removed (`_check_vision`), and of several different projectors the one
+    that reads most first (`_order_projectors`). One read per projector, whatever number of
+    precisions it has, of the start of the file, and at most `PROJECTOR_READS` in all. None for
+    a single projector when the repository says itself that the model sees or is for sound. It
+    is a hint: what cannot be read changes nothing and never raises, a rate limit is not waited
+    out, and the first error ends the reading."""
     s = detail.summary
-    if "vision" not in detail.capabilities or not detail.revision or says_vision(
-            s.pipeline_tag, s.tags) or find_task(s.pipeline_tag, s.tags):
-        return detail
-    offered = {p.path: p for v in detail.variants if v.repo in ("", s.repo)
-               for p in v.projectors}
-    first = next(iter(offered), None)
-    # One projector, in one or more precisions: of several, one could be for images.
-    if first is None or len({_unprecise(p) for p in offered}) != 1:
-        return detail
     read = getattr(source, "file_start", None)
     if read is None:
         return detail
-    try:
-        with no_waiting():
-            data = read(s.repo, detail.revision, first, PROJECTOR_BYTES)
-    except Exception as e:
-        log.info("the projector of %s was not read for what it is for: %s", s.repo, e)
+    # Each repository's projectors, by what they are called without their precision; the page's
+    # own repository first.
+    offered: dict[tuple[str, str], dict[str, str]] = {}
+    for v in sorted(detail.variants, key=lambda v: v.repo not in ("", s.repo)):
+        if v.revision:
+            files = offered.setdefault((v.repo or s.repo, v.revision), {})
+            for p in v.projectors:
+                files.setdefault(_unprecise(p.path), p.path)
+    unsettled = s.model_type not in SOUND and not says_vision(s.pipeline_tag, s.tags)
+    wanted = [(repo, revision, name, path) for (repo, revision), files in offered.items()
+              if len(files) > 1 or (unsettled and repo == s.repo)
+              for name, path in files.items()]
+    reads: dict[tuple[str, str], list[Reads]] = {}
+    for repo, revision, name, path in wanted[:PROJECTOR_READS]:
+        try:
+            with no_waiting():
+                data = read(repo, revision, path, PROJECTOR_BYTES)
+        except Exception as e:
+            log.info("the projector %s of %s was not read for what it is for: %s", path, repo, e)
+            break
+        if data and (has := gguf.encoders(data)) is not None:
+            reads[repo, name] = [*(["images"] if has[0] else []), *(["sound"] if has[1] else [])]
+    if not reads:
         return detail
-    if data and gguf.encoders(data) == (False, True):
-        detail.capabilities = [c for c in detail.capabilities if c != "vision"]
-    return detail
+    if unsettled:
+        _check_vision(detail, [reads.get((s.repo, name)) for (repo, _), files in offered.items()
+                               if repo == s.repo for name in files])
+    return _order_projectors(detail, reads)
+
+
+def _check_vision(detail: ModelDetail, reads: list[list[Reads] | None]) -> None:
+    """Set "vision" by what the repository's projectors read: there when one reads images, gone
+    when every one was read and is for sound only, else as it was."""
+    rest = [c for c in detail.capabilities if c != "vision"]
+    if any("images" in (r or []) for r in reads):
+        detail.capabilities = ["vision", *rest]
+    elif reads and all(r == ["sound"] for r in reads):
+        detail.capabilities = rest
+
+
+def _order_projectors(detail: ModelDetail,
+                      reads: dict[tuple[str, str], list[Reads]]) -> ModelDetail:
+    """`detail` with what each projector reads. The one that reads most comes first, and is the
+    one its variant has: images before sound, then the order they had. They stay as they were
+    when the first of them could not be read."""
+    def rank(p: ProjectorInfo) -> tuple[int, bool]:
+        return -len(p.reads or []), "images" not in (p.reads or [])
+
+    variants = []
+    for v in detail.variants:
+        known = [p.model_copy(update={"reads": reads.get((v.repo or detail.summary.repo,
+                                                          _unprecise(p.path)))})
+                 for p in v.projectors]
+        if known and known[0].reads is not None:
+            known.sort(key=rank)
+        v = v.model_copy(update={"projectors": known})
+        variants.append(v.with_projector(known[0].path) if known else v)
+    update: dict[str, object] = {"variants": variants}
+    if [v.total_bytes for v in variants] != [v.total_bytes for v in detail.variants]:
+        variants.sort(key=lambda v: v.total_bytes)
+        update["best_fit"] = best_fit([(v.id, v.total_bytes, v.fit)
+                                       for v in fit_candidates(variants)])
+    return detail.model_copy(update=update)
 
 
 def _unprecise(path: str) -> str:
@@ -376,9 +439,9 @@ def _unprecise(path: str) -> str:
 def read_model(source: Source, repo: str, revision: str | None,
                memory_budget_gb: float) -> ModelDetail:
     """A model as it is shown or recommended: its type settled first (`fill_model_type`), then
-    whether it sees (`check_vision`) and its verdicts. A video model has none, on any
-    variant (docs/model-browser.md, "Fit badge")."""
-    detail = check_vision(source, fill_model_type(
+    whether it sees and which projector comes first (`check_projectors`), and its verdicts. A
+    video model has none, on any variant (docs/model-browser.md, "Fit badge")."""
+    detail = check_projectors(source, fill_model_type(
         source, source.detail(repo, revision, memory_budget_gb)))
     if detail.summary.model_type != "video":
         return detail

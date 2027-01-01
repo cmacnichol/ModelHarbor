@@ -36,6 +36,7 @@ from modelharbor.sources.base import (
     TableInfo,
     TypeFilter,
     VariantInfo,
+    fit_candidates,
 )
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
@@ -271,13 +272,6 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
     )
 
 
-def _candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
-    """The variants that may be the best fit: not the unquantized model a GGUF repository
-    keeps beside its quantizations, which is there to be picked, not to be suggested."""
-    gguf = {v.repo for v in variants if v.format == "gguf"}
-    return [v for v in variants if v.format != "safetensors" or v.repo not in gguf]
-
-
 class HuggingFaceSource:
     name = "huggingface"
 
@@ -433,7 +427,7 @@ class HuggingFaceSource:
         own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family = family_of(repo, own.summary.tags)
         own.summary.members = list(own.repos)
-        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in _candidates(variants)])
+        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in fit_candidates(variants)])
         return own
 
     def repo_detail(
@@ -504,7 +498,7 @@ class HuggingFaceSource:
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
             best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit)
-                               for v in _candidates(variants)]),
+                               for v in fit_candidates(variants)]),
             summary=summary,
             revision=info.sha,
             license=card.get("license") or next(

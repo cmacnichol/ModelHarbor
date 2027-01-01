@@ -11,7 +11,7 @@ import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
-import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
+import { initialProjector, lockedProjectors, projectorFixed, projectorReads, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
 import { separateFilesText } from "../separateFiles";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
@@ -369,7 +369,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     >
                       {chosenVariant.projectors?.map((p, i) => (
                         <option key={p.path} value={p.path} title={p.path}>
-                          {tableName(p.path)} · {gb(p.size)}{i === 0 ? " (default)" : ""}
+                          {[tableName(p.path), gb(p.size), projectorReads(p)].filter(Boolean).join(" · ")}{i === 0 ? " (default)" : ""}
                         </option>
                       ))}
                     </select>

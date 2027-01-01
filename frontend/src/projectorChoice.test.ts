@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector, type ProjectedVariant,
+  initialProjector, lockedProjectors, projectorFixed, projectorReads, requestedProjector, withProjector, type ProjectedVariant,
 } from "./projectorChoice.ts";
 import { withTable } from "./variantTable.ts";
 
@@ -63,6 +63,21 @@ test("a lock at the same commit decides the projector, so none is asked for", ()
   assert.equal(projectorFixed(vision(), same), true);
   assert.equal(requestedProjector(vision(), same), null);
   assert.equal(requestedProjector(vision({ projectors: [], projector: null })), null);
+});
+
+test("the picker says what a projector reads, when its header said so", () => {
+  assert.equal(projectorReads({ reads: ["images"] }), "for images");
+  assert.equal(projectorReads({ reads: ["images", "sound"] }), "for images and sound");
+  for (const reads of [[], null, undefined]) assert.equal(projectorReads({ reads }), "");
+});
+
+test("the projector the service puts first is selected and asked for by its path", () => {
+  const eye = { ...Q8, path: "m-vision-mmproj-F16.gguf", reads: ["images" as const] };
+  const ear = { ...F16, path: "m-audio-mmproj-F16.gguf", reads: ["sound" as const] };
+  const v = vision({ projectors: [eye, ear], projector: eye.path, dependencies: [eye] });
+  const shown = withProjector(v, initialProjector(v));
+  assert.equal(shown.projector, eye.path);
+  assert.equal(requestedProjector(shown), eye.path);
 });
 
 test("projectors are told from other files by name", () => {
