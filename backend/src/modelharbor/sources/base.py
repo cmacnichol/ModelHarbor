@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from modelharbor.agent import gguf
 from modelharbor.sources.engine_hint import engines_for
@@ -168,6 +168,8 @@ class ModelDetail(BaseModel):
     created_at: dt.datetime | None = None
     parameters: int | None = None       # parameter count
     architecture: str | None = None     # for example qwen3, gemma3, llama
+    # What its `config.json` lists, for the engine hint (`sound_engines`); not in the API.
+    architectures: list[str] = Field(default=[], exclude=True)
     context_length: int | None = None   # tokens the model was trained for
     capabilities: list[str] = []        # vision, tools, reasoning, embedding
     languages: list[str] = []
@@ -316,7 +318,8 @@ def sound_engines(detail: ModelDetail, v: VariantInfo, kind: str | None) -> list
     if kind not in SOUND or detail.summary.model_type in SOUND:
         return list(v.engines)
     return engines_for(detail.summary.repo, v.format, detail.summary.tags, kind,
-                       detail.architecture, [f.path for f in v.files], bool(v.projectors))
+                       detail.architecture, [f.path for f in v.files], bool(v.projectors),
+                       detail.architectures)
 
 
 def fill_model_type(source: Source, detail: ModelDetail) -> ModelDetail:

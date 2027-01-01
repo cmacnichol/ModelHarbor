@@ -1111,9 +1111,11 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 | Files | Engine | When |
 |---|---|---|
 | GGUF | `llama-server` | The variant has a projector. llama.cpp keeps half of every such model it runs in an `mmproj` file made by its own converter ([its list](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal/tts.md)); a GGUF model without one is for another program, such as whisper.cpp or audio.cpp |
-| MLX | `omlx` | The `model_type` in `config.json` is one oMLX detects: the speech-to-text, text-to-speech and sound-to-sound models of the mlx-audio version it is built with, but not the names chat models share (`qwen3`, `llama`, `dense`, `mimo`). Kokoro and Parakeet are also known by the repository's name or tags when the config has no `model_type`, since oMLX detects those too |
-| MLX | `mlx-serve` | The `model_type` is one it claims (v27.1.1), with the file it waits for: Qwen3-TTS, Kokoro, Supertonic, Qwen3-ASR, Nemotron Transcribe, ACE-Step, YuE2, HeartMuLa, MiniMax Music 3, Stable Audio 3 |
-| Safetensors | `mlx-serve` | Phonon only (`gradium_phonon_tts`), which it reads as published |
+| MLX | `omlx` | The `model_type` in `config.json` is one oMLX detects: the speech-to-text, text-to-speech and sound-to-sound models of the mlx-audio version it is built with, but not the names chat models share (`qwen3`, `llama`, `dense`, `mimo`). Ming-3.0-tts 0.5B says `dense` and is known by the architecture beside it, `BailingMMNativeForConditionalGeneration` (issue 468). Kokoro and Parakeet are also known by the repository's name or tags when the config has no `model_type`, since oMLX detects those too |
+| MLX | `mlx-serve` | The `model_type` is one it claims, with the file it waits for: Qwen3-TTS, Kokoro, Supertonic, Qwen3-ASR, Nemotron Transcribe, ACE-Step, YuE2, HeartMuLa, MiniMax Music 3, Stable Audio 3, Ming-3.0-tts 0.5B (by the same architecture; mlx-serve itself goes by two parts of the config that the source's metadata leaves out) and Nemotron 3 Diarization, which it loads only to tell speakers apart in a transcription |
+| Safetensors | `mlx-serve` | Phonon (`gradium_phonon_tts`) and Ming-3.0-tts 0.5B, which it reads as published |
+
+Read on 2027-01-01: oMLX at `5883092`, which is built with mlx-audio `a6fd88e`, and mlx-serve at `3344931` (v27.1.1).
 
 - **Any other image or video model** that is not GGUF, such as Wan, names no engine: which one runs it is not known, and oMLX does not.
 - **Basalt.** A source repository can say that it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
@@ -1125,7 +1127,7 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 | MLX in one of Basalt's own quantizations (MACaQ, QTIP, GSQ-RCO, PHOTON, FlatQuant, LIRQuant, Diff4Diff, Hadamard, by a source tag or the repository name) | `basalt` only: what undoes the packing is described only in Basalt's part of `config.json` |
 | Any other format | `basalt` only |
 
-An entry that already exists keeps the engines it has, also through an update; the user can set them. One exception (issue 436, which changes a decision of issue 372): an image or video model that names exactly `omlx`, because that was the default when it was added, or a model for sound that names exactly its format's default (issue 455), gets what a new entry would. The update check does it, and so do Update and Download again. An entry a registry import wrote, and one with an engine type the user set, are left alone. Which entries a registry import wrote is told by their remark (`notes`), since nothing else records it.
+An entry that already exists keeps the engines it has, also through an update; the user can set them. One exception (issue 436, which changes a decision of issue 372): an image or video model that names exactly `omlx`, because that was the default when it was added, or a model for sound that names exactly its format's default (issue 455), gets what a new entry would. So does such a model that names no engine, because none was known for it then (issue 468). The update check does it, and so do Update and Download again. An entry a registry import wrote, and one with an engine type the user set, are left alone. Which entries a registry import wrote is told by their remark (`notes`), since nothing else records it.
 
 **What verifies a type** is stricter than what guards a file (step 10), because a guard may keep too much and evidence may not:
 

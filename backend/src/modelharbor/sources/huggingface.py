@@ -41,6 +41,7 @@ from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
     SOUND,
     ModelType,
+    config_architectures,
     config_type,
     find_task,
     model_type,
@@ -471,7 +472,7 @@ class HuggingFaceSource:
         tags = list(info.tags or [])
         summary = _summary(info)
         config = getattr(info, "config", None) or {}
-        named = config_type(config)
+        named, architectures = config_type(config), config_architectures(config)
         gguf = getattr(info, "gguf", None) or {}
         if summary.model_type == "unknown":
             summary.model_type = type_by_config(named or gguf.get("architecture"))
@@ -482,7 +483,8 @@ class HuggingFaceSource:
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,
-                            [f.path for f in v.files], bool(v.projectors))})
+                            [f.path for f in v.files], bool(v.projectors),
+                            architectures)})
                     for v in group_variants(repo, files, tags)]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
@@ -494,6 +496,7 @@ class HuggingFaceSource:
             created_at=getattr(info, "created_at", None),
             parameters=getattr(safetensors, "total", None) or gguf.get("total") or None,
             architecture=gguf.get("architecture") or config.get("model_type"),
+            architectures=architectures,
             context_length=gguf.get("context_length"),
             capabilities=capabilities(
                 getattr(info, "pipeline_tag", None), tags, _chat_template(gguf, config),
