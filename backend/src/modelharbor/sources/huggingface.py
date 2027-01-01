@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -21,6 +22,7 @@ from huggingface_hub.errors import (
 )
 from huggingface_hub.utils import validate_repo_id
 
+from modelharbor.agent import gguf as gguf_header
 from modelharbor.sources.base import (
     FileInfo,
     FormatFilter,
@@ -59,6 +61,7 @@ from modelharbor.sources.variants import (
     is_projector,
     least_bytes,
     mlx_quant,
+    undecided_tables,
 )
 
 try:  # huggingface_hub's own HTTP client; its transport errors are not httpx's
@@ -123,6 +126,8 @@ _SORT = {
     "updated": "last_modified",
     "trending": "trending_score",
 }
+log = logging.getLogger(__name__)
+
 _FORMAT_TAGS = ("gguf", "mlx", "safetensors", "onnx")
 _EXPAND = ["author", "downloads", "likes", "lastModified", "pipeline_tag", "library_name",
            "tags", "gated"]
@@ -170,6 +175,7 @@ def _chat_template(gguf: dict, config: dict) -> str:
 
 
 MAX_SIBLINGS = 11
+MAX_HEADER_READS = 32   # of one repository; past it, names decide
 BASE_TIMEOUT_S = 10.0   # a base model is read only for its type: a slow one is given up
 
 
@@ -439,7 +445,7 @@ class HuggingFaceSource:
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
     ) -> ModelDetail:
         """One repository on its own, without its family's other repositories: one request
-        (the update check, docs/tiering.md, "Updates")."""
+        (the update check, docs/tiering.md, "Updates"), and mostly no more (`_tensors`)."""
         with _reading(repo, revision):
             return self._single(repo, revision, memory_budget_gb)
 
@@ -483,7 +489,8 @@ class HuggingFaceSource:
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,
                             [f.path for f in v.files], bool(v.projectors))})
-                    for v in group_variants(repo, files, tags)]
+                    for v in group_variants(repo, files, tags,
+                                            self._tensors(repo, info.sha, files))]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
@@ -510,6 +517,26 @@ class HuggingFaceSource:
             base_model=[base] if isinstance(base, str) else list(base),
             variants=variants,
         )
+
+    def _tensors(self, repo: str, revision: str | None, files: list[RepoFile]) -> dict[str, int]:
+        """How many tensors the files list whose names do not say whether they are companion
+        tables: one small read each, none for most repositories (issue 469). A file that
+        cannot be read is left out, and its name decides."""
+        paths = undecided_tables((f.path for f in files), repo)[:MAX_HEADER_READS]
+        if not paths or not revision:
+            return {}
+
+        def count(path: str) -> int | None:
+            try:
+                data = self.file_start(repo, revision, path, gguf_header.HEADER_BYTES)
+            except Exception as e:
+                log.info("the header of %s in %s was not read: %s", path, repo, e)
+                return None
+            return gguf_header.tensor_count(data or b"")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            counts = pool.map(_carried(count), paths)
+            return {p: n for p, n in zip(paths, counts, strict=True) if n is not None}
 
     def revisions(self, repo: str, limit: int | None = None) -> list[str]:
         """The repository's commits on its main branch, newest first. With `limit`, only the

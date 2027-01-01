@@ -66,7 +66,7 @@ def _valid(value: Any) -> int | None:
 
 def _file(art: Artifact) -> ArtifactFile | None:
     """The file of the lock that states the length, if there is one."""
-    if models := gguf_roles.assign(f.path for f in art.files).candidates:
+    if models := gguf_roles.assign((f.path for f in art.files), repo=art.repo).candidates:
         # Of several models the first: such an artifact is not offered (catalog/serving.py).
         return next(f for f in art.files if f.path == models[0][0])
     folder = build_folder(f.path for f in art.files)

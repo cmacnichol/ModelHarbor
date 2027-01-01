@@ -200,7 +200,8 @@ def _companion_table(artifact: Artifact) -> str | None:
     The contract has no role for one, so such a build cannot be described to the front door."""
     if artifact.format != "gguf":
         return None
-    return next((f.path for f in artifact.files if gguf_roles.role_of(f.path) is Role.table), None)
+    found = gguf_roles.assign((f.path for f in artifact.files), repo=artifact.repo)
+    return next(iter(found.files.get(Role.table, ())), None)
 
 
 def _folder(artifact: Artifact) -> str:
@@ -212,7 +213,8 @@ def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = Fal
     the arguments mean), else its build folder. Raises MoveError when its lock does not say."""
     if artifact.format != "gguf":
         return _folder(artifact)
-    found = gguf_roles.assign((f.path for f in artifact.files), need, dependency)
+    found = gguf_roles.assign((f.path for f in artifact.files), need, dependency,
+                              artifact.repo)
     if dependency and not found.candidates:
         return ""
     if found.main is None:
