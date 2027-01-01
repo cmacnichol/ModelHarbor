@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice, zip_longest
+from threading import Event
 from typing import Any
 from urllib.parse import quote
 
@@ -39,6 +40,7 @@ from modelharbor.sources.base import (
     TypeFilter,
     VariantInfo,
     fit_candidates,
+    waits_on_rate_limit,
 )
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
@@ -521,15 +523,24 @@ class HuggingFaceSource:
     def _tensors(self, repo: str, revision: str | None, files: list[RepoFile]) -> dict[str, int]:
         """How many tensors the files list whose names do not say whether they are companion
         tables: one small read each, none for most repositories (issue 469). A file that
-        cannot be read is left out, and its name decides."""
+        cannot be read is left out, and its name decides. A rate limit ends the reads; inside
+        `no_waiting` it is raised, since a listing without them is not an answer."""
         paths = undecided_tables((f.path for f in files), repo)[:MAX_HEADER_READS]
         if not paths or not revision:
             return {}
 
+        limited = Event()
+
         def count(path: str) -> int | None:
+            if limited.is_set():    # the rest would be refused too
+                return None
             try:
                 data = self.file_start(repo, revision, path, gguf_header.HEADER_BYTES)
             except Exception as e:
+                if isinstance(e, SourceRateLimited):
+                    limited.set()
+                    if not waits_on_rate_limit():
+                        raise
                 log.info("the header of %s in %s was not read: %s", path, repo, e)
                 return None
             return gguf_header.tensor_count(data or b"")

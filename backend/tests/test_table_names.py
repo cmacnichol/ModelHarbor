@@ -13,7 +13,7 @@ from modelharbor.agent import scan
 from modelharbor.catalog.models import Artifact
 from modelharbor.catalog.updates import variant_for
 from modelharbor.sources import draft_detect, gguf_roles
-from modelharbor.sources.base import SourceRateLimited
+from modelharbor.sources.base import SourceRateLimited, no_waiting
 from modelharbor.sources.gguf_roles import Role
 from modelharbor.sources.huggingface import HuggingFaceSource
 from modelharbor.sources.variants import (
@@ -159,6 +159,18 @@ def test_the_model_page_reads_the_header_and_a_search_does_not(answer, keys):
     assert [v.key for v in src.repo_detail("org/m-GGUF").variants] == keys
     assert reads == ["m-engram-Q8_0.gguf"]
     assert src.smallest_variant("org/m-GGUF") is None and len(reads) == 1
+
+
+def test_a_rate_limit_ends_the_header_reads_and_is_told_to_a_check():
+    """A listing without the headers could say that a variant is gone: a check that does not
+    wait gets the rate limit itself, as with any other read."""
+    paths = [f"m{i}-engram-Q8_0.gguf" for i in range(32)]
+    src, reads = _source("org/m-GGUF", paths, SourceRateLimited("429", 60))
+    with no_waiting(), pytest.raises(SourceRateLimited) as e:
+        src.repo_detail("org/m-GGUF")
+    assert e.value.retry_after == 60 and len(reads) <= 6    # those already begun
+    reads.clear()
+    assert src.repo_detail("org/m-GGUF").variants == [] and len(reads) <= 6
 
 
 def test_nothing_is_read_where_names_settle_it():
