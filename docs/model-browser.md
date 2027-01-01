@@ -189,6 +189,18 @@ One config is read, and a source that does not answer leaves the entry a model. 
 
 A draft is marked **draft** in the list, has the Library filter Draft, and is never offered to a front door as a model of its own ([host-agent.md](host-agent.md#front-door-hooks)).
 
+## Codecs and voice files
+
+Some speech models need a file from another repository: a codec, which turns their output into sound, and sometimes a ready-made voice file. Several models can share one. Each is an artifact of its own in the Library, and the user links it (issue 471; `catalog/speech_files.py`) in the model's inspector under **Codec and voice** (`/api/catalog/artifacts/{id}/speech-files`), or through MCP (`list_speech_files`, `link_speech_file`, `unlink_speech_file`).
+
+- **What can be linked**: to a GGUF model, a GGUF artifact that is no draft, needs no other file and whose lock has exactly one file that can be it. Files named as a codec or voice file come first, and any other model file is offered apart, since a name may say nothing. A model has at most one of each. The section is shown for a speech or audio model, and for another one when something is linked or the library has a file named as one.
+- **A linked file is a dependency**: stored once, it follows the hottest of its models, leaves a tier or the library with the last of them, is in use while one of them is, and is no longer offered as a model. An update of either side keeps the link.
+- **The front door has to know the codec.** One that did not name the role `codec` when it last asked is no longer offered a model with a linked codec, also when that model works there through a codec copied by hand. ModelHarbor says so before, and links only when told to go on (`anyway`). A voice file withholds nothing ([host-agent.md](host-agent.md#front-door-hooks), "Roles").
+- **Approval.** The click that links approves the transfers it takes, as for a draft. A link from an MCP client that would change the file's assignment is refused, unless MCP move requests are set to automatic.
+- **Unlinking** moves nothing. It is refused while the model is loaded, but not because a workload points to it, so that a wrong link can be undone.
+
+Recordings of people are not managed here.
+
 ## Repository author and dates
 
 - **Repository author** is the owner part of the artifact's repository name (issue 420): the **Author** column of the model list, sortable like Alias and Size, and **Repository author** in Model details. A local artifact has no source and shows "—". The text box of [Filtering the Library](#filtering-the-library) finds an author because it matches the repository name. A list too narrow for the column (on a phone, or beside the inspector in a small window) leaves it to Model details.

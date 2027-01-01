@@ -600,6 +600,45 @@ Body (application/json): [RemoveIn](#removein)
 
 Answers: `200` [RemovalOut](#removalout) (application/json).
 
+### `GET /api/catalog/artifacts/{artifact_id}/speech-files`
+
+Access: open (a read).
+
+The codec and the voice file of a speech model, and those that could be linked to it.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Answers: `200` list[[SpeechFileOut](#speechfileout)] (application/json).
+
+### `POST /api/catalog/artifacts/{artifact_id}/speech-files`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Link a codec or a voice file to a speech model. It then follows the model's tier, and the click approves the transfers that takes, as an assignment does. An MCP client's link approves none: unless the user lets its move requests run, one that would change the file's assignment is refused.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Body (application/json): [SpeechFileIn](#speechfilein)
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
+### `DELETE /api/catalog/artifacts/{artifact_id}/speech-files/{file_id}`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Take the link away. Both keep their copies and assignments.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+| `file_id` | path | integer | yes |  |
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
 ### `POST /api/catalog/artifacts/{artifact_id}/update`
 
 Access: admin token or a signed-in browser, when either is set up.
@@ -2302,6 +2341,34 @@ The latest test of one model with one preset, one prompt and one answer length. 
 | `mcp_assistant` | [McpAssistant](#mcpassistant) | yes |  |
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
 | `release_check` | boolean | yes |  |
+
+### SpeechFileIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `file_id` | integer | yes |  |
+| `kind` | "codec" \| "voice" | yes |  |
+| `anyway` | boolean | no | `false` |
+| `source` | "api" \| "mcp" | no | `"api"` |
+
+### SpeechFileOut
+
+The codec or the voice file of a model, and what could be linked as one.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `kind` | "codec" \| "voice" | yes |  |
+| `linked` | [DraftRef](#draftref) \| null | yes |  |
+| `candidates` | list[[SpeechFileRef](#speechfileref)] | yes |  |
+| `warning` | string \| null | yes |  |
+
+### SpeechFileRef
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `id` | integer | yes |  |
+| `label` | string | yes |  |
+| `named` | boolean | yes |  |
 
 ### StorageReplacedIn
 

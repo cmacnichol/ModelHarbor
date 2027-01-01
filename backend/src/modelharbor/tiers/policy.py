@@ -154,6 +154,8 @@ class ArtifactView:
     # without creating work for a model that has never had a verified copy.
     pending_copies: set[str] = field(default_factory=set)
     required_deps: list[str] | None = None  # unconditional dependencies, when known
+    # Dependencies that come along when they can and hold nothing up (a voice file).
+    optional_deps: set[str] = field(default_factory=set)
     dependency_in_use: bool = False
     # Tier -> bytes of the files its copy has that the lock no longer lists: the projectors
     # the user gave up, whose removal the choice approved (rule `projector`).
@@ -527,11 +529,28 @@ class _Planner:
             self.remove(alias, tier, rule, why, enables)
         return True
 
+    def _required_by(self, alias: str) -> list[str]:
+        """The dependencies `alias` is not promoted without."""
+        a = self.arts[alias]
+        return [d for d in a.deps if d not in a.optional_deps]
+
     def promote(self, alias: str, tier: str, rule: str, reason: str,
                 _seen: set[str] | None = None,
                 members: tuple[str, ...] | None = None,
                 keep_loaded: frozenset[str] = frozenset()) -> bool:
         seen = _seen if _seen is not None else set()
+        if not self._promote(alias, tier, rule, reason, seen, members, keep_loaded):
+            return False
+        # After the model, so that it takes no room from it, and whatever comes of it.
+        if members is None and alias in self.arts:
+            a = self.arts[alias]
+            for dep in sorted(a.optional_deps - seen):
+                self.promote(dep, tier, rule, f"dependency of {alias}", seen,
+                             keep_loaded=keep_loaded | {alias, *a.deps})
+        return True
+
+    def _promote(self, alias: str, tier: str, rule: str, reason: str, seen: set[str],
+                 members: tuple[str, ...] | None, keep_loaded: frozenset[str]) -> bool:
         if alias in seen:
             return True
         seen.add(alias)
@@ -547,7 +566,7 @@ class _Planner:
             return False
         # Dependencies travel first. One with another open transfer is waited for, and nothing
         # more is planned meanwhile; what no transfer ends is said all the same.
-        deps = a.deps if members is None else members
+        deps = self._required_by(alias) if members is None else members
         held = None
         for dep in deps:
             if held is not None and not self._cannot_come(dep, tier):
@@ -695,7 +714,7 @@ class _Planner:
         return used, alias not in self.present[self.hot], alias
 
     def _with_deps(self, alias: str) -> list[str]:
-        """An artifact and everything it depends on, transitively."""
+        """An artifact and everything it is not promoted without, transitively."""
         out: list[str] = []
         stack = [alias]
         while stack:
@@ -703,7 +722,7 @@ class _Planner:
             if x in out or x not in self.arts:
                 continue
             out.append(x)
-            stack.extend(self.arts[x].deps)
+            stack.extend(self._required_by(x))
         return out
 
     def _promotable(self, alias: str) -> bool:

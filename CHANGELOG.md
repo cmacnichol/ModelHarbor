@@ -20,6 +20,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - For models with projectors or companion tables, choose the one to download with them.
 - The model page reads a projector's header to decide on **Vision**: audio-only models do not show it, and audio models that also see do. When a repository has different projectors, the picker says whether each is for images or sound and starts on the one that reads most, images before sound.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
+- Link a codec or a voice file to the GGUF speech models that use it, in the Library or through MCP. It is stored once, moves with them, and is no longer a model of its own. A model with a codec is offered only to a front door that knows codecs; the page says so before you link.
 - See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
 
 ### Keep a library

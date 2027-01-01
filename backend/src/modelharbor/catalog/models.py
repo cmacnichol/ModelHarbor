@@ -83,6 +83,8 @@ class DependencyKind(StrEnum):
     projector = "projector"
     tokenizer = "tokenizer"
     adapter = "adapter"
+    codec = "codec"   # turns a speech model's output into sound (a vocoder too)
+    voice = "voice"   # a ready-made voice file; optional, so a model is served without it
     other = "other"
 
 

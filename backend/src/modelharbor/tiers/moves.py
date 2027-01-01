@@ -23,6 +23,7 @@ from modelharbor.catalog.models import (
     Artifact,
     Copy,
     CopyState,
+    DependencyKind,
     JobState,
     MoveRequest,
     MoveState,
@@ -86,14 +87,17 @@ def find_tier(session: Session, ref: str | int) -> Tier:
     return tier
 
 
-def closure(session: Session, art: Artifact) -> list[Artifact]:
+def closure(session: Session, art: Artifact, optional: bool = True) -> list[Artifact]:
     """`art` and every artifact it needs to serve, dependencies of dependencies included:
-    what must be on a tier for the artifact to be served from it."""
+    what must be on a tier for the artifact to be served from it. `optional`: with its voice
+    file, which comes along and is not waited for."""
     out, todo, seen = [], [art], {art.id}
     while todo:
         a = todo.pop(0)
         out.append(a)
         for d in a.dependencies:
+            if d.kind == DependencyKind.voice and not optional:
+                continue
             dep = session.get(Artifact, d.requires_id)
             if dep is not None and dep.id not in seen:
                 seen.add(dep.id)
@@ -113,7 +117,12 @@ def missing_on(session: Session, art: Artifact, tier: Tier,
     """What a move of `art` to `tier` still has to bring there, `art` first: on the serving
     tier, every member of its closure without a verified copy (a model is served with its
     dependencies, and a promotion brings them); on any other tier, `art` itself."""
-    candidates = request_members(session, art, members) if tier.role == TierRole.serving else [art]
+    if tier.role != TierRole.serving:
+        candidates = [art]
+    elif members is None:
+        candidates = closure(session, art, optional=False)
+    else:
+        candidates = request_members(session, art, members)
     return [a for a in candidates
             if session.scalar(select(Copy.id).where(
                 Copy.artifact_id == a.id, Copy.tier_id == tier.id,
@@ -395,6 +404,19 @@ def approved_moves(session: Session) -> list[tuple[MoveRequest, Move]]:
             for r in rows]
 
 
+def _voice_coming(session: Session, req: MoveRequest) -> bool:
+    """A voice file this request brings has an open copy. The model does not wait for it, but
+    the request does: closing it would withdraw that copy."""
+    if req.members is not None or req.tier.role != TierRole.serving:
+        return False
+    voices = {d.requires_id for a in closure(session, req.artifact) for d in a.dependencies
+              if d.kind == DependencyKind.voice}
+    return session.scalar(select(TransferJob.id).where(
+        TransferJob.artifact_id.in_(voices), TransferJob.tier_id == req.tier_id,
+        TransferJob.op == "copy", TransferJob.state.in_((JobState.queued, JobState.running)),
+    ).limit(1)) is not None
+
+
 def settle(session: Session) -> None:
     """Close approved one-time moves whose copies are now where they were asked to be."""
     for req, _ in approved_moves(session):
@@ -409,7 +431,8 @@ def settle(session: Session) -> None:
             _finish(req, MoveState.cancelled,
                     "the artifact was superseded, assigned or removed since")
             continue
-        there = not missing_on(session, art, req.tier, req.members)
+        there = (not missing_on(session, art, req.tier, req.members)
+                 and not _voice_coming(session, req))
         if req.off_serving is False and not _serving_copy(session, art):
             req.off_serving = True
         copies = session.scalars(select(Copy).where(Copy.artifact_id == art.id)

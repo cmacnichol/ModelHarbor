@@ -28,6 +28,7 @@ from modelharbor.tiers.engines import (
     counted,
     front_doors,
     holder,
+    older_revisions,
     reported_twice,
     workload_use,
 )
@@ -157,7 +158,11 @@ def with_dependencies(session: Session,
                       direct: dict[int, list[InUse]]) -> dict[int, list[InUse]]:
     """`direct` plus, for everything an in-use artifact needs (transitively), a dependency
     reason naming the artifact that needs it: the closure the policy engine's in-use guard
-    takes (Planner._in_use_closure)."""
+    takes (Planner._in_use_closure).
+
+    While an engine that names no dependencies has the model loaded, the older revisions of a
+    dependency count too: an update moved the link, and the engine may still read the files
+    it replaces in place. A front door names the exact revisions itself."""
     from modelharbor.catalog.models import Dependency
 
     needs: dict[int, list[tuple[int, DependencyKind]]] = {}
@@ -165,20 +170,25 @@ def with_dependencies(session: Session,
         needs.setdefault(d.artifact_id, []).append((d.requires_id, d.kind))
     labels = {a.id: a.label for a in session.scalars(select(Artifact))}
     out = {k: list(v) for k, v in direct.items()}
-    seen: set[tuple[int, bool]] = set()
-    stack = [(i, any(r.drafts for r in reasons)) for i, reasons in direct.items()]
+    seen: set[tuple[int, bool, bool]] = set()
+    stack = [(i, any(r.drafts for r in reasons),
+              any(r.drafts and r.kind == "loaded" for r in reasons))
+             for i, reasons in direct.items()]
     while stack:
-        user, drafts = stack.pop()
-        if (user, drafts) in seen:
+        user, drafts, loaded = stack.pop()
+        if (user, drafts, loaded) in seen:
             continue
-        seen.add((user, drafts))
+        seen.add((user, drafts, loaded))
         for dep, kind in needs.get(user, []):
             if kind == DependencyKind.draft and not drafts:
                 continue
             reason = InUse("dependency", labels.get(user, "?"), drafts=drafts)
-            if reason not in out.setdefault(dep, []):
-                out[dep].append(reason)
-            stack.append((dep, drafts))
+            older = [a.id for a in older_revisions(session, session.get_one(Artifact, dep))
+                     ] if loaded else []
+            for i in (dep, *older):
+                if reason not in out.setdefault(i, []):
+                    out[i].append(reason)
+            stack.append((dep, drafts, loaded))
     return out
 
 
@@ -264,6 +274,8 @@ def artifact_views(session: Session, loaded_ids: set[int] | None = None) -> list
             deps=[labels[d.requires_id] for d in a.dependencies if d.requires_id in labels],
             required_deps=[labels[d.requires_id] for d in a.dependencies
                            if d.requires_id in labels and d.kind != DependencyKind.draft],
+            optional_deps={labels[d.requires_id] for d in a.dependencies
+                           if d.requires_id in labels and d.kind == DependencyKind.voice},
             in_use=a.id in itself,
             dependency_in_use=a.id in busy and a.id not in itself,
             releasable=a.id in releasable and release.leaving(a),

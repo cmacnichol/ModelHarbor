@@ -75,7 +75,7 @@ A value saved here overrides `harbor.yml` until you reset it ([ADR 0005](../adr/
 
 ## MCP clients
 
-`modelharbor-mcp` lets an MCP client (usually a model) read the library, tiers, agents, engines, workloads, jobs, transfer statistics, the automation modes, the Evaluate proposal and the model source, ask for a move, automatic placement or a download, withdraw a request made over MCP that still waits, set which engine types a model works with, write notes and tags, set **Hold revision** and **Protected** (it cannot clear them) and check for updates. A request from it waits for your approval: a move or automatic-placement request by default, and a download request always. No tool removes a model or a copy, or approves a transfer.
+`modelharbor-mcp` lets an MCP client (usually a model) read the library, tiers, agents, engines, workloads, jobs, transfer statistics, the automation modes, the Evaluate proposal and the model source, ask for a move, automatic placement or a download, withdraw a request made over MCP that still waits, set which engine types a model works with, write notes and tags, set **Hold revision** and **Protected** (it cannot clear them), link a codec or voice file to a speech model and check for updates. A request from it waits for your approval: a move or automatic-placement request by default, and a download request always. No tool removes a model or a copy, or approves a transfer.
 
 - Starting it and its options: [`modelharbor-mcp`](../reference/cli.md#modelharbor-mcp).
 - Its tools: [MCP tools](../reference/mcp-tools.md).

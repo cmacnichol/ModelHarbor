@@ -269,6 +269,14 @@ export interface ModelDrafts {
   candidates: { id: number; label: string }[];
 }
 
+// The codec or the voice file of a speech model, and what could be linked as one.
+export interface SpeechFile {
+  kind: "codec" | "voice";
+  linked: { id: number; label: string } | null;
+  candidates: { id: number; label: string; named: boolean }[]; // named: its file name says so
+  warning: string | null; // what linking one takes away, to be said before
+}
+
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update"),
 // or, with the artifact's own commit as latest_revision, the files its entry lacks there.
 // A separate model file, or a numbered set of parts, that the source has in a variant and the
@@ -1076,6 +1084,12 @@ export const api = {
     req<Artifact>(`/api/catalog/artifacts/${id}/drafts`, post({ draft_id: draftId })),
   unlinkDraft: (id: number, draftId: number) =>
     req<Artifact>(`/api/catalog/artifacts/${id}/drafts/${draftId}`, { method: "DELETE" }),
+  speechFiles: (id: number) => req<SpeechFile[]>(`/api/catalog/artifacts/${id}/speech-files`),
+  // `anyway`: the user was shown the warning.
+  linkSpeechFile: (id: number, kind: SpeechFile["kind"], fileId: number, anyway: boolean) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}/speech-files`, post({ file_id: fileId, kind, anyway })),
+  unlinkSpeechFile: (id: number, fileId: number) =>
+    req<Artifact>(`/api/catalog/artifacts/${id}/speech-files/${fileId}`, { method: "DELETE" }),
   setRole: (id: number, role: "target" | "draft") =>
     req<Artifact>(`/api/catalog/artifacts/${id}`, { method: "PATCH", body: JSON.stringify({ role }) }),
   // The update check: every artifact, or one; answers the artifacts checked, and those a rate
