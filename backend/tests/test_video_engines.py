@@ -76,11 +76,48 @@ REPOS |= {
     "org/ming-with-odd-config-mlx": (
         "text-to-speech", ["mlx"], {"model_type": "dense", "architectures": "x"}, PLAIN),
 }
+# GGUF speech models (issue 470, read on 2027-01-01), with the architecture the source gives
+# for the files. llama.cpp, qwentts.cpp and CrispASR use the same names for other files.
+TTS, ASR = "text-to-speech", "automatic-speech-recognition"
+GGUF = {
+    "cstr/qwen3-tts-1.7b-customvoice-GGUF": (
+        "qwen3tts", TTS, ["gguf", "qwen3-tts", "crispasr"],
+        ("qwen3-tts-12hz-1.7b-customvoice-q8_0.gguf",)),
+    "ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF": (
+        "qwen3tts", None, ["gguf"], ("Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+                                     "mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf")),
+    "Serveurperso/Qwen3-TTS-GGUF": (
+        "qwen3-tts", TTS, ["gguf", "qwen3-tts", "cpp"], ("qwen-talker-1.7b-base-Q8_0.gguf",)),
+    "Flexan/Qwen-Qwen3-TTS-12Hz-0.6B-Base-GGUF-llama.cpp": (
+        "qwen3tts", TTS, ["gguf"], ("Qwen3-TTS-Q8_0.gguf",)),
+    # By CrispASR's publisher, without the tag.
+    "cstr/parakeet-tdt-0.6b-v3-GGUF": (
+        "parakeet", ASR, ["gguf", "parakeet"], ("parakeet-tdt-0.6b-v3-q8_0.gguf",)),
+    # By somebody else, with it.
+    "dseditor/TEA-ASR-1.1-CrispASR-GGUF": (
+        "qwen3asr", ASR, ["gguf", "CrispASR"], ("tea-asr-1.1-q8_0.gguf",)),
+    "handy-computer/parakeet-tdt-0.6b-v3-gguf": (
+        "parakeet", ASR, ["gguf"], ("parakeet-tdt-0.6b-v3-Q8_0.gguf",)),
+    # The codec alone, a family CrispASR 0.8.61 does not load, and files that name none.
+    "cstr/qwen3-tts-tokenizer-12hz-GGUF": (
+        "qwen3tts_tokenizer", "audio-to-audio", ["gguf", "crispasr"],
+        ("qwen3-tts-tokenizer-12hz-q8_0.gguf",)),
+    "cstr/pokka-GGUF": ("pokka", TTS, ["gguf", "crispasr"], ("pokka-q8_0.gguf",)),
+    "org/unread-GGUF": (None, TTS, ["gguf", "crispasr"], ("m-q8_0.gguf",)),
+    # Typed by its base model only.
+    "org/crispasr-of-no-task-GGUF": (
+        "canary_qwen", None, ["gguf", "crispasr"], ("canary-qwen-q8_0.gguf",)),
+    "org/projector-and-tag-GGUF": (
+        "qwen3tts", TTS, ["gguf", "crispasr"], ("m-Q8_0.gguf", "mmproj-m.gguf")),
+}
+REPOS |= {repo: (task, tags, None, files) for repo, (_, task, tags, files) in GGUF.items()}
 SERVE = ["mlx-serve"]
+CRISP = ["crispasr"]
 BOTH = ["omlx", "mlx-serve"]
 
 
-BASES = {"org/ming-of-no-task-mlx": "inclusionAI/Ming-3.0-tts-0.5B"}
+BASES = {"org/ming-of-no-task-mlx": "inclusionAI/Ming-3.0-tts-0.5B",
+         "org/crispasr-of-no-task-GGUF": "org/whisper-GGUF"}
 
 
 class Api:
@@ -100,6 +137,7 @@ class Api:
         return SimpleNamespace(
             id=repo, sha="b" * 40, tags=tags, pipeline_tag=task,
             config=config if isinstance(config, dict) else {"model_type": config},
+            gguf={"architecture": GGUF[repo][0]} if repo in GGUF else None,
             card_data=SimpleNamespace(to_dict=lambda: {
                 "base_model": BASES.get(repo, "org/chat-mlx")}),
             siblings=[SimpleNamespace(rfilename=f, size=10, blob_id=None,
@@ -146,6 +184,17 @@ def _source() -> HuggingFaceSource:
     ("org/dense-speech-mlx", "speech", []),
     ("org/dense-alone-mlx", "speech", []),
     ("org/ming-with-odd-config-mlx", "speech", []),
+    ("cstr/qwen3-tts-1.7b-customvoice-GGUF", "speech", CRISP),
+    ("ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF", "speech", ["llama-cpp"]),
+    ("Serveurperso/Qwen3-TTS-GGUF", "speech", []),
+    ("Flexan/Qwen-Qwen3-TTS-12Hz-0.6B-Base-GGUF-llama.cpp", "speech", []),
+    ("cstr/parakeet-tdt-0.6b-v3-GGUF", "transcription", CRISP),
+    ("dseditor/TEA-ASR-1.1-CrispASR-GGUF", "transcription", CRISP),
+    ("handy-computer/parakeet-tdt-0.6b-v3-gguf", "transcription", []),
+    ("cstr/qwen3-tts-tokenizer-12hz-GGUF", "audio", []),
+    ("cstr/pokka-GGUF", "speech", []),
+    ("org/unread-GGUF", "speech", []),
+    ("org/projector-and-tag-GGUF", "speech", ["llama-cpp"]),
 ])
 def test_a_repository_gives_the_type_and_the_engine(repo, kind, engines):
     source = _source()
@@ -161,6 +210,12 @@ def test_a_type_by_the_base_model_still_knows_the_architecture():
     assert detail.summary.model_type == "speech"
     assert [v.engines for v in detail.variants] == [BOTH]
     assert (source.api.reads, source.api.bases) == (2, 1)     # the base's task, nothing else
+
+
+def test_a_gguf_type_by_the_base_model_still_knows_crispasr():
+    detail = read_model(_source(), "org/crispasr-of-no-task-GGUF", None, 96)
+    assert detail.summary.model_type == "transcription"
+    assert [v.engines for v in detail.variants] == [CRISP]
 
 
 @pytest.mark.parametrize("config", [None, {}, [], {"model_type": None}, {"model_type": 7},
@@ -274,6 +329,25 @@ def test_a_gguf_model_for_sound_keeps_llama_server_only_with_a_projector(
         session.commit()
     _check(client)
     assert _entry()[1] == ["llama-cpp"]
+
+
+@pytest.mark.parametrize("before", [("llama-cpp",), ()])     # the old default, or cleared
+@pytest.mark.parametrize(("repo", "fields", "engines"), [
+    ("cstr/qwen3-tts-1.7b-customvoice-GGUF", {}, CRISP),
+    ("ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF", {}, ["llama-cpp"]),
+    ("Serveurperso/Qwen3-TTS-GGUF", {}, []),
+    # A registry import's, and the user's word.
+    ("cstr/qwen3-tts-1.7b-customvoice-GGUF", {"notes": None}, None),
+    ("cstr/qwen3-tts-1.7b-customvoice-GGUF", {"compatible_engines": ["llama-server"]}, None),
+    ("cstr/qwen3-tts-1.7b-customvoice-GGUF", {"incompatible_engines": ["crispasr"]}, None),
+])
+def test_the_update_check_names_crispasr(env, before, repo, fields, engines):  # noqa: F811
+    client, _, _, _ = env
+    _old(repo, engines=before, format="gguf", **fields)
+    _check(client)
+    assert _entry()[1] == (list(before) if engines is None else engines)
+    if engines == CRISP:
+        assert _states(client) == {"crispasr": "compatible"}
 
 
 @pytest.mark.parametrize("kept", [

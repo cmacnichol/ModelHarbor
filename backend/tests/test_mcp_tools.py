@@ -238,6 +238,7 @@ def test_set_engine_support_changes_one_type_and_keeps_the_others(env):  # noqa:
     by_type = {r["type"]: r["setting"] for r in
                _call(server, "get_model", model="m")["engine_support"]}
     assert by_type["omlx"] == "works" and by_type["basalt"] == "automatic"
+    assert put("crispasr", "works")["engine_settings"] == {"omlx": "works", "crispasr": "works"}
     assert client.get("/api/jobs").json()["jobs"] == []   # nothing was queued
 
 

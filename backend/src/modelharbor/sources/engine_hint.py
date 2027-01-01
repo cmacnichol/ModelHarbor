@@ -6,7 +6,8 @@ alone does not name it, since an unrelated CUDA engine has the same name and tag
 tag has to say MLX or Apple silicon. And mlx-serve (ddalcu/mlx-serve) for MLX models that make
 images, which the format's default, oMLX, does not run (issue 372), and for the video models in
 the layouts it reads (issue 436): not for every MLX video model. A model for sound names only
-the engines that document or detect its family (issue 455).
+the engines that document or detect its family (issue 455), CrispASR for GGUF among them
+(issue 470).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from modelharbor.sources.variants import build_folder
 
 BASALT = "basalt"
 MLX_SERVE = "mlx-serve"
+CRISPASR = "crispasr"
 _APPLE = {"mlx", "mlx-lm", "apple-silicon"}
 # Basalt's own quantizations and packings. The weights are rotated or packed, and what undoes
 # that is described only in Basalt's part of `config.json`, so another MLX engine cannot
@@ -84,16 +86,66 @@ _MLX_SERVE_SOUND = {
     "stable_audio3": "t5gemma-b-b-ul2/model.safetensors"}
 # Those of them it reads as published: safetensors, not converted to MLX.
 _MLX_SERVE_PUBLISHED = ("gradium_phonon_tts", _MING)
+# The GGUF speech and transcription families CrispASR loads, by the `general.architecture` in
+# the file, compared as it is written: its own table (0.8.61, src/core/arch_backend_map.h, read
+# 2027-01-01) without what neither speaks nor transcribes (language detection, punctuation,
+# voice conversion, restoration, an upscaler, translation, music).
+_CRISPASR_SOUND = frozenset((
+    "ark-asr", "ark-tts", "ark_asr", "arkasr", "arktts", "audio8", "audio8-tts",
+    "bananamind-tts", "bananamind_tts", "bark", "bark-tts", "bark_tts", "breeze-tts-2",
+    "breeze-tts2", "breeze_tts_2", "canary", "canary-ctc", "canary-qwen", "canary_qwen",
+    "chatterbox", "chatterbox_turbo", "cohere", "cohere-transcribe", "cohere-transcribe-v2",
+    "confucius4", "confucius4-tts", "confucius4_tts", "cosyvoice3", "cosyvoice3-llm",
+    "cosyvoice3-rl", "cosyvoice3-tts", "cosyvoice3-tts-rl", "cosyvoice3_tts", "csm", "csm-tts",
+    "csm_tts", "cv3-rl", "data2vec", "data2vec-audio", "data2vec_audio", "dia", "dia-tts",
+    "dia_tts", "dolphin", "dots-tts", "dots.tts", "dots_tts", "f5-tts", "f5_tts", "f5tts",
+    "fastconformer-ctc", "fastpitch", "fastpitch-tts", "fastpitch_tts", "firereadasr",
+    "firered", "firered-asr", "firered_asr", "fireredtts3", "fireredtts3-redae", "fun-asr",
+    "fun_asr", "funasr", "gemma4_e2b", "gemma4e2b", "gigaam", "glm-asr", "glm_asr", "glmasr",
+    "granite-nle", "granite-speech", "granite_nle", "granite_speech", "granitenle",
+    "granitespeech", "haas", "haas-asr", "haas-ja", "haas_asr", "haas_ja", "higgs-audio-v3-stt",
+    "higgs-stt", "higgs_stt", "hojo-asr", "hojo_asr", "hubert", "hubert-ctc", "index_echo",
+    "indextts", "indextts-1.5", "indextts.gpt", "indextts_1_5", "irodori", "irodori-tts",
+    "irodori_tts", "jais-asr", "jais_asr", "kartoffelbox", "kokoro", "kugelaudio",
+    "kugelaudio-tts", "kugelaudio_tts", "kyutai-stt", "kyutai_stt", "kyutaistt", "lfm2-audio",
+    "melo-tts", "melo_tts", "melotts", "mimo-asr", "mimo_asr", "mini-omni2", "mio-tts",
+    "miotts", "moonshine", "moonshine-base", "moonshine-tiny", "moonshine_streaming",
+    "moss-audio", "moss-diarize", "moss-transcribe", "moss-transcribe-diarize", "moss-tts",
+    "moss-tts-delay", "moss-tts-local", "moss_audio", "moss_diarize", "moss_transcribe",
+    "moss_transcribe_diarize", "moss_tts", "moss_tts_local", "nemotron", "nemotron-asr",
+    "nemotron-streaming", "omniasr", "omniasr-300m", "omniasr-ctc", "omniasr-llm",
+    "omniasr_ctc", "omniasr_llm", "omnivoice", "omnivoice-tts", "omnivoice_tts", "orpheus",
+    "oute-tts", "oute_tts", "outetts", "paraformer", "parakeet", "parakeet-ja", "parakeet-tdt",
+    "parakeet_ja", "parler-tts", "parler_tts", "parlertts", "piper", "piper-tts", "piper_tts",
+    "pocket-tts", "pocket_tts", "pockettts", "qwen3-asr", "qwen3-tts", "qwen3_asr", "qwen3_tts",
+    "qwen3asr", "qwen3tts", "sense-voice", "sense_voice", "sensevoice", "sensevoicesmall",
+    "speecht5", "speecht5-tts", "speecht5_tts", "stt-fastconformer-ctc",
+    "stt_fastconformer_ctc", "styletts2", "styletts2-ljspeech", "supertonic", "supertonic-tts",
+    "supertonic_tts", "tada", "tada-1b", "tada-3b-ml", "tada-tts", "tada-tts-1b", "vibevoice",
+    "vibevoice-asr", "vibevoice-asr-bitnet", "vibevoice-bitnet", "vibevoice-tts",
+    "vibevoice_asr", "vibevoice_bitnet", "vits", "vits2", "voxcpm2", "voxcpm2-tts",
+    "voxcpm2_tts", "voxtral", "voxtral-4b", "voxtral-tts", "voxtral4b", "voxtral_4b",
+    "voxtral_tts", "wav2vec2", "wav2vec2-ctc", "whisper", "zonos", "zonos-tts", "zonos3",
+    "zonos3-mini", "zonos_tts"))
+# Other programs write the same names into files built differently (`qwen3tts` is
+# llama.cpp's too, `qwen3-tts` that of qwentts.cpp), so the files must also be made for it: the
+# repository says so with this source tag, or is by CrispASR's own publisher, who leaves the
+# tag out of older ones (issue 470).
+_CRISPASR_PUBLISHER = "cstr"
 
 
 def _sound(repo: str, format_: str, tags: set[str], config: str | None,
            architectures: Iterable[str], files: Iterable[str], projector: bool) -> list[str]:
     """The engines that know the family of a model for sound. llama.cpp keeps half of every
     such model it runs in a projector file its own converter makes, so a GGUF model without
-    one is for another program (whisper.cpp, audio.cpp). mlx-serve reads some as
-    they are published; every other safetensors model has to be converted first."""
+    one is for another program: CrispASR, or one not known here (whisper.cpp, audio.cpp).
+    mlx-serve reads some as they are published; every other safetensors model has to be
+    converted first."""
     if format_ == "gguf":
-        return ["llama-cpp"] if projector else []
+        if projector:
+            return ["llama-cpp"]
+        made_for = CRISPASR in tags or repo.split("/", 1)[0].lower() == _CRISPASR_PUBLISHER
+        return [CRISPASR] if made_for and config in _CRISPASR_SOUND else []
     named = (config or "").lower()
     if _MING in (f"{named}:{a.lower()}" for a in architectures):
         named = _MING
@@ -131,9 +183,10 @@ def engines_for(repo: str, format_: str, tags: Iterable[str],
                 architectures: Iterable[str] = ()) -> list[str]:
     """The registry's engine names for a variant of this format in a repository with these
     source tags, for a model of this type. `config` is the `model_type` in its
-    `config.json`, `architectures` that config's own list, `files` the variant's paths,
-    `projector` whether it has one. Empty: nothing names an engine, so the format's
-    default applies where there is one (`has_default`)."""
+    `config.json`, for GGUF the architecture in the files' header where the source gives it;
+    `architectures` that config's own list, `files` the variant's paths, `projector` whether
+    it has one. Empty: nothing names an engine, so the format's default applies where there is
+    one (`has_default`)."""
     said = {t.lower() for t in tags}
     if BASALT not in said or not said & _APPLE:
         if kind in SOUND:

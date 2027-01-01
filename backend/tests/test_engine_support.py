@@ -28,7 +28,7 @@ from modelharbor.catalog.models import Artifact, ArtifactFile, Copy, CopyState, 
 from modelharbor.config import Settings
 from modelharbor.db import new_session
 
-TYPES = {"llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio"}
+TYPES = {"llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio", "crispasr"}
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +132,18 @@ def test_a_file_the_artifact_does_not_have_verifies_nothing(env, file):  # noqa:
     _report(client, token, _loaded("omlx", "hf/org/m", file))
     assert _arts(client)["m"]["loaded_on"] == ["omlx"]
     assert _states(client, "m") == {"llama-server": "compatible"}
+
+
+def test_crispasr_is_a_type_like_the_others(env):  # noqa: F811
+    client, _, token, sc = env
+    _gguf("talker", "talker-q8_0.gguf")
+    _report(client, token, _loaded("crispasr", "hf/org/talker", "talker-q8_0.gguf"))
+    assert _states(client, "talker")["crispasr"] == "verified"
+    _set(client, "talker", compatible_engines=["crispasr"])
+    assert _inventory(sc)["talker"]["suggested_engines"] == ["crispasr"]
+    _set(client, "talker", compatible_engines=None, incompatible_engines=["crispasr"])
+    found = _inventory(sc)["talker"]
+    assert found["incompatible_engines"] == ["crispasr"] and "crispasr" not in found["engines"]
 
 
 def test_a_build_folder_is_verified_by_its_own_folder_only(env):  # noqa: F811

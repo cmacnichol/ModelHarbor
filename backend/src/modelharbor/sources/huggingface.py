@@ -482,7 +482,8 @@ class HuggingFaceSource:
             summary.model_type = kind if kind in SOUND else "audio"
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "engines": engines_for(
-                            repo, v.format, tags, summary.model_type, named,
+                            repo, v.format, tags, summary.model_type,
+                            (v.format == "gguf" and gguf.get("architecture")) or named,
                             [f.path for f in v.files], bool(v.projectors),
                             architectures)})
                     for v in group_variants(repo, files, tags,
