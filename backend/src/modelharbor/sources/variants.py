@@ -114,6 +114,12 @@ def is_sample(path: str) -> bool:
     return bool(sep) and top == "samples" and path.lower().endswith(_SOUND_SUFFIXES)
 
 
+def is_test_dump(path: str) -> bool:
+    """A file in a `diff-harness-ref` folder: what a converter's own test compares a model's
+    output with (issue 466). No variant has it, whatever it is called."""
+    return "diff-harness-ref" in path.lower().split("/")[:-1]
+
+
 def is_doc(path: str) -> bool:
     """A file of a repository that no variant needs: a page, a picture or a text file, but
     not the text files of a tokenizer, in whatever folder. Many models have no other form of
@@ -306,7 +312,9 @@ def group_variants(
     of its own, offered the repository's tables (`_offer_tables`). In a repository that has
     tables, a numbered set without its last part is a split build too. A draft is no variant
     in a repository that also holds a model (`is_draft`). Others → one whole-repo
-    variant, or one per place when weights sit in more than one (`_by_place`)."""
+    variant, or one per place when weights sit in more than one (`_by_place`). A test dump is
+    in none (`is_test_dump`)."""
+    files = [f for f in files if not is_test_dump(f.path)]
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 

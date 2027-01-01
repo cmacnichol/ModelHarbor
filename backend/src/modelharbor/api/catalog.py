@@ -178,6 +178,14 @@ def update_out(a: Artifact) -> UpdateOut | None:
                      asks_first=asks_first(a.model_type))
 
 
+def _offered_from(session: Session) -> Tier | None:
+    """The serving tier, when an agent lists a front door that could be offered its models."""
+    from modelharbor.tiers.engines import front_doors
+
+    return session.scalars(select(Tier).where(
+        Tier.role == TierRole.serving)).first() if front_doors(session) else None
+
+
 @dataclass
 class Usage:
     requests: dict[int, int]
@@ -190,7 +198,7 @@ class Usage:
     @classmethod
     def read(cls, session: Session, cfg: Settings) -> Usage:
         from modelharbor.catalog.models import EngineState
-        from modelharbor.tiers.engines import counted, front_doors, requests_since
+        from modelharbor.tiers.engines import counted, requests_since
 
         loaded: dict[int, list[str]] = {}
         for row in session.scalars(select(EngineState).where(
@@ -200,8 +208,7 @@ class Usage:
         since = utcnow() - dt.timedelta(days=30)
         return cls(requests=requests_since(session, since), loaded=loaded,
                    in_use=with_dependencies(session, in_use_reasons(session)),
-                   offered_from=session.scalars(select(Tier).where(
-                       Tier.role == TierRole.serving)).first() if front_doors(session) else None,
+                   offered_from=_offered_from(session),
                    unwatched=unwatched.serving_tier(session, cfg), settings=cfg)
 
     def unknown(self, a: Artifact) -> str | None:
@@ -585,6 +592,10 @@ def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1
     """What setting these models to automatic would copy and remove, from the policy engine.
     Changes nothing."""
     p = automatic.preview(session, ids, cfg.policy.idle_days)
+    serving_tier = _offered_from(session)
+    kept_back = [f"Automatic alone does not offer {a.label} to the front door: {why}"
+                 for a in p.models if not p.refusals and serving_tier is not None
+                 and (why := serving.refusal(a, serving_tier, cfg)) is not None]
     return AutomaticOut(
         allowed=not p.refusals, refusals=p.refusals,
         models=[AutomaticModelOut(id=a.id, label=a.label, assigned_tier=(
@@ -598,7 +609,8 @@ def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1
                                 reason=b.reason) for b in p.blocked],
         withdrawn=[WithdrawnOut(op=j.op, artifact=j.artifact.label, tier=j.tier.name,
                                 state=j.state.value) for j in p.withdrawn],
-        warnings=p.warnings, archive_only=automatic.archive_only(p.models),
+        warnings=[*p.warnings, *kept_back],
+        archive_only=automatic.archive_only(p.models),
         updates=automatic.updates_due(p.models, p.settings), pressure=p.settings.pressure,
         window=bool(p.settings.window_start and p.settings.window_end))
 
