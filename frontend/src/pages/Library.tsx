@@ -29,6 +29,7 @@ import { downloadAgainHref, modelCardHref } from "../modelLink";
 import { apply, authorOf, byAuthor, visible as isListed, quickViews, emptyFilters, fromQuery, tagsInUse, toQuery, type Filters, type SortKey, type SortState } from "../libraryFilter";
 import { MODEL_TYPE_HINT, knownTypeLabel } from "../modelType";
 import { cannotSelect, models, selection } from "../setAutomatic";
+import { otherVersionsText } from "../separateFiles";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import FoundPanel from "./FoundPanel";
 
@@ -368,7 +369,12 @@ export default function Library({ visible, feed, onAddress }: {
           update
         </span>
       );
-    if (u.state !== "available") return null;
+    if (u.state !== "available")
+      return u.other_files?.length ? (
+        <span className="badge" title={otherVersionsText(u.other_files, gb)}>
+          other version
+        </span>
+      ) : null;
     if (appliesItself(a, updateMode)) {
       const now = autoUpdate(a, jobs);
       return (
@@ -940,7 +946,17 @@ export default function Library({ visible, feed, onAddress }: {
 }
 
 // The detail row's update line (docs/model-browser.md, "Updates in the Library").
-function UpdateText({ a, mode, jobs }: { a: Artifact; mode: Mode | null; jobs: Jobs | null }) {
+function UpdateText(props: { a: Artifact; mode: Mode | null; jobs: Jobs | null }) {
+  const others = otherVersionsText(props.a.update?.other_files, gb);
+  return (
+    <>
+      <UpdateResult {...props} />
+      {others && <> {others}</>}
+    </>
+  );
+}
+
+function UpdateResult({ a, mode, jobs }: { a: Artifact; mode: Mode | null; jobs: Jobs | null }) {
   const u = a.update;
   if (!u) return <span className="muted">Not checked yet.</span>;
   const checked = u.checked_at ? ` Checked ${since(u.checked_at)}.` : "";

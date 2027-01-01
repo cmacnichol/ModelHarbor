@@ -325,6 +325,9 @@ class Artifact(Base):
     update_state: Mapped[str | None] = mapped_column(String(20))
     update_revision: Mapped[str | None] = mapped_column(String(64))   # the latest commit seen
     update_files: Mapped[list[str] | None] = mapped_column(JSON)       # the paths that changed
+    # Separate model files the source has in this variant and the entry does not: each
+    # {path, size, parts} (issue 473). They are no update.
+    update_others: Mapped[list[dict] | None] = mapped_column(JSON)
     update_error: Mapped[str | None] = mapped_column(String(500))      # the source's reason
     update_checked_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     # The user approved the update this revision came from (a click on Update, Download of

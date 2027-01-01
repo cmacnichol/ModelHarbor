@@ -445,7 +445,10 @@ model (`model`, its alias), or of every current one when empty. It records what 
 finds. It moves nothing itself, but with the update rule on automatic (see
 get_automation) an update found can then be applied without the user. When its
 latest_revision is the model's own commit, it is no newer revision: `files` are files
-the model lacks at that commit, which are added to its copies.
+the model lacks at that commit, which are added to its copies. `other_files` are
+separate model files the source has in the same variant and the model does not:
+another version, or a part it needs. They are no update and never fetched by
+themselves; only the user adds them, with Download on the model page.
 
 `checked` has each model's result. `rate_limited` true means the source refused more
 reads: the models in `not_reached` keep their earlier result; do not ask again before

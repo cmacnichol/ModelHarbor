@@ -70,6 +70,8 @@ export interface Variant {
   // How many model files it holds that are not parts of one numbered set, when several;
   // else 0 (see separateFiles.ts). Absent from an older service.
   separate_files?: number;
+  // The model files Download brings beyond those the library's entry has. Absent from an older service.
+  library_lacks?: OtherFile[];
   // The format its entry in the library is recorded with, when the source labels the same
   // files with another one (modelLink.ts, isRecordedAs). Absent from an older service.
   library_format?: string | null;
@@ -265,6 +267,14 @@ export interface ModelDrafts {
 
 // An update: a newer commit of the variant whose files differ from the lock (CONTEXT.md, "Update"),
 // or, with the artifact's own commit as latest_revision, the files its entry lacks there.
+// A separate model file, or a numbered set of parts, that the source has in a variant and the
+// library's entry does not: `path` is its first part, `size` that of all parts.
+export interface OtherFile {
+  path: string;
+  size: number;
+  parts: number;
+}
+
 export interface UpdateState {
   state: "current" | "available" | "held" | "retired" | "error";
   latest_revision: string | null;
@@ -273,6 +283,7 @@ export interface UpdateState {
   error: string | null; // the source's reason, with state "error"
   // With the update rule on automatic, this update still waits for the user; absent from an older service.
   asks_first?: boolean;
+  other_files?: OtherFile[]; // never fetched by an update; absent from an older service
 }
 
 // What an update check asked for did (Check now, or a model page being opened).

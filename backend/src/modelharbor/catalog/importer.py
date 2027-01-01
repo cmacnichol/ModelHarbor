@@ -192,6 +192,7 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     # Not the update state either: the new artifact starts unchecked at its own commit, and
     # its update copies (rule 12) are approved by whoever moved the alias (the caller).
     new.update_state = new.update_revision = new.update_error = None
+    new.update_others = None
     new.update_files = new.update_checked_at = new.update_approved = None
     new.updated_by_user = None
     new.role, new.protected, new.assigned_tier = old.role, old.protected, old.assigned_tier

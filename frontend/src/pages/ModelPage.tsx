@@ -13,7 +13,7 @@ import VariantPicker from "../components/VariantPicker";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, projectorReads, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
-import { separateFilesText } from "../separateFiles";
+import { otherVersionsText, separateFilesText, stillLacked } from "../separateFiles";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
@@ -147,9 +147,6 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   // The table that makes the chosen variant what it is shown as (null: it takes none).
   const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
 
-  const separateFiles =
-    chosenVariant && separateFilesText(chosenVariant.separate_files, gb(chosenVariant.total_bytes));
-
   async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
     setBusy(label);
     try {
@@ -211,6 +208,14 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
       same[0]
     );
   };
+  const chosenEntry = chosenVariant ? inLibrary(chosenVariant) : undefined;
+  const separateFiles =
+    chosenVariant &&
+    separateFilesText(
+      chosenVariant.separate_files,
+      gb(chosenVariant.total_bytes),
+      chosenEntry?.revision === chosenVariant.revision && chosenEntry?.copies.some((c) => c.state === "verified"),
+    );
   const video = s.model_type === "video"; // its size does not tell the memory it needs: no fit
   const facts: [string, string | null][] = [
     ["Parameters", params(detail.parameters)],
@@ -386,7 +391,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   variant={chosenVariant}
                   table={chosenTable}
                   projector={requestedProjector(chosenVariant, inLibrary(chosenVariant))}
-                  existing={inLibrary(chosenVariant)}
+                  existing={chosenEntry}
+                  lacks={stillLacked(chosenVariant.library_lacks, chosenEntry)}
                   onChanged={() => loadLibrary(detail.repos)}
                 />
                 {(() => {
@@ -506,6 +512,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     {a.update.state === "retired" &&
                       ` ${a.alias} is retired: the update rule leaves it. Update in the Library downloads the newer commit to the archive tier.`}
                   </div>
+                )}
+                {!a.superseded && !a.removed && !!a.update?.other_files?.length && (
+                  <div className="small muted">{otherVersionsText(a.update.other_files, gb)}</div>
                 )}
                 <div className="small muted">
                   Last used {since(a.last_used)} · {a.requests_30d} requests in 30 days

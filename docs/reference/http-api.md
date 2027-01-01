@@ -724,6 +724,8 @@ Answers: `200` [UpdateStatusOut](#updatestatusout) (application/json).
 
 Access: admin token or a signed-in browser, when either is set up.
 
+Download: every file of the variant at this commit, to the tier. When the library's entry of it is at this commit with fewer separate model files, the others join the entry and each of its verified copies; `job` is then the first `repair` of a copy if the tier asked for has one.
+
 Body (application/json): [DownloadIn](#downloadin)
 
 Answers: `201` [DownloadOut](#downloadout) (application/json).
@@ -1964,6 +1966,16 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `alias` | string | yes |  |
 | `tiers` | list[[TierChoice](#tierchoice)] | yes |  |
 
+### OtherFile
+
+A separate model file of a variant that the library's entry does not have.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `size` | integer | no | `0` |
+| `parts` | integer | no | `1` |
+
 ### PendingRefresh
 
 | Field | Type | Required | Default |
@@ -2550,6 +2562,7 @@ The last update check (docs/tiering.md, "Updates").
 | `files` | list[string] | yes |  |
 | `checked_at` | string | yes |  |
 | `error` | string \| null | no |  |
+| `other_files` | list[[OtherFile](#otherfile)] | no | `[]` |
 | `asks_first` | boolean | no | `false` |
 
 ### UpdateStatusOut
@@ -2599,6 +2612,7 @@ The last update check (docs/tiering.md, "Updates").
 | `separate_files` | integer | no | `0` |
 | `engines` | list[string] | no | `[]` |
 | `library_format` | string \| null | no |  |
+| `library_lacks` | list[[OtherFile](#otherfile)] | no | `[]` |
 
 ### ViewsClaimIn
 

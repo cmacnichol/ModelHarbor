@@ -9,10 +9,12 @@ import {
   type DownloadOptions,
   type HeldRefusal,
   type Job,
+  type OtherFile,
   type Variant,
 } from "../api";
 import HeldOffer from "../components/HeldOffer";
 import { draftText } from "../draftText";
+import { addedText } from "../separateFiles";
 
 const OPEN = ["queued", "running", "cancelling"];
 
@@ -21,12 +23,14 @@ export default function DownloadPanel({
   table,
   projector,
   existing,
+  lacks,
   onChanged,
 }: {
   variant: Variant; // a split build: with its chosen table (variantTable.ts)
   table?: string | null; // a split build: the path of the table chosen for it
   projector?: string | null; // the vision projector to ask for (projectorChoice.ts)
   existing: Artifact | undefined; // this variant's registry entry, when it has one
+  lacks: OtherFile[]; // the model files Download brings that the entry does not have
   onChanged: () => void; // the catalog changed: reload the library box
 }) {
   const [options, setOptions] = useState<DownloadOptions | null>(null);
@@ -40,6 +44,7 @@ export default function DownloadPanel({
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null); // what the last click did about a Splash draft
+  const [adding, setAdding] = useState(false); // the last click added model files to the copies
   const [held, setHeld] = useState<HeldRefusal | null>(null); // the last click met a held entry
   const [busy, setBusy] = useState(false);
   const artifactId = useRef<number | null>(null);
@@ -62,6 +67,7 @@ export default function DownloadPanel({
     setError(null);
     setHeld(null);
     setDraft(null);
+    setAdding(false);
     artifactId.current = existing?.id ?? null;
     setAlias(existing?.alias ?? "");
     setAssignment(existing?.assigned_tier_id ? String(existing.assigned_tier_id) : "automatic");
@@ -122,6 +128,7 @@ export default function DownloadPanel({
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;
       setJob(out.job);
+      setAdding(out.job.op === "repair");
       setDraft(out.draft ? draftText(out.draft) : null);
     });
 
@@ -142,6 +149,9 @@ export default function DownloadPanel({
   const have = sameCommit
     ? existing?.copies.find((c) => c.tier === tier.name && c.state === "verified")
     : undefined;
+  // Every copy of an entry at this commit gets the model files it lacks, whatever tier is chosen.
+  const verified = existing?.copies.filter((c) => c.state === "verified").map((c) => c.tier) ?? [];
+  const added = existing && !heldElsewhere ? addedText(lacks, existing.alias, sameCommit ? verified : null, gb) : "";
   const tooBig = tier.free_bytes !== null && variant.total_bytes > tier.free_bytes;
   const archive = options.tiers.find((t) => t.role === "archive");
   // A download straight to the archive tier starts a model that is not in the library yet
@@ -215,14 +225,15 @@ export default function DownloadPanel({
             Personal-use licence (local-only routes)
           </label>
           <p className="small muted wide">
-            {gb(variant.total_bytes)} to <span className="mono">{tier.name}</span>
+            {gb(have && added ? lacks.reduce((sum, f) => sum + f.size, 0) : variant.total_bytes)} to <span className="mono">{tier.name}</span>
             {tier.free_bytes !== null && ` · ${gb(Math.max(tier.free_bytes, 0))} ${tier.role === "archive" ? "left on it (its budget, and the free space an agent reports)" : "free under its budget"}`}
             {assignment !== "automatic" && Number(assignment) !== tier.id && " · copied to the assigned tier once verified"}
             {archive && tier.id !== archive.id && (
               <> · then copied to <span className="mono">{archive.name}</span>, the archive tier; usable before that copy is done</>
             )}
           </p>
-          {tooBig && (
+          {added && <p className="small warn-text wide">{added}</p>}
+          {tooBig && !have && (
             <p className="small warn-text wide">
               {oldCopies.includes(tier.name)
                 ? "This does not fit the tier's budget as a whole. The download will wait unless the files that changed fit."
@@ -261,8 +272,8 @@ export default function DownloadPanel({
             </p>
           )}
           <div className="row wide">
-            <button type="submit" className="primary" disabled={busy || !!have}>
-              {have ? `Already on ${tier.name}` : busy ? "Starting…" : updating ? "Update" : "Download"}
+            <button type="submit" className="primary" disabled={busy || (!!have && !added)}>
+              {have && !added ? `Already on ${tier.name}` : busy ? "Starting…" : updating ? "Update" : "Download"}
             </button>
           </div>
         </form>
@@ -306,6 +317,7 @@ export default function DownloadPanel({
           Downloaded to <span className="mono">{job.tier}</span> and verified.
         </p>
       )}
+      {adding && <p className="note">The model files are being added to every copy; the Library shows when it is done.</p>}
       {draft && <p className="small muted">{draft}</p>}
       {held && (
         <HeldOffer

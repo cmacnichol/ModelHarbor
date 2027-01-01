@@ -6,6 +6,8 @@ not lock them): those are recorded too, as files to add to the entry. This modul
 and records what it saw on the artifact (`update_*`); it queues nothing, moves no alias and
 changes no lock but for filling in blob ids a lock written before they were recorded lacks, and
 the model type (catalog/artifact_type.py).
+A GGUF entry is compared with its own separate model files alone (`own_files`): another one
+the source has under the same quantization is recorded (`update_others`), and is no change.
 Metadata calls only: one source request per repository at its latest commit, plus one at the
 lock's own commit when blob ids must be filled in, and one for the base model when neither
 the repository nor the artifact has a type.
@@ -41,10 +43,12 @@ from modelharbor.sources.variants import (
     build_folder,
     companion_tables,
     has_weights,
+    is_draft,
     is_projector,
     is_sample,
     is_test_dump,
     is_trunk,
+    numbered_part,
     split_files,
 )
 
@@ -249,6 +253,9 @@ def _fitting(art: Artifact, mine: Sequence[VariantInfo]) -> list[VariantInfo]:
             return whole
     own = [w for v in mine if _same(v.quantization, art.quantization)
            and (w := own_table(art, v)) is not None]
+    if exact and art.format == "gguf" and not any(_holds(art, v) for v in own):
+        # Its files are under another label now: renamed, or read with another quantization.
+        own = [v for v in mine if _holds(art, v)] or own
     return sorted(own, key=lambda v: sorted(v.include) != sorted(include))
 
 
@@ -297,6 +304,144 @@ def own_projectors(art: Artifact, v: VariantInfo) -> VariantInfo:
                             f"commit {(v.revision or '?')[:8]} ({left}). It is not replaced by "
                             "another one: download that commit with the projector you want")
     return v.with_projectors(mine) if v.projectors else v
+
+
+# ------------------------------------------------------------------ separate model files
+# One separate model file, or one numbered set of parts: (its path without the part's number,
+# how many parts it says it has; 0 for a file without a number) -> its files by part number.
+_Sets = dict[tuple[str, int], dict[int, Any]]
+
+
+class FilesGone(LookupError):
+    """The source has neither the path nor the content of a separate model file of the entry.
+    The message says so: an update never drops it or puts another one in its place. `others`:
+    as `own_files` answers."""
+
+    def __init__(self, message: str, others: list[dict]):
+        super().__init__(message)
+        self.others = others
+
+
+def _model_sets(files: Iterable[Any], repo: str | None = None) -> _Sets:
+    """The separate model files among `files`. Drafts only when there is nothing else, as a
+    source's variants have them. `repo` is for a lock, which also holds its companion table;
+    a variant's `files` have none."""
+    models = [f for f in files if f.path.lower().endswith(".gguf")
+              and not is_projector(f.path) and not is_test_dump(f.path)]
+    if repo is not None:
+        tables = companion_tables((f.path for f in models), repo)
+        models = [f for f in models if f.path not in tables]
+    models = [f for f in models if not is_draft(f.path)] or models
+    sets: _Sets = {}
+    for f in models:
+        stem, part, count = numbered_part(f.path) or (f.path[:-len(".gguf")], 1, 0)
+        sets.setdefault((stem, count), {})[part] = f
+    return sets
+
+
+def _follows(mine: _Sets, there: _Sets) -> dict[tuple[str, int], tuple[str, int] | None]:
+    """Where each of the entry's sets is in `there`, or None when it is gone: at its own
+    path (in other letter case too); else in another number of parts; else the one with the
+    same sha256s (renamed)."""
+    out: dict[tuple[str, int], tuple[str, int] | None] = {}
+    for key, parts in mine.items():
+        now = there.get(key)
+        out[key] = key if now is not None and set(parts) <= set(now) else None
+    taken = {k for k in out.values() if k is not None}
+    for key, parts in mine.items():
+        if out[key] is not None:
+            continue
+        free = sorted((k for k in there if k not in taken and k not in mine),
+                      key=lambda k: (k[1], k[0]))
+        ids = _content(parts)
+        found = next((k for k in free if k[0].lower() == key[0].lower()
+                      and len(there[k]) == max(k[1], 1)), None) or next(
+            (k for k in free if ids and _content(there[k]) == ids), None)
+        if found is not None:
+            out[key] = found
+            taken.add(found)
+    return out
+
+
+def _content(parts: dict[int, Any]) -> list[str] | None:
+    """The sha256s of a set's files, in order of their parts; None when one is not known."""
+    ids = [(parts[n].sha256 or "").lower() for n in sorted(parts)]
+    return ids if all(ids) else None
+
+
+def _listed(sets: _Sets) -> list[dict]:
+    """Sets as they are recorded and shown: the path (of the first part), the size of all
+    parts and how many there are."""
+    rows = [{"path": parts[min(parts)].path, "parts": len(parts),
+             "size": sum(f.size or 0 for f in parts.values())} for parts in sets.values()]
+    return sorted(rows, key=lambda r: r["path"])
+
+
+def _by_group(art: Artifact, v: VariantInfo) -> bool:
+    """Whether `art` takes its whole variant, whatever files that has: not GGUF, nothing
+    locked, a Strata build, or an entry with an include filter, which decides itself."""
+    return (v.format != "gguf" or _selects(art) is not None
+            or any(is_trunk(f.path) for f in v.files)
+            or not _model_sets(art.files, art.repo))
+
+
+def _holds(art: Artifact, v: VariantInfo) -> bool:
+    """Whether `v` has one of the entry's own separate model files."""
+    return any(_follows(_model_sets(art.files, art.repo), _model_sets(v.files)).values())
+
+
+def own_files(art: Artifact, v: VariantInfo,
+              detail: ModelDetail) -> tuple[VariantInfo, list[dict]]:
+    """`v` with only the separate model files the entry has (issue 473), and the others the
+    source has in the variant: another version, or a part the model needs. A file is followed
+    by its path; a numbered set also into another number of parts, and a file whose path is
+    gone to the same content elsewhere in the repository. `v`'s other files stay. Raises
+    FilesGone when one cannot be followed. At the lock's own commit that takes all of them:
+    a file the lock has beyond those a variant lists lacks nothing (`files_to_add`)."""
+    if _by_group(art, v):
+        return v, []
+    mine, group = _model_sets(art.files, art.repo), _model_sets(v.files)
+    there = dict(group)
+    for other in detail.variants:
+        if other.format == "gguf" and other.repo in ("", art.repo):
+            for key, parts in _model_sets(other.files).items():
+                there.setdefault(key, parts)
+    follows = _follows(mine, there)
+    keep = {k for k in follows.values() if k is not None}
+    others = _listed({k: parts for k, parts in group.items() if k not in keep})
+    gone = sorted(parts[min(parts)].path for k, parts in mine.items() if follows[k] is None)
+    commit = _commit(detail, v)
+    if gone and (commit != art.revision or not keep):
+        names = ", ".join(gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else "")
+        raise FilesGone(f"{art.repo} no longer has {names} at commit {(commit or '?')[:8]}, "
+                        "under this name or another. Nothing is replaced, and the copies stay",
+                        others)
+    if keep == set(group):
+        return v, []
+    files = [f for f in v.files if not f.path.lower().endswith(".gguf")]
+    files += [f for k in sorted(keep) for _, f in sorted(there[k].items())]
+    before, after = {f.path for f in v.files}, {f.path for f in files}
+    total = v.total_bytes + sum(f.size or 0 for f in files) - sum(f.size or 0 for f in v.files)
+    return v.model_copy(update={
+        "files": files, "total_bytes": total,
+        "include": sorted((set(v.include) - before) | after)}), others
+
+
+def added_by_download(art: Artifact, v: VariantInfo, detail: ModelDetail) -> list[dict]:
+    """The separate model files a Download of `v`, which takes them all, brings to the entry
+    beyond those it has. At the entry's own commit an include filter still decides."""
+    if v.format != "gguf" or not art.files or any(is_trunk(f.path) for f in v.files):
+        return []
+    if _selects(art) is not None:
+        if _commit(detail, v) == art.revision:
+            return []
+        chosen = {f.path for f in filtered_variant(art, v).files}
+        return _listed({k: parts for k, parts in _model_sets(v.files).items()
+                        if not any(f.path in chosen for f in parts.values())})
+    try:
+        return own_files(art, v, detail)[1]
+    except FilesGone as e:
+        return e.others
 
 
 def _selects(art: Artifact) -> list[str] | None:
@@ -366,6 +511,14 @@ def variant_files(art: Artifact, v: VariantInfo) -> list[Any]:
     return [*f.files, *f.dependencies]
 
 
+def changed_files(art: Artifact, v: VariantInfo) -> list[str]:
+    """The paths in which `v`, the artifact's variant at another commit, differs from the
+    lock. A sample recording or test dump an older version locked is no longer listed: not a
+    change."""
+    return compare([f for f in art.files if not (is_sample(f.path) or is_test_dump(f.path))],
+                   variant_files(art, v))
+
+
 def _commit(detail: ModelDetail, v: VariantInfo | None) -> str | None:
     return (v.revision if v is not None else None) or detail.revision
 
@@ -392,8 +545,9 @@ def _backfill(art: Artifact, detail: ModelDetail) -> int:
 
 
 def _record(art: Artifact, state: State, revision: str | None, files: list[str],
-            now: dt.datetime) -> None:
+            now: dt.datetime, others: Sequence[dict] = ()) -> None:
     art.update_state, art.update_revision = state, revision
+    art.update_others = list(others) or None
     art.update_files, art.update_error, art.update_checked_at = files, None, now
 
 
@@ -402,6 +556,16 @@ def _record_error(art: Artifact, reason: str, now: dt.datetime) -> None:
     art.update_state = "error"
     art.update_error = limits.cut(reason, Artifact.update_error)
     art.update_checked_at = now
+
+
+def record_current(art: Artifact, revision: str | None, now: dt.datetime,
+                   others: Sequence[dict]) -> None:
+    _record(art, "current", revision, [], now, others)
+
+
+def record_gone(art: Artifact, gone: FilesGone, now: dt.datetime) -> None:
+    _record_error(art, str(gone), now)
+    art.update_others = gone.others or None
 
 
 @dataclass
@@ -434,8 +598,9 @@ def _missing_when_held(art: Artifact, detail: Any) -> list[str]:
     if v is None or not art.files:
         return []
     try:
-        return [f.path for f in files_to_add(art, own_projectors(art, v))]
-    except (ProjectorGone, LockDiffers):
+        v, _ = own_files(art, own_projectors(art, v), detail)
+        return [f.path for f in files_to_add(art, v)]
+    except (ProjectorGone, FilesGone, LockDiffers):
         return []
 
 
@@ -457,22 +622,24 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
         _record(art, "current", commit, [], now)   # nothing is locked, so nothing is missing
         return
     try:
-        v = own_projectors(art, v)
+        v, others = own_files(art, own_projectors(art, v), latest)
         if commit == art.revision:
             missing = [f.path for f in files_to_add(art, v)]
             # Held does not matter: the commit stays.
             _record(art, "current" if not missing else "retired" if retired(art)
-                    else "available", commit, missing, now)
+                    else "available", commit, missing, now, others)
             return
+    except FilesGone as e:
+        record_gone(art, e, now)
+        return
     except (ProjectorGone, LockDiffers) as e:
         _record_error(art, str(e), now)
         return
     if art.held and (missing := _missing_when_held(art, answer.at_commit.get(art.revision))):
-        _record(art, "retired" if retired(art) else "available", art.revision, missing, now)
+        _record(art, "retired" if retired(art) else "available", art.revision, missing, now,
+                others)
         return
-    # A sample recording or test dump an older version locked is no longer listed: not a change.
-    changed = compare([f for f in art.files if not (is_sample(f.path) or is_test_dump(f.path))],
-                      variant_files(art, v))
+    changed = changed_files(art, v)
     if not changed:
         state: State = "current"   # the same files at a newer commit: not an update
     elif art.held:
@@ -481,7 +648,7 @@ def _check_one(art: Artifact, latest: ModelDetail, answer: _Answer, now: dt.date
         state = "retired"
     else:
         state = "available"
-    _record(art, state, commit, changed, now)
+    _record(art, state, commit, changed, now, others)
 
 
 def _ask(source: Source, repo: str, arts: Iterable[Artifact]) -> _Answer:

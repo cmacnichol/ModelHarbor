@@ -461,8 +461,8 @@ def build(client: httpx.Client) -> MCPServer:
             "loaded_on": a.get("loaded_on", []),
             "last_used": a.get("last_used"), "requests_30d": a.get("requests_30d", 0),
             "archive": a.get("archive"), "removed": a.get("removed"),
-            "update": ({k: update[k] for k in ("state", "latest_revision", "files",
-                                                "checked_at", "error")}
+            "update": ({k: update.get(k) for k in ("state", "latest_revision", "files",
+                                                    "checked_at", "error", "other_files")}
                        if update else None),
         }
         return out | said(a, switches())
@@ -876,7 +876,10 @@ def build(client: httpx.Client) -> MCPServer:
         finds. It moves nothing itself, but with the update rule on automatic (see
         get_automation) an update found can then be applied without the user. When its
         latest_revision is the model's own commit, it is no newer revision: `files` are files
-        the model lacks at that commit, which are added to its copies.
+        the model lacks at that commit, which are added to its copies. `other_files` are
+        separate model files the source has in the same variant and the model does not:
+        another version, or a part it needs. They are no update and never fetched by
+        themselves; only the user adds them, with Download on the model page.
 
         `checked` has each model's result. `rate_limited` true means the source refused more
         reads: the models in `not_reached` keep their earlier result; do not ask again before
@@ -887,7 +890,8 @@ def build(client: httpx.Client) -> MCPServer:
             unsure="The check may still be running: look at list_models before asking again."))
         return {"checked": [{"alias": a["label"],
                              "update": ({k: a["update"].get(k) for k in
-                                         ("state", "latest_revision", "error")}
+                                         ("state", "latest_revision", "error",
+                                          "other_files")}
                                         if a.get("update") else None)}
                             for a in out["checked"]],
                 "rate_limited": out["rate_limited"],
