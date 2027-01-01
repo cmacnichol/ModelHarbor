@@ -10,6 +10,7 @@ export interface ProjectorLike {
   sha256: string | null;
   total_bytes: number; // the variant with this projector
   fit: Fit;
+  reads?: ("images" | "sound")[] | null; // by its own header; null when it was not read
 }
 
 export interface ProjectedVariant {
@@ -77,6 +78,11 @@ export function withProjector<V extends ProjectedVariant>(v: V, path: string | n
     // The fit of a table together with a projector is not known here: the worse one.
     tables: v.tables?.map((t) => ({ ...t, total_bytes: t.total_bytes + more, fit: worse(t.fit, next.fit) })),
   };
+}
+
+// What the picker says a projector is for; empty when its header was not read or names nothing.
+export function projectorReads(p: Pick<ProjectorLike, "reads">): string {
+  return p.reads?.length ? `for ${p.reads.join(" and ")}` : "";
 }
 
 // What a download asks for: the projector shown, or nothing when the lock already decides.
