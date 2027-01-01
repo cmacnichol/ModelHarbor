@@ -494,6 +494,25 @@ def test_every_linked_draft_of_such_a_model_is_guarded(quiet, kind):
     assert "helper is a dependency" in fresh(others)
 
 
+def test_a_dependency_of_a_model_in_an_engine_beside_berth_is_guarded(quiet):
+    """The fresh read sees a load that no regular report has told of yet."""
+    art = quiet.installed()
+    dep = _needs(art, "helper", "projector")
+    quiet.watch()
+    reports = engine_io.read_all([quiet.berth.engine], {"ssd": quiet.root / "ssd"},
+                                 counters=False)
+    beside = {"name": "other", "type": "llama-server", "reachable": True, "models": [
+        {"model": "m-GGUF", "loaded": True, "tier": "ssd", "dir": "hf/org/m-GGUF"}]}
+    with new_session() as session:
+        tier = session.scalars(select(Tier).where(Tier.name == "ssd")).one()
+        job = TransferJob(artifact=session.get(Artifact, dep), op="remove", tier=tier,
+                          agent_id=session.scalar(select(EngineStatus.agent_id)))
+        assert fresh_guard(session, job, reports) is None
+        assert fresh_guard(session, job, [*reports, beside]) == (
+            "helper is a dependency of m, which is in use")
+        session.rollback()
+
+
 def test_an_older_service_does_not_take_them_for_berths_own_loads(quiet):
     """It reads `models` only: what is there is released for an action the user started."""
     quiet.installed()
