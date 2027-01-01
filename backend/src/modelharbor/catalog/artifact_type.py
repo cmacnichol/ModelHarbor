@@ -82,9 +82,9 @@ class SourceType:
 
     def _engines(self, art: Artifact) -> None:
         """A model without a default engine (`has_default`) that names one only as its format's
-        default names what the source's files are for instead, or no engine (issues 436 and
-        455): a new entry gets the default before its type is known, and one from before the
-        hint kept it."""
+        default, or none, names what the source's files are for instead, or no engine (issues
+        436, 455 and 468): a new entry gets the default before its type is known, one from
+        before the hint kept it, and one no engine was known for may have one now."""
         from modelharbor.catalog import registry, updates  # they import this module
 
         if has_default(art.format, art.model_type) or not registry.named_by_default(art):
