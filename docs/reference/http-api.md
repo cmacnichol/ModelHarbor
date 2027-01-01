@@ -1357,6 +1357,17 @@ What setting several models to automatic would do in the next evaluation, or why
 | `default_idle_days` | integer | yes |  |
 | `in_window` | boolean | yes |  |
 
+### BehindOut
+
+An engine behind a front door, as that saw it at its last answer.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `type` | string \| null | yes |  |
+| `reachable` | boolean | yes |  |
+| `others` | string \| null | yes |  |
+
 ### BulkIn
 
 | Field | Type | Required | Default |
@@ -1811,6 +1822,7 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 | `loaded` | boolean | yes |  |
 | `busy` | boolean | yes |  |
 | `backend` | string \| null | yes |  |
+| `past_front_door` | boolean | no | `false` |
 
 ### LocalOut
 
@@ -2704,6 +2716,7 @@ A front door's workloads as it last reported them. They are from its last answer
 | `capabilities` | [CapabilitiesOut](#capabilitiesout) \| null | yes |  |
 | `configured` | boolean | yes |  |
 | `workloads` | [WorkloadsOut](#workloadsout) \| null | yes |  |
+| `behind` | list[[BehindOut](#behindout)] \| null | no |  |
 | `models` | list[[LoadedModelOut](#loadedmodelout)] | yes |  |
 | `profile` | [ProfileOut](#profileout) \| null | yes |  |
 

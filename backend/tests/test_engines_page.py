@@ -105,7 +105,7 @@ def test_engines_are_grouped_by_host(client):
     # report made: the in-use guard's own rows.
     assert llama["models"] == [{"model": "chat-small.gguf", "artifact_id": art,
                                 "artifact": "chat-small", "loaded": True, "busy": True,
-                                "backend": None}]
+                                "backend": None, "past_front_door": False}]
     assert llama["profile"] == {"name": "reported", "artifact_id": art,
                                 "artifact": "chat-small"}
     assert page["stale_after_s"] == engines.STALE_INTERVALS * page["engine_interval_s"]

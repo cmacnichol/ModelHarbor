@@ -44,7 +44,7 @@ engines:
     client_url: https://berth.example.lan/v1  # optional: where clients reach Berth
 ```
 
-Give each engine that Berth sends requests to, and that the agent also reads, `front_door: berth`. An oMLX behind Berth needs it ([why](../host-agent.md#omlx-behind-berth)).
+From Berth `1.0.0rc2` on, the engines Berth sends requests to need no entry of their own: Berth reports them. Without one, ModelHarbor has no token counts for them and does not see which folders oMLX lists ([details](../host-agent.md#front-door-hooks), "Engines behind Berth"). If you keep an entry, or Berth is older, give it `front_door: berth`. An oMLX needs that ([why](../host-agent.md#omlx-behind-berth)).
 
 ## Settings and models
 
@@ -54,4 +54,4 @@ Give each engine that Berth sends requests to, and that the agent also reads, `f
 
 ## Check it
 
-On the **Engines** page, `berth` is reachable, its report time advances, and it lists Berth's workloads. Berth's side of the check is in [its guide](https://github.com/cmacnichol/Berth/blob/main/docs/integration.md#check-the-link).
+On the **Engines** page, `berth` is reachable, its report time advances, and it lists Berth's engines and workloads. Under **Engines** it says so when Berth or the agent is too old to report them. Berth's side of the check is in [its guide](https://github.com/cmacnichol/Berth/blob/main/docs/integration.md#check-the-link).

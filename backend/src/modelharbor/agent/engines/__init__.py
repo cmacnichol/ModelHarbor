@@ -27,6 +27,11 @@ model was listed under, when `dir` is the build folder that view shows.
 `loading` is optional: true for a model still being loaded. It counts as loaded (`loaded` is
 true too), but nothing says yet that the engine can load it.
 
+`behind` is optional (Berth only, no protocol bump): the engines it has, as
+{"name", "type", "reachable", "others": [{"model", "tier", "dir", "file", "view"}] | None}.
+`others` are models in an engine's memory that Berth did not load; None: not known. An older
+Berth does not say, and the key is then left out.
+
 `requests` and the token counts are differences since the previous read. `requests` is
 None when the engine has no request counter; the token counts are then still sent (0 when
 the engine has no token counters either), and the service estimates use from them.

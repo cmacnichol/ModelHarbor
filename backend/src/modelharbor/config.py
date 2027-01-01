@@ -206,7 +206,9 @@ class EngineConfig(BaseModel):
     config: str | None = None   # llama-swap: its config file, read for each model's `cmd`
     model_dir: str | None = None  # mlx-serve: the folder it was given as --model-dir
     ui_url: str | None = None   # its web UI, linked on the Engines page (issue 139)
-    # the `berth` engine in this list that it is behind; an oMLX is then never refreshed here
+    # the `berth` engine in this list that it is behind; an oMLX is then never refreshed here.
+    # From Berth 1.0.0rc2 on, such an engine needs no entry; without one its tokens are not
+    # counted and the folders oMLX lists are not seen
     front_door: str | None = None
     client_url: str | None = None  # the address clients may use, if any; only shown
     restrictions: str | None = None  # who may use it and how, in your own words; only shown

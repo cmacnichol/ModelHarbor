@@ -89,6 +89,7 @@ def forget_version(session: Session) -> None:
     session.execute(text("ALTER TABLE artifact DROP COLUMN context_length"))
     session.execute(text("ALTER TABLE artifact DROP COLUMN context_bytes_per_token"))
     session.execute(text("ALTER TABLE transfer_job DROP COLUMN bytes_kept"))
+    session.execute(text("ALTER TABLE engine_status DROP COLUMN behind"))
 
 
 def drop_test_databases() -> None:

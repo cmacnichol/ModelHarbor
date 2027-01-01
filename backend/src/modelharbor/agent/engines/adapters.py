@@ -25,6 +25,7 @@ from modelharbor.agent.engines import Engine, adapter, by_id, locate
 from modelharbor.agent.engines.swap import config_commands, ready_alias
 from modelharbor.agent.views import is_view_path, name_in
 from modelharbor.listen import is_loopback
+from modelharbor.sources.variants import is_projector
 
 # ---------------------------------------------------------------- counters
 
@@ -438,20 +439,26 @@ def _omlx_ids(entries: Iterable[Any]) -> set[str]:
     return ids
 
 
-def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
-    """Identify one weight in an external oMLX gguf/<model> directory.
+_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
-    Every GGUF must link to the same managed folder. A projector alone, competing
-    weights or an unreadable link must leave the loaded model unidentified.
+
+def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
+    """Identify the model in an external oMLX gguf/<model> directory: its one weight, or the
+    first part of a split one, whose parts are all in `split/` (its gguf.py, read at 0.8.9).
+
+    Every GGUF must link to the same managed folder. A projector alone, competing weights, a
+    part that is missing or an unreadable link must leave the loaded model unidentified.
     """
     folder = Path(path)
     if (not folder.is_absolute() or folder.parent.name.lower() != "gguf"
             or folder.drive.startswith("\\\\") or ".." in folder.parts):
         return None
-    weight: str | None = None
+    weights: list[str] = []
+    parts: list[tuple[int, int, str]] = []   # (its number, how many there are, path)
     owner: tuple[str, str] | None = None
     try:
-        for link in folder.iterdir():
+        split = folder / "split"
+        for link in (*folder.iterdir(), *(split.iterdir() if split.is_dir() else ())):
             if link.suffix.lower() != ".gguf":
                 continue
             if not link.is_symlink():
@@ -463,14 +470,20 @@ def _omlx_gguf(path: str, roots: Mapping[str, Path]) -> str | None:
             if not found or (owner and owner != found[:2]):
                 return None
             owner = found[:2]
-            if target.name.lower().startswith("mmproj"):
-                continue
-            if weight is not None:
-                return None
-            weight = str(target)
+            if link.parent == split:
+                if not (part := _PART.search(target.name)):
+                    return None
+                parts.append((int(part[1]), int(part[2]), str(target)))
+            elif not is_projector(target.name):
+                weights.append(str(target))
     except (OSError, RuntimeError, ValueError):
         return None
-    return weight
+    parts.sort()
+    if parts and [p[:2] for p in parts] == [(n, len(parts)) for n in range(1, len(parts) + 1)]:
+        weights.append(parts[0][2])
+    elif parts:
+        return None
+    return weights[0] if len(weights) == 1 else None
 
 
 @adapter("omlx")
@@ -850,14 +863,22 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
 
     `requests.counts` says how many requests each revision has had since `requests.since`,
     loaded or not; `requests` is the difference since the previous read, and a revision that
-    had some and is no longer loaded is reported with `loaded` false. An older Berth sends no
-    counts: `requests` is then None and the service estimates use from `busy`: a request in
-    flight or queued now, or a `last_request_at` that moved since the previous read (a short
-    request between two reads). The first read only sets the baseline. Loads are told apart
-    by `id` alone: one alias can have several at once, and an id is never reused, so the
-    times of loads no longer listed are forgotten. `resident` is a load Berth keeps until
-    the user unloads it or clears the mark there. A load's `engine` is the backend, by the
-    name Berth's host config gives it.
+    had some and is no longer loaded is reported with `loaded` false. Counts that cannot be
+    read once there is a baseline report 0: the next ones that can have them too. An older
+    Berth sends none: `requests` is then None and the service estimates use from `busy`: a
+    request in flight or queued now, or a `last_request_at` that moved since the previous
+    read (a short request between two reads). The first read only sets the baseline. Loads
+    are told apart by `id` alone: one alias can have several at once, and an id is never
+    reused, so the times of loads no longer listed are forgotten. `resident` is a load Berth
+    keeps until the user unloads it or clears the mark there. A load's `engine` is the
+    backend, by the name Berth's host config gives it.
+
+    `behind` is what Berth says of its engines (`engines` in its state): `others` are the
+    models one has in memory that Berth did not load, located by their path as in a direct
+    read, and None when Berth does not know. They are not in `models`, where an older service
+    would take them for Berth's own loads, which a release unloads. A model's `ran_on` are
+    the types of the engines that answer and have finished loading it as a load of its own,
+    not as a dependency of one.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -866,6 +887,9 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     workloads = [{"name": _berth_text(w, "name"), "alias": _berth_text(w, "alias"),
                   "draft": None if w["draft"] is None else _berth_text(w, "draft")}
                  for w in _berth_list(state, "workloads")]
+    behind = _berth_engines(state, roots)
+    types = {e["name"]: e["type"] for e in behind or () if e["reachable"] and e["type"]}
+    ran_on: dict[tuple[str, str], set[str]] = {}
     with _LOCK:
         before = _LAST_REQUEST.get(engine.name)
     asked: dict[str, Any] = {}     # only the loads this state lists
@@ -880,6 +904,10 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
         if at is not None:
             used = used or (before is not None and known != at)
         asked[load_id] = known if at is None else at
+        if load not in loading and isinstance(load.get("engine"), str) \
+                and load["engine"] in types:
+            ran_on.setdefault((_berth_text(load, "alias"), _berth_text(load, "revision")),
+                              set()).add(types[load["engine"]])
         for entry in (load, *_berth_list(load, "dependencies")):
             alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
             seen = models.get((alias, revision), {})
@@ -894,7 +922,9 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                 "backend": ", ".join(runs) or None}
             if load in loading:
                 models[alias, revision]["loading"] = True
-    used_since = _berth_requests(engine, state.get("requests"))
+    for key, kinds in ran_on.items():
+        models[key]["ran_on"] = sorted(kinds)
+    used_since = _berth_requests(engine, state)
     if used_since is not None:
         for key, m in models.items():
             m["requests"] = used_since.pop(key, 0)
@@ -906,24 +936,69 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     with _LOCK:
         _LAST_REQUEST[engine.name] = asked
     return {"models": list(models.values()), "workloads": workloads,
+            **({} if behind is None else {"behind": behind}),
             "capabilities": _can(busy=True, backend=True, requests=used_since is not None)}
 
 
-def _berth_requests(engine: Engine, block: Any) -> dict[tuple[str, str], int] | None:
+def _berth_engines(state: dict, roots: Mapping[str, Path]) -> list[dict] | None:
+    """The engines Berth says it has, each with `others`; without that key where Berth is
+    older and does not say. None when its state names no engines."""
+    if "engines" not in state:
+        return None
+    listed = _berth_list(state, "engines")
+    says = any("type" in e or "others" in e for e in listed)
+    return [{"name": _berth_text(e, "name"),
+             "type": e["type"] if isinstance(e.get("type"), str) else None,
+             "reachable": e.get("reachable") is True,
+             **({"others": _berth_others(e.get("others"), roots)} if says else {})}
+            for e in listed]
+
+
+def _berth_others(others: Any, roots: Mapping[str, Path]) -> list[dict] | None:
+    """Each model an engine has in memory that Berth did not load, with where its files are
+    (no folder when that is not known, so the service guards the whole tier). None: not known,
+    also when one of them cannot be read."""
+    if not isinstance(others, list) or not all(
+            isinstance(m, dict) and isinstance(m.get("model"), str) and m["model"]
+            for m in others):
+        return None
+    out = []
+    for m in others:
+        path = m["path"] if isinstance(m.get("path"), str) else ""
+        directory = not path.lower().endswith(".gguf")
+        found = locate(path, roots, directory=directory)
+        view = name_in(path) if found and directory else None
+        if not found and directory and path and (weight := _omlx_gguf(path, roots)):
+            found = locate(weight, roots)
+        tier, folder, file = found or (None, None, None)
+        out.append({"model": m["model"], "tier": tier, "dir": folder, "file": file,
+                    **({"view": view} if view and not is_view_path(folder or "") else {})})
+    return out
+
+
+def _berth_requests(engine: Engine, state: dict) -> dict[tuple[str, str], int] | None:
     """Requests per (alias, revision) since the previous read, from the state's `requests`.
-    None when it has none that can be read: the counts are statistics, so this never makes
-    Berth unreadable, and the last baseline stays. The first read reports none. A count not
-    listed before was 0, and a different `since` means all of them began at 0 again."""
+    The counts are statistics, so this never makes Berth unreadable. The first read reports
+    none. A count not listed before was 0, and a different `since` means all of them began at
+    0 again. Counts that cannot be read leave the baseline where it was, and report none:
+    an estimate in their place would count the same requests again at the next read. None when
+    there is no baseline, or Berth sends no counts at all (an older one): use is then
+    estimated, so the baseline is forgotten."""
+    with _LOCK:
+        if "requests" not in state:
+            _LAST_COUNTS.pop(engine.name, None)
+            return None
+        last = _LAST_COUNTS.get(engine.name)
     try:
+        block = state["requests"]
         since = _berth_text(block, "since")
         counts = {(_berth_text(c, "alias"), _berth_text(c, "revision")): c["count"]
                   for c in _berth_list(block, "counts")}
+        if any(type(n) is not int or n < 0 for n in counts.values()):
+            raise ValueError("a count that is no number")
     except (KeyError, TypeError, ValueError):
-        return None
-    if any(type(n) is not int or n < 0 for n in counts.values()):
-        return None
+        return None if last is None else {}
     with _LOCK:
-        last = _LAST_COUNTS.get(engine.name)
         _LAST_COUNTS[engine.name] = since, counts
     if last is None:
         return {}

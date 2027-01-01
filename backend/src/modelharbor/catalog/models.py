@@ -672,6 +672,7 @@ class EngineState(Base):
     loaded: Mapped[bool] = mapped_column(Boolean, default=True)
     busy: Mapped[bool] = mapped_column(Boolean, default=False)
     # The engine names every artifact it uses (Berth): linked drafts it does not name are free.
+    # False on a front door's row: a model it did not load, in the engine named by `backend`.
     scoped: Mapped[bool] = mapped_column(Boolean, default=False)
     # The front door this engine is behind, by its name on the same agent (`front_door` in
     # agent.yml): a model both report is one load (tiers/engines.py, reported_twice).
@@ -717,6 +718,8 @@ class EngineStatus(Base):
     loads: Mapped[str | None] = mapped_column(String(20))      # itself | at-start
     # Its last answer's capability report (tiers/engines.py, capabilities); unset: not known.
     capabilities: Mapped[dict | None] = mapped_column(JSON)
+    # A front door's engines by its last answer (tiers/engines.py, _behind); unset: not said.
+    behind: Mapped[list[dict] | None] = mapped_column(JSON)
     reachable: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report
