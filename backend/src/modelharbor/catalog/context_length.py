@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, selectinload
 from modelharbor.agent import gguf
 from modelharbor.catalog import updates
 from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.sources import gguf_roles
 from modelharbor.sources.base import (
     Source,
     SourceError,
@@ -29,7 +30,7 @@ from modelharbor.sources.base import (
     SourceRateLimited,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
+from modelharbor.sources.variants import build_folder
 
 log = logging.getLogger("modelharbor.context_length")
 
@@ -65,11 +66,9 @@ def _valid(value: Any) -> int | None:
 
 def _file(art: Artifact) -> ArtifactFile | None:
     """The file of the lock that states the length, if there is one."""
-    weights = sorted((f for f in art.files if f.path.lower().endswith(".gguf")
-                      and not is_projector(f.path) and not is_companion_table(f.path)),
-                     key=lambda f: f.path)
-    if weights:
-        return weights[0]
+    if models := gguf_roles.assign(f.path for f in art.files).candidates:
+        # Of several models the first: such an artifact is not offered (catalog/serving.py).
+        return next(f for f in art.files if f.path == models[0][0])
     folder = build_folder(f.path for f in art.files)
     path = f"{folder}/config.json" if folder else "config.json"
     return next((f for f in art.files if f.path == path), None)

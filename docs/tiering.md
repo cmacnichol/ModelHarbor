@@ -54,6 +54,7 @@ Before the user confirms, the step shows what the change would cause. The policy
 
 - Copies and removals, by what happens to them: queued at once, proposed, or not now (outside the housekeeping window, dismissed lately, or its last job failed).
 - Actions a guard or missing room now blocks, with the reason, and waiting jobs that would be withdrawn.
+- Which of the models a front door would still not be offered because of their files or dependencies, with the reason. Only when an agent lists a front door.
 - What can follow later: a copy to the serving tier that a front door asks for, what a full serving tier does with it, the models that have only an archive copy, and the retired models whose recorded update the `update` rule would no longer leave alone.
 
 The preview changes nothing and takes no lock. It covers the next evaluation only: a later one can do more (the removal after a copy to a ready tier), and things can change before the user confirms.

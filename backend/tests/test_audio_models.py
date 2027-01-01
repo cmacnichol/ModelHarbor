@@ -271,7 +271,9 @@ def test_sample_recordings_are_not_downloaded_but_voices_are():
     assert _paths("org/kokoro", names, ["mlx"]) == [{*KOKORO, *voice}]
 
 
-def test_an_entry_locked_with_samples_is_neither_different_nor_out_of_date(checks):  # noqa: F811
+@pytest.mark.parametrize("extra", ["samples/a.wav", "diff-harness-ref/ref.gguf"])
+def test_an_entry_locked_with_what_no_variant_lists_is_not_out_of_date(
+        checks, extra):  # noqa: F811
     _, hub, _ = checks
     made = _lock(hub, "k")
 
@@ -287,8 +289,8 @@ def test_an_entry_locked_with_samples_is_neither_different_nor_out_of_date(check
             return art.update_state, art.update_files
 
     assert found(lambda art: art.files.append(
-        ArtifactFile(path="samples/a.wav", size=1, blob_id="9" * 40))) == ("current", [])
-    # Beside a file that is missing, a sample is still no difference.
+        ArtifactFile(path=extra, size=1, blob_id="9" * 40))) == ("current", [])
+    # Beside a file that is missing, it is still no difference.
     assert found(lambda art: art.files.remove(
         next(f for f in art.files if f.path == "tokenizer.json"))) == (
             "available", ["tokenizer.json"])

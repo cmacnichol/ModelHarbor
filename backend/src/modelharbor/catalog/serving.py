@@ -22,11 +22,11 @@ from modelharbor.catalog.models import (
     TierRole,
 )
 from modelharbor.config import Settings
-from modelharbor.sources import splash
+from modelharbor.sources import gguf_roles, splash
+from modelharbor.sources.gguf_roles import Role
 from modelharbor.sources.variants import (
     MTP_SUFFIX,
     build_folder,
-    is_companion_table,
     projector_order,
 )
 from modelharbor.tiers import dispatch, roots, views
@@ -200,14 +200,24 @@ def _companion_table(artifact: Artifact) -> str | None:
     The contract has no role for one, so such a build cannot be described to the front door."""
     if artifact.format != "gguf":
         return None
-    return next((f.path for f in artifact.files if is_companion_table(f.path)), None)
+    return next((f.path for f in artifact.files if gguf_roles.role_of(f.path) is Role.table), None)
 
 
-def _primary(artifact: Artifact) -> str:
-    paths = sorted(f.path for f in artifact.files)
-    if artifact.format == "gguf":
-        return next((p for p in paths if p.lower().endswith(".gguf") and not _is_projector(p)), "")
-    return build_folder(paths) or ""
+def _folder(artifact: Artifact) -> str:
+    return build_folder(f.path for f in artifact.files) or ""
+
+
+def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = False) -> str:
+    """The path the artifact is loaded by: a GGUF file (`gguf_roles.assign`, which says what
+    the arguments mean), else its build folder. Raises MoveError when its lock does not say."""
+    if artifact.format != "gguf":
+        return _folder(artifact)
+    found = gguf_roles.assign((f.path for f in artifact.files), need, dependency)
+    if dependency and not found.candidates:
+        return ""
+    if found.main is None:
+        raise MoveError(f"{artifact.label} {found.problem}")
+    return found.main
 
 
 def out_of_reach(artifact: Artifact, tier: Tier, path: str) -> str | None:
@@ -302,7 +312,7 @@ def _assigned_elsewhere(artifact: Artifact, tier: Tier, settings: Settings) -> s
 def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
              settings: Settings) -> str | None:
     """Why the front door is not offered this artifact: a model by its assignment, its files
-    or its dependencies; a draft of the `users` that depend on it by its folder alone. None
+    or its dependencies; a draft of the `users` that depend on it by its own files. None
     for a removed or superseded one, and for a dependency left out for another reason."""
     if not users and artifact.role == "draft":
         return None   # never offered as a model of its own
@@ -318,13 +328,19 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
         offered = artifact.format == "mlx"
     if not available(artifact, tier):
         return None
-    if offered and (why := unseen(artifact, tier, _primary(artifact), settings)) is not None:
+    if offered and (why := unseen(artifact, tier, _folder(artifact), settings)) is not None:
         return why
+    if any(d.requires_id == artifact.id and d.kind == DependencyKind.draft
+           for u in users for d in u.dependencies):
+        try:
+            _primary(artifact, Role.draft, dependency=True)
+        except MoveError as error:
+            return str(error)
     return None if users else refusal(artifact, tier, settings)
 
 
 def _is_projector(path: str) -> bool:
-    return "mmproj" in PurePosixPath(path).name.lower() and path.lower().endswith(".gguf")
+    return gguf_roles.role_of(path) is Role.projector
 
 
 def projectors_to_choose(artifact: Artifact) -> list[ArtifactFile]:
@@ -351,8 +367,9 @@ def _bundled(artifact: Artifact, root: str) -> Part | None:
     return Part(artifact, found[0].path.split("/", 1)[0], sum(f.size or 0 for f in found))
 
 
-def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
-    out = []
+def _linked_drafts(artifact: Artifact, tier: Tier) -> tuple[list[Part], dict[str, str]]:
+    """The linked drafts that match, and by alias why one cannot be named to the front door."""
+    out, hidden = [], {}
     for link in artifact.dependencies:
         draft = link.requires
         if (link.kind != DependencyKind.draft or not available(draft, tier)
@@ -361,10 +378,14 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> list[Part]:
                 or any(d.kind != DependencyKind.draft for d in draft.dependencies)
                 or _companion_table(draft) is not None):
             continue
-        path = _primary(draft)
+        try:
+            path = _primary(draft, Role.draft, dependency=True)
+        except MoveError as error:
+            hidden[draft.alias] = str(error)
+            continue
         if path or draft.format != "gguf":
             out.append(Part(draft, path, draft.total_bytes or 0))
-    return out
+    return out, hidden
 
 
 def describe(artifact: Artifact, tier: Tier, settings: Settings) -> Model:
@@ -386,8 +407,6 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings,
         raise MoveError(f"{artifact.label} is served with the companion table {table}, which "
                         "the front door cannot be told about yet")
     primary = _primary(artifact)
-    if artifact.format == "gguf" and not primary:
-        raise MoveError(f"{artifact.label} has no GGUF target in its lock")
     # Of the formats the front door serves, only MLX goes to oMLX.
     if artifact.format == "mlx" and (
             why := unseen(artifact, tier, primary, settings)) is not None:
@@ -405,9 +424,8 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings,
             role = "mmproj" if link.kind == DependencyKind.projector else link.kind.value
             if role in needs:
                 raise MoveError(f"more than one required {role} for {artifact.label}")
-            path = _primary(dep)
-            if role == "mmproj":
-                path = next((f.path for f in dep.files if _is_projector(f.path)), path)
+            path = next((f.path for f in dep.files if role == "mmproj"
+                         and _is_projector(f.path)), None) or _primary(dep, dependency=True)
             needs[role] = Part(dep, path, dep.total_bytes or 0)
             if _gone(dep) if automatic else not available(dep, tier):
                 unavailable = unavailable or (
@@ -425,7 +443,7 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings,
                             "choose one in the Library")
         needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
         own += needs["mmproj"].bytes
-    drafts = _linked_drafts(artifact, tier)
+    drafts, unnamed = _linked_drafts(artifact, tier)
     if (bundled := _bundled(artifact, primary)) is not None:
         drafts.insert(0, bundled)
         own += bundled.bytes
@@ -434,4 +452,5 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings,
         if (why := unseen(p.artifact, tier, p.path, settings)) is not None}
     drafts = [p for p in drafts if p.artifact.alias not in hidden]
     model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
-    return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable, hidden)
+    return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable,
+                 unnamed | hidden)
