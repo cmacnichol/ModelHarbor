@@ -242,6 +242,14 @@ def lacking_last_part(paths: Iterable[str]) -> set[str]:
             if count > 1 and set(parts) == set(range(1, count)) for path in parts.values()}
 
 
+def numbered_set(path: str, paths: Iterable[str]) -> list[str]:
+    """The GGUF files of `paths` that are parts of one numbered set with `path`, in order; a
+    file outside any set is alone."""
+    if not (own := _PART.match(path)):
+        return [path]
+    return sorted(p for p in paths if (m := _PART.match(p)) and (m[1], m[3]) == (own[1], own[3]))
+
+
 def split_files(paths: Iterable[str]) -> set[str]:
     """Of one build's files, those that make it a split build: its ``-main`` file, or its
     numbered set without the last part. Empty for a complete build."""

@@ -2303,6 +2303,8 @@ A companion table a split build may be downloaded with.
 | `blob_id` | string \| null | no |  |
 | `total_bytes` | integer | no | `0` |
 | `fit` | string \| null | no | `""` |
+| `on_demand_bytes` | integer | no | `0` |
+| `memory_bytes` | integer | yes |  |
 
 ### TagChangeOut
 
@@ -2567,6 +2569,7 @@ The last update check (docs/tiering.md, "Updates").
 | `format` | string | yes |  |
 | `quantization` | string \| null | yes |  |
 | `total_bytes` | integer | yes |  |
+| `on_demand_bytes` | integer | no | `0` |
 | `fit` | string \| null | yes |  |
 | `files` | list[[FileInfo](#fileinfo)] | yes |  |
 | `dependencies` | list[[FileInfo](#fileinfo)] | yes |  |
@@ -2576,8 +2579,10 @@ The last update check (docs/tiering.md, "Updates").
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
 | `separate_files` | integer | no | `0` |
+| `architecture` | string \| null | no |  |
 | `engines` | list[string] | no | `[]` |
 | `library_format` | string \| null | no |  |
+| `memory_bytes` | integer | yes |  |
 
 ### ViewsClaimIn
 

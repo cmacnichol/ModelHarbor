@@ -274,7 +274,7 @@ A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries
 
 ## Fit badge
 
-`variant_bytes × 1.1` (runtime overhead) compared with the **memory budget**. The user sets the installed memory and the budget on the **Settings** page (`PUT /api/settings/hardware`); the saved value is kept in the database and wins over the default in `config/harbor.yml` (`hardware.memory_budget_gb`, template default 96 for a 128 GB Mac; see plan open question 6). "Reset to default" removes the saved value. Detecting memory from the local machine or an agent is not built; a detected value will be offered on the same page and a value set by hand keeps priority.
+`memory_bytes × 1.1` (runtime overhead) compared with the **memory budget**. `memory_bytes` is the variant's size on disk, but for the models of "Size in memory", below. The user sets the installed memory and the budget on the **Settings** page (`PUT /api/settings/hardware`); the saved value is kept in the database and wins over the default in `config/harbor.yml` (`hardware.memory_budget_gb`, template default 96 for a 128 GB Mac; see plan open question 6). "Reset to default" removes the saved value. Detecting memory from the local machine or an agent is not built; a detected value will be offered on the same page and a value set by hand keeps priority.
 
 | Badge | Rule |
 |---|---|
@@ -285,6 +285,15 @@ A request that a proxy from the environment (`HTTPS_PROXY`, `ALL_PROXY`) carries
 This is a hint, not a promise: context length and engine change the real number.
 
 **A video model has no fit** (issue 437): no badge on any variant, its projectors and companion tables included, and no **best fit**. The memory it needs depends on the length and the picture size of the video, and the file size shows neither. The page says so in place of the explanation, and selects a variant by itself only when there is one. The rule goes by the model type, however it was found, the base model's task included (`read_model` in `sources/base.py`). The API and MCP give null for both, and the assistant is told that the need is not known. Every other type keeps its badge, Image and Unknown included.
+
+### Size in memory
+
+Built 2027-01-01 (issue 377). Some models have a large per-layer embedding ("engram", PLE) table. llama.cpp does not keep it in memory: by default (`--lazy-mode auto`) it reads the rows it needs from the file. So a variant has two sizes: `total_bytes`, on disk, for the download, tiers and budgets; and `memory_bytes`, without that table (`on_demand_bytes`), for the fit and the **best fit**. The model page shows the smaller one beside the other where they differ. It holds for llama.cpp only; another engine may load the whole file.
+
+- **The rule** (`catalog/gguf_header.py`, read from llama.cpp v1.3.0, `f1abd29`, no engine was run): the tensor `per_layer_token_embd.weight`, larger than 4 GiB (4,294,967,296 bytes), of the architecture `qwen4exp`, `gemma4`, `deepseek41` or `hy_v4_flash`. Gemma 3n has such a table too, and llama.cpp keeps it in memory. On Apple silicon the table stays on the drive since llama.cpp v0.7.0.
+- **Where it is read.** From the header of the GGUF file at the source, when a model page opens or the assistant picks a variant. The architecture the source names decides first whether anything is read: an ordinary model's page reads nothing. Where the source names none, the first 256 KiB of the first file say. Then the tensor list is read, which comes after the vocabulary, up to about 16 MB into a file. Of a numbered set the later parts are read first, and the reads stop at the table. A split build's table is read, not its main file. The size is the distance to the next tensor in the file, so it needs no list of tensor types.
+- **How much.** The first opening read 110 MB for ten builds of Qwen4 35B in one file each, 9 MB for 23 builds of the same model in two parts, and 254 MB for 20 builds of Gemma 4 E4B (real pages, 2027-01-01). What a file said is kept by its sha256 (table `gguf_header`), so no file is read twice, whatever repository or artifact has it.
+- **When it is not known**, the full size counts: a read that failed, a gated repository, a rate limit, a list that makes no sense, a variant of several separate model files, a Strata build. The page opens all the same, and waits at most about 20 seconds for headers. The next opening reads what is missing.
 
 ## Variant parsing
 

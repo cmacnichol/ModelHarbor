@@ -51,7 +51,10 @@ export interface Variant {
   key: string;
   format: string;
   quantization: string | null;
-  total_bytes: number;
+  total_bytes: number; // on disk
+  // What llama.cpp keeps of it in memory, which `fit` goes by: less than `total_bytes` when it
+  // reads a table from the file as needed (memorySize.ts). Absent from an older service.
+  memory_bytes?: number;
   fit: Fit;
   files: FileInfo[];
   dependencies: FileInfo[];
@@ -77,6 +80,7 @@ export interface Variant {
 
 export interface TableInfo extends FileInfo {
   total_bytes: number; // the variant with this table (or projector)
+  memory_bytes?: number; // the same in memory; a table's only
   fit: Fit;
 }
 

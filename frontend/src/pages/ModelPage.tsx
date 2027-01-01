@@ -10,6 +10,7 @@ import { cardHeadings } from "../cardHeadings";
 import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
+import { inMemory, MEMORY_TITLE } from "../memorySize";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
@@ -146,6 +147,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   const chosenVariant = useMemo(() => variants.find((v) => v.id === chosen) ?? null, [variants, chosen]);
   // The table that makes the chosen variant what it is shown as (null: it takes none).
   const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
+
+  const chosenMemory = chosenVariant && inMemory(chosenVariant);
 
   const separateFiles =
     chosenVariant && separateFilesText(chosenVariant.separate_files, gb(chosenVariant.total_bytes));
@@ -325,7 +328,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               {combined && `Combined from ${detail.repos.length} repositories that hold this model in different quantizations or formats. `}
               {video
                 ? "The memory a video model needs depends on the length and the picture size of the video. The file size does not show it, so there is no fit here."
-                : "Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need."}
+                : "Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need." +
+                  (variants.some((v) => inMemory(v) !== null) ? " Where a size in memory is given, fit goes by that: it holds for llama.cpp." : "")}
             </p>
 
             {/* Wait for the Library alias before asking for a new download suggestion. */}
@@ -335,7 +339,11 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   <strong className="mono">{chosenVariant.quantization ?? chosenVariant.key}</strong>
                   <span className="muted">
                     {combined && <span className="mono">{chosenVariant.repo} · </span>}
-                    {chosenVariant.format} · {gb(chosenVariant.total_bytes)} ·{" "}
+                    {chosenVariant.format} · {gb(chosenVariant.total_bytes)}
+                    {chosenMemory !== null && (
+                      <span title={MEMORY_TITLE}> on disk, {gb(chosenMemory)} in memory with llama.cpp</span>
+                    )}{" "}
+                    ·{" "}
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                 </div>

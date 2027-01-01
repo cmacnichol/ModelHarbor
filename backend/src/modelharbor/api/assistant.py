@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep, mcp_assistant
 from modelharbor.api.sources import reading_source
+from modelharbor.catalog import on_demand
 from modelharbor.catalog.models import Artifact
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -90,6 +91,7 @@ def recommend(body: RepoIn, llm: LLMDep, src: SourceDep, hw: HardwareDep,
               session: SessionDep) -> dict:
     with reading_source():
         detail = read_model(src, body.repo, body.revision, hw.memory_budget_gb)
+    detail = on_demand.with_memory(session, src, detail, hw.memory_budget_gb)
     # A model page may combine a family's sibling repositories: every one is a candidate.
     notes = _notes(session, Artifact.repo.in_({body.repo, detail.summary.repo, *detail.repos}))
     return _call(tasks.recommend_variant, llm, detail, hw.memory_gb, hw.memory_budget_gb,

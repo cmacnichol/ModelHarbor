@@ -36,6 +36,7 @@ from modelharbor.sources.base import (
     TableInfo,
     TypeFilter,
     VariantInfo,
+    suggestible,
 )
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
@@ -270,13 +271,6 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
     )
 
 
-def _candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
-    """The variants that may be the best fit: not the unquantized model a GGUF repository
-    keeps beside its quantizations, which is there to be picked, not to be suggested."""
-    gguf = {v.repo for v in variants if v.format == "gguf"}
-    return [v for v in variants if v.format != "safetensors" or v.repo not in gguf]
-
-
 class HuggingFaceSource:
     name = "huggingface"
 
@@ -432,7 +426,7 @@ class HuggingFaceSource:
         own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family = family_of(repo, own.summary.tags)
         own.summary.members = list(own.repos)
-        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in _candidates(variants)])
+        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in suggestible(variants)])
         return own
 
     def repo_detail(
@@ -480,6 +474,8 @@ class HuggingFaceSource:
             kind = type_by_config(named)
             summary.model_type = kind if kind in SOUND else "audio"
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
+                        "architecture": (gguf.get("architecture") if v.format == "gguf"
+                                         else None),
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type, named,
                             [f.path for f in v.files], bool(v.projectors))})
@@ -501,7 +497,7 @@ class HuggingFaceSource:
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
             best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit)
-                               for v in _candidates(variants)]),
+                               for v in suggestible(variants)]),
             summary=summary,
             revision=info.sha,
             license=card.get("license") or next(
@@ -559,18 +555,21 @@ class HuggingFaceSource:
                 return None
             return config if isinstance(config, dict) else None
 
-    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
-        """The first `limit` bytes of a file at a commit, or None when there is no such file
-        or commit. Never reads on, also when the source ignores the range."""
+    @contextmanager
+    def _ranged(self, repo: str, revision: str, path: str, start: int,
+                limit: int) -> Iterator[httpx.Response | None]:
+        """The answer to a request for bytes `start` to `limit` of a file at a commit, its body
+        not read yet; None when there is no such file or commit."""
         with _reading(repo, revision):
             url = self._file_url(repo, revision, path)
-        headers = {"Range": f"bytes=0-{limit - 1}", "Accept-Encoding": "identity"}
+        headers = {"Range": f"bytes={start}-{limit - 1}", "Accept-Encoding": "identity"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         with _reading(repo, revision), httpx.stream(
                 "GET", url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S) as r:
             if r.status_code == 404:
-                return None
+                yield None
+                return
             if r.status_code in (401, 403):
                 raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
             if r.status_code == 429:
@@ -581,12 +580,31 @@ class HuggingFaceSource:
                 raise SourceUnavailable(
                     f"the source did not answer for {repo} (HTTP {r.status_code})",
                     repo, revision)
+            yield r
+
+    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
+        """The first `limit` bytes of a file at a commit, or None when there is no such file
+        or commit. Never reads on, also when the source ignores the range."""
+        with self._ranged(repo, revision, path, 0, limit) as r:
+            if r is None:
+                return None
             data = bytearray()
             for chunk in r.iter_bytes(64 * 2**10):
                 data += chunk
                 if len(data) >= limit:
                     break
             return bytes(data[:limit])
+
+    def file_rest(self, repo: str, revision: str, path: str, start: int,
+                  limit: int) -> Iterator[bytes]:
+        """Bytes `start` to `limit` of a file at a commit, in pieces as they come. Close it to
+        end the request. A source that ignores the range is refused: it would send the file
+        from its first byte."""
+        with self._ranged(repo, revision, path, start, limit) as r:
+            if r is None or r.status_code != 206:
+                raise SourceUnavailable(f"the source did not send a part of {path} in {repo}",
+                                        repo, revision)
+            yield from r.iter_bytes(64 * 2**10)
 
     def base_models(self, repo: str) -> list[str]:
         """The base models the repository's card names."""
