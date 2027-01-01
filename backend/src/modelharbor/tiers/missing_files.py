@@ -93,6 +93,8 @@ def complete(session: Session, art: Artifact, files: Sequence[Any]) -> None:
     engine_support.files_added(art, before)
     if art.context_length == context_length.NONE:
         art.context_length = None   # a file added now may state it
+    if art.context_bytes_per_token == context_length.NONE:
+        art.context_bytes_per_token = None
     art.update_state, art.update_files, art.update_error = "current", [], None
     session.flush()
 

@@ -37,6 +37,7 @@ it, so it is read too.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import stat
@@ -73,6 +74,7 @@ _VERSIONS = (2, 3)          # v1 used 32-bit counts; a big-endian file reads as 
 _KEY_MAX = 65535            # the specification's bound on a key's length
 _ARRAY_DEPTH = 2            # arrays of arrays are allowed; deeper nesting is refused
 _KEEP_BYTES = 4 * NAME_MAX  # at most this much of a kept string is decoded
+KEEP_ITEMS = 1024           # a longer list is a vocabulary's, not one number for each layer
 
 # The fewest bytes each part takes: the fixed header (magic, version, tensor count, key-value
 # count); a key-value pair (key length 8, type 4, smallest value 1); an array value (element
@@ -86,7 +88,7 @@ _NO_TENSORS = 2**64         # `room` past the metadata when a file declares no t
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _INT = {t: struct.Struct(f) for t, f in
         {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}.items()}
-_BOOL, _STRING, _ARRAY = 7, 8, 9
+_U8, _BOOL, _STRING, _ARRAY = 0, 7, 8, 9
 _U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
 
@@ -201,6 +203,27 @@ class _Reader:
         else:
             raise _Bad
 
+    def kept(self, vtype: int) -> _Steps:
+        """One value of `vtype` as `Metadata.values` has it."""
+        if vtype == _STRING:
+            return (yield from self.string(keep=_KEEP_BYTES))
+        if vtype == _BOOL:
+            return bool((yield from self.num(_INT[_U8])))
+        if vtype in _INT:
+            return (yield from self.num(_INT[vtype]))
+        if vtype == _ARRAY:
+            yield from self.wait(_ARRAY_MIN)
+            (etype,) = _U32.unpack_from(self.data, self.pos)
+            (count,) = _U64.unpack_from(self.data, self.pos + _U32.size)
+            if count <= KEEP_ITEMS and (etype in _INT or etype == _BOOL):
+                self.pos += _ARRAY_MIN
+                items = []
+                for _ in range(count):
+                    items.append((yield from self.kept(etype)))
+                return items
+        yield from self.value(vtype)
+        return None
+
     def strings(self, count: int) -> _Steps:
         """Skip an array of `count` strings (a vocabulary) by their lengths, never decoded.
         Every string takes at least 8 bytes: those are read before the loop."""
@@ -254,13 +277,39 @@ def parse(data: bytes) -> dict[str, Any] | None:
     return hint
 
 
-def context_length(data: bytes) -> int | None:
-    """The `<architecture>.context_length` in the start of a GGUF file, or None: not GGUF, or
-    the key is not within `data`. The file need not be there up to the end of its metadata:
-    the key comes before the tokenizer, within the first 4 KB of 41 real files (2026-12-29).
-    Not a hint: it is read from the source's file at the lock's commit, never at a scan."""
-    length: int | None = _at_once(_context_length(), data)
-    return length
+@dataclasses.dataclass
+class Metadata:
+    """What the start of a GGUF file states. Not a hint: it is read from the source's file at
+    the lock's commit, never at a scan.
+
+    `values` has every key that was read, in the file's order: whole numbers, booleans and
+    lists of them (up to `KEEP_ITEMS`), and the start of a string. None stands for a value
+    that is there and not kept (a fraction, a vocabulary). `settled`: the metadata was read up
+    to its end or to the tokenizer, which the model's own keys come before, so a key that is
+    not in `values` is not in the file (41 real files, 2026-12-29; 60 more, 2027-01-01)."""
+
+    values: dict[str, Any] = dataclasses.field(default_factory=dict)
+    settled: bool = False
+
+    @property
+    def architecture(self) -> str | None:
+        value = self.values.get("general.architecture")
+        return value if isinstance(value, str) else None
+
+    def own(self) -> dict[str, Any]:
+        """The keys of the file's own architecture, without its name in front."""
+        prefix = f"{self.architecture}."
+        return {key.removeprefix(prefix): value for key, value in self.values.items()
+                if key.startswith(prefix)}
+
+
+def metadata(data: bytes) -> Metadata:
+    """The metadata in the start of a GGUF file, as far as `data` has it; nothing for a file
+    that is no GGUF. The model's own keys are within the first 4 KB of a real file, and the
+    vocabulary that follows need not be there. Never raises for any input."""
+    out = Metadata()
+    _at_once(_metadata(_Reader(), out), data)
+    return out
 
 
 def encoders(data: bytes) -> tuple[bool, bool] | None:
@@ -379,33 +428,25 @@ def _header() -> _Steps:
     return hint or None
 
 
-def _context_length() -> _Steps:
-    """Ends as soon as the architecture and its context length are both read."""
-    r = _Reader()
+def _metadata(r: _Reader, out: Metadata) -> _Steps:
+    """Fills `out` as it reads, so what came before the bytes ran out is there. Leaves the
+    reader at the end of the metadata, where the tensor infos start."""
     yield from r.wait(_HEADER.size)
     magic, version, _, count = _HEADER.unpack_from(r.data, 0)
     r.pos = _HEADER.size
     if magic != _MAGIC or version not in _VERSIONS:
-        return None
-    arch: str | None = None
-    lengths: dict[str, int] = {}
+        return
     for _ in range(count):
         n = yield from r.num(_U64)
         if n > _KEY_MAX:
-            return None
+            return
         yield from r.wait(n)
         key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
         r.pos += n
+        out.settled = out.settled or key.startswith("tokenizer.")
         vtype = yield from r.num(_U32)
-        if key == "general.architecture" and vtype == _STRING:
-            arch = yield from r.string(keep=_KEEP_BYTES)
-        elif key.endswith(".context_length") and vtype in _INT:
-            lengths[key] = yield from r.num(_INT[vtype])
-        else:
-            yield from r.value(vtype)
-        if arch is not None and (found := lengths.get(f"{arch}.context_length")) is not None:
-            return found
-    return None
+        out.values[key] = yield from r.kept(vtype)
+    out.settled = True
 
 
 def _encoders() -> _Steps:

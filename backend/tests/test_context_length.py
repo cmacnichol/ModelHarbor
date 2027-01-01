@@ -16,7 +16,6 @@ from test_gguf import ARR, STR, U32, U64, header
 from test_ready import _add as _served
 from test_ready import _inventory, _link, draft_pair, env  # noqa: F401  (fixtures)
 
-from modelharbor.agent import gguf
 from modelharbor.agent.local import Worker
 from modelharbor.catalog import context_length as cl
 from modelharbor.catalog.importer import import_registry, supersede
@@ -47,26 +46,31 @@ def _config(length: int = 262144) -> bytes:
         "max_position_embeddings": length}}).encode()
 
 
+def _stated(data: bytes) -> int | None:
+    found = cl.read(Files({(REV, "m.gguf"): data}), _art("m.gguf"))
+    return found.length or None
+
+
 # ------------------------------------------------------------------ what a file states
 def test_a_gguf_file_is_read_without_the_end_of_its_metadata():
     whole = _gguf()
-    assert gguf.context_length(whole) == 40960
-    assert gguf.context_length(whole[:200]) == 40960      # the vocabulary is cut off
-    assert gguf.context_length(whole[:40]) is None
+    assert _stated(whole) == 40960
+    assert _stated(whole[:200]) == 40960      # the vocabulary is cut off
+    assert _stated(whole[:40]) is None
 
 
 def test_only_the_key_of_the_files_own_architecture_counts():
     other = ("clip.context_length", U32, 77)
     arch = ("general.architecture", STR, "qwen3")
-    assert gguf.context_length(header([arch, other, (KEY, U64, 8192)])) == 8192
-    assert gguf.context_length(header([(KEY, U32, 8192), arch])) == 8192   # in any order
-    assert gguf.context_length(header([arch, other])) is None
-    assert gguf.context_length(header([arch, (KEY, STR, "8192")])) is None
+    assert _stated(header([arch, other, (KEY, U64, 8192)])) == 8192
+    assert _stated(header([(KEY, U32, 8192), arch])) == 8192   # in any order
+    assert _stated(header([arch, other])) is None
+    assert _stated(header([arch, (KEY, STR, "8192")])) is None
 
 
 @pytest.mark.parametrize("data", [b"", b"GGUF", b"<html>" * 20, _gguf()[:30] + b"\xff" * 99])
 def test_what_is_no_header_states_nothing(data):
-    assert gguf.context_length(data) is None
+    assert _stated(data) is None
 
 
 @pytest.mark.parametrize(("config", "length"), [
@@ -122,19 +126,20 @@ def _art(*paths: str, **fields) -> Artifact:
 ])
 def test_the_file_of_the_artifact_itself_is_read(paths, read):
     source = Files({(REV, read): _gguf() if read.endswith(".gguf") else _config()})
-    assert cl.read(source, _art(*paths)) == (40960 if read.endswith(".gguf") else 262144)
+    assert cl.read(source, _art(*paths)).length == (
+        40960 if read.endswith(".gguf") else 262144)
     assert source.asked == [("org/m", REV, read)]
 
 
 def test_a_build_without_a_config_of_its_own_states_none_and_asks_nothing():
     source = Files()
-    assert cl.read(source, _art("transformer/config.json", "vae/config.json")) == cl.NONE
+    assert cl.read(source, _art("transformer/config.json", "vae/config.json")) == cl.Context()
     assert source.asked == []
 
 
 @pytest.mark.parametrize("data", [b"{not json", b"[]", b"\xff\xfe"])
 def test_a_config_that_cannot_be_read_as_one_states_none(data):
-    assert cl.read(Files({(REV, "config.json"): data}), _art("config.json")) == cl.NONE
+    assert cl.read(Files({(REV, "config.json"): data}), _art("config.json")) == cl.Context()
 
 
 def test_a_commit_gone_from_the_source_is_read_at_the_latest_with_the_same_file():
@@ -143,12 +148,12 @@ def test_a_commit_gone_from_the_source_is_read_at_the_latest_with_the_same_file(
     art = _art("config.json", update_revision=REV2, update_state="current")
     assert cl.read(source, art) is None                      # nothing says it is the same
     art.files[0].sha256 = hashlib.sha256(data).hexdigest()
-    assert cl.read(source, art) == 262144
+    assert cl.read(source, art).length == 262144
     art.files[0].sha256 = "0" * 64
     assert cl.read(source, art) is None
     art.files[0].sha256 = None
     art.files[0].blob_id = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-    assert cl.read(source, art) == 262144
+    assert cl.read(source, art).length == 262144
 
 
 def test_a_gguf_file_whose_commit_is_gone_counts_when_the_update_check_found_it_unchanged():
@@ -158,7 +163,7 @@ def test_a_gguf_file_whose_commit_is_gone_counts_when_the_update_check_found_it_
     art.files[0].sha256 = "1" * 64
     assert cl.read(source, art) is None
     art.update_files = ["mmproj.gguf"]
-    assert cl.read(source, art) == 40960
+    assert cl.read(source, art).length == 40960
     art.update_state = "error"
     assert cl.read(source, art) is None
 
@@ -289,11 +294,12 @@ def test_a_registry_import_clears_it_only_when_the_files_change(env, tmp_path): 
     _fill(source)
     load("1" * 64)
     assert current().context_length == 40960
+    assert current().context_bytes_per_token == cl.NONE
     load("2" * 64)
-    assert current().context_length is None
+    assert current().context_length is current().context_bytes_per_token is None
     _fill(source)
     load("2" * 64, repo="org/other")
-    assert current().context_length is None
+    assert current().context_length is current().context_bytes_per_token is None
 
 
 # ------------------------------------------------------------------ the inventory

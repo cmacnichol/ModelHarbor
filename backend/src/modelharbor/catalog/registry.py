@@ -279,7 +279,8 @@ def _fill(session: Session, art: Artifact, repo: str, v: VariantInfo, revision: 
     art.quantization, art.total_bytes = v.quantization, v.total_bytes
     art.license = limits.cut(license_, Artifact.license)   # as the source states it: shown
     art.include = v.include or None
-    art.context_length = None   # of the files it had before, if any: read again
+    # Of the files it had before, if any: read again.
+    art.context_length = art.context_bytes_per_token = None
     art.notes = art.notes or note
     art.files.clear()
     session.flush()
