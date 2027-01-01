@@ -88,13 +88,36 @@ def test_another_build_of_the_model_is_another_version_and_no_update():
     assert (v.total_bytes, v.include) == (38322487328, ["Qwen3-Coder-Next-Q3_K_M.gguf"])
 
 
+# What knifeayumu/LLM_Collection added to its Q8_0 files between the two commits.
+ADDED_B = """
+Coomand-R-35B-v1-Q8_0 Fimbulvetr-11B-v2-Test-14.q8_0 Fimbulvetr-11B-v2.1-16K.Q8_0
+Gemmasutra-9B-v1c-Q8_0 Gemmasutra-Pro-27B-v1i-Q8_0 L3-8B-Lunaris-v1-Q8_0 L3-8B-Stheno-v3.2-Q8_0
+L3-8B-Sunfall-v0.4-Stheno-v3.2-Q8_0-imat L3-8B-sunfall-v0.4-stheno-v3.2.Q8_0
+L3.1-8B-sunfall-v0.6.1-dpo.Q8_0 LemonKunoichiWizardV3.Q8_0 LemonWizardv3.Q8_0
+LemonadeRP-4.5.3.Q8_0 Llama-3SOME-8B-v2-Q8_0 Moistral-11B-v3-Q8_0 NemoReRemix-12B-q8_0
+NemoRemix-12B-q8_0 Star-Command-R-32B-v1-Q8_0 WizardLM-2-7B.Q8_0 c4ai-command-r-v01.Q8_0
+gemma-2-9b-it-Q8_0 kunoichi-dpo-v2-7b.Q8_0 llama3-8b-cunnygpt-16bit-q8_0
+"""
+ADDED_C = """
+Chronos-Gold-12B-1.0-Q8_0 Codestral-22B-v0.1-Q8_0 Cydonia-22B-v1a-Q8_0
+Meta-Llama-3.1-8B-Instruct-Q8_0 Mistral-Nemo-Instruct-2407-Q8_0
+Mistral-Small-Instruct-2409-Q8_0 NemoMix-Unleashed-12B-Q8_0 Qwen2.5-32B-Instruct-Q8_0
+Rocinante-12B-v1-Q8_0 Rocinante-12B-v1-nemo-sunfall-v0.6.1-SLERP-Q8_0 Rocinante-12B-v1.1-Q8_0
+Sunfall-NemoMix-Unleashed-12B-v0.6.1-Q8_0 Theia-21B-v1-Q8_0 Theia-21B-v2b-Q8_0
+c4ai-command-r-08-2024-Q8_0 gemma-2-27b-it-Q8_0 magnum-12b-v2-q8_0 nemo-sunfall-v0.6.1-Q8_0
+"""
+
+
 def test_a_collection_that_grows_fetches_none_of_the_new_models():
     """knifeayumu/LLM_Collection, 896b1c23 -> f5e972de, Q8_0: 6 files, then 47."""
     names = ("Erosumika-7B.q8_0", "Llama-3-Lumimaid-8B-v0.1-OAS.q8_0",
              "Llama-3-Soliloquy-8B-v2.Q8_0", "Llama-3some-8B-v1-rc1-Q8_0",
              "neural-chat-7b-v3-1-16k-q8_0", "neural-chat-7b-v3-16k-q8_0")
     lock = {f"Unused/{n}.gguf": X(i) for i, n in enumerate(names)}
-    added = {f"2024c/Model-{i}-12B-Q8_0.gguf": X(100 + i) for i in range(41)}
+    paths = [f"2024b/{n}.gguf" for n in ADDED_B.split()]
+    paths += [f"2024c/{n}.gguf" for n in ADDED_C.split()]
+    added = {p: X(100 + i) for i, p in enumerate(paths)}
+    assert len(added) == 41
     changed, others = _looked(lock, lock | added, "Q8_0")
     assert changed == [] and others == sorted(added)
 
