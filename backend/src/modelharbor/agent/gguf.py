@@ -267,8 +267,10 @@ def encoders(data: bytes) -> tuple[bool, bool] | None:
     """Whether a projector holds an encoder for images and one for sound (either way, in or
     out), by the `clip.has_*_encoder` keys in the start of its file. None: not GGUF, or its
     metadata does not end within `data`, unless it said images before."""
-    found: tuple[bool, bool] | None = _at_once(_encoders(), data)
-    return found
+    has: set[str] = set()
+    if _at_once(_encoders(has), data) is None and _VISION not in has:
+        return None
+    return _VISION in has, bool(has - {_VISION})
 
 
 def _at_once(steps: _Steps, data: bytes) -> Any:
@@ -408,15 +410,15 @@ def _context_length() -> _Steps:
     return None
 
 
-def _encoders() -> _Steps:
-    """Ends at the image encoder, which settles it, else at the end of the metadata."""
+def _encoders(has: set[str]) -> _Steps:
+    """Adds to `has` the key of each encoder the file holds. Ends with True once it has one
+    for images and one for sound, which settles it, else at the end of the metadata."""
     r = _Reader()
     yield from r.wait(_HEADER.size)
     magic, version, _, count = _HEADER.unpack_from(r.data, 0)
     r.pos = _HEADER.size
     if magic != _MAGIC or version not in _VERSIONS:
         return None
-    sound = False
     for _ in range(count):
         n = yield from r.num(_U64)
         if n > _KEY_MAX:
@@ -427,14 +429,14 @@ def _encoders() -> _Steps:
         vtype = yield from r.num(_U32)
         if key in _ENCODERS and vtype == _BOOL:
             yield from r.wait(1)
-            has = r.data[r.pos] != 0
+            if r.data[r.pos] != 0:
+                has.add(key)
             r.pos += 1
-            if has and key == _VISION:
-                return True, sound
-            sound = sound or has
+            if _VISION in has and len(has) > 1:
+                return True
         else:
             yield from r.value(vtype)
-    return False, sound
+    return True
 
 
 def checked(hint: Any) -> dict[str, Any] | None:

@@ -2028,6 +2028,7 @@ A vision projector a GGUF variant may be downloaded with.
 | `size` | integer \| null | no |  |
 | `sha256` | string \| null | no |  |
 | `blob_id` | string \| null | no |  |
+| `reads` | list["images" \| "sound"] \| null | no |  |
 | `total_bytes` | integer | no | `0` |
 | `fit` | string \| null | no | `""` |
 

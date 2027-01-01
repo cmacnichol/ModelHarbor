@@ -20,6 +20,7 @@ from test_changing_files import (  # noqa: F401  (door is a fixture)
     door,
 )
 from test_companion_tables import Hub, _artifact, _call, _check, _lock, sha
+from test_gguf import BOOL, header
 from test_host_agent import world  # noqa: F401  (world is a fixture)
 
 from modelharbor.agent import scan
@@ -206,6 +207,48 @@ def test_mcp_lists_the_projectors_and_passes_the_one_asked_for(env):
     assert out["state"] == "proposed" and _lock(client, "asked") == [Q4, P8]
     worker.tick()
     assert hub.fetched == []   # nothing until the user approves
+
+
+def test_the_page_starts_on_the_projector_for_images_and_a_download_brings_it(env):
+    """Issue 467. The page names the projector it shows; a request without one keeps the
+    default that costs no read, and so does everything that is not a model page."""
+    client, worker, hub, _ = env
+    ear, eye = "eye-audio-mmproj-F16.gguf", "eye-vision-mmproj-F16.gguf"
+    hub.repos[REPO] = {REV: {Q4: b"4" * 3000,
+                             ear: header([("clip.has_audio_encoder", BOOL, True)]),
+                             eye: header([("clip.has_vision_encoder", BOOL, True)])}}
+    reads = []
+
+    def start(repo, revision, path, limit):
+        reads.append(path)
+        return hub.repos[repo][revision][path][:limit]
+
+    hub.file_start = start
+    [v] = client.get(f"/api/sources/hf/models/{REPO}").json()["variants"]
+    assert [(p["path"], p["reads"]) for p in v["projectors"]] == [
+        (eye, ["images"]), (ear, ["sound"])]
+    assert v["projector"] == eye and [d["path"] for d in v["dependencies"]] == [eye]
+    [q4] = _call(build(client), "get_source_model", repo=REPO)["variants"]
+    assert [(p["path"], p["reads"]) for p in q4["projectors"]] == [
+        (eye, ["images"]), (ear, ["sound"])]
+    reads.clear()
+    r = _start(client, projector=v["projector"])
+    assert r.status_code == 201, r.text
+    assert _lock(client, "eye") == [Q4, eye]
+    assert r.json()["artifact"]["total_bytes"] == v["total_bytes"]
+    assert not {ear, eye} & set(reads)
+    _settle(worker)
+    assert sorted(hub.fetched) == [Q4, eye]
+
+
+def test_a_request_without_a_projector_keeps_the_default_and_reads_none(env):
+    client, _, hub, _ = env
+    ear, eye = "eye-audio-mmproj-F16.gguf", "eye-vision-mmproj-F16.gguf"
+    hub.repos[REPO] = {REV: {Q4: b"4" * 3000, ear: b"e" * 10, eye: b"i" * 10}}
+    reads = []
+    hub.file_start = lambda repo, rev, path, limit: reads.append(path)
+    assert _start(client).status_code == 201
+    assert _lock(client, "eye") == [Q4, ear] and not {ear, eye} & set(reads)
 
 
 # ------------------------------------------------------------------ updates
