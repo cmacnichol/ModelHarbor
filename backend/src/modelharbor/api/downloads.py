@@ -41,7 +41,7 @@ from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import ModelDetail, Source, VariantInfo
 from modelharbor.sources.variants import is_projector, is_table
-from modelharbor.tiers import dispatch, removal
+from modelharbor.tiers import dispatch, missing_files, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import default_tier, list_tiers
 
@@ -247,6 +247,21 @@ def _check_same_table(before: Artifact | None, v: VariantInfo, revision: str,
                                  "same commit")
 
 
+def _add_model_files(session: Session, art: Artifact, v: VariantInfo,
+                     detail: ModelDetail) -> TransferJob | None:
+    """Download takes every model file of the variant (issue 473). An entry at this commit
+    keeps its lock, so those it lacks are added to it here, and to its verified copies by the
+    jobs this queues. The first of them; None when there is nothing to add to a copy."""
+    if not updates.added_by_download(art, v, detail):
+        return None
+    try:
+        files = updates.files_to_add(art, updates.own_projectors(art, v))
+        return missing_files.add(session, art, files)
+    except (updates.ProjectorGone, updates.LockDiffers, ValueError) as e:
+        session.rollback()
+        raise HTTPException(409, str(e)) from e
+
+
 def _tier(session: Session, tier_id: int | None) -> Tier:
     allowed = destinations(session)
     if tier_id is None:
@@ -272,6 +287,10 @@ def _entry(session: Session, body: DownloadIn, v: VariantInfo, revision: str,
 @router.post("", response_model=DownloadOut, status_code=201)
 def start(body: DownloadIn, request: Request, session: SessionDep, cfg: SettingsDep,
           src: SourceDep) -> DownloadOut:
+    """Download: every file of the variant at this commit, to the tier. When the library's
+    entry of it is at this commit with fewer separate model files, the others join the entry
+    and each of its verified copies; `job` is then the first `repair` of a copy if the tier
+    asked for has one."""
     tier = _tier(session, body.tier_id)
     assign: Tier | None = None
     if isinstance(body.assignment, int):
@@ -321,9 +340,11 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     if busy is not None:
         session.rollback()
         raise HTTPException(409, f"{art.alias} is already downloading to {busy.tier.name}")
+    added_to = _add_model_files(session, art, v, detail)
     row = session.scalars(select(Copy).where(Copy.artifact_id == art.id,
                                              Copy.tier_id == tier.id)).first()
-    if row is not None and row.state == CopyState.verified:
+    there = row is not None and row.state == CopyState.verified
+    if there and added_to is None:
         session.rollback()
         raise HTTPException(409, f"{art.alias} already has a verified copy on {tier.name}")
 
@@ -339,7 +360,7 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
         art.archive_approved = True
     if body.personal_use is not None:
         art.personal_use = body.personal_use
-    job = jobq.queue_download(session, art, tier, row)
+    job = added_to if there else jobq.queue_download(session, art, tier, row)
     session.commit()
     added = drafts.add(session, src, art, tier, detail)
     wake(request)
@@ -394,7 +415,7 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
     tier = _tier_named(session, body.tier)
     want = DownloadIn(repo=body.repo, variant=body.variant, revision=body.revision,
                       alias=body.alias, table=body.table, projector=body.projector)
-    v, revision, license_, kind, _ = _variant(session, src, want)
+    v, revision, license_, kind, detail = _variant(session, src, want)
     try:
         before = pick_entry(session, v.repo, v, revision, body.alias)
     except EntryError as e:
@@ -437,6 +458,11 @@ def request_download(body: DownloadRequestIn, session: SessionDep, cfg: Settings
         session.rollback()
         raise HTTPException(409, f"{art.alias} already has a verified copy on {tier.name}")
     reason = f"Download asked for by {asked_by}"
+    if left := updates.added_by_download(art, v, detail):
+        # Nothing joins an entry before the user has said so; only Download adds these.
+        reason += (f" (the model's own files; {len(left)} other model "
+                   f"file{'' if len(left) == 1 else 's'} of the variant "
+                   f"{'is' if len(left) == 1 else 'are'} not included)")
     if body.note:
         reason += f": {body.note}"
     job = jobq.propose_download(session, art, tier, reason, wrote_entry=before is None,

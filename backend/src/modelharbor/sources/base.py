@@ -83,6 +83,14 @@ def _worse(*fits: str | None) -> str | None:
     return max(fits, key=lambda f: _FITS.index(f) if f in _FITS else -1)
 
 
+class OtherFile(BaseModel):
+    """A separate model file of a variant that the library's entry does not have."""
+
+    path: str        # of the first part, for a numbered set
+    size: int = 0    # of all its parts
+    parts: int = 1
+
+
 class VariantInfo(BaseModel):
     id: str = ""        # unique on a model page: "<repo>#<key>"
     repo: str = ""      # the repository this variant downloads from
@@ -115,6 +123,9 @@ class VariantInfo(BaseModel):
     # The format this variant's entry in the library is recorded with, when that is not
     # `format` (catalog/updates.library_format). Set by the API, never by a source.
     library_format: str | None = None
+    # The separate model files a Download of this variant brings beyond those its entry in the
+    # library has (catalog/updates.added_by_download); empty without an entry. Set by the API.
+    library_lacks: list[OtherFile] = []
 
     def with_projector(self, path: str) -> VariantInfo:
         """This variant with the projector at `path` in place of the chosen one. KeyError

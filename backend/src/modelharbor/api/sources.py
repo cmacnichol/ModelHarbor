@@ -13,18 +13,21 @@ from sqlalchemy.orm import Session
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep
 from modelharbor.catalog import updates
+from modelharbor.catalog.registry import pick_entry
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import (
     FormatFilter,
     ModelDetail,
     ModelSummary,
+    OtherFile,
     SortKey,
     Source,
     SourceError,
     SourceGated,
     SourceNotFound,
     TypeFilter,
+    VariantInfo,
     read_model,
 )
 
@@ -78,9 +81,20 @@ def detail(repo: str, src: SourceDep, hw: HardwareDep, session: SessionDep,
     with reading_source():
         found = read_model(src, repo, revision, hw.memory_budget_gb)
     variants = [v.model_copy(update={
-        "library_format": updates.library_format(session, v, found.variants)})
+        "library_format": updates.library_format(session, v, found.variants),
+        "library_lacks": _library_lacks(session, v, found)})
         for v in found.variants]
     return found.model_copy(update={"variants": variants})
+
+
+def _library_lacks(session: Session, v: VariantInfo, found: ModelDetail) -> list[OtherFile]:
+    """What a Download of `v` brings beyond the files of the entry it goes to."""
+    if v.format != "gguf" or not v.revision:
+        return []
+    entry = pick_entry(session, v.repo, v, v.revision)
+    if entry is None:
+        return []
+    return [OtherFile(**o) for o in updates.added_by_download(entry, v, found)]
 
 
 @router.get("/card/{repo:path}", response_class=PlainTextResponse)

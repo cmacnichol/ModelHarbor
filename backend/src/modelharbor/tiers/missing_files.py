@@ -10,7 +10,8 @@ makes, one for each such copy, which add those files and touch no other.
 The artifact stays the same row at the same commit. A copy stays verified all the while, and
 whatever becomes of its job: it has every file it had, and is served as before.
 
-Only apply_update decides that an entry is completed. Nothing here touches a file.
+Only apply_update decides that an entry is completed, and a Download click (`add`) that it gets
+the separate model files the source has beside its own. Nothing here touches a file.
 """
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ from modelharbor.catalog.models import (
     Tier,
     TransferJob,
 )
-from modelharbor.tiers.jobs import DOWNLOAD, IMPORT, REPAIR, TRIM
-from modelharbor.tiers.policy import UPDATE_FILES
+from modelharbor.tiers.jobs import DOWNLOAD, IMPORT, REPAIR, TRIM, free_bytes
+from modelharbor.tiers.policy import UPDATE_FILES, size_text
 
 
 def _verified(art: Artifact) -> list[Copy]:
@@ -48,15 +49,23 @@ def first_tier(session: Session, art: Artifact) -> Tier | None:
     return next((c.tier for c in _verified(art)), None)
 
 
-def wait(session: Session, art: Artifact) -> str | None:
-    """Why the entry cannot be completed now, or None. A transfer under way was given the
-    lock as it was, and without a verified copy there is nothing to add files to."""
+def running(session: Session, art: Artifact) -> str | None:
+    """Why the lock cannot get another file now, or None: a transfer under way was given the
+    lock as it was."""
     job = session.scalars(select(TransferJob).where(
         TransferJob.artifact_id == art.id, TransferJob.op != TRIM,
         TransferJob.state.in_(CLAIMED_JOB_STATES))).first()
     if job is not None:
         return (f"a transfer of {art.label} on {job.tier.name} is running: wait for it to "
                 "finish, or cancel it")
+    return None
+
+
+def wait(session: Session, art: Artifact) -> str | None:
+    """Why the entry cannot be completed now, or None: a transfer runs (`running`), or there
+    is no verified copy to add files to."""
+    if why := running(session, art):
+        return why
     if not _verified(art):
         return (f"{art.label} has no verified copy: its missing files are added once it has "
                 "one")
@@ -95,6 +104,36 @@ def complete(session: Session, art: Artifact, files: Sequence[Any]) -> None:
         art.context_length = None   # a file added now may state it
     art.update_state, art.update_files, art.update_error = "current", [], None
     session.flush()
+
+
+def add(session: Session, art: Artifact, files: Sequence[Any]) -> TransferJob | None:
+    """The user's Download adds `files`, other model files of the variant at the artifact's own
+    commit, to the entry and to every verified copy. Returns the first job, None without such
+    a copy. Raises ValueError, before anything is written, with why it cannot be now: unlike
+    the small files an older version left out, these can be larger than a tier's room."""
+    if why := running(session, art):
+        raise ValueError(why)
+    if session.scalars(select(TransferJob.id).where(
+            TransferJob.artifact_id == art.id, TransferJob.op == REPAIR,
+            TransferJob.state.in_(OPEN_JOB_STATES)).limit(1)).first() is not None:
+        raise ValueError(f"files are still being added to the copies of {art.label}")
+    need = sum(f.size or 0 for f in files)
+    for copy in _verified(art):
+        free = free_bytes(session, copy.tier)
+        if free is not None and need > free:
+            raise ValueError(
+                f"{copy.tier.name} has {size_text(max(free, 0))} free under its budget, and "
+                f"adding these files to the copy there needs {size_text(need)}")
+    was = art.update_state, art.update_files, art.update_error
+    complete(session, art, files)
+    if art.update_revision != art.revision:   # found at another commit: it still stands
+        art.update_state, art.update_files, art.update_error = was
+    have = {f.path for f in art.files}
+    art.update_others = [o for o in art.update_others or () if o["path"] not in have] or None
+    if not _verified(art):
+        return None
+    return queue(session, art, f"Download adds {len(files)} model "
+                 f"file{'' if len(files) == 1 else 's'} this model did not have", None)
 
 
 def queue(session: Session, art: Artifact, reason: str,

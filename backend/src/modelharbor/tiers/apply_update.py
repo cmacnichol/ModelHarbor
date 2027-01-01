@@ -21,6 +21,9 @@ Files missing from the entry at its own commit (`updates.missing_at_commit`) go 
 the click, the approval and the rule in each mode. Nothing is superseded then; the lock is
 completed and jobs add those files to every copy (tiers/missing_files.py). Being held does not
 matter, since the commit stays. Its proposal is a `repair` job.
+
+Either way only the entry's own separate model files are followed (`updates.own_files`): another
+one the source has in the variant is never fetched here. Only a Download adds it.
 """
 
 from __future__ import annotations
@@ -45,8 +48,21 @@ from modelharbor.catalog.models import (
     TransferJob,
     utcnow,
 )
-from modelharbor.catalog.registry import EntryError, check_held, check_source, resolve_entry
-from modelharbor.sources.base import Source, SourceError, SourceRateLimited, no_waiting
+from modelharbor.catalog.registry import (
+    EntryError,
+    check_held,
+    check_source,
+    resolve_entry,
+    variant_entries,
+)
+from modelharbor.sources.base import (
+    ModelDetail,
+    Source,
+    SourceError,
+    SourceRateLimited,
+    VariantInfo,
+    no_waiting,
+)
 from modelharbor.tiers import automation as auto
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers import missing_files
@@ -73,6 +89,37 @@ class UpdateError(Exception):
     def __init__(self, status: int, detail: Any):
         super().__init__(detail if isinstance(detail, str) else detail.get("message", ""))
         self.status, self.detail = status, detail
+
+
+class NothingToApply(UpdateError):
+    """The source, read again, has no change of the entry's own files: the recorded update is
+    from before only those counted, or a file went away meanwhile (`gone`). The rule corrects
+    the record, so that it does not read the source for it on every pass."""
+
+    def __init__(self, art: Artifact, others: list[dict],
+                 gone: updates.FilesGone | None = None):
+        super().__init__(409, str(gone) if gone else
+                         f"{art.label} has no update to apply: none of its own files changed "
+                         "on the source. Check for updates again")
+        self.others, self.gone = others, gone
+
+    def record(self, art: Artifact) -> None:
+        now = art.update_checked_at or utcnow()
+        if self.gone is not None:
+            updates.record_gone(art, self.gone, now)
+        else:
+            updates.record_current(art, art.update_revision, now, self.others)
+
+
+def _own(art: Artifact, v: VariantInfo, detail: ModelDetail) -> tuple[VariantInfo, list[dict]]:
+    """The variant as the entry has it: its own projector and its own model files, never
+    others in their place. With the model files it leaves out."""
+    try:
+        return updates.own_files(art, updates.own_projectors(art, v), detail)
+    except updates.ProjectorGone as e:
+        raise UpdateError(409, str(e)) from e
+    except updates.FilesGone as e:
+        raise NothingToApply(art, e.others, e) from e
 
 
 class AsksFirst(Exception):
@@ -159,10 +206,7 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     if v is None:
         raise UpdateError(409, updates.no_variant(art, detail, _short(commit)))
     revision = v.revision or detail.revision or commit
-    try:   # the projector the artifact has, never the repository's default in its place
-        v = updates.own_projectors(art, v)
-    except updates.ProjectorGone as e:
-        raise UpdateError(409, str(e)) from e
+    v, others = _own(art, v, detail)
     # An imported entry's include filter carries over: the update locks and downloads only
     # the files the artifact had selected, not every file of the variant.
     v = updates.filtered_variant(art, v)
@@ -175,6 +219,8 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     if (now_at != commit or not by_user and not _wanted(art)
             or job is not None and job.state != JobState.proposed):
         raise UpdateError(409, f"{art.label} changed while the source was read")
+    if art.files and not updates.changed_files(art, v):
+        raise NothingToApply(art, others)
     checked_at = art.update_checked_at
     if not by_user and asks_first(kind.of(art)):
         raise AsksFirst(kind)
@@ -190,7 +236,10 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
         raise UpdateError(409 if new.id == art.id else 422,
                           f"{art.label} is already at {_short(revision)}" if new.id == art.id
                           else "the source lists no files for this variant")
-    new.quantization = label
+    _without_others(new, v)
+    if not any(e.id != new.id and e.folder == new.folder
+               for e in variant_entries(session, new.repo, new.format, label)):
+        new.quantization = label   # else it keeps its own: the label is another entry's
     kind.record(new)
     session.flush()
     row = session.scalars(select(Copy).where(Copy.artifact_id == new.id,
@@ -208,6 +257,7 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
     # Current at its own commit, as the check that found it saw the source.
     new.update_state, new.update_revision, new.update_files = "current", revision, []
     new.update_error, new.update_checked_at = None, checked_at
+    new.update_others = others or None
     if job is None:
         job = jobq.queue_download(session, new, tier, row, rule=UPDATE, reason=reason)
     else:
@@ -218,6 +268,22 @@ def apply(session: Session, source: Source, art: Artifact, reason: str,
         job.reason = limits.cut(reason, TransferJob.reason)
         session.flush()
     return new, job
+
+
+def _without_others(new: Artifact, v: VariantInfo) -> None:
+    """A commit the alias had before comes back with the lock it had then, which can list
+    model files the entry no longer follows. With no copy of it left, they go."""
+    wanted = {f.path for f in [*v.files, *v.dependencies]}
+    extra = [f for f in new.files
+             if f.path not in wanted and f.path.lower().endswith(".gguf")]
+    if not extra or new.copies or not wanted <= {f.path for f in new.files}:
+        return
+    gone = {f.path for f in extra}
+    new.include = [p for p in new.include or [] if p not in gone] or None
+    if new.total_bytes is not None:
+        new.total_bytes = max(0, new.total_bytes - sum(f.size or 0 for f in extra))
+    for f in extra:
+        new.files.remove(f)
 
 
 def _may_complete(session: Session, art: Artifact) -> None:
@@ -248,16 +314,16 @@ def _complete(session: Session, source: Source, art: Artifact, reason: str,
     _may_complete(session, art)
     if not by_user and asks_first(kind.of(art)):
         raise AsksFirst(kind)
+    v, others = _own(art, v, detail)
     try:
-        files = updates.files_to_add(art, updates.own_projectors(art, v))
+        files = updates.files_to_add(art, v)
         check_source(art.repo, v, revision or "")
-    except (updates.ProjectorGone, updates.LockDiffers) as e:
+    except updates.LockDiffers as e:
         raise UpdateError(409, str(e)) from e
     except EntryError as e:
         raise UpdateError(e.status, e.payload()) from e
     if not files:
-        raise UpdateError(409, f"{art.label} lacks no file of the source: check for updates "
-                               "again")
+        raise NothingToApply(art, others)
     missing_files.complete(session, art, files)
     kind.record(art)
     session.flush()
@@ -484,6 +550,10 @@ def run(session: Session, source: Source, now: dt.datetime | None = None,
             continue
         except (UpdateError, SourceError) as e:
             session.rollback()
+            if isinstance(e, NothingToApply) and _wanted(art) \
+                    and art.update_revision == commit:
+                e.record(art)
+                session.commit()
             log.warning("update of %s to %s not applied: %s", art.label, _short(commit), e)
             continue
         session.commit()

@@ -43,7 +43,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import OtherFile, Source
 from modelharbor.sources.model_type import ModelType
 from modelharbor.tiers import automatic, projectors, removal, roots, unwatched
 from modelharbor.tiers import automation as auto
@@ -108,6 +108,9 @@ class UpdateOut(BaseModel):
     files: list[str]             # the paths that differ from the lock
     checked_at: str
     error: str | None = None     # the source's reason, with state "error"
+    # Separate model files the source has in this variant and the model does not: no update,
+    # and only a Download adds them (docs/tiering.md, "An entry's own model files").
+    other_files: list[OtherFile] = []
     # With the update rule on automatic, this update still waits for the user's approval: an
     # embedding model, or a model type the source has not settled.
     asks_first: bool = False
@@ -175,6 +178,7 @@ def update_out(a: Artifact) -> UpdateOut | None:
     return UpdateOut(state=a.update_state, latest_revision=a.update_revision,
                      files=list(a.update_files or []),
                      checked_at=a.update_checked_at.isoformat(), error=a.update_error,
+                     other_files=[OtherFile(**o) for o in a.update_others or []],
                      asks_first=asks_first(a.model_type))
 
 
