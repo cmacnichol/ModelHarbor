@@ -22,7 +22,7 @@ from modelharbor.sources.variants import build_folder, is_companion_table, is_pr
 
 # The types that run a model themselves, as Berth's hook contract names them. Not here:
 # llama-swap and Berth, which hand it to another engine.
-ENGINE_TYPES = ("llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio")
+ENGINE_TYPES = ("llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio", "crispasr")
 DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
 LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
 

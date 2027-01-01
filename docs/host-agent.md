@@ -1081,7 +1081,7 @@ Tested with real links on Linux, stopping at every file operation, and with stan
 
 ### Engine support
 
-Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an artifact is known to work with. The types are `llama-server`, `omlx`, `splash`, `basalt`, `mlx-serve` and `lm-studio`, by the names Berth's hook contract uses (it does not list `basalt` yet, and ignores a type it does not know). The registry spellings `llama-cpp` and `llama.cpp` mean `llama-server`. The first row that applies wins:
+Built 2026-12-23 (issue 235; `catalog/engine_support.py`). Which engine types an artifact is known to work with. The types are `llama-server`, `omlx`, `splash`, `basalt`, `mlx-serve`, `lm-studio` and `crispasr`, by the names Berth's hook contract uses (it ignores a type it does not know). The registry spellings `llama-cpp` and `llama.cpp` mean `llama-server`. The first row that applies wins:
 
 | State | When |
 |---|---|
@@ -1110,12 +1110,15 @@ Inventory's `engines` lists the verified and compatible types, those the user se
 
 | Files | Engine | When |
 |---|---|---|
-| GGUF | `llama-server` | The variant has a projector. llama.cpp keeps half of every such model it runs in an `mmproj` file made by its own converter ([its list](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal/tts.md)); a GGUF model without one is for another program, such as whisper.cpp or audio.cpp |
+| GGUF | `llama-server` | The variant has a projector. llama.cpp keeps half of every such model it runs in an `mmproj` file made by its own converter ([its list](https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal/tts.md)); a GGUF model without one is for another program, such as CrispASR, whisper.cpp or audio.cpp |
+| GGUF | `crispasr` | No projector, and both of the following (issue 470). The architecture in the files' header is that of a speech or transcription family CrispASR loads, by its own table. And the files are made for it: the repository has the source tag `crispasr`, or is by `cstr`, who publishes nearly every model in CrispASR's own list. The architecture alone is not enough: llama.cpp, qwentts.cpp and CrispASR write `qwen3tts` or `qwen3-tts` into files that are built differently |
 | MLX | `omlx` | The `model_type` in `config.json` is one oMLX detects: the speech-to-text, text-to-speech and sound-to-sound models of the mlx-audio version it is built with, but not the names chat models share (`qwen3`, `llama`, `dense`, `mimo`). Ming-3.0-tts 0.5B says `dense` and is known by the architecture beside it, `BailingMMNativeForConditionalGeneration` (issue 468). Kokoro and Parakeet are also known by the repository's name or tags when the config has no `model_type`, since oMLX detects those too |
 | MLX | `mlx-serve` | The `model_type` is one it claims, with the file it waits for: Qwen3-TTS, Kokoro, Supertonic, Qwen3-ASR, Nemotron Transcribe, ACE-Step, YuE2, HeartMuLa, MiniMax Music 3, Stable Audio 3, Ming-3.0-tts 0.5B (by the same architecture; mlx-serve itself goes by two parts of the config that the source's metadata leaves out) and Nemotron 3 Diarization, which it loads only to tell speakers apart in a transcription |
 | Safetensors | `mlx-serve` | Phonon (`gradium_phonon_tts`) and Ming-3.0-tts 0.5B, which it reads as published |
 
-Read on 2027-01-01: oMLX at `5883092`, which is built with mlx-audio `a6fd88e`, and mlx-serve at `3344931` (v27.1.1).
+Read on 2027-01-01: oMLX at `5883092`, which is built with mlx-audio `a6fd88e`, mlx-serve at `3344931` (v27.1.1), and CrispASR 0.8.61.
+
+The source gives one architecture for a whole repository. Where that is the one of a codec or another part, as for Chatterbox, CosyVoice 3, Dia and MOSS-TTS, the repository names no engine; the user can set `crispasr` to Allowed.
 
 - **Any other image or video model** that is not GGUF, such as Wan, names no engine: which one runs it is not known, and oMLX does not.
 - **Basalt.** A source repository can say that it is for Basalt. It does when it has the source tag `basalt` together with `mlx`, `mlx-lm` or `apple-silicon`. The tag alone is not enough: an unrelated CUDA engine uses it too. Such an entry names:
