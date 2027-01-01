@@ -140,6 +140,7 @@ def test_metadata_keeps_what_a_reader_of_the_model_needs():
              num_key_value_heads=8, head_dim=128, num_nextn_predict_layers=1), 192_512),
     # mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit: nested
     ({"model_type": "mistral3", "architectures": ["Mistral3ForConditionalGeneration"],
+      "dtype": "bfloat16",
       "vision_config": {"model_type": "pixtral", "num_hidden_layers": 24},
       "text_config": {"model_type": "ministral3", "num_hidden_layers": 40, "head_dim": 128,
                       "hidden_size": 5120, "num_attention_heads": 32,
@@ -168,6 +169,8 @@ def test_a_config_of_a_listed_model_type(config, expected):
         ("num_global_key_value_heads", 2), ("swa_head_dim", 128), ("v_head_dim", 128),
         ("linear_num_key_heads", 16), ("mamba_d_ssm", 3072),
         ("layer_types", ["full_attention", "linear_attention"]), ("layer_types", "full"),
+        # No type stated: the weights may be 32-bit.
+        ("torch_dtype", None),
         ("torch_dtype", "float32"), ("dtype", "float64"), ("dtype", "torch.float32"),
         ("num_hidden_layers", None), ("num_hidden_layers", "28"), ("num_hidden_layers", True),
         ("num_attention_heads", None), ("num_attention_heads", 0), ("hidden_size", None),

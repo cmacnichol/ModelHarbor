@@ -55,6 +55,7 @@ _CONFIG_REFUSED = (     # unless null or 0, which say that the model has no such
 _LAYER_TYPES = {"full_attention", "sliding_attention"}
 # An MLX cache takes the type of the weights.
 _DTYPES = {"bfloat16", "float16"}
+_DTYPE_KEYS = ("dtype", "torch_dtype")
 
 
 def of_gguf(meta: Metadata) -> int | None:
@@ -80,8 +81,8 @@ def of_config(config: Any) -> int | None:
     nested = config.get("text_config")
     text = nested if isinstance(nested, dict) else config
     kind = text.get("model_type")
-    if not isinstance(kind, str) or kind not in _CONFIG or any(
-            _refused(part) for part in (config, text)):
+    if (not isinstance(kind, str) or kind not in _CONFIG or not _typed(config, text)
+            or any(_refused(part) for part in (config, text))):
         return None
     layers, heads = text.get("num_hidden_layers"), text.get("num_attention_heads")
     kv, head = text.get("num_key_value_heads"), text.get("head_dim")
@@ -109,7 +110,13 @@ def _refused(part: dict) -> bool:
                                   or any(str(t) not in _LAYER_TYPES for t in types))
         or any(part.get(key) is not None
                and str(part[key]).removeprefix("torch.") not in _DTYPES
-               for key in ("dtype", "torch_dtype")))
+               for key in _DTYPE_KEYS))
+
+
+def _typed(*parts: dict) -> bool:
+    """Whether a type of the weights is stated; `_refused` looks at which. Without one they may
+    be 32-bit, and the cache twice as large."""
+    return any(part.get(key) for part in parts for key in _DTYPE_KEYS)
 
 
 def _matches(key: str, patterns: tuple[str, ...]) -> bool:
