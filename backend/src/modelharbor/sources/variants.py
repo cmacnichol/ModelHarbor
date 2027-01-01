@@ -510,11 +510,11 @@ def _by_name(paths: Iterable[str], repo: str) -> tuple[set[str], dict[str, bool]
     with a table's word in their name, each with whether it counts as a table by name."""
     ggufs = [p for p in paths if p.lower().endswith(".gguf")
              and not is_projector(p) and not is_test_dump(p)]
-    marked = [p for p in ggufs if is_table(p) or is_strata_table(p)]
-    others = [p for p in ggufs if p not in set(marked)]
+    marked = {p for p in ggufs if is_table(p) or is_strata_table(p)}
+    others = [p for p in ggufs if p not in marked]
     # A build whose own name lacks the word shows what the word means in this repository.
     if any(is_trunk(p) for p in others) or split_files(others):
-        return set(marked), {}
+        return marked, {}
     sure = {p for p in marked if _is_ple_table(p)
             or _TABLE_FOLDER.fullmatch(_dir(p).rpartition("/")[2])}
     return sure, {p: not (_own_word(p, repo) or _table_inside(p))
