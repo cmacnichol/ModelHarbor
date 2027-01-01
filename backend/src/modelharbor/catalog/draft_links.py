@@ -79,6 +79,11 @@ def set_role(session: Session, artifact: Artifact, role: str) -> None:
     _current(artifact)
     if role == DRAFT and linked(artifact):
         raise LinkError(409, f"{artifact.label} has a draft of its own: unlink it first")
+    if role == DRAFT:
+        from modelharbor.catalog import speech_files  # it builds on this module
+
+        if (why := speech_files.role_refusal(session, artifact)) is not None:
+            raise LinkError(409, why)
     if role != DRAFT:
         using = [u for u in dependents(session).get(artifact.id, []) if artifact in linked(u)]
         if using:

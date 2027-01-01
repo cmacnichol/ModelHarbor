@@ -27,6 +27,7 @@ Fields: "variant" (must be one of the given keys exactly), "reason" (one or two 
 Prefer the highest quality variant marked "fits"; avoid "too-large"; mention trade-offs.
 A variant without "fit" has a memory need that is not known: never say that it fits or is too
 large, and do not judge that from its size.
+"memory_gb", when given, is what llama.cpp keeps in memory of the "gb" on disk; "fit" goes by it.
 """ + NOTES_RULE
 
 SEARCH = """You turn a plain-language model search into filters for the Hugging Face API.
@@ -91,6 +92,7 @@ def recommend_variant(llm: LLMClient, detail: ModelDetail, memory_gb: float,
     rows = [
         {"key": v.id, "quantization": v.quantization, "format": v.format,
          "gb": round(v.total_bytes / 1e9, 1)} | ({"fit": v.fit} if v.fit is not None else {})
+        | ({"memory_gb": round(v.memory_bytes / 1e9, 1)} if v.on_demand_bytes else {})
         for v in detail.variants
     ]
     unknown = ("" if all(v.fit is not None for v in detail.variants) else

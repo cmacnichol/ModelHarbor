@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from os.path import commonprefix
 from typing import Any
@@ -114,6 +114,12 @@ def is_sample(path: str) -> bool:
     return bool(sep) and top == "samples" and path.lower().endswith(_SOUND_SUFFIXES)
 
 
+def is_test_dump(path: str) -> bool:
+    """A file in a `diff-harness-ref` folder: what a converter's own test compares a model's
+    output with (issue 466). No variant has it, whatever it is called."""
+    return "diff-harness-ref" in path.lower().split("/")[:-1]
+
+
 def is_doc(path: str) -> bool:
     """A file of a repository that no variant needs: a page, a picture or a text file, but
     not the text files of a tokenizer, in whatever folder. Many models have no other form of
@@ -213,21 +219,38 @@ def projector_order(files: Iterable[Any]) -> list[Any]:
 
 _TABLE = re.compile(r"(?<![A-Za-z0-9])e?ngram(?![A-Za-z0-9])", re.IGNORECASE)
 _MAIN = re.compile(r"[-_.]main\.gguf$", re.IGNORECASE)
+# How llama.cpp's converter output is named: `ple-<model>` is the table alone, `no-ple-<model>`
+# the model without it (issue 469).
+_PLE_TABLE = re.compile(r"^ple[-_.]", re.IGNORECASE)
+_NO_PLE = re.compile(r"(?<![A-Za-z0-9])no[-_]?ple(?![A-Za-z0-9])", re.IGNORECASE)
 MAIN_SUFFIX = "-main"
 
 
 def is_table(path: str) -> bool:
-    """A companion table: a GGUF file whose name carries a delimited ``ngram`` or ``engram``
-    marker. A source listing has no GGUF header to ask, so the name decides. Never a
-    variant (issue 257)."""
+    """Whether a GGUF file is named as a llama.cpp companion table: a delimited ``ngram`` or
+    ``engram`` marker, or ``ple-`` in front. A model can carry such a word too:
+    `companion_tables` says what the file is, from the files beside it."""
     name = path.rsplit("/", 1)[-1]
-    return name.lower().endswith(".gguf") and _TABLE.search(name) is not None
+    return name.lower().endswith(".gguf") and (
+        _TABLE.search(name) is not None
+        or (_is_ple_table(path) and not is_trunk(path) and not is_split_main(path)))
+
+
+def _is_ple_table(path: str) -> bool:
+    return _PLE_TABLE.match(path.rsplit("/", 1)[-1]) is not None
+
+
+def says_no_table(path: str) -> bool:
+    """A model named as one without its companion table (`no-ple-Model-Q8_0.gguf`)."""
+    name = path.rsplit("/", 1)[-1]
+    return name.lower().endswith(".gguf") and _NO_PLE.search(name) is not None
 
 
 def is_split_main(path: str) -> bool:
-    """The main file of a split build (``Model-Q8_0-main.gguf``, shards included): a model
-    that is served together with one companion table."""
-    return _MAIN.search(_SHARD.sub(".gguf", path.rsplit("/", 1)[-1])) is not None
+    """The main file of a split build (``Model-Q8_0-main.gguf`` or ``no-ple-Model-Q8_0.gguf``,
+    shards included): a model that is served together with one companion table."""
+    name = _SHARD.sub(".gguf", path.rsplit("/", 1)[-1])
+    return _MAIN.search(name) is not None or says_no_table(name)
 
 
 def lacking_last_part(paths: Iterable[str]) -> set[str]:
@@ -240,6 +263,21 @@ def lacking_last_part(paths: Iterable[str]) -> set[str]:
             sets.setdefault((m[1], int(m[3])), {})[int(m[2])] = path
     return {path for (_, count), parts in sets.items()
             if count > 1 and set(parts) == set(range(1, count)) for path in parts.values()}
+
+
+def numbered_part(path: str) -> tuple[str, int, int] | None:
+    """A GGUF part's path without its number, the number, and how many parts its set says it
+    has; None for a file that is no part of a numbered set."""
+    m = _PART.match(path)
+    return (m[1], int(m[2]), int(m[3])) if m else None
+
+
+def numbered_set(path: str, paths: Iterable[str]) -> list[str]:
+    """The GGUF files of `paths` that are parts of one numbered set with `path`, in order; a
+    file outside any set is alone."""
+    if not (own := _PART.match(path)):
+        return [path]
+    return sorted(p for p in paths if (m := _PART.match(p)) and (m[1], m[3]) == (own[1], own[3]))
 
 
 def split_files(paths: Iterable[str]) -> set[str]:
@@ -271,7 +309,11 @@ def _offer_tables(by_key: dict[str, Variant], tables: list[RepoFile]) -> list[Va
             plain = key[:-len(MAIN_SUFFIX)]
             if plain not in by_key:
                 v.key = v.quantization = plain
-            v.tables = sorted(tables, key=lambda t: (t.size or 0, t.path))
+            # llama.cpp takes a table without split keys, as `ple-*` is, for any build but a
+            # `-main` one (read in its loader 2027-01-01, not run).
+            keyed = any(_MAIN.search(_SHARD.sub(".gguf", f.path)) for f in v.files)
+            v.tables = sorted((t for t in tables if not (keyed and _is_ple_table(t.path))),
+                              key=lambda t: (t.size or 0, t.path))
         out.append(v)
     return out
 
@@ -299,14 +341,17 @@ def detect_format(repo: str, files: list[RepoFile], tags: list[str] | None = Non
 
 
 def group_variants(
-    repo: str, files: list[RepoFile], tags: list[str] | None = None
+    repo: str, files: list[RepoFile], tags: list[str] | None = None,
+    tensors: Mapping[str, int] | None = None,
 ) -> list[Variant]:
     """Split a repo into variants. GGUF → one per quantization, and one per Strata build
     (`strata_builds`); a companion table is never one, and a split build's main file is one
     of its own, offered the repository's tables (`_offer_tables`). In a repository that has
     tables, a numbered set without its last part is a split build too. A draft is no variant
     in a repository that also holds a model (`is_draft`). Others → one whole-repo
-    variant, or one per place when weights sit in more than one (`_by_place`)."""
+    variant, or one per place when weights sit in more than one (`_by_place`). A test dump is
+    in none (`is_test_dump`). `tensors`: what was read for `companion_tables`."""
+    files = [f for f in files if not is_test_dump(f.path)]
     fmt = detect_format(repo, files, tags)
     visible = [f for f in files if not f.path.startswith(".") and "/." not in f.path]
 
@@ -319,19 +364,20 @@ def group_variants(
 
     projectors = projector_order(
         f for f in visible if f.path.lower().endswith(".gguf") and is_projector(f.path))
-    tables = [f for f in visible if is_table(f.path) and not is_projector(f.path)]
+    named = companion_tables((f.path for f in visible), repo, tensors)
+    tables = [f for f in visible if f.path in named and is_table(f.path)]
     models = [f for f in visible if f.path.lower().endswith(".gguf")
-              and not is_projector(f.path) and not is_table(f.path)]
+              and not is_projector(f.path) and f.path not in named]
     models = [f for f in models if not is_draft(f.path)] or models
     split = {f.path for f in models if is_split_main(f.path)}
     if tables:
         split |= lacking_last_part(f.path for f in models)
     by_quant: dict[str, Variant] = {}
     for f in models:
-        if is_strata_part(f.path):
+        if is_trunk(f.path):   # only ever part of a Strata build
             continue
         # A split build never shares a key with a complete one of the same quantization.
-        q = (gguf_quant(f.path) or "unknown") + (MAIN_SUFFIX if f.path in split else "")
+        q = (_model_quant(f.path) or "unknown") + (MAIN_SUFFIX if f.path in split else "")
         v = by_quant.setdefault(q, Variant(key=q, format="gguf", quantization=q))
         v.files.append(f)
     mlx = _mixed_mlx(repo, visible, tags)
@@ -441,21 +487,87 @@ def is_trunk(path: str) -> bool:
 
 def is_strata_table(path: str) -> bool:
     """The table the Strata builds of a repository share: a GGUF whose name carries a
-    delimited ``PLE`` and no trunk marker. A dependency of a build, never a variant."""
+    delimited ``PLE`` and no trunk marker, and not as llama.cpp's files do (``ple-*``,
+    ``no-ple-*``). By name alone, as `is_table`."""
     name = _gguf_name(path)
     return name is not None and _STRATA_TABLE.search(name) is not None \
-        and _TRUNK.search(name) is None
+        and _TRUNK.search(name) is None and _NO_PLE.search(name) is None \
+        and not _is_ple_table(path)
 
 
-def is_companion_table(path: str) -> bool:
-    """A table a model is served with, of either kind (`is_table`, `is_strata_table`):
-    never the model file itself."""
-    return is_table(path) or is_strata_table(path)
+# ------------------------------------------------------------------ table or model (issue 469)
+_TABLE_FOLDER = re.compile(r"e?ngram|ple", re.IGNORECASE)
+_WORD = re.compile(r"e?ngram|ple")
 
 
-def is_strata_part(path: str) -> bool:
-    """A GGUF that is only ever part of a Strata build: never a variant on its own."""
-    return is_trunk(path) or is_strata_table(path)
+def _own_word(path: str, repo: str) -> bool:
+    """Whether every table word in the file's name is part of the model's own name: it follows
+    the same word as in the repository's name, or starts both."""
+    def pairs(name: str) -> set[tuple[str, str]]:
+        words = [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w]
+        return {(a, b) for a, b in zip(["", *words], words, strict=False)
+                if _WORD.fullmatch(b)}
+    return pairs(path.rsplit("/", 1)[-1]) <= pairs(repo.rsplit("/", 1)[-1])
+
+
+def _table_inside(path: str) -> re.Match[str] | None:
+    """The table word with a quantization on both sides of it (``m-IQ4_XS-engram_Q8.gguf``):
+    a whole model, named with that of the table inside it."""
+    name = _SHARD.sub(".gguf", path.rsplit("/", 1)[-1])
+    word = _TABLE.search(name) or _STRATA_TABLE.search(name)
+    return word if word and _GGUF_QUANT.search(name[:word.start()]) \
+        and _GGUF_QUANT.search(name[word.end():]) else None
+
+
+def _model_quant(path: str) -> str | None:
+    """A model file's quantization: never that of the table inside it."""
+    inside = _table_inside(path)
+    return gguf_quant(path.rsplit("/", 1)[-1][:inside.start()] if inside else path)
+
+
+def _by_name(paths: Iterable[str], repo: str) -> tuple[set[str], dict[str, bool]]:
+    """Of one listing, the files that are tables whatever a header says, and the other files
+    with a table's word in their name, each with whether it counts as a table by name."""
+    ggufs = [p for p in paths if p.lower().endswith(".gguf")
+             and not is_projector(p) and not is_test_dump(p)]
+    marked = {p for p in ggufs if is_table(p) or is_strata_table(p)}
+    others = [p for p in ggufs if p not in marked]
+    # A build whose own name lacks the word shows what the word means in this repository.
+    if any(is_trunk(p) for p in others) or split_files(others):
+        return marked, {}
+    sure = {p for p in marked if _is_ple_table(p)
+            or _TABLE_FOLDER.fullmatch(_dir(p).rpartition("/")[2])}
+    return sure, {p: not (_own_word(p, repo) or _table_inside(p))
+                  for p in marked if p not in sure}
+
+
+def _first_part(path: str) -> str:
+    part = _PART.match(path)
+    return f"{path[:part.start(2)]}00001{path[part.end(2):]}" if part else path
+
+
+def undecided_tables(paths: Iterable[str], repo: str) -> list[str]:
+    """The files whose header would settle what their names do not: whether they, or the
+    numbered sets they begin, are companion tables. Mostly none."""
+    _, open_ = _by_name(paths, repo)
+    # The last part of a complete set can hold the table alone, so a set is known by its first.
+    return sorted({_first_part(p) for p, table in open_.items() if table or not _PART.match(p)})
+
+
+def companion_tables(paths: Iterable[str], repo: str = "",
+                     tensors: Mapping[str, int] | None = None) -> set[str]:
+    """Which files of one repository, folder or artifact are companion tables, of either kind:
+    never the model itself. `tensors` holds how many tensors the header of an undecided file
+    (`undecided_tables`) lists: a table's lists one. Without it the names decide
+    (docs/model-browser.md, "Variant parsing")."""
+    sure, open_ = _by_name(paths, repo)
+    for path, table in open_.items():
+        count = (tensors or {}).get(_first_part(path))
+        if count:   # a set's first part may list none
+            table = count == 1 and (table or not _PART.match(path))
+        if table:
+            sure.add(path)
+    return sure
 
 
 def _dir(path: str) -> str:
@@ -484,6 +596,8 @@ def strata_builds(files: list[RepoFile], taken: set[str]) -> list[Variant]:
         if is_trunk(f.path):
             trunks.setdefault((_dir(f.path), _gguf_name(f.path) or ""), []).append(f)
     tables = [f for f in files if is_strata_table(f.path)]
+    if not tables and not any(_NO_PLE.search(f.path) for f in files):
+        tables = [f for f in files if is_table(f.path) and _is_ple_table(f.path)]
     if not trunks or len({(_dir(f.path), _gguf_name(f.path)) for f in tables}) != 1:
         return []
     packs: dict[tuple[str, str], list[RepoFile]] = {}   # (folder it is in, label) → files

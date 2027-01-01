@@ -202,7 +202,7 @@ def test_a_readme_edit_is_not_an_update(env):
     assert art.revision == REV   # the lock keeps its commit
     assert _update(client, "m") | {"checked_at": None} == {
         "state": "current", "latest_revision": REV2, "files": [], "checked_at": None,
-        "error": None, "asks_first": False}
+        "error": None, "asks_first": False, "other_files": []}
 
 
 def test_a_changed_tokenizer_is_an_update(env):

@@ -122,6 +122,12 @@ def config_type(config: object) -> str | None:
     return named if isinstance(named, str) and named else None
 
 
+def config_architectures(config: object) -> list[str]:
+    """The `architectures` a repository's `config.json` names."""
+    named = config.get("architectures") if isinstance(config, dict) else None
+    return [a for a in named if isinstance(a, str)] if isinstance(named, list) else []
+
+
 def type_by_config(named: str | None) -> ModelType:
     """The type of a model whose `config.json` names this `model_type`, or whose GGUF files
     this architecture: "unknown" for all but the known models for video and sound. For a

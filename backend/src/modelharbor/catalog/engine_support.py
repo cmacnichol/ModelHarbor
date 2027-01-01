@@ -16,13 +16,13 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from modelharbor.catalog.models import Artifact, DependencyKind, EngineEvidence
-from modelharbor.sources import splash
+from modelharbor.sources import gguf_roles, splash
 from modelharbor.sources.engine_hint import has_default
-from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
+from modelharbor.sources.variants import build_folder
 
 # The types that run a model themselves, as Berth's hook contract names them. Not here:
 # llama-swap and Berth, which hand it to another engine.
-ENGINE_TYPES = ("llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio")
+ENGINE_TYPES = ("llama-server", "omlx", "splash", "basalt", "mlx-serve", "lm-studio", "crispasr")
 DEFAULT_ENGINES = {"gguf": "llama-server", "mlx": "omlx"}
 LLAMA_ENGINES = {"llama.cpp", "llama-cpp"}   # registry spellings of llama-server
 
@@ -132,8 +132,8 @@ def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
     asked, root = path.lower().strip("/"), PurePosixPath(folder.lower())
     files = [f.path for f in artifact.files]
     if artifact.format == "gguf":
-        models = [f for f in files if f.lower().endswith(".gguf")
-                  and not is_projector(f) and not is_companion_table(f)]
+        models = [f for parts in gguf_roles.assign(files, repo=artifact.repo).candidates
+                  for f in parts]
     else:   # the model's folder, or a file directly in it
         name = build_folder(files)
         build = PurePosixPath(name or "")

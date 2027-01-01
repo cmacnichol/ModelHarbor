@@ -37,14 +37,15 @@ it, so it is read too.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import stat
 import struct
 import unicodedata
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 # At most this many bytes are read per GGUF variant. The metadata section holds the
 # tokenizer (a vocabulary of up to ~260k strings, scores, types and merges): 6-11 MB for
@@ -73,6 +74,9 @@ _VERSIONS = (2, 3)          # v1 used 32-bit counts; a big-endian file reads as 
 _KEY_MAX = 65535            # the specification's bound on a key's length
 _ARRAY_DEPTH = 2            # arrays of arrays are allowed; deeper nesting is refused
 _KEEP_BYTES = 4 * NAME_MAX  # at most this much of a kept string is decoded
+# The tensor some engines read from the file as needed (catalog/on_demand.py).
+TABLE = "per_layer_token_embd.weight"
+KEEP_ITEMS = 1024           # a longer list is a vocabulary's, not one number for each layer
 
 # The fewest bytes each part takes: the fixed header (magic, version, tensor count, key-value
 # count); a key-value pair (key length 8, type 4, smallest value 1); an array value (element
@@ -80,13 +84,15 @@ _KEEP_BYTES = 4 * NAME_MAX  # at most this much of a kept string is decoded
 # type 4, offset 8).
 _HEADER = struct.Struct("<4sIQQ")
 _KV_MIN, _ARRAY_MIN, _STRING_MIN, _TENSOR_INFO_MIN = 13, 12, 8, 24
+_DIMS_MAX = 4               # of a tensor
+_ALIGNMENT = 32             # of the tensor data, when the file names no other
 _NO_TENSORS = 2**64         # `room` past the metadata when a file declares no tensors
 
 # GGUFValueType: fixed-size types and their sizes; 8 is a string, 9 an array.
 _FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _INT = {t: struct.Struct(f) for t, f in
         {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}.items()}
-_BOOL, _STRING, _ARRAY = 7, 8, 9
+_U8, _BOOL, _STRING, _ARRAY = 0, 7, 8, 9
 _U32 = struct.Struct("<I")
 _U64 = struct.Struct("<Q")
 
@@ -201,6 +207,27 @@ class _Reader:
         else:
             raise _Bad
 
+    def kept(self, vtype: int) -> _Steps:
+        """One value of `vtype` as `Metadata.values` has it."""
+        if vtype == _STRING:
+            return (yield from self.string(keep=_KEEP_BYTES))
+        if vtype == _BOOL:
+            return bool((yield from self.num(_INT[_U8])))
+        if vtype in _INT:
+            return (yield from self.num(_INT[vtype]))
+        if vtype == _ARRAY:
+            yield from self.wait(_ARRAY_MIN)
+            (etype,) = _U32.unpack_from(self.data, self.pos)
+            (count,) = _U64.unpack_from(self.data, self.pos + _U32.size)
+            if count <= KEEP_ITEMS and (etype in _INT or etype == _BOOL):
+                self.pos += _ARRAY_MIN
+                items = []
+                for _ in range(count):
+                    items.append((yield from self.kept(etype)))
+                return items
+        yield from self.value(vtype)
+        return None
+
     def strings(self, count: int) -> _Steps:
         """Skip an array of `count` strings (a vocabulary) by their lengths, never decoded.
         Every string takes at least 8 bytes: those are read before the loop."""
@@ -254,21 +281,49 @@ def parse(data: bytes) -> dict[str, Any] | None:
     return hint
 
 
-def context_length(data: bytes) -> int | None:
-    """The `<architecture>.context_length` in the start of a GGUF file, or None: not GGUF, or
-    the key is not within `data`. The file need not be there up to the end of its metadata:
-    the key comes before the tokenizer, within the first 4 KB of 41 real files (2026-12-29).
-    Not a hint: it is read from the source's file at the lock's commit, never at a scan."""
-    length: int | None = _at_once(_context_length(), data)
-    return length
+@dataclasses.dataclass
+class Metadata:
+    """What the start of a GGUF file states. Not a hint: it is read from the source's file at
+    the lock's commit, never at a scan.
+
+    `values` has every key that was read, in the file's order: whole numbers, booleans and
+    lists of them (up to `KEEP_ITEMS`), and the start of a string. None stands for a value
+    that is there and not kept (a fraction, a vocabulary). `settled`: the metadata was read up
+    to its end or to the tokenizer, which the model's own keys come before, so a key that is
+    not in `values` is not in the file (41 real files, 2026-12-29; 60 more, 2027-01-01)."""
+
+    values: dict[str, Any] = dataclasses.field(default_factory=dict)
+    settled: bool = False
+
+    @property
+    def architecture(self) -> str | None:
+        value = self.values.get("general.architecture")
+        return value if isinstance(value, str) else None
+
+    def own(self) -> dict[str, Any]:
+        """The keys of the file's own architecture, without its name in front."""
+        prefix = f"{self.architecture}."
+        return {key.removeprefix(prefix): value for key, value in self.values.items()
+                if key.startswith(prefix)}
+
+
+def metadata(data: bytes) -> Metadata:
+    """The metadata in the start of a GGUF file, as far as `data` has it; nothing for a file
+    that is no GGUF. The model's own keys are within the first 4 KB of a real file, and the
+    vocabulary that follows need not be there. Never raises for any input."""
+    out = Metadata()
+    _at_once(_metadata(_Reader(), out), data)
+    return out
 
 
 def encoders(data: bytes) -> tuple[bool, bool] | None:
     """Whether a projector holds an encoder for images and one for sound (either way, in or
     out), by the `clip.has_*_encoder` keys in the start of its file. None: not GGUF, or its
     metadata does not end within `data`, unless it said images before."""
-    found: tuple[bool, bool] | None = _at_once(_encoders(), data)
-    return found
+    has: set[str] = set()
+    if _at_once(_encoders(has), data) is None and _VISION not in has:
+        return None
+    return _VISION in has, bool(has - {_VISION})
 
 
 def _at_once(steps: _Steps, data: bytes) -> Any:
@@ -379,44 +434,91 @@ def _header() -> _Steps:
     return hint or None
 
 
-def _context_length() -> _Steps:
-    """Ends as soon as the architecture and its context length are both read."""
-    r = _Reader()
+def _metadata(r: _Reader, out: Metadata) -> _Steps:
+    """Fills `out` as it reads, so what came before the bytes ran out is there. Leaves the
+    reader at the end of the metadata, where the tensor infos start."""
     yield from r.wait(_HEADER.size)
     magic, version, _, count = _HEADER.unpack_from(r.data, 0)
     r.pos = _HEADER.size
     if magic != _MAGIC or version not in _VERSIONS:
-        return None
-    arch: str | None = None
-    lengths: dict[str, int] = {}
+        raise _Bad
     for _ in range(count):
         n = yield from r.num(_U64)
         if n > _KEY_MAX:
-            return None
+            raise _Bad
         yield from r.wait(n)
         key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
         r.pos += n
+        out.settled = out.settled or key.startswith("tokenizer.")
         vtype = yield from r.num(_U32)
-        if key == "general.architecture" and vtype == _STRING:
-            arch = yield from r.string(keep=_KEEP_BYTES)
-        elif key.endswith(".context_length") and vtype in _INT:
-            lengths[key] = yield from r.num(_INT[vtype])
-        else:
-            yield from r.value(vtype)
-        if arch is not None and (found := lengths.get(f"{arch}.context_length")) is not None:
-            return found
-    return None
+        out.values[key] = yield from r.kept(vtype)
+    out.settled = True
 
 
-def _encoders() -> _Steps:
-    """Ends at the image encoder, which settles it, else at the end of the metadata."""
+def table_bytes(chunks: Iterable[bytes], size: int) -> int:
+    """The bytes that `TABLE` takes in a GGUF file of `size` bytes, by the offsets in its
+    tensor list, so that no type of tensor has to be known. `chunks` is the file from its
+    first byte; no more of them is taken than the list needs, and none past `HEADER_LIMIT`.
+    0 when it has no such tensor, and when the list cannot be read or makes no sense. Raises
+    EOFError when `chunks` end before the list does."""
+    steps = _table(size)
+    try:
+        need, _ = next(steps)
+        for chunk in chunks:
+            if need > min(size, HEADER_LIMIT):
+                return 0
+            if chunk:
+                need, _ = steps.send(chunk)
+        if need > min(size, HEADER_LIMIT):
+            return 0
+        raise EOFError("the file ended within its header")
+    except StopIteration as done:
+        return int(done.value)
+    except _ERRORS:
+        return 0
+    finally:
+        steps.close()
+
+
+def _table(size: int) -> _Steps:
+    r, meta = _Reader(), Metadata()
+    yield from _metadata(r, meta)
+    (_, _, count, _) = _HEADER.unpack_from(r.data, 0)
+    yield from r.wait(count * _TENSOR_INFO_MIN)
+    offsets: list[int] = []
+    at = None
+    for i in range(count):
+        r.rest = _TENSOR_INFO_MIN * (count - 1 - i)
+        name = yield from r.string(keep=len(TABLE) + 1)
+        dims = yield from r.num(_U32)
+        if dims > _DIMS_MAX:
+            raise _Bad
+        yield from r.skip(8 * dims + _U32.size)     # the dimensions and the type
+        offsets.append((yield from r.num(_U64)))
+        if name == TABLE:
+            if at is not None:
+                raise _Bad
+            at = offsets[-1]
+    if at is None:
+        return 0
+    align = meta.values.get("general.alignment", _ALIGNMENT)
+    if type(align) is not int or align <= 0:
+        raise _Bad
+    end = size - -(-r.pos // align) * align     # of the tensor data, which starts aligned
+    if max(offsets) > end or offsets.count(at) > 1:
+        raise _Bad
+    return min((o for o in offsets if o > at), default=end) - at
+
+
+def _encoders(has: set[str]) -> _Steps:
+    """Adds to `has` the key of each encoder the file holds. Ends with True once it has one
+    for images and one for sound, which settles it, else at the end of the metadata."""
     r = _Reader()
     yield from r.wait(_HEADER.size)
     magic, version, _, count = _HEADER.unpack_from(r.data, 0)
     r.pos = _HEADER.size
     if magic != _MAGIC or version not in _VERSIONS:
         return None
-    sound = False
     for _ in range(count):
         n = yield from r.num(_U64)
         if n > _KEY_MAX:
@@ -427,14 +529,14 @@ def _encoders() -> _Steps:
         vtype = yield from r.num(_U32)
         if key in _ENCODERS and vtype == _BOOL:
             yield from r.wait(1)
-            has = r.data[r.pos] != 0
+            if r.data[r.pos] != 0:
+                has.add(key)
             r.pos += 1
-            if has and key == _VISION:
-                return True, sound
-            sound = sound or has
+            if _VISION in has and len(has) > 1:
+                return True
         else:
             yield from r.value(vtype)
-    return False, sound
+    return True
 
 
 def checked(hint: Any) -> dict[str, Any] | None:
@@ -456,11 +558,34 @@ def checked(hint: Any) -> dict[str, Any] | None:
     return out or None
 
 
+HEADER_BYTES = _HEADER.size   # all that `tensor_count` needs
+
+
+def tensor_count(data: bytes) -> int | None:
+    """How many tensors the file that starts with `data` lists, or None when that is no
+    readable GGUF header."""
+    if len(data) < HEADER_BYTES:
+        return None
+    magic, version, tensors, _ = _HEADER.unpack_from(data, 0)
+    return tensors if magic == _MAGIC and version in _VERSIONS else None
+
+
+def read_tensor_count(path: Path, root: Path) -> int | None:
+    """`tensor_count` of a file under a tier root: its first 24 bytes, under the rules of
+    `read_hint`."""
+    return _read_safely(path, root, lambda fh, _size: tensor_count(fh.read(HEADER_BYTES)))
+
+
 def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, Any] | None:
     """Read one GGUF file's header hint: the file is opened once, read-only, and read forward
     in steps (`read_header`), at most `limit` bytes. A link that leads out of the tier root,
     anything but a regular file, and a file that cannot be read give no hint; nothing here
     fails a scan."""
+    return _read_safely(path, root, lambda fh, size: read_header(fh.read, min(limit, size)))
+
+
+def _read_safely[T](path: Path, root: Path,
+                    read: Callable[[BinaryIO, int], T | None]) -> T | None:
     try:
         real = Path(os.path.realpath(path))
         if not real.is_relative_to(Path(os.path.realpath(root))):
@@ -471,6 +596,6 @@ def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, An
             st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
                 return None
-            return read_header(fh.read, min(limit, st.st_size))
+            return read(fh, st.st_size)
     except (OSError, ValueError):
         return None

@@ -50,7 +50,7 @@ _Avoid_: "model" when the exact revision and variant matter
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
 **Update**:
-A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. A newer commit with the same files is not an update, and neither is adding **missing files**: files the source's variant has at the artifact's own commit and its lock lacks. Applying an update supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
+A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. Of a GGUF variant only the artifact's own separate model files count. Another one the source has in the same variant (another version of the model, or a part it needs) is an **other model file**: no update, and only a Download adds it. A newer commit with the same files is not an update, and neither is adding **missing files**: files the source's variant has at the artifact's own commit and its lock lacks, other model files excepted. Applying an update supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
 _Avoid_: "new version" for a commit whose files did not change
 
 **Held**:
@@ -100,7 +100,7 @@ _Avoid_: "manifest" alone
 An artifact whose role is draft: a speculative-decoding draft, served only with a model that depends on it, never on its own. Every other artifact has the role model (`target` in the API and the registry). ModelHarbor marks a new entry it can tell is one; the user corrects it.
 
 **Dependency**:
-Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a projector for images or sound (`mmproj`), a companion table, a tokenizer or an adapter. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
+Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a projector for images or sound (`mmproj`), a companion table, a tokenizer, an adapter, or a **codec**: whatever turns a speech model's output into sound (a vocoder too). A ready-made **voice file** is a dependency as well, the only one its model is served without. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
 The user's own free text about one artifact, written in the Library. Only the user writes or clears it, directly or through an MCP client; a superseded artifact's note is read-only.

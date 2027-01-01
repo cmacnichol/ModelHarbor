@@ -14,8 +14,13 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - When a GGUF repository also holds the original safetensors model, that can be picked too. It is never the one suggested.
 - Download a variant to the tier you choose. It is locked to an exact commit, every file is checked before it is used, and a failed download goes on from what it already has.
 - When a download would fetch several separate model files, the model page says so first, with their number and total size. They can be parts of one model or different models that share a quantization.
+- Download says which model files it adds to a model you already have, and can add them at the same commit.
+- Complete models whose names contain PLE or engram are shown, and so are models published without their table (`no-ple-…`), with the tables to choose from.
+- Models with a large per-layer embedding (engram) table, such as Qwen4, show their size in memory beside the size on disk. The fit and the best fit go by it, for llama.cpp.
 - For models with projectors or companion tables, choose the one to download with them.
+- The model page reads a projector's header to decide on **Vision**: audio-only models do not show it, and audio models that also see do. When a repository has different projectors, the picker says whether each is for images or sound and starts on the one that reads most, images before sound.
 - A model [Splash](https://github.com/incoai/splash) has a DFlash2 draft for gets that draft downloaded with it, and the front door can use it. **Get Splash draft** in the Library adds it to a model you already have.
+- Link a codec or a voice file to the GGUF speech models that use it, in the Library or through MCP. It is stored once, moves with them, and is no longer a model of its own. A model with a codec is offered only to a front door that knows codecs; the page says so before you link.
 - See which models are drafts and correct that mark. Link a draft to the model it belongs to, or unlink it. A draft is not offered to the front door as a model of its own.
 
 ### Keep a library
@@ -26,10 +31,12 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - Set for each model which engine types are **Allowed** or **Denied**, or leave them **Not set**. The page says how the front door picks between several allowed ones.
 - Image models for MLX, and the video models `mlx-serve` can read (LTX-Video and MiniMax-H3), name `mlx-serve` as their engine. Other MLX video models name none, instead of oMLX, which makes no videos. The update check corrects models added earlier.
 - Models for speech, transcription and audio name an engine only when that engine knows the model's family, instead of always oMLX or llama-server. The update check corrects models added earlier, and an engine type you set stays.
+- CrispASR is an engine type. GGUF speech and transcription models made for it name it by themselves. Ming-3.0-tts and Nemotron 3 Diarization name the engines that know them.
 - See why a model is not offered to the front door, and select several models to set them to **Automatic** in one step, after a preview of what that would copy and remove.
 - Follow one model's transfers in the Library's side panel, or all of them.
 - Scan a tier for model files that are already there, match them to their source, and import them without downloading again.
 - See when the source has a newer revision and update to it. An update replaces the older files on every tier that holds them. **Hold revision** keeps a model at its commit.
+- Updates of a GGUF model follow the model files it has, also when one is renamed on the source. Another model file the source adds under the same quantization is not downloaded by itself; the Library and the model page name it with its size. A file that is gone from the source is reported, and its copies stay.
 - Files an earlier version left out of a model, such as a tokenizer's `merges.txt`, are found by the update check and added to every copy by the update rule. Only those files are transferred, and the model stays available meanwhile.
 - Remove a model with all its copies, after a preview and after typing its name. It stays listed as removed, so it can be downloaded again under the same name. **Protected** marks a model that cannot be downloaded again and blocks its removal.
 
@@ -39,6 +46,7 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - Assign a model to a tier and the copies follow in the background, or leave it automatic. Assigned to a colder tier, its hotter copies go only after the new copy is verified. A model moved off the serving tier takes its draft along when no other model there needs it.
 - With an archive tier, every model is meant to keep a copy there: a download makes one, and for other models it is proposed.
 - ModelHarbor does not remove or replace a copy on the serving tier while a listed engine uses it, and the last verified copy goes only when you remove the model, with one exception: an older revision's copy that no update will replace is removed once the newer revision is verified on the archive tier, unless you hold or protect the older one. An engine you do not list is not seen, and the pages warn when none is.
+- An update of a draft, projector or codec waits while an engine that does not report its dependencies has a model using it loaded.
 - Follow, cancel and retry transfers, and see how many were done, how large they were and how fast.
 - See the measured free space of every tier, with a warning on every page when a drive is nearly full.
 - A transfer that fails for a temporary reason (the network, a timeout, a busy source or an agent that stops reporting) is tried again by itself, up to 3 times with longer waits. Transfers says when, and you can retry at once or cancel.
@@ -63,6 +71,10 @@ This will be 1.0.0, the first release. Versions 1.0.0rc1, 1.0.0rc2, 1.0.0rc3, 1.
 - Agents read which models `llama-server`, llama-swap, LM Studio, oMLX, Splash, Basalt and mlx-serve have loaded or are set up to serve, and count how much each is used. Prompts and responses are never recorded.
 - The Engines page says when oMLX has not listed a new copy after looking again. It does not wait for a model oMLX cannot list, one with no `config.json` at the top, such as some image models.
 - [Berth](https://github.com/cmacnichol/Berth), a separate front door for model requests, can ask which models exist, with the context length and model type each states, and have one brought to the serving tier. ModelHarbor guards the models its workloads point to and, with a Berth that counts its requests, records them as that model's use. A request for a model that is being updated waits for the update, with a Berth that supports it, instead of being refused. An MLX model in a folder of its repository is offered too, before it is on the serving tier, when the agent there can make it visible to oMLX.
+- The engines a Berth runs are read through Berth (1.0.0rc2 or later), and the Engines page lists them under it. Each request is counted once, from Berth's counts; requests sent straight to such an engine are not counted. A model loaded past Berth is still protected, and while Berth cannot say what an engine has loaded, changes on the serving tier wait. This needs a new agent and service.
+- The front door is told how much memory each token of context takes, where the model's architecture is known, and how much of a model llama.cpp reads from the drive instead of keeping it in memory.
+- The front door is never given a codec, voice file, companion table or test file as the model. A GGUF model with several separate model files, such as two builds of one quantization, or with a numbered part missing, is not offered, and the Library says why. Entries keep their files.
+- Split builds (a GGUF model with its companion table in a file of its own) are offered to a Berth that knows the role `ple`. Until then the Library says why they are not listed.
 - With llama-swap, `modelharbor-agent ready` brings a model to the serving tier before its engine starts.
 - With [ModelKnots](https://github.com/cmacnichol/ModelKnots), a separate program that measures models, a model's page shows the latest measured speeds, and the requests of its tests do not count as use.
 - The Engines page shows the address clients use as you typed it in an engine's settings. For an engine behind Berth it shows Berth's.

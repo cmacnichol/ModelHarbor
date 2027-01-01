@@ -4,6 +4,7 @@
 // a tier").
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { gb, type Variant } from "../api";
+import { inMemory, MEMORY_TITLE } from "../memorySize";
 import { dependencyBadge } from "../variantBadge";
 import { variantSource } from "../variantSource";
 
@@ -109,6 +110,7 @@ function OptionList({ rows, variants, chosen, onChoose, family, bestFit, tags, k
       <div className="options">
         {visible.map((v) => {
           const source = variantSource(v, family ?? "", variants);
+          const memory = inMemory(v);
           return (
           <button
             key={v.id}
@@ -126,6 +128,9 @@ function OptionList({ rows, variants, chosen, onChoose, family, bestFit, tags, k
               {tags?.(v)}
               {v.dependencies.length > 0 && (
                 <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>{dependencyBadge(v)}</span>
+              )}
+              {memory !== null && (
+                <span className="muted small" title={MEMORY_TITLE}>{gb(memory)} in memory</span>
               )}
             </span>
             {/* Without a verdict the cell stays, so the sizes keep their column. */}

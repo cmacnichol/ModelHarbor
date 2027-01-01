@@ -83,6 +83,8 @@ class DependencyKind(StrEnum):
     projector = "projector"
     tokenizer = "tokenizer"
     adapter = "adapter"
+    codec = "codec"   # turns a speech model's output into sound (a vocoder too)
+    voice = "voice"   # a ready-made voice file; optional, so a model is served without it
     other = "other"
 
 
@@ -191,6 +193,9 @@ class Agent(Base):
     # {tier name: {path, present, reached, why, free, total}} as the agent last reported
     tiers: Mapped[dict | None] = mapped_column(JSON)
     engines: Mapped[list[dict] | None] = mapped_column(JSON)  # engines it watches (step 10)
+    # The roles the front door behind it knew when it last asked (catalog/serving.py). Only for
+    # the Library's reasons. None: it has not asked.
+    front_door_roles: Mapped[list[str] | None] = mapped_column(JSON)
 
 
 class TierReadOnly(Base):
@@ -273,6 +278,9 @@ class Artifact(Base):
     # at the source state it (catalog/context_length.py). 0: they were read and state none.
     # Empty: not read yet, or a local artifact, which has no source to read.
     context_length: Mapped[int | None] = mapped_column()
+    # The bytes one more token of one request takes in the KV cache, worked out from the same
+    # read (catalog/context_bytes.py). 0: read, and no number is known for such a model.
+    context_bytes_per_token: Mapped[int | None] = mapped_column()
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -319,6 +327,9 @@ class Artifact(Base):
     update_state: Mapped[str | None] = mapped_column(String(20))
     update_revision: Mapped[str | None] = mapped_column(String(64))   # the latest commit seen
     update_files: Mapped[list[str] | None] = mapped_column(JSON)       # the paths that changed
+    # Separate model files the source has in this variant and the entry does not: each
+    # {path, size, parts} (issue 473). They are no update.
+    update_others: Mapped[list[dict] | None] = mapped_column(JSON)
     update_error: Mapped[str | None] = mapped_column(String(500))      # the source's reason
     update_checked_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime)
     # The user approved the update this revision came from (a click on Update, Download of
@@ -669,6 +680,7 @@ class EngineState(Base):
     loaded: Mapped[bool] = mapped_column(Boolean, default=True)
     busy: Mapped[bool] = mapped_column(Boolean, default=False)
     # The engine names every artifact it uses (Berth): linked drafts it does not name are free.
+    # False on a front door's row: a model it did not load, in the engine named by `backend`.
     scoped: Mapped[bool] = mapped_column(Boolean, default=False)
     # The front door this engine is behind, by its name on the same agent (`front_door` in
     # agent.yml): a model both report is one load (tiers/engines.py, reported_twice).
@@ -714,6 +726,8 @@ class EngineStatus(Base):
     loads: Mapped[str | None] = mapped_column(String(20))      # itself | at-start
     # Its last answer's capability report (tiers/engines.py, capabilities); unset: not known.
     capabilities: Mapped[dict | None] = mapped_column(JSON)
+    # A front door's engines by its last answer (tiers/engines.py, _behind); unset: not said.
+    behind: Mapped[list[dict] | None] = mapped_column(JSON)
     reachable: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(String(200))     # why it did not answer
     seen: Mapped[dt.datetime] = mapped_column(UTCDateTime, default=utcnow)  # last report
@@ -794,6 +808,20 @@ class Scan(Base):
 
     tier: Mapped[Tier] = relationship()
     agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
+
+
+class GgufHeader(Base):
+    """What the header of one GGUF file says, kept for good by the file's own hash, so that no
+    file is read twice, whatever repository or artifact has it (catalog/gguf_header.py)."""
+
+    __tablename__ = "gguf_header"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # `general.architecture`. Empty: the file names none, as the later parts of a numbered set.
+    architecture: Mapped[str | None] = mapped_column(String(100))
+    # The size of its per-layer embedding table. 0: it has none, or its tensor list makes no
+    # sense. Empty: that list was not read.
+    table_bytes: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class FoundModel(Base):

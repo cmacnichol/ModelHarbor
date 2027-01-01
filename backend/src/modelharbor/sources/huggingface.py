@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextvars
+import logging
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice, zip_longest
+from threading import Event
 from typing import Any
 from urllib.parse import quote
 
@@ -21,6 +23,7 @@ from huggingface_hub.errors import (
 )
 from huggingface_hub.utils import validate_repo_id
 
+from modelharbor.agent import gguf as gguf_header
 from modelharbor.sources.base import (
     FileInfo,
     FormatFilter,
@@ -36,11 +39,14 @@ from modelharbor.sources.base import (
     TableInfo,
     TypeFilter,
     VariantInfo,
+    fit_candidates,
+    waits_on_rate_limit,
 )
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import (
     SOUND,
     ModelType,
+    config_architectures,
     config_type,
     find_task,
     model_type,
@@ -59,6 +65,7 @@ from modelharbor.sources.variants import (
     is_projector,
     least_bytes,
     mlx_quant,
+    undecided_tables,
 )
 
 try:  # huggingface_hub's own HTTP client; its transport errors are not httpx's
@@ -123,6 +130,8 @@ _SORT = {
     "updated": "last_modified",
     "trending": "trending_score",
 }
+log = logging.getLogger(__name__)
+
 _FORMAT_TAGS = ("gguf", "mlx", "safetensors", "onnx")
 _EXPAND = ["author", "downloads", "likes", "lastModified", "pipeline_tag", "library_name",
            "tags", "gated"]
@@ -170,6 +179,7 @@ def _chat_template(gguf: dict, config: dict) -> str:
 
 
 MAX_SIBLINGS = 11
+MAX_HEADER_READS = 32   # of one repository; past it, names decide
 BASE_TIMEOUT_S = 10.0   # a base model is read only for its type: a slow one is given up
 
 
@@ -268,13 +278,6 @@ def _variant_info(v: Variant, memory_budget_gb: float) -> VariantInfo:
         projector=v.projectors[0].path if v.projectors else None,
         separate_files=v.separate_files,
     )
-
-
-def _candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
-    """The variants that may be the best fit: not the unquantized model a GGUF repository
-    keeps beside its quantizations, which is there to be picked, not to be suggested."""
-    gguf = {v.repo for v in variants if v.format == "gguf"}
-    return [v for v in variants if v.format != "safetensors" or v.repo not in gguf]
 
 
 class HuggingFaceSource:
@@ -432,14 +435,14 @@ class HuggingFaceSource:
         own.repos = [own.summary.repo, *(d.summary.repo for d in loaded if d.variants)]
         own.summary.family = family_of(repo, own.summary.tags)
         own.summary.members = list(own.repos)
-        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in _candidates(variants)])
+        own.best_fit = best_fit([(v.id, v.total_bytes, v.fit) for v in fit_candidates(variants)])
         return own
 
     def repo_detail(
         self, repo: str, revision: str | None = None, memory_budget_gb: float = 96
     ) -> ModelDetail:
         """One repository on its own, without its family's other repositories: one request
-        (the update check, docs/tiering.md, "Updates")."""
+        (the update check, docs/tiering.md, "Updates"), and mostly no more (`_tensors`)."""
         with _reading(repo, revision):
             return self._single(repo, revision, memory_budget_gb)
 
@@ -471,7 +474,7 @@ class HuggingFaceSource:
         tags = list(info.tags or [])
         summary = _summary(info)
         config = getattr(info, "config", None) or {}
-        named = config_type(config)
+        named, architectures = config_type(config), config_architectures(config)
         gguf = getattr(info, "gguf", None) or {}
         if summary.model_type == "unknown":
             summary.model_type = type_by_config(named or gguf.get("architecture"))
@@ -480,10 +483,15 @@ class HuggingFaceSource:
             kind = type_by_config(named)
             summary.model_type = kind if kind in SOUND else "audio"
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
+                        "architecture": (gguf.get("architecture") if v.format == "gguf"
+                                         else None),
                         "engines": engines_for(
-                            repo, v.format, tags, summary.model_type, named,
-                            [f.path for f in v.files], bool(v.projectors))})
-                    for v in group_variants(repo, files, tags)]
+                            repo, v.format, tags, summary.model_type,
+                            (v.format == "gguf" and gguf.get("architecture")) or named,
+                            [f.path for f in v.files], bool(v.projectors),
+                            architectures)})
+                    for v in group_variants(repo, files, tags,
+                                            self._tensors(repo, info.sha, files))]
         if len({v.format for v in variants}) > 1:
             summary.formats = sorted(set(summary.formats) | {v.format for v in variants})
         card = info.card_data.to_dict() if getattr(info, "card_data", None) else {}
@@ -494,6 +502,7 @@ class HuggingFaceSource:
             created_at=getattr(info, "created_at", None),
             parameters=getattr(safetensors, "total", None) or gguf.get("total") or None,
             architecture=gguf.get("architecture") or config.get("model_type"),
+            architectures=architectures,
             context_length=gguf.get("context_length"),
             capabilities=capabilities(
                 getattr(info, "pipeline_tag", None), tags, _chat_template(gguf, config),
@@ -501,7 +510,7 @@ class HuggingFaceSource:
             ),
             languages=[languages] if isinstance(languages, str) else [str(x) for x in languages],
             best_fit=best_fit([(f"{repo}#{v.key}", v.total_bytes, v.fit)
-                               for v in _candidates(variants)]),
+                               for v in fit_candidates(variants)]),
             summary=summary,
             revision=info.sha,
             license=card.get("license") or next(
@@ -510,6 +519,35 @@ class HuggingFaceSource:
             base_model=[base] if isinstance(base, str) else list(base),
             variants=variants,
         )
+
+    def _tensors(self, repo: str, revision: str | None, files: list[RepoFile]) -> dict[str, int]:
+        """How many tensors the files list whose names do not say whether they are companion
+        tables: one small read each, none for most repositories (issue 469). A file that
+        cannot be read is left out, and its name decides. A rate limit ends the reads; inside
+        `no_waiting` it is raised, since a listing without them is not an answer."""
+        paths = undecided_tables((f.path for f in files), repo)[:MAX_HEADER_READS]
+        if not paths or not revision:
+            return {}
+
+        limited = Event()
+
+        def count(path: str) -> int | None:
+            if limited.is_set():    # the rest would be refused too
+                return None
+            try:
+                data = self.file_start(repo, revision, path, gguf_header.HEADER_BYTES)
+            except Exception as e:
+                if isinstance(e, SourceRateLimited):
+                    limited.set()
+                    if not waits_on_rate_limit():
+                        raise
+                log.info("the header of %s in %s was not read: %s", path, repo, e)
+                return None
+            return gguf_header.tensor_count(data or b"")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            counts = pool.map(_carried(count), paths)
+            return {p: n for p, n in zip(paths, counts, strict=True) if n is not None}
 
     def revisions(self, repo: str, limit: int | None = None) -> list[str]:
         """The repository's commits on its main branch, newest first. With `limit`, only the
@@ -559,18 +597,21 @@ class HuggingFaceSource:
                 return None
             return config if isinstance(config, dict) else None
 
-    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
-        """The first `limit` bytes of a file at a commit, or None when there is no such file
-        or commit. Never reads on, also when the source ignores the range."""
+    @contextmanager
+    def _ranged(self, repo: str, revision: str, path: str, start: int,
+                limit: int) -> Iterator[httpx.Response | None]:
+        """The answer to a request for bytes `start` to `limit` of a file at a commit, its body
+        not read yet; None when there is no such file or commit."""
         with _reading(repo, revision):
             url = self._file_url(repo, revision, path)
-        headers = {"Range": f"bytes=0-{limit - 1}", "Accept-Encoding": "identity"}
+        headers = {"Range": f"bytes={start}-{limit - 1}", "Accept-Encoding": "identity"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         with _reading(repo, revision), httpx.stream(
                 "GET", url, headers=headers, follow_redirects=True, timeout=BASE_TIMEOUT_S) as r:
             if r.status_code == 404:
-                return None
+                yield None
+                return
             if r.status_code in (401, 403):
                 raise SourceGated(f"{repo} is gated; set HF_TOKEN with access", repo, revision)
             if r.status_code == 429:
@@ -581,12 +622,31 @@ class HuggingFaceSource:
                 raise SourceUnavailable(
                     f"the source did not answer for {repo} (HTTP {r.status_code})",
                     repo, revision)
+            yield r
+
+    def file_start(self, repo: str, revision: str, path: str, limit: int) -> bytes | None:
+        """The first `limit` bytes of a file at a commit, or None when there is no such file
+        or commit. Never reads on, also when the source ignores the range."""
+        with self._ranged(repo, revision, path, 0, limit) as r:
+            if r is None:
+                return None
             data = bytearray()
             for chunk in r.iter_bytes(64 * 2**10):
                 data += chunk
                 if len(data) >= limit:
                     break
             return bytes(data[:limit])
+
+    def file_rest(self, repo: str, revision: str, path: str, start: int,
+                  limit: int) -> Iterator[bytes]:
+        """Bytes `start` to `limit` of a file at a commit, in pieces as they come. Close it to
+        end the request. A source that ignores the range is refused: it would send the file
+        from its first byte."""
+        with self._ranged(repo, revision, path, start, limit) as r:
+            if r is None or r.status_code != 206:
+                raise SourceUnavailable(f"the source did not send a part of {path} in {repo}",
+                                        repo, revision)
+            yield from r.iter_bytes(64 * 2**10)
 
     def base_models(self, repo: str) -> list[str]:
         """The base models the repository's card names."""

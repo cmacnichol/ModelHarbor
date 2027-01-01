@@ -87,7 +87,12 @@ def forget_version(session: Session) -> None:
     session.execute(text("DROP TABLE schema_version"))
     session.execute(text("ALTER TABLE transfer_job DROP COLUMN retries"))
     session.execute(text("ALTER TABLE artifact DROP COLUMN context_length"))
+    session.execute(text("ALTER TABLE artifact DROP COLUMN context_bytes_per_token"))
     session.execute(text("ALTER TABLE transfer_job DROP COLUMN bytes_kept"))
+    session.execute(text("ALTER TABLE engine_status DROP COLUMN behind"))
+    session.execute(text("ALTER TABLE agent DROP COLUMN front_door_roles"))
+    session.execute(text("ALTER TABLE artifact DROP COLUMN update_others"))
+    session.execute(text("DROP TABLE gguf_header"))
 
 
 def drop_test_databases() -> None:

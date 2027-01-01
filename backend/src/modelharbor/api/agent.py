@@ -765,11 +765,23 @@ class PrepareIn(BaseModel):
     request_id: str = Field(min_length=1, max_length=200)
 
 
+def _roles(session: Session, agent: Agent, asked: str | None) -> frozenset[str]:
+    """The roles the front door behind this agent knows, by the question it asks now. Kept
+    only for the Library to say why a model is not offered: no answer rests on it."""
+    roles = serving.known_roles(asked)
+    if agent.front_door_roles != (kept := sorted(roles)):
+        agent.front_door_roles = kept
+        session.commit()
+    return roles
+
+
 @router.get("/serving/inventory")
-def serving_inventory(agent: AgentDep, session: SessionDep, cfg: SettingsDep) -> dict:
+def serving_inventory(agent: AgentDep, session: SessionDep, cfg: SettingsDep,
+                      roles: str | None = None) -> dict:
     """Every model the front door may serve, by alias, with every matching draft. Paths are
-    relative to the serving tier's root."""
+    relative to the serving tier's root. `roles`: those the front door knows, with commas."""
     tier = _serving_for(session, agent)
+    known = _roles(session, agent, roles)
     excluded = set(dependents(session))
     changing = dispatch.changing(session, tier)
     models = []
@@ -779,7 +791,8 @@ def serving_inventory(agent: AgentDep, session: SessionDep, cfg: SettingsDep) ->
                 or not serving.listed(art)):
             continue
         try:
-            models.append(serving.describe(art, tier, cfg).inventory(session, tier, changing))
+            models.append(serving.describe(art, tier, cfg, known)
+                          .inventory(session, tier, changing))
         except moves.MoveError:
             # Prepare gives the reason to a caller who asks for this alias explicitly.
             continue
@@ -813,10 +826,12 @@ def _prepare_move(session: Session, tier: Tier, art: Artifact, members: list[int
 @router.post("/serving/prepare", responses={202: {"description": "Copies are being prepared"},
                                            409: {"description": "Readiness refused"}})
 def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: SettingsDep,
-                    request: Request) -> Response:
-    """Make one model, what it always needs and, when named, one of its drafts ready."""
+                    request: Request, roles: str | None = None) -> Response:
+    """Make one model, what it always needs and, when named, one of its drafts ready.
+    `roles` as for the inventory."""
     try:
         tier = _serving_for(session, agent)
+        known = _roles(session, agent, roles)
         art = engines.by_alias(session, body.alias)
         if art is None:
             raise moves.MoveError(f"unknown alias {body.alias!r}")
@@ -824,14 +839,20 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if art.role == "draft":
             raise moves.MoveError(f"{body.alias!r} is a draft: it is served with its model, "
                                   "not on its own")
-        parts = serving.describe(art, tier, cfg).parts(body.draft)
+        model = serving.describe(art, tier, cfg, known)
+        parts = model.parts(body.draft)
         members = serving.members(art, parts)
 
         def ready() -> Response | None:
-            files = serving.files(session, tier, parts, dispatch.changing(session, tier))
-            return None if files is None else JSONResponse({
-                "state": "ready", "tier": tier.name, "files": files,
-                "revisions": {k: p.artifact.exact_revision for k, p in parts.items()}})
+            changing = dispatch.changing(session, tier)
+            files = serving.files(session, tier, parts, changing)
+            if files is None:
+                return None
+            voice = model.voice_file(session, tier, changing)   # never waited for
+            named = parts | ({"voice": model.voice} if voice else {})
+            return JSONResponse({
+                "state": "ready", "tier": tier.name, "files": files | voice,
+                "revisions": {k: p.artifact.exact_revision for k, p in named.items()}})
 
         def preparing(missing: set[int], unload: bool = False) -> Response:
             needed = moves.request_members(session, art, members)

@@ -187,7 +187,7 @@ def test_the_same_files_under_another_label_are_no_update(env):
     hub.tags, hub.revision = (), REV2
     assert _check(client, art) | {"checked_at": None} == {
         "state": "current", "latest_revision": REV2, "files": [], "error": None,
-        "checked_at": None, "asks_first": False}
+        "checked_at": None, "asks_first": False, "other_files": []}
 
 
 def test_no_match_names_the_formats_the_source_has_now(env):

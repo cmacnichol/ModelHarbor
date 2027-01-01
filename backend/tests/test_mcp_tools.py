@@ -26,11 +26,13 @@ from modelharbor.sources.base import ModelSummary
 
 READ_TOOLS = ("evaluate_tiers", "get_automation", "get_model", "get_source_model",
               "get_transfer_stats", "list_agents", "list_engines", "list_in_use", "list_jobs",
-              "list_models", "list_moves", "list_tiers", "list_workloads", "search_models")
-REQUEST_TOOLS = ("check_updates", "delete_tag", "hold_revision", "protect_model",
+              "list_models", "list_moves", "list_speech_files", "list_tiers", "list_workloads",
+              "search_models")
+REQUEST_TOOLS = ("check_updates", "delete_tag", "hold_revision", "link_speech_file",
+                 "protect_model",
                  "rename_tag", "report_usage", "request_automatic",
                  "request_download", "request_move", "set_engine_support", "set_note",
-                 "set_tags", "withdraw_download", "withdraw_move")
+                 "set_tags", "unlink_speech_file", "withdraw_download", "withdraw_move")
 
 
 class Source(Hub):
@@ -160,7 +162,8 @@ def test_list_engines_shows_what_agents_report(env):  # noqa: F811
     assert (engine["name"], engine["type"], engine["status"]) == (
         "llama", "llama-server", "reachable")
     assert engine["models"] == [{"model": "x.gguf", "artifact": None, "loaded": True,
-                                 "busy": False}]
+                                 "busy": False, "past_front_door": False}]
+    assert engine["behind"] is None
 
 
 def test_search_and_source_model_read_the_source(env, hub):  # noqa: F811
@@ -237,6 +240,7 @@ def test_set_engine_support_changes_one_type_and_keeps_the_others(env):  # noqa:
     by_type = {r["type"]: r["setting"] for r in
                _call(server, "get_model", model="m")["engine_support"]}
     assert by_type["omlx"] == "works" and by_type["basalt"] == "automatic"
+    assert put("crispasr", "works")["engine_settings"] == {"omlx": "works", "crispasr": "works"}
     assert client.get("/api/jobs").json()["jobs"] == []   # nothing was queued
 
 

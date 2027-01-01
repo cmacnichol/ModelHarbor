@@ -27,7 +27,8 @@ WRITES = {
     "delete_tag": {"tag": "a"},
     "hold_revision": {"model": "m"},
     "protect_model": {"model": "m"},
-    "check_updates": {},
+    "check_updates": {}, "link_speech_file": {"model": "m", "file": "c"},
+    "unlink_speech_file": {"model": "m", "file": "c"},
     
 }
 READS = {
@@ -35,6 +36,7 @@ READS = {
     "list_engines": {}, "list_workloads": {}, "list_jobs": {}, "get_transfer_stats": {},
     "list_moves": {}, "search_models": {"query": "m"}, "get_source_model": {"repo": "org/m"},
     "list_agents": {}, "evaluate_tiers": {}, "get_automation": {},
+    "list_speech_files": {"model": "m"},
 }
 TOOLS = sorted((READS | WRITES).items())
 

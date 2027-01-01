@@ -191,7 +191,11 @@ Answers: `200` dict[str, any] (application/json).
 
 Access: agent token.
 
-Every model the front door may serve, by alias, with every matching draft. Paths are relative to the serving tier's root.
+Every model the front door may serve, by alias, with every matching draft. Paths are relative to the serving tier's root. `roles`: those the front door knows, with commas.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `roles` | query | string \| null | no |  |
 
 Answers: `200` dict[str, any] (application/json).
 
@@ -199,7 +203,11 @@ Answers: `200` dict[str, any] (application/json).
 
 Access: agent token.
 
-Make one model, what it always needs and, when named, one of its drafts ready.
+Make one model, what it always needs and, when named, one of its drafts ready. `roles` as for the inventory.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `roles` | query | string \| null | no |  |
 
 Body (application/json): [PrepareIn](#preparein)
 
@@ -592,6 +600,45 @@ Body (application/json): [RemoveIn](#removein)
 
 Answers: `200` [RemovalOut](#removalout) (application/json).
 
+### `GET /api/catalog/artifacts/{artifact_id}/speech-files`
+
+Access: open (a read).
+
+The codec and the voice file of a speech model, and those that could be linked to it.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Answers: `200` list[[SpeechFileOut](#speechfileout)] (application/json).
+
+### `POST /api/catalog/artifacts/{artifact_id}/speech-files`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Link a codec or a voice file to a speech model. It then follows the model's tier, and the click approves the transfers that takes, as an assignment does. An MCP client's link approves none: unless the user lets its move requests run, one that would change the file's assignment is refused.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+
+Body (application/json): [SpeechFileIn](#speechfilein)
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
+### `DELETE /api/catalog/artifacts/{artifact_id}/speech-files/{file_id}`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Take the link away. Both keep their copies and assignments.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `artifact_id` | path | integer | yes |  |
+| `file_id` | path | integer | yes |  |
+
+Answers: `200` [ArtifactOut](#artifactout) (application/json).
+
 ### `POST /api/catalog/artifacts/{artifact_id}/update`
 
 Access: admin token or a signed-in browser, when either is set up.
@@ -715,6 +762,8 @@ Answers: `200` [UpdateStatusOut](#updatestatusout) (application/json).
 ### `POST /api/downloads`
 
 Access: admin token or a signed-in browser, when either is set up.
+
+Download: every file of the variant at this commit, to the tier. When the library's entry of it is at this commit with fewer separate model files, the others join the entry and each of its verified copies; `job` is then the first `repair` of a copy if the tier asked for has one.
 
 Body (application/json): [DownloadIn](#downloadin)
 
@@ -1357,6 +1406,17 @@ What setting several models to automatic would do in the next evaluation, or why
 | `default_idle_days` | integer | yes |  |
 | `in_window` | boolean | yes |  |
 
+### BehindOut
+
+An engine behind a front door, as that saw it at its last answer.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `type` | string \| null | yes |  |
+| `reachable` | boolean | yes |  |
+| `others` | string \| null | yes |  |
+
 ### BulkIn
 
 | Field | Type | Required | Default |
@@ -1811,6 +1871,7 @@ The provider the assistant's LLM calls go to, and where each value comes from.
 | `loaded` | boolean | yes |  |
 | `busy` | boolean | yes |  |
 | `backend` | string \| null | yes |  |
+| `past_front_door` | boolean | no | `false` |
 
 ### LocalOut
 
@@ -1944,6 +2005,16 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `alias` | string | yes |  |
 | `tiers` | list[[TierChoice](#tierchoice)] | yes |  |
 
+### OtherFile
+
+A separate model file of a variant that the library's entry does not have.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `size` | integer | no | `0` |
+| `parts` | integer | no | `1` |
+
 ### PendingRefresh
 
 | Field | Type | Required | Default |
@@ -2028,6 +2099,7 @@ A vision projector a GGUF variant may be downloaded with.
 | `size` | integer \| null | no |  |
 | `sha256` | string \| null | no |  |
 | `blob_id` | string \| null | no |  |
+| `reads` | list["images" \| "sound"] \| null | no |  |
 | `total_bytes` | integer | no | `0` |
 | `fit` | string \| null | no | `""` |
 
@@ -2270,6 +2342,34 @@ The latest test of one model with one preset, one prompt and one answer length. 
 | `llm` | [LLMProviderOut](#llmproviderout) | yes |  |
 | `release_check` | boolean | yes |  |
 
+### SpeechFileIn
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `file_id` | integer | yes |  |
+| `kind` | "codec" \| "voice" | yes |  |
+| `anyway` | boolean | no | `false` |
+| `source` | "api" \| "mcp" | no | `"api"` |
+
+### SpeechFileOut
+
+The codec or the voice file of a model, and what could be linked as one.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `kind` | "codec" \| "voice" | yes |  |
+| `linked` | [DraftRef](#draftref) \| null | yes |  |
+| `candidates` | list[[SpeechFileRef](#speechfileref)] | yes |  |
+| `warning` | string \| null | yes |  |
+
+### SpeechFileRef
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `id` | integer | yes |  |
+| `label` | string | yes |  |
+| `named` | boolean | yes |  |
+
 ### StorageReplacedIn
 
 | Field | Type | Required | Default |
@@ -2303,6 +2403,8 @@ A companion table a split build may be downloaded with.
 | `blob_id` | string \| null | no |  |
 | `total_bytes` | integer | no | `0` |
 | `fit` | string \| null | no | `""` |
+| `on_demand_bytes` | integer | no | `0` |
+| `memory_bytes` | integer | yes |  |
 
 ### TagChangeOut
 
@@ -2529,6 +2631,7 @@ The last update check (docs/tiering.md, "Updates").
 | `files` | list[string] | yes |  |
 | `checked_at` | string | yes |  |
 | `error` | string \| null | no |  |
+| `other_files` | list[[OtherFile](#otherfile)] | no | `[]` |
 | `asks_first` | boolean | no | `false` |
 
 ### UpdateStatusOut
@@ -2567,6 +2670,7 @@ The last update check (docs/tiering.md, "Updates").
 | `format` | string | yes |  |
 | `quantization` | string \| null | yes |  |
 | `total_bytes` | integer | yes |  |
+| `on_demand_bytes` | integer | no | `0` |
 | `fit` | string \| null | yes |  |
 | `files` | list[[FileInfo](#fileinfo)] | yes |  |
 | `dependencies` | list[[FileInfo](#fileinfo)] | yes |  |
@@ -2576,8 +2680,11 @@ The last update check (docs/tiering.md, "Updates").
 | `projectors` | list[[ProjectorInfo](#projectorinfo)] | no | `[]` |
 | `projector` | string \| null | no |  |
 | `separate_files` | integer | no | `0` |
+| `architecture` | string \| null | no |  |
 | `engines` | list[string] | no | `[]` |
 | `library_format` | string \| null | no |  |
+| `library_lacks` | list[[OtherFile](#otherfile)] | no | `[]` |
+| `memory_bytes` | integer | yes |  |
 
 ### ViewsClaimIn
 
@@ -2703,6 +2810,7 @@ A front door's workloads as it last reported them. They are from its last answer
 | `capabilities` | [CapabilitiesOut](#capabilitiesout) \| null | yes |  |
 | `configured` | boolean | yes |  |
 | `workloads` | [WorkloadsOut](#workloadsout) \| null | yes |  |
+| `behind` | list[[BehindOut](#behindout)] \| null | no |  |
 | `models` | list[[LoadedModelOut](#loadedmodelout)] | yes |  |
 | `profile` | [ProfileOut](#profileout) \| null | yes |  |
 

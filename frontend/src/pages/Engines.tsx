@@ -1,6 +1,7 @@
 // Agents report engine state and perform oMLX refreshes on their own machines.
 import { useEffect, useState } from "react";
 import { api, since, type Capability, type EngineHost, type EnginesPage, type EngineStatus, type MonitoredEngine } from "../api";
+import { enginesBehind, ownModels } from "../behindDoor";
 import { refreshNotice, viewsNotice } from "../engineRefresh";
 import { whereToList } from "../unwatched";
 import { aliasesOf, frontDoorWorkloads, namesWorkloads, type Pointed } from "../workloads";
@@ -142,10 +143,62 @@ function Workloads({ e, aliases }: { e: MonitoredEngine; aliases: Set<string> | 
   );
 }
 
+function ModelRow({ m }: { m: MonitoredEngine["models"][number] }) {
+  return (
+    <li>
+      <span className="mono">{m.model}</span>{" "}
+      {m.artifact ? (
+        <span className="muted">→ {m.artifact}</span>
+      ) : (
+        <span className="warn-text">
+          → unknown model{m.loaded && " · serving tier removals and replacements blocked"}
+        </span>
+      )}{" "}
+      {m.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
+      {m.busy && <span className="badge warn">busy</span>}
+      {m.loaded && !m.past_front_door && (
+        <span className="muted small"> {m.backend ? `runs on ${m.backend}` : "backend not reported"}</span>
+      )}
+    </li>
+  );
+}
+
+// The engines a front door sends requests to, with what is loaded there that it did not load.
+function Behind({ e }: { e: MonitoredEngine }) {
+  const shown = enginesBehind(e);
+  if (!shown) return null;
+  return (
+    <>
+      <h3>Engines</h3>
+      {shown.note && <p className="small muted">{shown.note}</p>}
+      {shown.rows.length > 0 && (
+        <ul className="plain" aria-label={`Engines of ${e.name}`}>
+          {shown.rows.map((b) => (
+            <li key={b.name}>
+              <span className="mono">{b.name}</span> <span className="muted">{b.type}</span>{" "}
+              <span className={b.answers ? "copy copy-verified" : "badge"} title={`As ${e.name} saw it at its last answer`}>
+                {b.answers ? "answers" : "does not answer"}
+              </span>
+              {b.note && <div className="small warn-text">{b.note}</div>}
+              {b.past.length > 0 && (
+                <>
+                  <div className="small muted">Not loaded by {e.name}, which unloads them once nobody uses them:</div>
+                  <ul className="plain">{b.past.map((m, i) => <ModelRow key={`${m.model}/${i}`} m={m} />)}</ul>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 function EngineCard({ e, staleAfter, host, aliases }: {
   e: MonitoredEngine; staleAfter: number; host: string; aliases: Set<string> | null;
 }) {
-  const loaded = e.models.filter((m) => m.loaded);
+  const models = ownModels(e);
+  const loaded = models.filter((m) => m.loaded);
   return (
     <section className="side-box agent">
       <div className="row page-head">
@@ -249,29 +302,14 @@ function EngineCard({ e, staleAfter, host, aliases }: {
       </dl>
       {e.status === "not reachable" && e.error && <p className="small warn-text">{e.error}</p>}
       <h3>Models {loaded.length > 0 && <span className="muted small">({loaded.length} loaded)</span>}</h3>
-      {e.models.length === 0 ? (
+      {models.length === 0 ? (
         <p className="small muted">{e.status === "not reported" ? "Not reported yet." : "None loaded."}</p>
       ) : (
         <ul className="plain">
-          {e.models.map((m, i) => (
-            <li key={`${m.model}/${m.artifact_id ?? i}`}>
-              <span className="mono">{m.model}</span>{" "}
-              {m.artifact ? (
-                <span className="muted">→ {m.artifact}</span>
-              ) : (
-                <span className="warn-text">
-                  → unknown model{m.loaded && " · serving tier removals and replacements blocked"}
-                </span>
-              )}{" "}
-              {m.loaded ? <span className="badge lib">loaded</span> : <span className="badge">not loaded</span>}
-              {m.busy && <span className="badge warn">busy</span>}
-              {m.loaded && (
-                <span className="muted small"> {m.backend ? `runs on ${m.backend}` : "backend not reported"}</span>
-              )}
-            </li>
-          ))}
+          {models.map((m, i) => <ModelRow key={`${m.model}/${m.artifact_id ?? i}`} m={m} />)}
         </ul>
       )}
+      <Behind e={e} />
       <Workloads e={e} aliases={aliases} />
     </section>
   );

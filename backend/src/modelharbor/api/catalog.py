@@ -21,6 +21,7 @@ from modelharbor.catalog import (
     library_dates,
     limits,
     serving,
+    speech_files,
     updates,
 )
 from modelharbor.catalog import tags as tagging
@@ -30,10 +31,12 @@ from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import (
     NOTE_MAX,
     OPEN_JOB_STATES,
+    Agent,
     Artifact,
     ArtifactFile,
     Copy,
     CopyState,
+    DependencyKind,
     JobState,
     RevisionEvent,
     Tier,
@@ -43,7 +46,7 @@ from modelharbor.catalog.models import (
 )
 from modelharbor.config import Settings
 from modelharbor.db import get_session
-from modelharbor.sources.base import Source
+from modelharbor.sources.base import OtherFile, Source
 from modelharbor.sources.model_type import ModelType
 from modelharbor.tiers import automatic, projectors, removal, roots, unwatched
 from modelharbor.tiers import automation as auto
@@ -108,6 +111,9 @@ class UpdateOut(BaseModel):
     files: list[str]             # the paths that differ from the lock
     checked_at: str
     error: str | None = None     # the source's reason, with state "error"
+    # Separate model files the source has in this variant and the model does not: no update,
+    # and only a Download adds them (docs/tiering.md, "An entry's own model files").
+    other_files: list[OtherFile] = []
     # With the update rule on automatic, this update still waits for the user's approval: an
     # embedding model, or a model type the source has not settled.
     asks_first: bool = False
@@ -175,7 +181,24 @@ def update_out(a: Artifact) -> UpdateOut | None:
     return UpdateOut(state=a.update_state, latest_revision=a.update_revision,
                      files=list(a.update_files or []),
                      checked_at=a.update_checked_at.isoformat(), error=a.update_error,
+                     other_files=[OtherFile(**o) for o in a.update_others or []],
                      asks_first=asks_first(a.model_type))
+
+
+def _offered_from(session: Session) -> Tier | None:
+    """The serving tier, when an agent lists a front door that could be offered its models."""
+    from modelharbor.tiers.engines import front_doors
+
+    return session.scalars(select(Tier).where(
+        Tier.role == TierRole.serving)).first() if front_doors(session) else None
+
+
+def _front_door_roles(session: Session) -> frozenset[str]:
+    """The roles a front door knew when it last asked, for the reasons shown here."""
+    from modelharbor.tiers.engines import front_doors
+
+    agents = [session.get(Agent, i) for i, _ in front_doors(session) if i is not None]
+    return serving.BASE_ROLES.union(*(a.front_door_roles or () for a in agents if a))
 
 
 @dataclass
@@ -186,11 +209,12 @@ class Usage:
     offered_from: Tier | None = None   # the serving tier, when an agent lists a front door
     unwatched: unwatched.Unwatched | None = None
     settings: Settings | None = None
+    roles: frozenset[str] = serving.BASE_ROLES   # those the front door knows
 
     @classmethod
     def read(cls, session: Session, cfg: Settings) -> Usage:
         from modelharbor.catalog.models import EngineState
-        from modelharbor.tiers.engines import counted, front_doors, requests_since
+        from modelharbor.tiers.engines import counted, requests_since
 
         loaded: dict[int, list[str]] = {}
         for row in session.scalars(select(EngineState).where(
@@ -200,9 +224,9 @@ class Usage:
         since = utcnow() - dt.timedelta(days=30)
         return cls(requests=requests_since(session, since), loaded=loaded,
                    in_use=with_dependencies(session, in_use_reasons(session)),
-                   offered_from=session.scalars(select(Tier).where(
-                       Tier.role == TierRole.serving)).first() if front_doors(session) else None,
-                   unwatched=unwatched.serving_tier(session, cfg), settings=cfg)
+                   offered_from=_offered_from(session),
+                   unwatched=unwatched.serving_tier(session, cfg), settings=cfg,
+                   roles=_front_door_roles(session))
 
     def unknown(self, a: Artifact) -> str | None:
         return self.unwatched.reason if removal.use_unknown(
@@ -340,7 +364,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
         update=update_out(a),
         not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []),
-                                     usage.settings)
+                                     usage.settings, usage.roles)
         if usage and usage.offered_from and usage.settings else None,
         choose_projector=[] if a.superseded or a.removed else [
             FileOut(path=f.path, size=f.size, sha256=f.sha256)
@@ -585,6 +609,11 @@ def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1
     """What setting these models to automatic would copy and remove, from the policy engine.
     Changes nothing."""
     p = automatic.preview(session, ids, cfg.policy.idle_days)
+    serving_tier = _offered_from(session)
+    roles = _front_door_roles(session)
+    kept_back = [f"Automatic alone does not offer {a.label} to the front door: {why}"
+                 for a in p.models if not p.refusals and serving_tier is not None
+                 and (why := serving.refusal(a, serving_tier, cfg, roles)) is not None]
     return AutomaticOut(
         allowed=not p.refusals, refusals=p.refusals,
         models=[AutomaticModelOut(id=a.id, label=a.label, assigned_tier=(
@@ -598,7 +627,8 @@ def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1
                                 reason=b.reason) for b in p.blocked],
         withdrawn=[WithdrawnOut(op=j.op, artifact=j.artifact.label, tier=j.tier.name,
                                 state=j.state.value) for j in p.withdrawn],
-        warnings=p.warnings, archive_only=automatic.archive_only(p.models),
+        warnings=[*p.warnings, *kept_back],
+        archive_only=automatic.archive_only(p.models),
         updates=automatic.updates_due(p.models, p.settings), pressure=p.settings.pressure,
         window=bool(p.settings.window_start and p.settings.window_end))
 
@@ -676,6 +706,94 @@ def unlink_draft(artifact_id: int, draft_id: int, session: SessionDep,
     """Take the link away. Both keep their copies and assignments."""
     try:
         draft_links.unlink(session, _artifact(session, artifact_id), draft_id)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    return _reread(session, cfg, artifact_id)
+
+
+class SpeechFileRef(DraftRef):
+    named: bool  # its file is named as one of this kind; false: it may be another model
+
+
+class SpeechFileOut(BaseModel):
+    """The codec or the voice file of a model, and what could be linked as one."""
+
+    kind: Literal["codec", "voice"]
+    linked: DraftRef | None
+    candidates: list[SpeechFileRef]  # empty while one is linked
+    # What linking one would take away, to be said before: the front door does not know the role.
+    warning: str | None
+
+
+class SpeechFileIn(BaseModel):
+    file_id: int
+    kind: Literal["codec", "voice"]
+    anyway: bool = False  # link it although `warning` says what that takes away
+    source: Literal["api", "mcp"] = "api"
+
+
+def _speech_warning(session: Session, art: Artifact, kind: DependencyKind) -> str | None:
+    roles = _front_door_roles(session) if _offered_from(session) is not None else None
+    return speech_files.warning(art, kind, roles)
+
+
+@router.get("/artifacts/{artifact_id}/speech-files", response_model=list[SpeechFileOut])
+def model_speech_files(artifact_id: int, session: SessionDep) -> list[SpeechFileOut]:
+    """The codec and the voice file of a speech model, and those that could be linked to it."""
+    art = _artifact(session, artifact_id)
+    out = []
+    for kind in speech_files.KINDS:
+        has = speech_files.linked(art, kind)
+        out.append(SpeechFileOut(
+            kind=kind.value, linked=_ref(has) if has else None,
+            candidates=[SpeechFileRef(id=c.artifact.id, label=c.artifact.label, named=c.named)
+                        for c in speech_files.candidates(session, art, kind)],
+            warning=None if has else _speech_warning(session, art, kind)))
+    return out
+
+
+@router.post("/artifacts/{artifact_id}/speech-files", response_model=ArtifactOut)
+def link_speech_file(artifact_id: int, body: SpeechFileIn, request: Request,
+                     session: SessionDep,
+                     cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Link a codec or a voice file to a speech model. It then follows the model's tier, and
+    the click approves the transfers that takes, as an assignment does. An MCP client's link
+    approves none: unless the user lets its move requests run, one that would change the
+    file's assignment is refused."""
+    art = _artifact(session, artifact_id)
+    file = _artifact(session, body.file_id)
+    kind = DependencyKind(body.kind)
+    had, before = speech_files.linked(art, kind), file.assigned_tier_id
+    try:
+        speech_files.link(session, art, file, kind)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    if had is None and not body.anyway and (
+            why := _speech_warning(session, art, kind)) is not None:
+        session.rollback()
+        raise HTTPException(409, f"nothing was linked: {why}. Send `anyway` to link it all "
+                            "the same")
+    session.flush()
+    if (body.source == "mcp" and file.assigned_tier_id != before
+            and auto.load(session).requests.mcp != "auto"):
+        to = file.assigned_tier.name if file.assigned_tier else "automatic placement"
+        session.rollback()
+        raise HTTPException(409, f"nothing was linked: {file.label} would follow {art.label} to "
+                            f"{to}, which the user has to approve: the user links it in the "
+                            "Library")
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return _reread(session, cfg, artifact_id)
+
+
+@router.delete("/artifacts/{artifact_id}/speech-files/{file_id}", response_model=ArtifactOut)
+def unlink_speech_file(artifact_id: int, file_id: int, session: SessionDep,
+                       cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Take the link away. Both keep their copies and assignments."""
+    try:
+        speech_files.unlink(session, _artifact(session, artifact_id), file_id)
     except draft_links.LinkError as e:
         raise HTTPException(e.status, e.detail) from e
     session.commit()

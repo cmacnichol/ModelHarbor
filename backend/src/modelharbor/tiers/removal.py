@@ -132,7 +132,7 @@ def plan(session: Session, art: Artifact, cfg: Settings) -> Plan:
         stack.extend(d.requires for d in dep.dependencies)
 
     serving = any(c.tier.role == TierRole.serving for g in p.going for c in held(g))
-    if serving and (why := unknown_load(session)):
+    if serving and (why := unknown_load(session) or engines.others_unknown(session)):
         p.refusals.append(why)
     # Every copy goes, so this holds without one on the serving tier too (ADR 0007).
     if why := engines.front_door_silent(session, cfg.agents.engine_interval_s):

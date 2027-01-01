@@ -38,6 +38,7 @@ from test_host_agent import (  # noqa: F401  (world is a fixture)
 from modelharbor.agent import engines as engine_io
 from modelharbor.agent import executor, views
 from modelharbor.agent.client import Unreachable
+from modelharbor.agent.engines import adapters
 from modelharbor.agent.local import Worker
 from modelharbor.agent.scan import Found, FoundFile, list_tier, recognise
 from modelharbor.agent.spec import OPS, VIEWS, VIEWS_HIDDEN, VIEWS_ROOT, JobSpec, Place
@@ -573,6 +574,13 @@ def test_a_view_stands_for_the_build_it_shows(tmp_path, links):
     assert (said["tier"], said["dir"], said["view"]) == ("ssd", f"{DEEP}/mlx-8bit", main.name)
     assert _listed(tmp_path, f"{VIEWS_ROOT}/{mtp.name}")["dir"] == f"{DEEP}/mlx-8bit-mtp"
     assert "view" not in _listed(tmp_path, f"{DEEP}/mlx-8bit")
+    # And as Berth names it, for a model it did not load (issue 321).
+    for path in (f"{VIEWS_ROOT}/{main.name}", f"{VIEWS_ROOT}/{mtp.name}", f"{DEEP}/mlx-8bit"):
+        direct = _listed(tmp_path, path)
+        found, = adapters._berth_others([{"model": "v", "path": str(tmp_path / path)}],
+                                        {"ssd": tmp_path})
+        assert found == {k: direct[k] for k in ("model", "tier", "dir", "file", "view")
+                         if k in direct}
 
 
 @pytest.mark.parametrize("spoil", ["gone", "broken", "file", "two builds", "outside", "nested"])

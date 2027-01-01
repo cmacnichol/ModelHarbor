@@ -158,31 +158,43 @@ def test_what_a_projector_says_it_is_for():
     assert header_of.encoders(_projector((HEARS, True))) == (False, True)
     assert header_of.encoders(_projector((SPEAKS, True), (VISION, False))) == (False, True)
     assert header_of.encoders(_projector((HEARS, True), (VISION, True))) == (True, True)
+    assert header_of.encoders(_projector((VISION, True), (HEARS, True))) == (True, True)
     assert header_of.encoders(_projector()) == (False, False)
     whole = _projector((HEARS, True), extra=[("clip.audio.voices", STR, "x" * 500)])
     for broken in (b"", b"GGUF", b"<html>" * 40, whole[:-400]):
         assert header_of.encoders(broken) is None
+    # It said images before the bytes ran out.
+    long = _projector((VISION, True), extra=[("clip.audio.voices", STR, "x" * 500)])
+    assert header_of.encoders(long[:-400]) == (True, False)
 
 
-def _page(answer, files=PAIR, **kw):
-    """The model page's capabilities, and the files whose start was read for them."""
+def _detail(answer, files=PAIR, **kw):
+    """The model page, and the files whose start was read for it. `answer`: what each of them
+    says, or a dict of that by file."""
     src, reads = _source("g/m-GGUF", files, **kw), []
 
     def start(repo, revision, path, limit):
         reads.append(path)
         assert (repo, revision) == ("g/m-GGUF", "a" * 40) and limit <= 2**20
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+        said = answer[path] if isinstance(answer, dict) else answer
+        if isinstance(said, Exception):
+            raise said
+        return said
 
     src.file_start, src.siblings = start, lambda *a, **k: []
     d = read_model(src, "g/m-GGUF", None, 96)
     [v] = d.variants     # its projector comes with it, whatever it is for
     assert len(v.dependencies) == any("mmproj" in f for f in files)
+    return d, reads
+
+
+def _page(answer, files=PAIR, **kw):
+    d, reads = _detail(answer, files, **kw)
     return d.capabilities, reads
 
 
-HEARING = _projector((HEARS, True))
+HEARING, SEEING = _projector((HEARS, True)), _projector((VISION, True))
+OMNI = _projector((VISION, True), (HEARS, True))
 
 
 def test_a_model_that_hears_and_names_no_task_is_not_shown_as_seeing():
@@ -199,15 +211,116 @@ def test_any_other_answer_leaves_vision(answer):
     assert _page(answer) == (["vision"], ["mmproj-m-BF16.gguf"])
 
 
+# Issue 467: LFM3-Audio, Voxtral-Mini-estonian and Qwen-Audio-Jev say it with these tasks.
+@pytest.mark.parametrize("task", ["any-to-any", "translation", "feature-extraction",
+                                  "text-generation", "audio-text-to-text"])
+def test_the_header_overrules_a_task_that_does_not_say_it_sees(task):
+    can, reads = _page(HEARING, task=task)
+    assert "vision" not in can and len(reads) == 1
+    assert "vision" in _page(OMNI, task=task)[0]
+
+
+def test_a_model_for_hearing_that_also_sees_gets_vision():    # d1-Omni
+    for answer in (OMNI, SEEING):
+        assert _page(answer, task="audio-text-to-text")[0] == ["vision"]
+    for answer in (_projector(), None, b"junk", TimeoutError(), SourceRateLimited("429", 60)):
+        assert _page(answer, task="audio-text-to-text")[0] == []
+        assert _page(answer, task="any-to-any")[0] == ["vision"]
+
+
 def test_the_header_is_read_only_when_nothing_else_decides():
-    for kw in ({"task": "image-text-to-text"}, {"task": "any-to-any"}, {"tags": ["vision"]},
-               {"tags": ["text-generation"]}, {"task": "text-to-speech"},
+    for kw in ({"task": "image-text-to-text"}, {"tags": ["vision"]}, {"task": "text-to-speech"},
                {"base": "up/tts", "base_task": "text-to-speech"}):
         assert _page(HEARING, **kw)[1] == []
     assert _page(HEARING, ["m-Q8_0.gguf"])[1] == []
-    # In two precisions it is one projector; two different ones could be for two senses.
+    # In two precisions it is one projector.
     assert len(_page(HEARING, [*PAIR, "mmproj-m-F16.gguf"])[1]) == 1
-    assert _page(HEARING, [*PAIR, "mmproj-audio-BF16.gguf"]) == (["vision"], [])
+
+
+# ------------------------------------------------------------------ several projectors
+EAR, EYE = "m-audio-mmproj-F16.gguf", "m-vision-mmproj-F16.gguf"      # jina-embeddings-v5-omni
+EAR8, EYE8 = "m-audio-mmproj-Q8_0.gguf", "m-vision-mmproj-Q8_0.gguf"
+SENSES = ["m-Q8_0.gguf", EAR, EYE, EAR8, EYE8]
+
+
+def _offer(d):
+    [v] = d.variants
+    assert v.projector == v.projectors[0].path == v.dependencies[0].path
+    assert v.projector in v.include and len(v.dependencies) == 1
+    return [(p.path, p.reads) for p in v.projectors]
+
+
+def test_different_projectors_say_what_they_read_and_the_one_for_images_is_first():
+    for kw in ({}, {"tags": ["multimodal"]}, {"task": "feature-extraction"}):
+        d, reads = _detail({EAR: HEARING, EYE: SEEING}, SENSES, **kw)
+        assert reads == [EAR, EYE]          # one read for all precisions of a projector
+        assert _offer(d) == [(EYE, ["images"]), (EYE8, ["images"]),
+                             (EAR, ["sound"]), (EAR8, ["sound"])]
+        assert "vision" in d.capabilities
+
+
+def test_the_projector_that_reads_most_is_first():
+    both = "m-zz-mmproj-F16.gguf"
+    d, _ = _detail({EAR: HEARING, EYE: SEEING, both: OMNI}, ["m-Q8_0.gguf", EAR, EYE, both])
+    assert _offer(d) == [(both, ["images", "sound"]), (EYE, ["images"]), (EAR, ["sound"])]
+
+
+def test_projectors_that_read_the_same_keep_their_order():
+    d, _ = _detail(HEARING, ["m-Q8_0.gguf", EYE, EAR])
+    assert _offer(d) == [(EAR, ["sound"]), (EYE, ["sound"])]
+    assert d.capabilities == []                                # none of them is for images
+
+
+@pytest.mark.parametrize("failed", [None, b"junk", SourceGated("gated"), TimeoutError(),
+                                    SourceRateLimited("429", 60)])
+def test_a_projector_that_was_not_read_changes_nothing(failed):
+    d, reads = _detail({EAR: failed, EYE: SEEING}, ["m-Q8_0.gguf", EAR, EYE])
+    assert [p for p, _ in _offer(d)] == [EAR, EYE] and "vision" in d.capabilities
+    # An error ends the reading: the page waits for one timeout at most.
+    assert reads == ([EAR] if isinstance(failed, Exception) else [EAR, EYE])
+    d, _ = _detail({EAR: HEARING, EYE: failed}, ["m-Q8_0.gguf", EAR, EYE])
+    assert _offer(d) == [(EAR, ["sound"]), (EYE, None)] and "vision" in d.capabilities
+
+
+def test_at_most_four_projectors_are_read():
+    many = [f"m-{n}-mmproj-F16.gguf" for n in "abcdef"]
+    d, reads = _detail(HEARING, ["m-Q8_0.gguf", *many])
+    assert reads == many[:4] and "vision" in d.capabilities    # the others were not asked
+    assert [r for _, r in _offer(d)] == [["sound"]] * 4 + [None] * 2
+
+
+def test_the_reads_of_a_family_page_are_counted_together():
+    """Each repository's projectors are its own; the page's own repository comes first."""
+    names = ["m-Q8_0.gguf", EAR, EYE]
+    src, reads = _source("g/m-GGUF", names), []
+    own = src.repo_detail("g/m-GGUF")
+    for other in ("g/a-GGUF", "g/b-GGUF"):
+        theirs = _source(other, names).repo_detail(other)
+        own.variants = [*theirs.variants, *own.variants]
+    src.detail = lambda *a: own
+    src.file_start = lambda repo, rev, path, limit: (
+        reads.append((repo, path)) or (HEARING if path == EAR else SEEING))
+    d = read_model(src, "g/m-GGUF", None, 96)
+    assert len(reads) == 4 and {r for r, _ in reads[:2]} == {"g/m-GGUF"}
+    first = {v.repo: v.projector for v in d.variants}
+    assert first["g/m-GGUF"] == EYE and sorted(first.values()) == [EAR, EYE, EYE]
+
+
+def test_the_size_and_the_best_fit_follow_the_projector_on_the_page():
+    src = _source("g/m-GGUF", [])
+    sizes = {"m-Q4_K_M.gguf": 50, "m-Q8_0.gguf": 80, EAR: 1, EYE: 15}
+    src.api.model_info = lambda name, **_: SimpleNamespace(
+        id=name, sha="a" * 40, tags=[], pipeline_tag="any-to-any", library_name=None,
+        config=None, gguf=None, card_data=None, siblings=[
+            SimpleNamespace(rfilename=f, size=n * 10**9, lfs=None) for f, n in sizes.items()])
+    src.siblings = lambda *a, **k: []
+    src.file_start = lambda repo, rev, path, limit: HEARING if path == EAR else SEEING
+    plain = src.detail("g/m-GGUF", None, 110)
+    assert plain.best_fit == "g/m-GGUF#Q8_0"
+    d = read_model(src, "g/m-GGUF", None, 110)
+    q4, q8 = d.variants
+    assert (q4.total_bytes, q8.total_bytes) == (65 * 10**9, 95 * 10**9)
+    assert (q4.fit, q8.fit) == ("fits", "tight") and d.best_fit == q4.id
 
 
 # ------------------------------------------------------------------ builds beside GGUF files
@@ -271,7 +384,9 @@ def test_sample_recordings_are_not_downloaded_but_voices_are():
     assert _paths("org/kokoro", names, ["mlx"]) == [{*KOKORO, *voice}]
 
 
-def test_an_entry_locked_with_samples_is_neither_different_nor_out_of_date(checks):  # noqa: F811
+@pytest.mark.parametrize("extra", ["samples/a.wav", "diff-harness-ref/ref.gguf"])
+def test_an_entry_locked_with_what_no_variant_lists_is_not_out_of_date(
+        checks, extra):  # noqa: F811
     _, hub, _ = checks
     made = _lock(hub, "k")
 
@@ -287,8 +402,8 @@ def test_an_entry_locked_with_samples_is_neither_different_nor_out_of_date(check
             return art.update_state, art.update_files
 
     assert found(lambda art: art.files.append(
-        ArtifactFile(path="samples/a.wav", size=1, blob_id="9" * 40))) == ("current", [])
-    # Beside a file that is missing, a sample is still no difference.
+        ArtifactFile(path=extra, size=1, blob_id="9" * 40))) == ("current", [])
+    # Beside a file that is missing, it is still no difference.
     assert found(lambda art: art.files.remove(
         next(f for f in art.files if f.path == "tokenizer.json"))) == (
             "available", ["tokenizer.json"])

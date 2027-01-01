@@ -1,11 +1,12 @@
-"""The context length recorded with an artifact, for the front door's inventory
-(docs/host-agent.md, "Context length").
+"""The context length recorded with an artifact, and the memory each token of it takes
+(`context_bytes.py`), for the front door's inventory (docs/host-agent.md, "Context length").
 
-It is what the artifact's own files at the source state, read once at the lock's commit: the
+Both are what the artifact's own files at the source state, read once at the lock's commit: the
 start of the GGUF file, or the build's `config.json`. The Hub's GGUF metadata is not used: it
 is for a repository, not for one of its files. A local artifact has no source, so it never
-gets one: no agent reads the length from a tier. `Artifact.context_length` is empty until a
-read succeeded, and 0 once one did and the files state no length.
+gets them: no agent reads them from a tier. `Artifact.context_length` and
+`Artifact.context_bytes_per_token` are empty until a read succeeded, and 0 once one did and
+the files give no number.
 """
 
 from __future__ import annotations
@@ -14,14 +15,15 @@ import hashlib
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.agent import gguf
-from modelharbor.catalog import updates
+from modelharbor.catalog import context_bytes, gguf_header, updates
 from modelharbor.catalog.models import Artifact, ArtifactFile
+from modelharbor.sources import gguf_roles
 from modelharbor.sources.base import (
     Source,
     SourceError,
@@ -29,19 +31,28 @@ from modelharbor.sources.base import (
     SourceRateLimited,
     no_waiting,
 )
-from modelharbor.sources.variants import build_folder, is_companion_table, is_projector
+from modelharbor.sources.variants import build_folder
 
 log = logging.getLogger("modelharbor.context_length")
 
-NONE = 0                     # read, and the files state no length
+NONE = 0                     # read, and the files give no number
 PER_PASS = 10                # artifacts read on one worker pass
 RETRY_S = 6 * 3600.0         # after a read that failed
-READ_BYTES = 256 * 2**10     # of a GGUF file; its key is in the first 4 KB
+READ_BYTES = 256 * 2**10     # of a GGUF file; its keys are in the first 4 KB
 CONFIG_BYTES = 8 * 2**20     # a longer config.json is not read
 MAX = 2**31 - 1              # a larger number is a stand-in for "no limit", and fits no column
 
 # Their `max_position_embeddings` counts two positions no token can use (8194 for 8192).
 _RESERVED = {"roberta", "xlm-roberta", "xlm-roberta-xl", "camembert"}
+
+
+class Context(NamedTuple):
+    """What one read found: the length, and the bytes per token. NONE for a number the files
+    do not give."""
+
+    length: int = NONE
+    bytes_per_token: int = NONE
+    header: gguf_header.Header | None = None   # of a GGUF file, kept apart (gguf_header.py)
 
 
 def of_config(config: Any) -> int | None:
@@ -64,12 +75,12 @@ def _valid(value: Any) -> int | None:
 
 
 def _file(art: Artifact) -> ArtifactFile | None:
-    """The file of the lock that states the length, if there is one."""
-    weights = sorted((f for f in art.files if f.path.lower().endswith(".gguf")
-                      and not is_projector(f.path) and not is_companion_table(f.path)),
-                     key=lambda f: f.path)
-    if weights:
-        return weights[0]
+    """The file of the lock that states them, if there is one: the one it is loaded by."""
+    need = gguf_roles.Role.draft if art.role == "draft" else gguf_roles.Role.model
+    if models := gguf_roles.assign((f.path for f in art.files), need,
+                                       repo=art.repo).candidates:
+        # Of several models the first: such an artifact is not offered (catalog/serving.py).
+        return next(f for f in art.files if f.path == models[0][0])
     folder = build_folder(f.path for f in art.files)
     path = f"{folder}/config.json" if folder else "config.json"
     return next((f for f in art.files if f.path == path), None)
@@ -93,13 +104,13 @@ def _same(f: ArtifactFile, data: bytes, art: Artifact) -> bool:
     return bool(f.blob_id) and blob == f.blob_id.lower()
 
 
-def read(source: Source, art: Artifact) -> int | None:
-    """The length the artifact's files state, NONE when they state none, or None when they
-    could not be read. A commit gone from the source is read at its latest one, if the file
-    there is the locked one. Writes nothing; raises SourceError."""
+def read(source: Source, art: Artifact) -> Context | None:
+    """What the artifact's files state, or None when they could not be read. A commit gone
+    from the source is read at its latest one, if the file there is the locked one. Writes
+    nothing; raises SourceError."""
     f = _file(art)
     if f is None:
-        return NONE
+        return Context()
     limit = READ_BYTES if _is_gguf(f) else CONFIG_BYTES
     data = source.file_start(art.repo, art.revision, f.path, limit)
     if data is None and art.update_revision not in (None, art.revision):
@@ -109,17 +120,21 @@ def read(source: Source, art: Artifact) -> int | None:
     if data is None:
         return None
     if _is_gguf(f):
-        return _valid(gguf.context_length(data)) or NONE
+        meta = gguf.metadata(data)
+        return Context(_valid(meta.own().get("context_length")) or NONE,
+                       context_bytes.of_gguf(meta) or NONE,
+                       gguf_header.of_start(data))
     try:
-        return of_config(json.loads(data)) or NONE
+        config = json.loads(data)
     except ValueError:
-        return NONE
+        return Context()
+    return Context(of_config(config) or NONE, context_bytes.of_config(config) or NONE)
 
 
 def fill(session: Session, source: Source, later: dict[int, float],
          limit: int = PER_PASS) -> int:
-    """Read and record the length of at most `limit` artifacts without one: the current ones
-    with a source and a commit (`updates.checkable`). `later` keeps when a failed one is
+    """Read and record both numbers of at most `limit` artifacts that lack one: the current
+    ones with a source and a commit (`updates.checkable`). `later` keeps when a failed one is
     tried again (monotonic). No transaction is open during a read, and an artifact whose lock
     changed meanwhile gets nothing. Commits after each; returns how many were recorded. A
     rate limit is raised at once, and a source that does not answer ends the pass."""
@@ -127,7 +142,8 @@ def fill(session: Session, source: Source, later: dict[int, float],
         return 0
     now = time.monotonic()
     ids = [i for i in session.scalars(select(Artifact.id).where(
-        Artifact.context_length.is_(None), Artifact.superseded_by_id.is_(None),
+        or_(Artifact.context_length.is_(None), Artifact.context_bytes_per_token.is_(None)),
+        Artifact.superseded_by_id.is_(None),
         Artifact.removed_at.is_(None), Artifact.revision.is_not(None),
         Artifact.source != "local").order_by(Artifact.id)) if later.get(i, now) <= now]
     done = asked = 0
@@ -142,7 +158,7 @@ def fill(session: Session, source: Source, later: dict[int, float],
         asked += 1
         try:
             with no_waiting():
-                length = read(source, art)
+                found = read(source, art)
         except SourceRateLimited:
             raise
         except SourceError as e:
@@ -151,7 +167,7 @@ def fill(session: Session, source: Source, later: dict[int, float],
             if not isinstance(e, SourceGated):
                 break
             continue
-        if length is None:
+        if found is None:
             log.info("the context length of %s was not read: its commit is gone from the "
                      "source", art.label)
             later[id_] = now + RETRY_S
@@ -160,7 +176,11 @@ def fill(session: Session, source: Source, later: dict[int, float],
         if art is not None and updates._lock_of(art) == lock:
             session.execute(update(Artifact).where(
                 Artifact.id == id_, Artifact.revision == art.revision,
-                Artifact.repo == art.repo).values(context_length=length))
+                Artifact.repo == art.repo).values(
+                    context_length=found.length,
+                    context_bytes_per_token=found.bytes_per_token))
+            if found.header is not None and (f := _file(art)) is not None and f.sha256:
+                gguf_header.keep(session, {f.sha256.lower(): found.header})
             done += 1
         session.commit()
         later.pop(id_, None)

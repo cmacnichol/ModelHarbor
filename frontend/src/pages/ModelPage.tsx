@@ -10,10 +10,11 @@ import { cardHeadings } from "../cardHeadings";
 import MeasuredSpeed from "../components/MeasuredSpeed";
 import NoteEditor from "../components/NoteEditor";
 import VariantPicker from "../components/VariantPicker";
+import { inMemory, MEMORY_TITLE } from "../memorySize";
 import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
-import { initialProjector, lockedProjectors, projectorFixed, requestedProjector, withProjector } from "../projectorChoice";
+import { initialProjector, lockedProjectors, projectorFixed, projectorReads, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
-import { separateFilesText } from "../separateFiles";
+import { otherVersionsText, separateFilesText, stillLacked } from "../separateFiles";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
@@ -147,8 +148,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
   // The table that makes the chosen variant what it is shown as (null: it takes none).
   const chosenTable = chosenVariant?.tables?.find((t) => chosenVariant.include.includes(t.path))?.path ?? null;
 
-  const separateFiles =
-    chosenVariant && separateFilesText(chosenVariant.separate_files, gb(chosenVariant.total_bytes));
+  const chosenMemory = chosenVariant && inMemory(chosenVariant);
 
   async function run<T>(label: string, fn: () => Promise<T>, done: (v: T) => void) {
     setBusy(label);
@@ -211,6 +211,14 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
       same[0]
     );
   };
+  const chosenEntry = chosenVariant ? inLibrary(chosenVariant) : undefined;
+  const separateFiles =
+    chosenVariant &&
+    separateFilesText(
+      chosenVariant.separate_files,
+      gb(chosenVariant.total_bytes),
+      chosenEntry?.revision === chosenVariant.revision && chosenEntry?.copies.some((c) => c.state === "verified"),
+    );
   const video = s.model_type === "video"; // its size does not tell the memory it needs: no fit
   const facts: [string, string | null][] = [
     ["Parameters", params(detail.parameters)],
@@ -325,7 +333,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
               {combined && `Combined from ${detail.repos.length} repositories that hold this model in different quantizations or formats. `}
               {video
                 ? "The memory a video model needs depends on the length and the picture size of the video. The file size does not show it, so there is no fit here."
-                : "Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need."}
+                : "Fit compares size × 1.1 with the memory budget set in Settings; context length changes the real need." +
+                  (variants.some((v) => inMemory(v) !== null) ? " Where a size in memory is given, fit goes by that: it holds for llama.cpp." : "")}
             </p>
 
             {/* Wait for the Library alias before asking for a new download suggestion. */}
@@ -335,7 +344,11 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   <strong className="mono">{chosenVariant.quantization ?? chosenVariant.key}</strong>
                   <span className="muted">
                     {combined && <span className="mono">{chosenVariant.repo} · </span>}
-                    {chosenVariant.format} · {gb(chosenVariant.total_bytes)} ·{" "}
+                    {chosenVariant.format} · {gb(chosenVariant.total_bytes)}
+                    {chosenMemory !== null && (
+                      <span title={MEMORY_TITLE}> on disk, {gb(chosenMemory)} in memory with llama.cpp</span>
+                    )}{" "}
+                    ·{" "}
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                 </div>
@@ -369,7 +382,7 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     >
                       {chosenVariant.projectors?.map((p, i) => (
                         <option key={p.path} value={p.path} title={p.path}>
-                          {tableName(p.path)} · {gb(p.size)}{i === 0 ? " (default)" : ""}
+                          {[tableName(p.path), gb(p.size), projectorReads(p)].filter(Boolean).join(" · ")}{i === 0 ? " (default)" : ""}
                         </option>
                       ))}
                     </select>
@@ -386,7 +399,8 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                   variant={chosenVariant}
                   table={chosenTable}
                   projector={requestedProjector(chosenVariant, inLibrary(chosenVariant))}
-                  existing={inLibrary(chosenVariant)}
+                  existing={chosenEntry}
+                  lacks={stillLacked(chosenVariant.library_lacks, chosenEntry)}
                   onChanged={() => loadLibrary(detail.repos)}
                 />
                 {(() => {
@@ -506,6 +520,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     {a.update.state === "retired" &&
                       ` ${a.alias} is retired: the update rule leaves it. Update in the Library downloads the newer commit to the archive tier.`}
                   </div>
+                )}
+                {!a.superseded && !a.removed && !!a.update?.other_files?.length && (
+                  <div className="small muted">{otherVersionsText(a.update.other_files, gb)}</div>
                 )}
                 <div className="small muted">
                   Last used {since(a.last_used)} · {a.requests_30d} requests in 30 days

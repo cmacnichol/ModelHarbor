@@ -36,14 +36,17 @@ flowchart LR
 | `catalog/registry.py` | Registry entry rules shared by Download and Import: one entry per variant, one current artifact per alias, superseding | 2 |
 | `catalog/found.py`, `catalog/match.py` | Found models: record scan results, match them to a repository, variant and commit (metadata calls only) | 1 |
 | `catalog/drafts.py`, `sources/splash.py` | A model's Splash draft: the family table, matching, linking and downloading | 2 |
-| `catalog/context_length.py` | The context length of artifacts with a source, read from their own files there, for the inventory | Later |
+| `catalog/context_length.py` | The context length of artifacts with a source and the memory each token of it takes, read from their own files there, for the inventory | Later |
+| `catalog/context_bytes.py` | That memory worked out from a GGUF file's metadata or a `config.json`, for the architectures known to fit the formula (pure) | Later |
+| `catalog/gguf_header.py`, `catalog/on_demand.py` | The part of a GGUF model that llama.cpp reads from its file as needed: the rule and the headers kept by file hash; the fit on a model page and the number in the inventory | Later |
+| `catalog/speech_files.py` | Linking a codec or voice file to the speech models that use it | Later |
 | `catalog/serving.py` | What the front door may serve, by alias: files per role, required dependencies, matching drafts, exact revisions | Later |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |
 | `tiers/store.py` | User-managed tiers: seed from config, add, rename, re-level (Tier 1–10, swap), remove | 0 |
 | `tiers/policy.py` | Pure `evaluate(tiers, artifacts, trigger) -> Proposal` with guards | 0 |
 | `tiers/automation.py` | Automation settings: a mode per rule and per kind of move requester, the housekeeping window | 4 |
 | `tiers/moves.py` | Move requests: accept, approve, cancel, settle | 4 |
-| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, agents, engines, workloads, jobs, transfer statistics, automation modes, the Evaluate proposal and the source; request a move, automatic placement or a download, and withdraw such a request; report usage; set engine types, notes, tags, Hold revision and Protected; check for updates); over HTTP, its client token check | 4 |
+| `mcp_server.py` | `modelharbor-mcp`: MCP tools over the HTTP API (read the library, tiers, agents, engines, workloads, jobs, transfer statistics, automation modes, the Evaluate proposal and the source; request a move, automatic placement or a download, and withdraw such a request; report usage; set engine types, notes, tags, Hold revision and Protected; link codecs and voice files; check for updates); over HTTP, its client token check | 4 |
 | `modelknots.py` | What is read from ModelKnots: the latest results for a model's page, and which requests were its tests and so no use ([host-agent.md](host-agent.md), step 11) | 4 |
 | `buildinfo.py` | The version and commit this build reports ("Version and commit") | 4 |
 | `listen.py` | Which listen addresses are loopback, and the start-up refusal, shared by `modelharbor` and `modelharbor-mcp`; reading `Host` and `Origin` values | 2 |
