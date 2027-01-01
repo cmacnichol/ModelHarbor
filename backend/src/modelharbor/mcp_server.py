@@ -600,7 +600,9 @@ def build(client: httpx.Client) -> MCPServer:
         request_download must name one by its `path` (each lists the variant's size and fit
         with that table; the variant's own size and fit count a suggested one). `fit` is null,
         and so is `best_fit`, for a video model: the memory it needs depends on the length and
-        the picture size, so do not say from its size that it fits or is too large. A variant
+        the picture size, so do not say from its size that it fits or is too large. `fit` goes
+        by `memory_bytes`, which is below `size_bytes` only for a variant with a table that
+        llama.cpp reads from the drive as needed; other engines may need all of it. A variant
         with `projectors` is downloaded with exactly one of them. `reads` says what each is
         for, "images", "sound" or both, by its own header; null when it was not read. They
         are listed best first: name the first in request_download, unless the user wants
@@ -618,9 +620,12 @@ def build(client: httpx.Client) -> MCPServer:
             "capabilities": d.get("capabilities", []), "best_fit": d.get("best_fit"),
             "variants": [{"repo": v["repo"], "key": v["key"], "format": v["format"],
                           "quantization": v["quantization"], "size_bytes": v["total_bytes"],
+                          "memory_bytes": v.get("memory_bytes", v["total_bytes"]),
                           "fit": v["fit"],
                           "tables": [{"path": t["path"], "size_bytes": t["total_bytes"],
-                                      "fit": t["fit"]} for t in v.get("tables", [])],
+                                      "memory_bytes": t.get("memory_bytes", t["total_bytes"]),
+                                      "fit": t["fit"]}
+                                     for t in v.get("tables", [])],
                           "projectors": [{"path": p["path"], "size_bytes": p["total_bytes"],
                                           "fit": p["fit"], "reads": p.get("reads")}
                                          for p in v.get("projectors", [])]}

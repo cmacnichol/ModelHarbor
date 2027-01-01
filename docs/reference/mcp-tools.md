@@ -211,7 +211,9 @@ a split build: it is served with exactly one of those companion tables, and
 request_download must name one by its `path` (each lists the variant's size and fit
 with that table; the variant's own size and fit count a suggested one). `fit` is null,
 and so is `best_fit`, for a video model: the memory it needs depends on the length and
-the picture size, so do not say from its size that it fits or is too large. A variant
+the picture size, so do not say from its size that it fits or is too large. `fit` goes
+by `memory_bytes`, which is below `size_bytes` only for a variant with a table that
+llama.cpp reads from the drive as needed; other engines may need all of it. A variant
 with `projectors` is downloaded with exactly one of them. `reads` says what each is
 for, "images", "sound" or both, by its own header; null when it was not read. They
 are listed best first: name the first in request_download, unless the user wants

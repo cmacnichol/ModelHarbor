@@ -21,7 +21,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from modelharbor.agent import gguf
-from modelharbor.catalog import context_bytes, updates
+from modelharbor.catalog import context_bytes, gguf_header, updates
 from modelharbor.catalog.models import Artifact, ArtifactFile
 from modelharbor.sources import gguf_roles
 from modelharbor.sources.base import (
@@ -52,6 +52,7 @@ class Context(NamedTuple):
 
     length: int = NONE
     bytes_per_token: int = NONE
+    header: gguf_header.Header | None = None   # of a GGUF file, kept apart (gguf_header.py)
 
 
 def of_config(config: Any) -> int | None:
@@ -121,7 +122,8 @@ def read(source: Source, art: Artifact) -> Context | None:
     if _is_gguf(f):
         meta = gguf.metadata(data)
         return Context(_valid(meta.own().get("context_length")) or NONE,
-                       context_bytes.of_gguf(meta) or NONE)
+                       context_bytes.of_gguf(meta) or NONE,
+                       gguf_header.of_start(data))
     try:
         config = json.loads(data)
     except ValueError:
@@ -177,6 +179,8 @@ def fill(session: Session, source: Source, later: dict[int, float],
                 Artifact.repo == art.repo).values(
                     context_length=found.length,
                     context_bytes_per_token=found.bytes_per_token))
+            if found.header is not None and (f := _file(art)) is not None and f.sha256:
+                gguf_header.keep(session, {f.sha256.lower(): found.header})
             done += 1
         session.commit()
         later.pop(id_, None)

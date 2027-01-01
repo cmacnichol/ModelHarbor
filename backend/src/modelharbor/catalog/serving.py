@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, object_session
 
 from modelharbor.agent.spec import VIEWS_ROOT
 from modelharbor.agent.transfer import TransferError, checked_relative
-from modelharbor.catalog import artifact_type, engine_support
+from modelharbor.catalog import artifact_type, engine_support, on_demand
 from modelharbor.catalog.models import (
     Artifact,
     ArtifactFile,
@@ -57,9 +57,13 @@ class Part:
     path: str
     bytes: int
 
-    def entry(self) -> dict:
+    def entry(self, session: Session) -> dict:
+        """`on_demand_bytes`: of `bytes`, those of a table llama.cpp reads from the file as
+        needed. Left out when there are none or it is not known."""
+        less = on_demand.of_part(session, self.artifact, self.path)
         return {"alias": self.artifact.alias, "revision": self.artifact.exact_revision,
-                "bytes": self.bytes}
+                "bytes": self.bytes,
+                **({"on_demand_bytes": less} if less and less <= self.bytes else {})}
 
 
 @dataclass(frozen=True)
@@ -91,7 +95,7 @@ class Model:
             if not listed(part.artifact):
                 continue
             path = files(session, tier, {"draft": part}, changing)
-            drafts.append(part.entry() | {
+            drafts.append(part.entry(session) | {
                 "engines": bundled_engines(self.artifact) if part.artifact is self.artifact
                 else draft_engines(part.artifact, self.artifact),
                 # Its own: they decide whether it may run on the engine its model gets.
@@ -101,7 +105,7 @@ class Model:
                 # files: the model's number is the only one read from them.
                 **({} if part.artifact is self.artifact else _context_bytes(part.artifact)),
                 **({"file": path["draft"]} if path is not None else {})})
-        return self.required["model"].entry() | {
+        return self.required["model"].entry(session) | {
             "format": self.artifact.format, "engines": engine_types(self.artifact),
             "suggested_engines": engine_support.suggested(self.artifact),
             "incompatible_engines": engine_support.incompatible(self.artifact),
@@ -113,7 +117,7 @@ class Model:
             **_context_bytes(self.artifact),
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
-            "dependencies": [part.entry() | {"role": role}
+            "dependencies": [part.entry(session) | {"role": role}
                              for role, part in self.required.items() if role != "model"],
             "drafts": drafts,
         }

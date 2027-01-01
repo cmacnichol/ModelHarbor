@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 from modelharbor.agent import gguf
 from modelharbor.sources.engine_hint import engines_for
@@ -63,6 +63,12 @@ class TableInfo(FileInfo):
 
     total_bytes: int = 0   # the variant with this table
     fit: str | None = ""   # the fit badge of the variant with this table
+    on_demand_bytes: int = 0   # as the variant's
+
+    @computed_field
+    def memory_bytes(self) -> int:
+        """`total_bytes` without `on_demand_bytes`."""
+        return self.total_bytes - self.on_demand_bytes
 
 
 Reads = Literal["images", "sound"]
@@ -106,7 +112,11 @@ class VariantInfo(BaseModel):
     format: str
     quantization: str | None
     total_bytes: int
-    fit: str | None     # None: the size does not tell the memory it needs (a video model)
+    # Of `total_bytes`, a per-layer embedding table that llama.cpp reads from the file as it is
+    # needed and does not keep in memory (catalog/on_demand.py); 0 when none is known.
+    on_demand_bytes: int = 0
+    # By `memory_bytes`. None: the size does not tell the memory it needs (a video model).
+    fit: str | None
     files: list[FileInfo]
     dependencies: list[FileInfo]
     include: list[str]
@@ -124,6 +134,9 @@ class VariantInfo(BaseModel):
     # Model files that are not parts of one numbered set, when there are several (issue 457);
     # else 0. Parts of one model or different models: the page says so before a download.
     separate_files: int = 0
+    # The architecture the source names for the repository's GGUF files: of one of them, so a
+    # hint. None for other formats and when it names none.
+    architecture: str | None = None
     # The engines the repository says it is for (sources/engine_hint.py), by the registry's
     # names; empty: it names none, and a new entry starts with the format's default.
     engines: list[str] = []
@@ -133,6 +146,11 @@ class VariantInfo(BaseModel):
     # The separate model files a Download of this variant brings beyond those its entry in the
     # library has (catalog/updates.added_by_download); empty without an entry. Set by the API.
     library_lacks: list[OtherFile] = []
+
+    @computed_field
+    def memory_bytes(self) -> int:
+        """`total_bytes` without `on_demand_bytes`: what `fit` and the best fit go by."""
+        return self.total_bytes - self.on_demand_bytes
 
     def with_projector(self, path: str) -> VariantInfo:
         """This variant with the projector at `path` in place of the chosen one. KeyError
@@ -173,7 +191,8 @@ class VariantInfo(BaseModel):
         return self.model_copy(update={
             "dependencies": [*self.dependencies, chosen], "tables": [],
             "suggested_table": None, "include": sorted({*self.include, path}),
-            "total_bytes": table.total_bytes, "fit": table.fit})
+            "total_bytes": table.total_bytes, "on_demand_bytes": table.on_demand_bytes,
+            "fit": table.fit})
 
 
 def fit_candidates(variants: list[VariantInfo]) -> list[VariantInfo]:
@@ -306,6 +325,13 @@ class Source(Protocol):
         """The first `limit` bytes of a file at a commit, and no more; None when the source
         has no such file or commit. Optional: without it no context length is read
         (`catalog/context_length.py`)."""
+        ...
+
+    def file_rest(self, repo: str, revision: str, path: str, start: int,
+                  limit: int) -> Iterator[bytes]:
+        """What follows the first `start` bytes of a file at a commit, up to byte `limit`, in
+        pieces as they come: it ends when the caller stops. Optional: without it the headers
+        of large GGUF files are not read (`catalog/gguf_header.py`)."""
         ...
 
     def base_models(self, repo: str) -> list[str]:

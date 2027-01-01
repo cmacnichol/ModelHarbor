@@ -1091,6 +1091,13 @@ The `engines` of a model and of each draft is the hint from "Engine support", be
 - **A draft** has a cache of its own, to be counted beside its model's. A draft in its model's own files has no number, and neither has a DFlash draft.
 - A Berth that does not know the field ignores it; using it is [Berth issue 206](https://github.com/cmacnichol/Berth/issues/206).
 
+**Bytes read on demand** (issue 377). A model, a dependency or a draft may have `on_demand_bytes`: how many of its `bytes` belong to a table that llama.cpp reads from the file as needed and does not keep in memory, by the rule of [Size in memory](model-browser.md#size-in-memory). A whole number above 0 and never more than `bytes`, which stays the size on disk.
+
+- **It holds for `llama-server` only**, from v0.7.0 on Apple silicon, and only while its lazy reading is on. The front door checks that; ModelHarbor does not know the version or the options.
+- **It is left out when there is none or it is not known**, and the model is listed all the same. Every doubt leaves it out, so that no front door reserves too little.
+- **Where it is read.** From the file's header at the source, and only for a model with a file over 4 GiB. The architecture comes from the read that gives the context length. Only the four architectures of the rule are read further, on a worker pass, for at most 5 artifacts. What a model page read already is not read again. A local artifact has it only when the same file was read for another one. A failed read is tried again after 6 hours, as above.
+- A Berth that does not know the field ignores it; using it is [Berth issue 227](https://github.com/cmacnichol/Berth/issues/227).
+
 ### Views for builds oMLX cannot reach
 
 Built 2026-12-23 (issue 268, step 3). A **view** is a folder `mlx-views/<name>` in the serving tier's model folder that holds one symbolic link for each file of one build. oMLX's whole model list fails while it sees a view whose files are gone (seen on macOS), so the order of the steps below matters.

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
 from modelharbor.api.settings import HardwareDep
-from modelharbor.catalog import updates
+from modelharbor.catalog import on_demand, updates
 from modelharbor.catalog.registry import pick_entry
 from modelharbor.config import Settings
 from modelharbor.db import get_session
@@ -80,6 +80,7 @@ def detail(repo: str, src: SourceDep, hw: HardwareDep, session: SessionDep,
            revision: str | None = None) -> ModelDetail:
     with reading_source():
         found = read_model(src, repo, revision, hw.memory_budget_gb)
+    found = on_demand.with_memory(session, src, found, hw.memory_budget_gb)
     variants = [v.model_copy(update={
         "library_format": updates.library_format(session, v, found.variants),
         "library_lacks": _library_lacks(session, v, found)})

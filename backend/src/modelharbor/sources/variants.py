@@ -272,6 +272,14 @@ def numbered_part(path: str) -> tuple[str, int, int] | None:
     return (m[1], int(m[2]), int(m[3])) if m else None
 
 
+def numbered_set(path: str, paths: Iterable[str]) -> list[str]:
+    """The GGUF files of `paths` that are parts of one numbered set with `path`, in order; a
+    file outside any set is alone."""
+    if not (own := _PART.match(path)):
+        return [path]
+    return sorted(p for p in paths if (m := _PART.match(p)) and (m[1], m[3]) == (own[1], own[3]))
+
+
 def split_files(paths: Iterable[str]) -> set[str]:
     """Of one build's files, those that make it a split build: its ``-main`` file, or its
     numbered set without the last part. Empty for a complete build."""

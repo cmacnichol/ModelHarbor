@@ -9,11 +9,13 @@ export interface TableLike {
   size: number | null;
   sha256: string | null;
   total_bytes: number; // the variant with this table
+  memory_bytes?: number; // the same in memory
   fit: Fit;
 }
 
 export interface TabledVariant {
   total_bytes: number;
+  memory_bytes?: number;
   fit: Fit;
   dependencies: { path: string; size: number | null; sha256: string | null }[];
   include: string[];
@@ -40,6 +42,7 @@ export function withTable<V extends TabledVariant>(v: V, path: string | null): V
   return {
     ...v,
     total_bytes: table.total_bytes,
+    memory_bytes: table.memory_bytes,
     fit: table.fit,
     dependencies: [...v.dependencies, { path: table.path, size: table.size, sha256: table.sha256 }],
     include: [...v.include, table.path].sort(),

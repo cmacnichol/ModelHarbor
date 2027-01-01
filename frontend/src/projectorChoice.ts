@@ -16,12 +16,13 @@ export interface ProjectorLike {
 export interface ProjectedVariant {
   revision?: string | null;
   total_bytes: number;
+  memory_bytes?: number;
   fit: Fit;
   dependencies: { path: string; size: number | null; sha256: string | null }[];
   include: string[];
   projectors?: ProjectorLike[];
   projector?: string | null; // the one in `dependencies`
-  tables?: { path: string; size: number | null; sha256: string | null; total_bytes: number; fit: Fit }[];
+  tables?: { path: string; size: number | null; sha256: string | null; total_bytes: number; memory_bytes?: number; fit: Fit }[];
 }
 
 // This variant's registry entry, as far as its lock goes.
@@ -34,6 +35,12 @@ const FITS = ["fits", "tight", "too-large"];
 // No verdict on one of them is no verdict on both together.
 const worse = (a: Fit, b: Fit): Fit =>
   a === null || b === null ? null : FITS.indexOf(a) > FITS.indexOf(b) ? a : b;
+
+// Both sizes with `more` bytes: a projector is kept in memory whole.
+const larger = (v: { total_bytes: number; memory_bytes?: number }, more: number) => ({
+  total_bytes: v.total_bytes + more,
+  ...(v.memory_bytes === undefined ? {} : { memory_bytes: v.memory_bytes + more }),
+});
 
 const isProjector = (path: string): boolean => {
   const name = (path.split("/").pop() ?? "").toLowerCase();
@@ -68,7 +75,7 @@ export function withProjector<V extends ProjectedVariant>(v: V, path: string | n
   return {
     ...v,
     projector: next.path,
-    total_bytes: v.total_bytes + more,
+    ...larger(v, more),
     fit: next.fit,
     dependencies: [
       ...v.dependencies.filter((d) => d !== old),
@@ -76,7 +83,7 @@ export function withProjector<V extends ProjectedVariant>(v: V, path: string | n
     ],
     include: [...v.include.filter((p) => p !== old?.path), next.path].sort(),
     // The fit of a table together with a projector is not known here: the worse one.
-    tables: v.tables?.map((t) => ({ ...t, total_bytes: t.total_bytes + more, fit: worse(t.fit, next.fit) })),
+    tables: v.tables?.map((t) => ({ ...t, ...larger(t, more), fit: worse(t.fit, next.fit) })),
   };
 }
 

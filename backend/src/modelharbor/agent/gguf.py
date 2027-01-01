@@ -43,7 +43,7 @@ import re
 import stat
 import struct
 import unicodedata
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -74,6 +74,8 @@ _VERSIONS = (2, 3)          # v1 used 32-bit counts; a big-endian file reads as 
 _KEY_MAX = 65535            # the specification's bound on a key's length
 _ARRAY_DEPTH = 2            # arrays of arrays are allowed; deeper nesting is refused
 _KEEP_BYTES = 4 * NAME_MAX  # at most this much of a kept string is decoded
+# The tensor some engines read from the file as needed (catalog/on_demand.py).
+TABLE = "per_layer_token_embd.weight"
 KEEP_ITEMS = 1024           # a longer list is a vocabulary's, not one number for each layer
 
 # The fewest bytes each part takes: the fixed header (magic, version, tensor count, key-value
@@ -82,6 +84,8 @@ KEEP_ITEMS = 1024           # a longer list is a vocabulary's, not one number fo
 # type 4, offset 8).
 _HEADER = struct.Struct("<4sIQQ")
 _KV_MIN, _ARRAY_MIN, _STRING_MIN, _TENSOR_INFO_MIN = 13, 12, 8, 24
+_DIMS_MAX = 4               # of a tensor
+_ALIGNMENT = 32             # of the tensor data, when the file names no other
 _NO_TENSORS = 2**64         # `room` past the metadata when a file declares no tensors
 
 # GGUFValueType: fixed-size types and their sizes; 8 is a string, 9 an array.
@@ -437,11 +441,11 @@ def _metadata(r: _Reader, out: Metadata) -> _Steps:
     magic, version, _, count = _HEADER.unpack_from(r.data, 0)
     r.pos = _HEADER.size
     if magic != _MAGIC or version not in _VERSIONS:
-        return
+        raise _Bad
     for _ in range(count):
         n = yield from r.num(_U64)
         if n > _KEY_MAX:
-            return
+            raise _Bad
         yield from r.wait(n)
         key = bytes(r.data[r.pos:r.pos + n]).decode("ascii", errors="replace")
         r.pos += n
@@ -449,6 +453,61 @@ def _metadata(r: _Reader, out: Metadata) -> _Steps:
         vtype = yield from r.num(_U32)
         out.values[key] = yield from r.kept(vtype)
     out.settled = True
+
+
+def table_bytes(chunks: Iterable[bytes], size: int) -> int:
+    """The bytes that `TABLE` takes in a GGUF file of `size` bytes, by the offsets in its
+    tensor list, so that no type of tensor has to be known. `chunks` is the file from its
+    first byte; no more of them is taken than the list needs, and none past `HEADER_LIMIT`.
+    0 when it has no such tensor, and when the list cannot be read or makes no sense. Raises
+    EOFError when `chunks` end before the list does."""
+    steps = _table(size)
+    try:
+        need, _ = next(steps)
+        for chunk in chunks:
+            if need > min(size, HEADER_LIMIT):
+                return 0
+            if chunk:
+                need, _ = steps.send(chunk)
+        if need > min(size, HEADER_LIMIT):
+            return 0
+        raise EOFError("the file ended within its header")
+    except StopIteration as done:
+        return int(done.value)
+    except _ERRORS:
+        return 0
+    finally:
+        steps.close()
+
+
+def _table(size: int) -> _Steps:
+    r, meta = _Reader(), Metadata()
+    yield from _metadata(r, meta)
+    (_, _, count, _) = _HEADER.unpack_from(r.data, 0)
+    yield from r.wait(count * _TENSOR_INFO_MIN)
+    offsets: list[int] = []
+    at = None
+    for i in range(count):
+        r.rest = _TENSOR_INFO_MIN * (count - 1 - i)
+        name = yield from r.string(keep=len(TABLE) + 1)
+        dims = yield from r.num(_U32)
+        if dims > _DIMS_MAX:
+            raise _Bad
+        yield from r.skip(8 * dims + _U32.size)     # the dimensions and the type
+        offsets.append((yield from r.num(_U64)))
+        if name == TABLE:
+            if at is not None:
+                raise _Bad
+            at = offsets[-1]
+    if at is None:
+        return 0
+    align = meta.values.get("general.alignment", _ALIGNMENT)
+    if type(align) is not int or align <= 0:
+        raise _Bad
+    end = size - -(-r.pos // align) * align     # of the tensor data, which starts aligned
+    if max(offsets) > end or offsets.count(at) > 1:
+        raise _Bad
+    return min((o for o in offsets if o > at), default=end) - at
 
 
 def _encoders(has: set[str]) -> _Steps:

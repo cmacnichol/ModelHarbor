@@ -808,6 +808,20 @@ class Scan(Base):
     agent: Mapped[Agent | None] = relationship(foreign_keys=[agent_id])
 
 
+class GgufHeader(Base):
+    """What the header of one GGUF file says, kept for good by the file's own hash, so that no
+    file is read twice, whatever repository or artifact has it (catalog/gguf_header.py)."""
+
+    __tablename__ = "gguf_header"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # `general.architecture`. Empty: the file names none, as the later parts of a numbered set.
+    architecture: Mapped[str | None] = mapped_column(String(100))
+    # The size of its per-layer embedding table. 0: it has none, or its tensor list makes no
+    # sense. Empty: that list was not read.
+    table_bytes: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class FoundModel(Base):
     """One variant's files on a tier that no copy record covers, as a scan reported them."""
 
