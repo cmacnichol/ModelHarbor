@@ -21,6 +21,7 @@ from modelharbor.catalog.models import (
     CopyState,
     Dependency,
     DependencyKind,
+    EngineStatus,
     JobState,
     Tier,
     TransferJob,
@@ -467,3 +468,28 @@ def test_library_author_and_dates(library: Library) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     expect(header).to_be_hidden()
     expect(facts.filter(has_text="Repository author")).to_be_visible()
+
+
+def test_a_codec_is_linked_after_the_warning_and_unlinked(library: Library) -> None:
+    """Issue 471: the front door here has never said which roles it knows."""
+    page, client, *_ = library
+    with new_session() as session:
+        for alias, kind, file in (("talker", "speech", "talker-q8_0.gguf"),
+                                  ("codec", "speech", "qwen3-tts-tokenizer-12hz.gguf")):
+            art = Artifact(alias=alias, repo=f"org/{alias}", format="gguf", revision="a" * 40,
+                           model_type=kind, total_bytes=10)
+            art.files.append(ArtifactFile(path=file, size=10, sha256="a" * 64))
+            session.add(art)
+        session.add(EngineStatus(engine="berth", type="berth", reachable=True, seen=utcnow()))
+        session.commit()
+    page.goto("http://testserver/#library")
+    page.get_by_role("button", name="talker", exact=True).click()
+    panel = page.get_by_role("complementary", name="Inspector")
+    choice = panel.get_by_role("combobox", name="codec to link to talker")
+    expect(panel.get_by_text("Before you link: the front door has not said")).to_be_visible()
+    choice.select_option(label="codec")
+    panel.get_by_role("button", name="Link codec anyway").click()
+    expect(panel.get_by_text("Served with the codec codec")).to_be_visible()
+    expect(panel.get_by_text("Not offered to the front door: talker is served")).to_be_visible()
+    panel.get_by_role("button", name="Unlink codec").click()
+    expect(choice).to_be_visible()
