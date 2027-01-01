@@ -67,7 +67,8 @@ def _prepare(client, token, alias, roles=None, draft=None):
 @pytest.mark.parametrize("text, known", [
     (None, BASE_ROLES), ("", BASE_ROLES), (",", BASE_ROLES), ("nope", BASE_ROLES),
     ("PLE", BASE_ROLES), ("model,mmproj,draft", BASE_ROLES),
-    (NEW, ROLES), ("ple, draft,nope,mmproj,model", ROLES),
+    (NEW, BASE_ROLES | {"ple"}), ("ple, draft,nope,mmproj,model", BASE_ROLES | {"ple"}),
+    (NEW + ",codec,voice", ROLES),
     ("model,ple", {"model", "ple"}),
 ])
 def test_left_out_means_the_first_three_roles_and_unknown_words_are_ignored(text, known):

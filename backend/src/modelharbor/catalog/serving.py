@@ -38,9 +38,9 @@ OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX lo
 # The roles of the hook contract. A front door says which it knows with each question; one that
 # says nothing knows the first three, and a model that needs another is not offered to it.
 BASE_ROLES = frozenset({"model", "mmproj", "draft"})
-ROLES = BASE_ROLES | {"ple"}
-# What a file in the model's own lock that has a role of its own is called in a reason.
-_CALLED = {"mmproj": "projector", "ple": "companion table"}
+ROLES = BASE_ROLES | {"ple", "codec", "voice"}
+# What a file in such a role is called in a reason.
+_CALLED = {"mmproj": "projector", "ple": "companion table", "codec": "codec"}
 
 
 def known_roles(text: str | None) -> frozenset[str]:
@@ -68,6 +68,7 @@ class Model:
     drafts: tuple[Part, ...] = ()      # every matching draft; the front door picks one
     unavailable: str | None = None     # why a required part cannot be made ready
     withheld: dict[str, str] = field(default_factory=dict)  # unlisted drafts: alias → reason
+    voice: Part | None = None          # optional: named only where its copy is, never waited for
 
     def parts(self, draft: str | None) -> dict[str, Part]:
         """The roles of one load: the required ones and, when asked for, the draft with
@@ -83,8 +84,20 @@ class Model:
             raise MoveError(f"{draft!r} is not a draft that matches {self.artifact.label}")
         return self.required | {"draft": match}
 
+    def voice_file(self, session: Session, tier: Tier, changing: set[int]) -> dict[str, str]:
+        """The voice file's path by its role, or nothing when it is not on the tier."""
+        if self.voice is None:
+            return {}
+        try:
+            return files(session, tier, {"voice": self.voice}, changing) or {}
+        except MoveError:
+            return {}
+
     def inventory(self, session: Session, tier: Tier, changing: set[int]) -> dict:
         found = None if self.unavailable else files(session, tier, self.required, changing)
+        needs = self.required
+        if found is not None and (voice := self.voice_file(session, tier, changing)):
+            found, needs = found | voice, needs | {"voice": self.voice}
         drafts = []
         for part in self.drafts:
             if not listed(part.artifact):
@@ -113,7 +126,7 @@ class Model:
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
             "dependencies": [part.entry() | {"role": role}
-                             for role, part in self.required.items() if role != "model"],
+                             for role, part in needs.items() if role != "model"],
             "drafts": drafts,
         }
 
@@ -441,6 +454,20 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> tuple[list[Part], dict[str
     return out, hidden
 
 
+def _voice(artifact: Artifact, tier: Tier) -> Part | None:
+    """The linked voice file, when it can be named. No reason is kept: the model is served
+    without it all the same."""
+    dep = next((d.requires for d in artifact.dependencies
+                if d.kind == DependencyKind.voice), None)
+    if dep is None or not available(dep, tier):
+        return None
+    try:
+        path = _primary(dep, Role.voice, dependency=True)
+    except MoveError:
+        return None
+    return Part(dep, path, dep.total_bytes or 0) if path else None
+
+
 def describe(artifact: Artifact, tier: Tier, settings: Settings,
              roles: frozenset[str] = BASE_ROLES) -> Model:
     """`artifact` as a front door that knows `roles` may load it from `tier`. Raises MoveError
@@ -474,11 +501,16 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings, roles: frozen
             dep = link.requires
             if link.kind == DependencyKind.draft or dep.id in seen:
                 continue
+            if link.kind == DependencyKind.voice:
+                continue   # optional: `_voice`
             role = "mmproj" if link.kind == DependencyKind.projector else link.kind.value
             if role in needs:
                 raise MoveError(f"more than one required {role} for {artifact.label}")
             path = next((f.path for f in dep.files if role == "mmproj"
-                         and _is_projector(f.path)), None) or _primary(dep, dependency=True)
+                         and _is_projector(f.path)), None) or _primary(
+                             dep, Role.codec if role == "codec" else Role.model, dependency=True)
+            if role == "codec" and not path:
+                raise MoveError(f"{dep.label} has no codec file in its lock")
             needs[role] = Part(dep, path, dep.total_bytes or 0)
             if _gone(dep) if automatic else not available(dep, tier):
                 unavailable = unavailable or (
@@ -512,4 +544,4 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings, roles: frozen
     drafts = [p for p in drafts if p.artifact.alias not in hidden]
     model = Part(artifact, primary, max(0, (artifact.total_bytes or 0) - own))
     return Model(artifact, {"model": model} | needs, tuple(drafts), unavailable,
-                 unnamed | hidden)
+                 unnamed | hidden, _voice(artifact, tier) if "voice" in roles else None)

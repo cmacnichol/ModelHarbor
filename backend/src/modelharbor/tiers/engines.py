@@ -368,7 +368,7 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
     # Every front door has answered this read, so none of these is missed when `released`.
     use = [u for u in front_door_use(session) if not (released and u[1].kind == "loaded")]
     held: dict[str, set[int]] = {}   # what each front door has loaded, by this read
-    past: dict[int, list[InUse]] = {}   # what was loaded past it
+    past: dict[int, list[InUse]] = {}   # what was loaded past them, or beside them
     # Front doors first: what one has loaded decides what an engine behind it adds.
     for report in sorted(parsed, key=lambda r: r.type != FRONT_DOOR):
         if not report.reachable:
@@ -391,6 +391,8 @@ def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
             elif (art.alias == alias or art.id in shared) and (
                     art.id not in held.get(report.front_door or "", ())):
                 return f"{report.name} has {art.alias} loaded"
+            elif art.id not in held.get(report.front_door or "", ()):
+                past.setdefault(art.id, []).append(InUse("loaded", report.name))
         for w in report.workloads:
             use.extend(workload_use(session, w["name"], w["alias"], w["draft"]))
         for engine in report.behind or ():

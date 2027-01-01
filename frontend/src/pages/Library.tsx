@@ -20,6 +20,7 @@ import RevisionHistory from "../components/RevisionHistory";
 import NoteEditor from "../components/NoteEditor";
 import ProjectorChoice from "../components/ProjectorChoice";
 import SetAutomatic from "../components/SetAutomatic";
+import SpeechFiles from "../components/SpeechFiles";
 import SplashDraft from "../components/SplashDraft";
 import TagEditor from "../components/TagEditor";
 import { modelHref } from "../components/RemoveModel";
@@ -444,6 +445,7 @@ export default function Library({ visible, feed, onAddress }: {
           <SplashDraft key={`draft-${a.id}`} artifact={a} onDone={load} />
         )}
         <DraftLinks key={`links-${a.id}`} artifact={a} onChanged={load} />
+        <SpeechFiles key={`speech-${a.id}`} artifact={a} onChanged={load} />
         <RevisionHistory key={a.id} artifact={a} />
         <h3>Copies</h3>
         <div className="tier-cell">

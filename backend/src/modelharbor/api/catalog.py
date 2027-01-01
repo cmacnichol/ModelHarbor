@@ -21,6 +21,7 @@ from modelharbor.catalog import (
     library_dates,
     limits,
     serving,
+    speech_files,
     updates,
 )
 from modelharbor.catalog import tags as tagging
@@ -35,6 +36,7 @@ from modelharbor.catalog.models import (
     ArtifactFile,
     Copy,
     CopyState,
+    DependencyKind,
     JobState,
     RevisionEvent,
     Tier,
@@ -700,6 +702,94 @@ def unlink_draft(artifact_id: int, draft_id: int, session: SessionDep,
     """Take the link away. Both keep their copies and assignments."""
     try:
         draft_links.unlink(session, _artifact(session, artifact_id), draft_id)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    session.commit()
+    return _reread(session, cfg, artifact_id)
+
+
+class SpeechFileRef(DraftRef):
+    named: bool  # its file is named as one of this kind; false: it may be another model
+
+
+class SpeechFileOut(BaseModel):
+    """The codec or the voice file of a model, and what could be linked as one."""
+
+    kind: Literal["codec", "voice"]
+    linked: DraftRef | None
+    candidates: list[SpeechFileRef]  # empty while one is linked
+    # What linking one would take away, to be said before: the front door does not know the role.
+    warning: str | None
+
+
+class SpeechFileIn(BaseModel):
+    file_id: int
+    kind: Literal["codec", "voice"]
+    anyway: bool = False  # link it although `warning` says what that takes away
+    source: Literal["api", "mcp"] = "api"
+
+
+def _speech_warning(session: Session, art: Artifact, kind: DependencyKind) -> str | None:
+    roles = _front_door_roles(session) if _offered_from(session) is not None else None
+    return speech_files.warning(art, kind, roles)
+
+
+@router.get("/artifacts/{artifact_id}/speech-files", response_model=list[SpeechFileOut])
+def model_speech_files(artifact_id: int, session: SessionDep) -> list[SpeechFileOut]:
+    """The codec and the voice file of a speech model, and those that could be linked to it."""
+    art = _artifact(session, artifact_id)
+    out = []
+    for kind in speech_files.KINDS:
+        has = speech_files.linked(art, kind)
+        out.append(SpeechFileOut(
+            kind=kind.value, linked=_ref(has) if has else None,
+            candidates=[SpeechFileRef(id=c.artifact.id, label=c.artifact.label, named=c.named)
+                        for c in speech_files.candidates(session, art, kind)],
+            warning=None if has else _speech_warning(session, art, kind)))
+    return out
+
+
+@router.post("/artifacts/{artifact_id}/speech-files", response_model=ArtifactOut)
+def link_speech_file(artifact_id: int, body: SpeechFileIn, request: Request,
+                     session: SessionDep,
+                     cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Link a codec or a voice file to a speech model. It then follows the model's tier, and
+    the click approves the transfers that takes, as an assignment does. An MCP client's link
+    approves none: unless the user lets its move requests run, one that would change the
+    file's assignment is refused."""
+    art = _artifact(session, artifact_id)
+    file = _artifact(session, body.file_id)
+    kind = DependencyKind(body.kind)
+    had, before = speech_files.linked(art, kind), file.assigned_tier_id
+    try:
+        speech_files.link(session, art, file, kind)
+    except draft_links.LinkError as e:
+        raise HTTPException(e.status, e.detail) from e
+    if had is None and not body.anyway and (
+            why := _speech_warning(session, art, kind)) is not None:
+        session.rollback()
+        raise HTTPException(409, f"nothing was linked: {why}. Send `anyway` to link it all "
+                            "the same")
+    session.flush()
+    if (body.source == "mcp" and file.assigned_tier_id != before
+            and auto.load(session).requests.mcp != "auto"):
+        to = file.assigned_tier.name if file.assigned_tier else "automatic placement"
+        session.rollback()
+        raise HTTPException(409, f"nothing was linked: {file.label} would follow {art.label} to "
+                            f"{to}, which the user has to approve: the user links it in the "
+                            "Library")
+    session.commit()
+    reconcile(session, cfg.policy.idle_days)
+    wake(request)
+    return _reread(session, cfg, artifact_id)
+
+
+@router.delete("/artifacts/{artifact_id}/speech-files/{file_id}", response_model=ArtifactOut)
+def unlink_speech_file(artifact_id: int, file_id: int, session: SessionDep,
+                       cfg: Annotated[Settings, Depends(deps.settings)]) -> ArtifactOut:
+    """Take the link away. Both keep their copies and assignments."""
+    try:
+        speech_files.unlink(session, _artifact(session, artifact_id), file_id)
     except draft_links.LinkError as e:
         raise HTTPException(e.status, e.detail) from e
     session.commit()

@@ -839,14 +839,20 @@ def serving_prepare(body: PrepareIn, agent: AgentDep, session: SessionDep, cfg: 
         if art.role == "draft":
             raise moves.MoveError(f"{body.alias!r} is a draft: it is served with its model, "
                                   "not on its own")
-        parts = serving.describe(art, tier, cfg, known).parts(body.draft)
+        model = serving.describe(art, tier, cfg, known)
+        parts = model.parts(body.draft)
         members = serving.members(art, parts)
 
         def ready() -> Response | None:
-            files = serving.files(session, tier, parts, dispatch.changing(session, tier))
-            return None if files is None else JSONResponse({
-                "state": "ready", "tier": tier.name, "files": files,
-                "revisions": {k: p.artifact.exact_revision for k, p in parts.items()}})
+            changing = dispatch.changing(session, tier)
+            files = serving.files(session, tier, parts, changing)
+            if files is None:
+                return None
+            voice = model.voice_file(session, tier, changing)   # never waited for
+            named = parts | ({"voice": model.voice} if voice else {})
+            return JSONResponse({
+                "state": "ready", "tier": tier.name, "files": files | voice,
+                "revisions": {k: p.artifact.exact_revision for k, p in named.items()}})
 
         def preparing(missing: set[int], unload: bool = False) -> Response:
             needed = moves.request_members(session, art, members)

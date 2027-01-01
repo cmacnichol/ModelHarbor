@@ -12,7 +12,9 @@ model must not approve a transfer. Every download it asks for goes through
 and fetches nothing. It withdraws only a request made over MCP that still waits for the user,
 which the service checks. On a model it changes only the engine settings (Allowed, Denied, Not
 set), the note and the tags, and it sets Hold revision and Protected but never clears either
-(issues 400 and 401). It never replaces a note or tags that the user does not let it read. It
+(issues 400 and 401). It links a codec or voice file to a speech model and takes the link
+away; a link that would change where the file lives is the user's to make, unless the user
+lets MCP move requests run. It never replaces a note or tags that the user does not let it read. It
 reports usage with source "mcp", which the service refuses unless the user turned it on. It has
 no tool that removes a model or a copy or approves anything, and a request cannot express a
 removal: only the user removes a model, in the Library.
@@ -69,9 +71,9 @@ INSTRUCTIONS = (
     "a request you made by mistake while it still waits. Use search_models and "
     "get_source_model to find a model on the source, then "
     "request_download to ask for it. set_engine_support records which engines a model works "
-    "with. set_note, set_tags, rename_tag, delete_tag, hold_revision and protect_model write "
-    "what is otherwise the user's to write. Use these and set_engine_support only when the "
-    "user asked for it. "
+    "with. set_note, set_tags, rename_tag, delete_tag, hold_revision, protect_model, "
+    "link_speech_file and unlink_speech_file write what is otherwise the user's to write. "
+    "Use these and set_engine_support only when the user asked for it. "
     "check_updates looks on the source for newer revisions. A move request may come back "
     "'pending', "
     "and a download request always comes back 'proposed': the user has to approve it in "
@@ -806,6 +808,52 @@ def build(client: httpx.Client) -> MCPServer:
                 f"{model} already has a {field.rstrip('s')} that the user does not let MCP "
                 "clients read (Settings), so it is not replaced. Tell the user.")
         return a
+
+    @server.tool()
+    def list_speech_files(model: str) -> list[dict]:
+        """The codec and the voice file linked to a speech model, and what could be linked. A
+        codec turns the model's output into sound; a voice file is optional. Read-only.
+
+        model: the alias from list_models. Returns one entry for each `kind` (codec, voice):
+        `linked` (an alias or None), `candidates` (aliases; `named` is false when the file's
+        name does not say that it is of this kind) and `warning`, what linking one would take
+        away now: tell the user before you link."""
+        return [{"kind": r["kind"], "linked": r["linked"] and r["linked"]["label"],
+                 "candidates": [{"alias": c["label"], "named": c["named"]}
+                                for c in r["candidates"]], "warning": r["warning"]}
+                for r in _check(service.get(
+                    f"/api/catalog/artifacts/{find(model)['id']}/speech-files"))]
+
+    @server.tool()
+    def link_speech_file(model: str, file: str, kind: Literal["codec", "voice"] = "codec",
+                         anyway: bool = False) -> dict:
+        """Link a codec or voice file in the library to a speech model, as the user does in the
+        Library. Use it only when the user asked for it. The file is stored once and can serve
+        several models; it then follows them, and is no longer a model of its own.
+
+        model, file: aliases from list_models. anyway: link although list_speech_files gives a
+        `warning`, such as that the front door will no longer be offered the model; send it
+        only when the user was told and agreed. Refused when the model has one of this kind
+        already, and when the link would change the tier the file is assigned to: that is the
+        user's to approve, in the Library."""
+        out = _check(service.post(
+            f"/api/catalog/artifacts/{find(model)['id']}/speech-files",
+            json={"file_id": find(file)["id"], "kind": kind, "anyway": anyway,
+                  "source": "mcp"},
+            unsure="It may have been linked all the same: look at list_speech_files."))
+        return {"alias": out["label"], "dependencies": out["dependencies"]}
+
+    @server.tool()
+    def unlink_speech_file(model: str, file: str) -> dict:
+        """Take the link between a speech model and its codec or voice file away. Moves and
+        removes nothing. Use it only when the user asked for it. Refused while the model is
+        loaded.
+
+        model, file: aliases from list_models."""
+        out = _check(service.delete(
+            f"/api/catalog/artifacts/{find(model)['id']}/speech-files/{find(file)['id']}", {},
+            unsure="It may have been unlinked all the same: look at list_speech_files."))
+        return {"alias": out["label"], "dependencies": out["dependencies"]}
 
     @server.tool()
     def set_note(model: str, note: str) -> dict:
