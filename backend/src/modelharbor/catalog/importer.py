@@ -329,7 +329,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             )
         if other_model:   # the alias was given to another model: the marks were not about it
             art.incompatible_engines = art.compatible_engines = None
-            art.context_length = None
+            art.context_length = art.context_bytes_per_token = None
         if art.repo != entry["repo"]:   # another repository: its type is not known yet
             art.model_type = None
         art.repo = entry["repo"]
@@ -375,7 +375,8 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
                                        f"not taken from the lock: {', '.join(sorted(dropped))}")
             if changed or _lock(art.files) != {
                     (f["path"], f.get("size") or 0, f.get("sha256")) for f in files}:
-                art.context_length = None   # it was read from other files
+                # They were read from other files.
+                art.context_length = art.context_bytes_per_token = None
             art.files.clear()
             session.flush()
             if changed:

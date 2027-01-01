@@ -273,6 +273,9 @@ class Artifact(Base):
     # at the source state it (catalog/context_length.py). 0: they were read and state none.
     # Empty: not read yet, or a local artifact, which has no source to read.
     context_length: Mapped[int | None] = mapped_column()
+    # The bytes one more token of one request takes in the KV cache, worked out from the same
+    # read (catalog/context_bytes.py). 0: read, and no number is known for such a model.
+    context_bytes_per_token: Mapped[int | None] = mapped_column()
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)

@@ -83,6 +83,9 @@ class Model:
                 # Its own: they decide whether it may run on the engine its model gets.
                 "incompatible_engines": engine_support.incompatible(part.artifact),
                 "on_serving_tier": path is not None,
+                # A cache of its own, beside its model's. Not for a draft in the model's own
+                # files: the model's number is the only one read from them.
+                **({} if part.artifact is self.artifact else _context_bytes(part.artifact)),
                 **({"file": path["draft"]} if path is not None else {})})
         return self.required["model"].entry() | {
             "format": self.artifact.format, "engines": engine_types(self.artifact),
@@ -93,12 +96,19 @@ class Model:
                if artifact_type.known(self.artifact) else {}),
             # Left out when not known: empty (not read) and 0 (none stated) alike.
             **({"context_length": length} if (length := self.artifact.context_length) else {}),
+            **_context_bytes(self.artifact),
             "on_serving_tier": found is not None,
             **({"files": found} if found is not None else {}),
             "dependencies": [part.entry() | {"role": role}
                              for role, part in self.required.items() if role != "model"],
             "drafts": drafts,
         }
+
+
+def _context_bytes(artifact: Artifact) -> dict[str, int]:
+    """The memory each token of context takes, left out when not known, as the length is."""
+    per_token = artifact.context_bytes_per_token
+    return {"context_bytes_per_token": per_token} if per_token else {}
 
 
 def members(artifact: Artifact, parts: dict[str, Part]) -> list[int]:
