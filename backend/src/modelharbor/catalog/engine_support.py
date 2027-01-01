@@ -132,7 +132,8 @@ def is_model_path(artifact: Artifact, folder: str, path: str) -> bool:
     asked, root = path.lower().strip("/"), PurePosixPath(folder.lower())
     files = [f.path for f in artifact.files]
     if artifact.format == "gguf":
-        models = [f for parts in gguf_roles.assign(files).candidates for f in parts]
+        models = [f for parts in gguf_roles.assign(files, repo=artifact.repo).candidates
+                  for f in parts]
     else:   # the model's folder, or a file directly in it
         name = build_folder(files)
         build = PurePosixPath(name or "")

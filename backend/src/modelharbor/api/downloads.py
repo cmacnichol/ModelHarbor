@@ -40,7 +40,7 @@ from modelharbor.catalog.registry import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import ModelDetail, Source, VariantInfo
-from modelharbor.sources.variants import is_projector, is_table
+from modelharbor.sources.variants import companion_tables, is_projector
 from modelharbor.tiers import dispatch, removal
 from modelharbor.tiers import jobs as jobq
 from modelharbor.tiers.store import default_tier, list_tiers
@@ -241,7 +241,7 @@ def _check_same_table(before: Artifact | None, v: VariantInfo, revision: str,
         return
     locked = {f.path for f in before.files}
     if locked and table not in locked:
-        has = next((p for p in sorted(locked) if is_table(p)), "another table")
+        has = next(iter(sorted(companion_tables(locked, before.repo))), "another table")
         raise HTTPException(409, f"{before.alias} is locked at this commit with the table "
                                  f"{has}: it is not downloaded with another table at the "
                                  "same commit")

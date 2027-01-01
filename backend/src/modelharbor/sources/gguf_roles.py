@@ -1,6 +1,6 @@
 """Which of a GGUF artifact's files is the model, and what its other files are (issue 466).
 
-The one place that decides it. Pure, and by name alone: a lock holds no GGUF header. A name
+The one place that decides it. Pure, and by names alone: a lock holds no GGUF header. A name
 that is not recognised counts as a model file, so an unknown part makes the answer "several",
 never a wrong file (docs/host-agent.md, "Which file is the model")."""
 from __future__ import annotations
@@ -13,12 +13,13 @@ from enum import StrEnum
 from modelharbor.sources.variants import (
     _PART,
     _SHARD,
+    companion_tables,
     gguf_quant,
     is_adapter,
-    is_companion_table,
     is_draft,
     is_projector,
     is_test_dump,
+    says_no_table,
     split_files,
 )
 
@@ -51,15 +52,16 @@ _LORA = re.compile(r"(?:^|[-_.])lora$|^lora[-_.]")
 _CALIBRATION = re.compile(r"^imatrix(?![a-z0-9])|[-_.]imatrix$")
 
 
-def role_of(path: str) -> Role | None:
-    """What a file is, by its name; None for one that is not GGUF."""
+def role_of(path: str, tables: Iterable[str] | None = None) -> Role | None:
+    """What a file is, by its name; None for one that is not GGUF. `tables`: the companion
+    tables among the files it belongs to, where those are known (`assign`)."""
     if not path.lower().endswith(".gguf"):
         return None
     if is_test_dump(path):
         return Role.test_dump
     if is_projector(path):
         return Role.projector
-    if is_companion_table(path):
+    if path in (companion_tables([path]) if tables is None else tables):
         return Role.table
     name = _SHARD.sub(".gguf", path.rsplit("/", 1)[-1])[:-len(".gguf")].lower()
     if is_draft(path) or _MORE_DRAFTS.match(name):
@@ -116,8 +118,11 @@ class Roles:
         return self.main is not None and bool(split_files(self.candidates[0]))
 
     def lacks(self, table: bool = False) -> str | None:
-        """Why the numbered set of `main` cannot be loaded, to follow the artifact's name: a
-        part is not there. `table`: a companion table is, which stands for the last part."""
+        """Why `main` cannot be loaded, to follow the artifact's name: its name says that it is
+        a model without its table, or a part of its numbered set is not there. `table`: a
+        companion table is, which stands for the last part."""
+        if not table and self.main and says_no_table(self.main):
+            return "is a model without its companion table, and its lock has none"
         part = _PART.match(self.main or "")
         if part is None:
             return None
@@ -129,14 +134,18 @@ class Roles:
                 "model" + ("" if gone != {count} else ", and its lock has no companion table"))
 
 
-def assign(paths: Iterable[str], need: Role = Role.model, dependency: bool = False) -> Roles:
+def assign(paths: Iterable[str], need: Role = Role.model, dependency: bool = False,
+           repo: str = "") -> Roles:
     """What each of one artifact's files is, and which of them is the one it is loaded by.
 
     `need`: the role an artifact is used in, whose files go first (a draft's own artifact).
-    `dependency`: it serves another model, so whatever it holds may be what that one needs."""
+    `dependency`: it serves another model, so whatever it holds may be what that one needs.
+    `repo`: the artifact's repository, whose name can hold a companion table's word."""
+    paths = sorted(paths)
+    tables = companion_tables(paths, repo)
     files: dict[Role, tuple[str, ...]] = {}
-    for path in sorted(paths):
-        if (role := role_of(path)) is not None:
+    for path in paths:
+        if (role := role_of(path, tables)) is not None:
             files[role] = (*files.get(role, ()), path)
     found: tuple[str, ...] = ()
     for roles in ((need,), (Role.model,), _ALONE, tuple(Role) if dependency else ()):

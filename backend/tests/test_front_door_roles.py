@@ -137,6 +137,14 @@ def test_every_split_build_of_the_two_repositories_is_offered(
     assert _ask(client, token) == {}
 
 
+def test_a_model_named_as_one_without_its_table_is_offered_with_it(env):  # noqa: F811
+    client, _, token, _ = env
+    _files(_add("m", on=("ssd",)), "no-ple-m-Q8_0.gguf", "ple-m-F16.gguf", format="gguf")
+    assert _ask(client, token) == {}
+    assert _ask(client, token, NEW)["m"]["files"] == {
+        "model": "ssd/hf/org/m/no-ple-m-Q8_0.gguf", "ple": "ssd/hf/org/m/ple-m-F16.gguf"}
+
+
 @pytest.mark.parametrize("files, reason", [
     ([MAIN, TABLE, RCO[9]], f"m has 2 companion tables ({RCO[9]}, {TABLE}), and a split build "
      "is served with one"),
@@ -146,6 +154,7 @@ def test_every_split_build_of_the_two_repositories_is_offered(
      "and its companion table"),
     # Was offered as if it were complete.
     ([MAIN], "m lacks part 2 of the 2 parts of its model, and its lock has no companion table"),
+    (["no-ple-m-Q8_0.gguf"], "m is a model without its companion table, and its lock has none"),
     (["m-Q8_0-00001-of-00003.gguf", "m-Q8_0-00003-of-00003.gguf"],
      "m lacks part 2 of the 3 parts of its model"),
     (["m-Q8_0-00001-of-00003.gguf", "m-engram-Q8_0.gguf"],     # the table is one part, not two

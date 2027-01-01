@@ -45,7 +45,7 @@ import struct
 import unicodedata
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 # At most this many bytes are read per GGUF variant. The metadata section holds the
 # tokenizer (a vocabulary of up to ~260k strings, scores, types and merges): 6-11 MB for
@@ -499,11 +499,34 @@ def checked(hint: Any) -> dict[str, Any] | None:
     return out or None
 
 
+HEADER_BYTES = _HEADER.size   # all that `tensor_count` needs
+
+
+def tensor_count(data: bytes) -> int | None:
+    """How many tensors the file that starts with `data` lists, or None when that is no
+    readable GGUF header."""
+    if len(data) < HEADER_BYTES:
+        return None
+    magic, version, tensors, _ = _HEADER.unpack_from(data, 0)
+    return tensors if magic == _MAGIC and version in _VERSIONS else None
+
+
+def read_tensor_count(path: Path, root: Path) -> int | None:
+    """`tensor_count` of a file under a tier root: its first 24 bytes, under the rules of
+    `read_hint`."""
+    return _read_safely(path, root, lambda fh, _size: tensor_count(fh.read(HEADER_BYTES)))
+
+
 def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, Any] | None:
     """Read one GGUF file's header hint: the file is opened once, read-only, and read forward
     in steps (`read_header`), at most `limit` bytes. A link that leads out of the tier root,
     anything but a regular file, and a file that cannot be read give no hint; nothing here
     fails a scan."""
+    return _read_safely(path, root, lambda fh, size: read_header(fh.read, min(limit, size)))
+
+
+def _read_safely[T](path: Path, root: Path,
+                    read: Callable[[BinaryIO, int], T | None]) -> T | None:
     try:
         real = Path(os.path.realpath(path))
         if not real.is_relative_to(Path(os.path.realpath(root))):
@@ -514,6 +537,6 @@ def read_hint(path: Path, root: Path, limit: int = HEADER_LIMIT) -> dict[str, An
             st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
                 return None
-            return read_header(fh.read, min(limit, st.st_size))
+            return read(fh, st.st_size)
     except (OSError, ValueError):
         return None

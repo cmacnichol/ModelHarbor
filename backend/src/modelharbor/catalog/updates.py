@@ -39,10 +39,10 @@ from modelharbor.sources.base import (
 from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
     build_folder,
+    companion_tables,
     has_weights,
     is_projector,
     is_sample,
-    is_table,
     is_test_dump,
     is_trunk,
     split_files,
@@ -260,7 +260,7 @@ def own_table(art: Artifact, v: VariantInfo) -> VariantInfo | None:
     include = list(art.include or [])
     if not v.tables:
         # Offered no table now, but locked with one: its table is gone from the source.
-        lost = any(is_table(p) for p in include if not _GLOB & set(p)) \
+        lost = companion_tables((p for p in include if not _GLOB & set(p)), art.repo) \
             and split_files(f.path for f in v.files)
         return None if lost else v
     mine = [t.path for t in v.tables

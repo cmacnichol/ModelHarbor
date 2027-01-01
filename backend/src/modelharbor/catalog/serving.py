@@ -27,7 +27,8 @@ from modelharbor.sources.gguf_roles import Role
 from modelharbor.sources.variants import (
     MTP_SUFFIX,
     build_folder,
-    is_strata_part,
+    is_strata_table,
+    is_trunk,
     projector_order,
 )
 from modelharbor.tiers import dispatch, roots, views
@@ -222,7 +223,8 @@ def _companion_table(artifact: Artifact) -> str | None:
     """The companion table in the artifact's own files (a split or Strata build), if any."""
     if artifact.format != "gguf":
         return None
-    return next((f.path for f in artifact.files if gguf_roles.role_of(f.path) is Role.table), None)
+    found = gguf_roles.assign((f.path for f in artifact.files), repo=artifact.repo)
+    return next(iter(found.files.get(Role.table, ())), None)
 
 
 def _own_table(artifact: Artifact) -> ArtifactFile | None:
@@ -231,11 +233,12 @@ def _own_table(artifact: Artifact) -> ArtifactFile | None:
     that the model is served with exactly this table."""
     if artifact.format != "gguf":
         return None
-    strata = sorted(f.path for f in artifact.files if is_strata_part(f.path))
+    found = gguf_roles.assign((f.path for f in artifact.files), repo=artifact.repo)
+    strata = sorted(f.path for f in artifact.files if is_trunk(f.path) or (
+        is_strata_table(f.path) and f.path in found.files.get(Role.table, ())))
     if strata:
         raise MoveError(f"{artifact.label} has parts of a Strata build ({', '.join(strata)}): the "
                         "front door cannot be told about one and its companion table")
-    found = gguf_roles.assign(f.path for f in artifact.files)
     tables = found.files.get(Role.table, ())
     if not tables or found.main is None:    # `_primary` says why there is no model
         return None
@@ -259,7 +262,8 @@ def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = Fal
     table. Raises MoveError when its lock does not say, or lacks a part of the model."""
     if artifact.format != "gguf":
         return _folder(artifact)
-    found = gguf_roles.assign((f.path for f in artifact.files), need, dependency)
+    found = gguf_roles.assign((f.path for f in artifact.files), need, dependency,
+                              artifact.repo)
     if dependency and not found.candidates:
         return ""
     if found.main is None:

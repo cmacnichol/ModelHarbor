@@ -1030,7 +1030,7 @@ How Berth learns which models exist, has them made ready, and reports what it us
 - **Left out means `model`, `mmproj` and `draft`**, and words ModelHarbor does not know are ignored. A model that needs one of the four roles the list lacks is not in inventory, and prepare refuses it, before any copy, with the role's name. Each question is judged by its own list, never by an earlier one.
 - The agent passes the list on as it is. An older agent drops it, and an older service ignores it: the split build then stays unlisted, as with an older front door.
 - The table is one of the model's own files. It is listed among `dependencies` with the model's alias and revision and its own size, which the model's `bytes` leave out, and has its path in `files`.
-- A split build is offered with exactly one table in its lock. Refused whatever the front door knows: several tables, a table beside a complete model, any part of a Strata build, and a numbered set that lacks a part, unless it is the last one and the table is there. A split build is never offered as a draft.
+- A split build is offered with exactly one table in its lock. Refused whatever the front door knows: several tables, a table beside a complete model, any part of a Strata build, and a numbered set that lacks a part, unless it is the last one and the table is there, and a model whose name says that its table is left out (`no-ple-`) without one. A split build is never offered as a draft.
 - A dependency in another role, such as `tokenizer`, is not held back: it is listed, and the front door judges it.
 - The service keeps the list an agent's front door gave last (`agent.front_door_roles`), only for the reason the Library shows.
 

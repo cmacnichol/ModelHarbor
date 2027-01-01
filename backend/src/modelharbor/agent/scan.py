@@ -23,9 +23,10 @@ from modelharbor.sources.variants import (
     _DOC_SUFFIXES,
     _WEIGHT_SUFFIXES,
     RepoFile,
+    companion_tables,
     group_variants,
-    is_companion_table,
     is_projector,
+    undecided_tables,
 )
 
 _PARTIAL_SUFFIXES = (".part", ".partial", ".incomplete", ".tmp", ".lock", ".download",
@@ -126,9 +127,10 @@ def _root(parts: tuple[str, ...]) -> tuple[str, str, str | None, str | None] | N
 
 
 def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str] = frozenset(),
-              ) -> list[Found]:
+              tensors: Callable[[str], int | None] | None = None) -> list[Found]:
     """Group a tier's files into found models. `covered` holds the paths (relative to the
-    tier root) that copy records already account for."""
+    tier root) that copy records already account for. `tensors` reads how many tensors a file
+    lists, asked only where names do not say whether it is a companion table."""
     folders: dict[str, tuple[str, str | None, str | None, list[RepoFile]]] = {}
     for path, size in listing:
         parts = tuple(p for p in path.split("/") if p)
@@ -148,7 +150,10 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
         name = repo or folder or "model"
         small = [FoundFile(f.path, f.size or 0) for f in files
                  if not f.path.lower().endswith((*_DOC_SUFFIXES, *_WEIGHT_SUFFIXES))]
-        variants = group_variants(name, files)
+        prefix = f"{folder}/" if folder else ""
+        counts = {p: n for p in undecided_tables((f.path for f in files), name)
+                  if tensors and (n := tensors(prefix + p)) is not None}
+        variants = group_variants(name, files, tensors=counts)
         # A file that is part of a variant (an MLX build's, a Strata pack's) is no extra.
         owned = {p for v in variants for p in v.include}
         small = [f for f in small if f.path not in owned]
@@ -160,7 +165,6 @@ def recognise(listing: list[tuple[str, int]], covered: frozenset[str] | set[str]
             mine = [FoundFile(f.path, f.size or 0)
                     for f in (*v.files, *v.dependencies, *others, *v.tables)]
             weights = [f for f in v.files if f.path.lower().endswith(_WEIGHT_SUFFIXES)]
-            prefix = f"{folder}/" if folder else ""
             if not weights or all(prefix + f.path in covered for f in weights):
                 continue
             out.append(Found(path=folder, key=v.key, layout=layout, format=v.format,
@@ -194,10 +198,12 @@ def list_tier(root: Path, check: Callable[[], None] | None = None) -> list[tuple
 
 def first_gguf(found: Found) -> FoundFile | None:
     """The file whose header a GGUF variant's hint comes from: its first shard, or its one
-    weight file; never a projector or a companion table."""
-    weights = sorted((f for f in found.files if f.path.lower().endswith(".gguf")
-                      and not is_projector(f.path) and not is_companion_table(f.path)),
-                     key=lambda f: f.path)
+    weight file; never a projector or a companion table. A found model is never a table alone,
+    so a file that only looks like one by its name is the model."""
+    ggufs = sorted((f for f in found.files if f.path.lower().endswith(".gguf")
+                    and not is_projector(f.path)), key=lambda f: f.path)
+    tables = companion_tables((f.path for f in ggufs), found.repo or found.path)
+    weights = [f for f in ggufs if f.path not in tables] or ggufs
     first = [f for f in weights if _FIRST_SHARD.search(f.path)]
     return (first or weights or [None])[0]
 
@@ -226,7 +232,14 @@ def scan_tier(root: Path, covered: frozenset[str] | set[str],
               limit: int | None = None) -> list[Found]:
     """The scan both agents run: list the tier root, recognise what no copy record covers,
     and read each GGUF variant's header hint. Reads only."""
-    found = recognise(list_tier(root, check), covered)
+    def tensors(path: str) -> int | None:
+        if check is not None:
+            check()
+        if model_path_problem("", [path]):
+            return None
+        return gguf.read_tensor_count(root.joinpath(*path.split("/")), root)
+
+    found = recognise(list_tier(root, check), covered, tensors)
     add_hints(root, found, check, limit)
     return found
 
