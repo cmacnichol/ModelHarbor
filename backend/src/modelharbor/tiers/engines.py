@@ -498,15 +498,26 @@ def add_usage(session: Session, artifact: Artifact, engine: str, agent: str,
 Resolved = list[tuple[EngineReport, list[tuple[ModelReport, Artifact | None, bool]]]]
 
 
-def _count_once(resolved: Resolved) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
-    """For models an engine and its front door both report loaded or used: the (engine,
-    artifact) pairs whose use is not counted, and the front door's pairs that are busy by the
-    engine's word. The engine's own counters win; without any, the front door's count or
-    estimate does."""
+def _counting_doors(session: Session, agent_id: int | None) -> set[str]:
+    """This agent's front doors that send request counts, by their last answer: the only
+    source of those for every engine behind them, also while the front door is silent (issue
+    321). Two counters read at different moments would count some requests twice."""
+    return {row.engine for row in session.scalars(select(EngineStatus).where(
+        EngineStatus.agent_id.is_not_distinct_from(agent_id), EngineStatus.type == FRONT_DOOR))
+        if ((row.capabilities or {}).get("can") or {}).get("requests") is True}
+
+
+def _count_once(resolved: Resolved,
+                counting: set[str]) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+    """For models an engine and its front door both report loaded or used, and a front door
+    that sends no counts (an older one): the (engine, artifact) pairs whose use is not
+    counted, and the front door's pairs that are busy by the engine's word. The engine's own
+    counters win; without any, the front door's estimate does."""
     def has(m: ModelReport) -> bool:     # loaded, or out of memory again after being used
         return m.loaded or bool(m.requests or m.tokens_in or m.tokens_out)
 
-    held = {(r.name, a.id) for r, models in resolved if r.type == FRONT_DOOR
+    held = {(r.name, a.id) for r, models in resolved
+            if r.type == FRONT_DOOR and r.name not in counting
             for m, a, _ in models if a is not None and has(m)}
     both: dict[tuple[str, int], list[tuple[str, ModelReport]]] = {}
     for report, models in resolved:
@@ -541,7 +552,11 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
         _status(session, agent_id, report, now)
         if report.reachable:
             resolved.append((report, [(m, *resolve_model(session, m)) for m in report.models]))
-    skip, busy = _count_once(resolved)
+    counting = _counting_doors(session, agent_id)
+    skip, busy = _count_once(resolved, counting)
+    # What an engine behind a counting front door has loaded: its loaded time is the engine's.
+    timed = {(r.front_door, a.id) for r, models in resolved if r.front_door in counting
+             for m, a, _ in models if a is not None and m.loaded}
     engine_support.record(session, [
         (a, report.type) for report, models in resolved for m, a, alias_only in models
         if ran_exactly(report, m, a, alias_only)], now)
@@ -589,7 +604,15 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                 served = served or artifact
             if (report.name, artifact.id) in skip:
                 continue   # one load, counted from the other report
-            if m.requests is None:
+            seconds = int(interval_s) if m.loaded and (
+                report.name, artifact.id) not in timed else 0
+            if report.front_door in counting:
+                # The front door counts the requests, and knows neither tokens nor those that
+                # were sent past it, which count toward no use (decided 2027-01-01).
+                add_usage(session, artifact, report.name, agent_name, now,
+                          tokens_in=m.tokens_in, tokens_out=m.tokens_out,
+                          seconds_loaded=seconds)
+            elif m.requests is None:
                 # No request counter (issue 105): token counters that grew since the last
                 # report, or a poll that finds the model busy, count as one use for this
                 # report (an estimate: at least one request); the tokens are kept.
@@ -598,12 +621,12 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
                 add_usage(session, artifact, report.name, agent_name, now,
                           requests=1 if used else 0,
                           tokens_in=m.tokens_in, tokens_out=m.tokens_out,
-                          seconds_loaded=int(interval_s) if m.loaded else 0,
+                          seconds_loaded=seconds,
                           estimated=used)
             else:
                 add_usage(session, artifact, report.name, agent_name, now,
                           requests=m.requests, tokens_in=m.tokens_in, tokens_out=m.tokens_out,
-                          seconds_loaded=int(interval_s) if m.loaded else 0)
+                          seconds_loaded=seconds)
         _profile(session, agent_id, host, report, served)
     session.commit()
 

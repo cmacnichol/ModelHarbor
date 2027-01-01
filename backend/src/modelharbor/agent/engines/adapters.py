@@ -850,14 +850,15 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
 
     `requests.counts` says how many requests each revision has had since `requests.since`,
     loaded or not; `requests` is the difference since the previous read, and a revision that
-    had some and is no longer loaded is reported with `loaded` false. An older Berth sends no
-    counts: `requests` is then None and the service estimates use from `busy`: a request in
-    flight or queued now, or a `last_request_at` that moved since the previous read (a short
-    request between two reads). The first read only sets the baseline. Loads are told apart
-    by `id` alone: one alias can have several at once, and an id is never reused, so the
-    times of loads no longer listed are forgotten. `resident` is a load Berth keeps until
-    the user unloads it or clears the mark there. A load's `engine` is the backend, by the
-    name Berth's host config gives it.
+    had some and is no longer loaded is reported with `loaded` false. Counts that cannot be
+    read once there is a baseline report 0: the next ones that can have them too. An older
+    Berth sends none: `requests` is then None and the service estimates use from `busy`: a
+    request in flight or queued now, or a `last_request_at` that moved since the previous
+    read (a short request between two reads). The first read only sets the baseline. Loads
+    are told apart by `id` alone: one alias can have several at once, and an id is never
+    reused, so the times of loads no longer listed are forgotten. `resident` is a load Berth
+    keeps until the user unloads it or clears the mark there. A load's `engine` is the
+    backend, by the name Berth's host config gives it.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -894,7 +895,7 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                 "backend": ", ".join(runs) or None}
             if load in loading:
                 models[alias, revision]["loading"] = True
-    used_since = _berth_requests(engine, state.get("requests"))
+    used_since = _berth_requests(engine, state)
     if used_since is not None:
         for key, m in models.items():
             m["requests"] = used_since.pop(key, 0)
@@ -909,21 +910,29 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
             "capabilities": _can(busy=True, backend=True, requests=used_since is not None)}
 
 
-def _berth_requests(engine: Engine, block: Any) -> dict[tuple[str, str], int] | None:
+def _berth_requests(engine: Engine, state: dict) -> dict[tuple[str, str], int] | None:
     """Requests per (alias, revision) since the previous read, from the state's `requests`.
-    None when it has none that can be read: the counts are statistics, so this never makes
-    Berth unreadable, and the last baseline stays. The first read reports none. A count not
-    listed before was 0, and a different `since` means all of them began at 0 again."""
+    The counts are statistics, so this never makes Berth unreadable. The first read reports
+    none. A count not listed before was 0, and a different `since` means all of them began at
+    0 again. Counts that cannot be read leave the baseline where it was, and report none:
+    an estimate in their place would count the same requests again at the next read. None when
+    there is no baseline, or Berth sends no counts at all (an older one): use is then
+    estimated, so the baseline is forgotten."""
+    with _LOCK:
+        if "requests" not in state:
+            _LAST_COUNTS.pop(engine.name, None)
+            return None
+        last = _LAST_COUNTS.get(engine.name)
     try:
+        block = state["requests"]
         since = _berth_text(block, "since")
         counts = {(_berth_text(c, "alias"), _berth_text(c, "revision")): c["count"]
                   for c in _berth_list(block, "counts")}
+        if any(type(n) is not int or n < 0 for n in counts.values()):
+            raise ValueError("a count that is no number")
     except (KeyError, TypeError, ValueError):
-        return None
-    if any(type(n) is not int or n < 0 for n in counts.values()):
-        return None
+        return None if last is None else {}
     with _LOCK:
-        last = _LAST_COUNTS.get(engine.name)
         _LAST_COUNTS[engine.name] = since, counts
     if last is None:
         return {}
