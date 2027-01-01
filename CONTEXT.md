@@ -50,7 +50,7 @@ _Avoid_: "model" when the exact revision and variant matter
 An artifact whose alias has moved to a newer revision of the same variant. It keeps its copies until the newer artifact replaces it in place or the user retires it.
 
 **Update**:
-A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. A newer commit with the same files is not an update, and neither is adding **missing files**: files the source's variant has at the artifact's own commit and its lock lacks. Applying an update supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
+A newer commit of a current artifact's variant whose files differ from the lock: a file added, gone, or changed in size or content. Of a GGUF variant only the artifact's own separate model files count. Another one the source has in the same variant (another version of the model, or a part it needs) is an **other model file**: no update, and only a Download adds it. A newer commit with the same files is not an update, and neither is adding **missing files**: files the source's variant has at the artifact's own commit and its lock lacks, other model files excepted. Applying an update supersedes the artifact and replaces the older revision in place on every tier that holds it. The **update check** looks for them on the source, daily by default.
 _Avoid_: "new version" for a commit whose files did not change
 
 **Held**:
