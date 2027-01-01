@@ -162,7 +162,7 @@ def test_a_model_known_by_its_files_is_offered(env, files, model, mmproj):  # no
     (_variant("unknown", SNAC), "m has no GGUF target in its lock, only other files "
      "(codec: snac-24khz.gguf)"),
     (SPLIT, "m is served with the companion table engram/Qwen4-35B-A3B-Chiseled-engram-"
-     "Q8_0.gguf, which the front door cannot be told about yet"),
+     "Q8_0.gguf, and the front door has not said that it knows the role ple"),
     ([f"{x}-Q8_0.gguf" for x in "abcde"], "m has 5 separate model files (a-Q8_0.gguf, "
      "b-Q8_0.gguf, c-Q8_0.gguf and 2 more), and nothing says which one is the model"),
 ])

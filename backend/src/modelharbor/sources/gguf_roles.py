@@ -19,6 +19,7 @@ from modelharbor.sources.variants import (
     is_draft,
     is_projector,
     is_test_dump,
+    split_files,
 )
 
 
@@ -108,6 +109,24 @@ class Roles:
             return "has no GGUF target in its lock"
         others = "; ".join(f"{role}: {', '.join(paths)}" for role, paths in self.files.items())
         return f"has no GGUF target in its lock, only other files ({others})"
+
+    @property
+    def split(self) -> bool:
+        """Whether `main` is a split build's: served with one companion table."""
+        return self.main is not None and bool(split_files(self.candidates[0]))
+
+    def lacks(self, table: bool = False) -> str | None:
+        """Why the numbered set of `main` cannot be loaded, to follow the artifact's name: a
+        part is not there. `table`: a companion table is, which stands for the last part."""
+        part = _PART.match(self.main or "")
+        if part is None:
+            return None
+        count = int(part[3])
+        gone = set(range(1, count + 1)) - {int(_PART.match(p)[2]) for p in self.candidates[0]}
+        if not gone or (table and gone == {count}):
+            return None
+        return (f"lacks part {', '.join(map(str, sorted(gone)))} of the {count} parts of its "
+                "model" + ("" if gone != {count} else ", and its lock has no companion table"))
 
 
 def assign(paths: Iterable[str], need: Role = Role.model, dependency: bool = False) -> Roles:

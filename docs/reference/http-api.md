@@ -191,7 +191,11 @@ Answers: `200` dict[str, any] (application/json).
 
 Access: agent token.
 
-Every model the front door may serve, by alias, with every matching draft. Paths are relative to the serving tier's root.
+Every model the front door may serve, by alias, with every matching draft. Paths are relative to the serving tier's root. `roles`: those the front door knows, with commas.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `roles` | query | string \| null | no |  |
 
 Answers: `200` dict[str, any] (application/json).
 
@@ -199,7 +203,11 @@ Answers: `200` dict[str, any] (application/json).
 
 Access: agent token.
 
-Make one model, what it always needs and, when named, one of its drafts ready.
+Make one model, what it always needs and, when named, one of its drafts ready. `roles` as for the inventory.
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `roles` | query | string \| null | no |  |
 
 Body (application/json): [PrepareIn](#preparein)
 

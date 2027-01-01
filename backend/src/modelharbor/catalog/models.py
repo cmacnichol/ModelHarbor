@@ -191,6 +191,9 @@ class Agent(Base):
     # {tier name: {path, present, reached, why, free, total}} as the agent last reported
     tiers: Mapped[dict | None] = mapped_column(JSON)
     engines: Mapped[list[dict] | None] = mapped_column(JSON)  # engines it watches (step 10)
+    # The roles the front door behind it knew when it last asked (catalog/serving.py). Only for
+    # the Library's reasons. None: it has not asked.
+    front_door_roles: Mapped[list[str] | None] = mapped_column(JSON)
 
 
 class TierReadOnly(Base):

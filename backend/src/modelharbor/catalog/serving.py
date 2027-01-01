@@ -27,12 +27,25 @@ from modelharbor.sources.gguf_roles import Role
 from modelharbor.sources.variants import (
     MTP_SUFFIX,
     build_folder,
+    is_strata_part,
     projector_order,
 )
 from modelharbor.tiers import dispatch, roots, views
 from modelharbor.tiers.moves import MoveError
 
 OMLX_LEVELS = 2   # how far below its model folder, `<model folder>/hf`, oMLX looks for models
+
+# The roles of the hook contract. A front door says which it knows with each question; one that
+# says nothing knows the first three, and a model that needs another is not offered to it.
+BASE_ROLES = frozenset({"model", "mmproj", "draft"})
+ROLES = BASE_ROLES | {"ple"}
+# What a file in the model's own lock that has a role of its own is called in a reason.
+_CALLED = {"mmproj": "projector", "ple": "companion table"}
+
+
+def known_roles(text: str | None) -> frozenset[str]:
+    """The roles a front door knows, by the `roles` of its question. Other words are ignored."""
+    return frozenset(w.strip() for w in (text or "").split(",")) & ROLES or BASE_ROLES
 
 
 @dataclass(frozen=True)
@@ -206,20 +219,44 @@ def available(artifact: Artifact, tier: Tier) -> bool:
 
 
 def _companion_table(artifact: Artifact) -> str | None:
-    """The companion table in the artifact's own files (a split or Strata build), if any.
-    The contract has no role for one, so such a build cannot be described to the front door."""
+    """The companion table in the artifact's own files (a split or Strata build), if any."""
     if artifact.format != "gguf":
         return None
     return next((f.path for f in artifact.files if gguf_roles.role_of(f.path) is Role.table), None)
+
+
+def _own_table(artifact: Artifact) -> ArtifactFile | None:
+    """The companion table a split build is served with, from its own files. Raises MoveError
+    for a Strata build, which the contract has no roles for, and when the lock does not say
+    that the model is served with exactly this table."""
+    if artifact.format != "gguf":
+        return None
+    strata = sorted(f.path for f in artifact.files if is_strata_part(f.path))
+    if strata:
+        raise MoveError(f"{artifact.label} has parts of a Strata build ({', '.join(strata)}): the "
+                        "front door cannot be told about one and its companion table")
+    found = gguf_roles.assign(f.path for f in artifact.files)
+    tables = found.files.get(Role.table, ())
+    if not tables or found.main is None:    # `_primary` says why there is no model
+        return None
+    if len(tables) > 1:
+        raise MoveError(f"{artifact.label} has {len(tables)} companion tables "
+                        f"({', '.join(tables)}), and a split build is served with one")
+    if found.lacks(table=True) is None and not found.split:
+        raise MoveError(f"{artifact.label} has the companion table {tables[0]} beside a complete "
+                        "model, and nothing says that the model needs it")
+    return next(f for f in artifact.files if f.path == tables[0])
 
 
 def _folder(artifact: Artifact) -> str:
     return build_folder(f.path for f in artifact.files) or ""
 
 
-def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = False) -> str:
+def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = False,
+             table: bool = False) -> str:
     """The path the artifact is loaded by: a GGUF file (`gguf_roles.assign`, which says what
-    the arguments mean), else its build folder. Raises MoveError when its lock does not say."""
+    the arguments mean), else its build folder. `table`: it is served with its companion
+    table. Raises MoveError when its lock does not say, or lacks a part of the model."""
     if artifact.format != "gguf":
         return _folder(artifact)
     found = gguf_roles.assign((f.path for f in artifact.files), need, dependency)
@@ -227,6 +264,8 @@ def _primary(artifact: Artifact, need: Role = Role.model, dependency: bool = Fal
         return ""
     if found.main is None:
         raise MoveError(f"{artifact.label} {found.problem}")
+    if (why := found.lacks(table)) is not None:
+        raise MoveError(f"{artifact.label} {why}")
     return found.main
 
 
@@ -297,37 +336,41 @@ def _gone(artifact: Artifact) -> bool:
     return artifact.removed or artifact.superseded
 
 
-def refusal(artifact: Artifact, tier: Tier, settings: Settings) -> str | None:
+def refusal(artifact: Artifact, tier: Tier, settings: Settings,
+            roles: frozenset[str]) -> str | None:
     """Why prepare would refuse a current artifact set to automatic because of its files or
-    dependencies, whatever tier it is assigned to now. None when it would not."""
+    dependencies, whatever tier it is assigned to now, to a front door that knows `roles`.
+    None when it would not."""
     try:
-        model = _described(artifact, tier, settings, automatic=True)
+        model = _described(artifact, tier, settings, roles, automatic=True)
         awaiting_view(tier, model.required, settings)   # refuses a part that gets no view
         return model.unavailable
     except MoveError as error:
         return str(error)
 
 
-def _assigned_elsewhere(artifact: Artifact, tier: Tier, settings: Settings) -> str:
+def _assigned_elsewhere(artifact: Artifact, tier: Tier, settings: Settings,
+                        roles: frozenset[str]) -> str:
     """Why a current model assigned to another tier than `tier`, the serving one, is not
     offered, with what would still keep it back afterwards."""
     home = artifact.assigned_tier
     why = (f"it is retired (assigned to the archive tier {home.name})"
            if home.role == TierRole.archive else f"it is assigned to {home.name}")
     offer = f"Automatic or the serving tier {tier.name} would offer it"
-    second = refusal(artifact, tier, settings)
+    second = refusal(artifact, tier, settings, roles)
     return f"{why}; {offer}" + (f" once this is solved too: {second}" if second else "")
 
 
 def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
-             settings: Settings) -> str | None:
-    """Why the front door is not offered this artifact: a model by its assignment, its files
-    or its dependencies; a draft of the `users` that depend on it by its own files. None
-    for a removed or superseded one, and for a dependency left out for another reason."""
+             settings: Settings, roles: frozenset[str]) -> str | None:
+    """Why a front door that knows `roles` is not offered this artifact: a model by its
+    assignment, its files or its dependencies; a draft of the `users` that depend on it by its
+    own files. None for a removed or superseded one, and for a dependency left out for another
+    reason."""
     if not users and artifact.role == "draft":
         return None   # never offered as a model of its own
     if not users and not _gone(artifact) and not available(artifact, tier):
-        return _assigned_elsewhere(artifact, tier, settings)
+        return _assigned_elsewhere(artifact, tier, settings, roles)
     if not users and available(artifact, tier) and (several := projectors_to_choose(artifact)):
         return (f"its lock has {len(several)} vision projectors, and it is served with one: "
                 "choose the one to keep")
@@ -346,7 +389,7 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
             _primary(artifact, Role.draft, dependency=True)
         except MoveError as error:
             return str(error)
-    return None if users else refusal(artifact, tier, settings)
+    return None if users else refusal(artifact, tier, settings, roles)
 
 
 def _is_projector(path: str) -> bool:
@@ -398,25 +441,25 @@ def _linked_drafts(artifact: Artifact, tier: Tier) -> tuple[list[Part], dict[str
     return out, hidden
 
 
-def describe(artifact: Artifact, tier: Tier, settings: Settings) -> Model:
-    """`artifact` as the front door may load it from `tier`. Raises MoveError when it cannot
-    be served or its lock does not say which file plays which role."""
+def describe(artifact: Artifact, tier: Tier, settings: Settings,
+             roles: frozenset[str] = BASE_ROLES) -> Model:
+    """`artifact` as a front door that knows `roles` may load it from `tier`. Raises MoveError
+    when it cannot be served, its lock does not say which file plays which role, or it needs
+    a role the front door does not know."""
     if not available(artifact, tier):
         raise MoveError(f"{artifact.label} cannot be served: removed, superseded or "
                         "assigned elsewhere")
-    return _described(artifact, tier, settings)
+    return _described(artifact, tier, settings, roles)
 
 
-def _described(artifact: Artifact, tier: Tier, settings: Settings,
+def _described(artifact: Artifact, tier: Tier, settings: Settings, roles: frozenset[str],
                automatic: bool = False) -> Model:
     """`describe` without the artifact's own assignment. `automatic`: as if it had none, which
     its dependencies then follow (catalog/follow.py), so theirs does not count either."""
     if not artifact.files:
         raise MoveError(f"{artifact.label} has no files in its lock")
-    if (table := _companion_table(artifact)) is not None:
-        raise MoveError(f"{artifact.label} is served with the companion table {table}, which "
-                        "the front door cannot be told about yet")
-    primary = _primary(artifact)
+    table = _own_table(artifact)
+    primary = _primary(artifact, table=table is not None)
     # Of the formats the front door serves, only MLX goes to oMLX.
     if artifact.format == "mlx" and (
             why := unseen(artifact, tier, primary, settings)) is not None:
@@ -443,16 +486,22 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings,
             seen.add(dep.id)
             pending.append(dep)
 
-    # `bytes` counts each file once: a projector or draft in the model's own files is
-    # listed as its own part.
-    own = 0
+    # `bytes` counts each file once: a part in the model's own files is listed by itself.
     projectors = [f for f in artifact.files if _is_projector(f.path)]
     if "mmproj" not in needs and projectors:
         if len(projectors) > 1:
             raise MoveError(f"more than one projector in the lock for {artifact.label}: "
                             "choose one in the Library")
         needs["mmproj"] = Part(artifact, projectors[0].path, projectors[0].size or 0)
-        own += needs["mmproj"].bytes
+    if table is not None:
+        needs["ple"] = Part(artifact, table.path, table.size or 0)
+    # A dependency with a role the contract never had is listed: the front door judges it.
+    for role in needs:
+        if role in ROLES and role not in roles:
+            raise MoveError(f"{artifact.label} is served with the {_CALLED[role]} "
+                            f"{needs[role].path}, and the front door has not said that it "
+                            f"knows the role {role}")
+    own = sum(p.bytes for p in needs.values() if p.artifact is artifact)
     drafts, unnamed = _linked_drafts(artifact, tier)
     if (bundled := _bundled(artifact, primary)) is not None:
         drafts.insert(0, bundled)
