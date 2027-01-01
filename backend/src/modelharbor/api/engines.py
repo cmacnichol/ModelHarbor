@@ -48,6 +48,18 @@ class LoadedModelOut(BaseModel):
     loaded: bool
     busy: bool
     backend: str | None         # the engine that really runs it; None: not reported
+    past_front_door: bool = False   # in the memory of `backend`, not loaded by this front door
+
+
+class BehindOut(BaseModel):
+    """An engine behind a front door, as that saw it at its last answer."""
+
+    name: str
+    type: str | None            # None: an older front door, which does not say
+    reachable: bool
+    # Whether the models it has loaded past the front door are known (those are in `models`,
+    # with `past_front_door`): known | unknown; None: an older front door, which never says
+    others: str | None
 
 
 class ProfileOut(BaseModel):
@@ -144,6 +156,7 @@ class EngineOut(BaseModel):
     capabilities: CapabilitiesOut | None    # None: its agent reported none
     configured: bool            # its agent lists it now (hello, or harbor.yml for local)
     workloads: WorkloadsOut | None      # None: it is not a front door
+    behind: list[BehindOut] | None = None   # a front door's engines; None: not said
     models: list[LoadedModelOut]
     profile: ProfileOut | None  # the active engine profile
 
@@ -253,6 +266,7 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
             profiles.setdefault(p.engine, p)
     config = {str(c["name"]): c for c in configured if isinstance(c, dict) and c.get("name")}
 
+    doors = set(engines.front_doors(session))
     change = refresh.serving_change(session)
     views_folder = _views_folder(session, agent, cfg)
     out: list[EngineOut] = []
@@ -307,8 +321,11 @@ def _engines(session: Session, agent: Agent | None, configured: list[dict[str, A
                                  workloads.get(name, []), now),
             models=[LoadedModelOut(model=s.model, artifact_id=s.artifact_id,
                                    artifact=s.artifact.label if s.artifact else None,
-                                   loaded=s.loaded, busy=s.busy, backend=s.backend)
+                                   loaded=s.loaded, busy=s.busy, backend=s.backend,
+                                   past_front_door=engines.past_front_door(s, doors))
                     for s in held],
+            behind=None if row is None or row.behind is None else
+            [BehindOut(**e) for e in row.behind],
             profile=ProfileOut(name=profile.name, artifact_id=profile.artifact_id,
                                artifact=profile.artifact.label if profile.artifact else None)
             if profile else None))

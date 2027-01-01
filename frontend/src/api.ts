@@ -708,7 +708,11 @@ export interface MonitoredEngine {
     loaded: boolean;
     busy: boolean;
     backend: string | null; // the engine that really runs it; null: not reported
+    past_front_door?: boolean; // in the memory of `backend`, and not loaded by this front door
   }[];
+  // A front door's engines by its last answer; null: not said, as for any other engine. `others`: whether the
+  // models it did not load there are known; null: an older front door, which never says.
+  behind?: { name: string; type: string | null; reachable: boolean; others: "known" | "unknown" | null }[] | null;
   profile: { name: string; artifact_id: number | null; artifact: string | null } | null;
 }
 

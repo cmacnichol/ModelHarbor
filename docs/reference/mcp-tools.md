@@ -120,7 +120,9 @@ No parameters.
 The inference engines the agents watch, grouped by host: each engine's status
 (reachable, not reachable, stale or not reported), type, the models it reports
 loaded, its active engine profile, and `front_door`: the engine on that host it is
-behind. A model both of those report is one load. Read-only: nothing here starts,
+behind. A model both of those report is one load. On a front door, `behind` are the
+engines it says it has (None: it does not say), and a model with `past_front_door` is
+in one of them without the front door having loaded it. Read-only: nothing here starts,
 stops or changes an engine.
 
 No parameters.

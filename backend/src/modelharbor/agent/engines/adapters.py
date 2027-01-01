@@ -876,7 +876,9 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
     `behind` is what Berth says of its engines (`engines` in its state): `others` are the
     models one has in memory that Berth did not load, located by their path as in a direct
     read, and None when Berth does not know. They are not in `models`, where an older service
-    would take them for Berth's own loads, which a release unloads.
+    would take them for Berth's own loads, which a release unloads. A model's `ran_on` are
+    the types of the engines that answer and have finished loading it as a load of its own,
+    not as a dependency of one.
     """
     endpoint = urlsplit(engine.url)
     if endpoint.scheme != "http" or not is_loopback(endpoint.hostname or "") or not engine.key:
@@ -886,6 +888,8 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                   "draft": None if w["draft"] is None else _berth_text(w, "draft")}
                  for w in _berth_list(state, "workloads")]
     behind = _berth_engines(state, roots)
+    types = {e["name"]: e["type"] for e in behind or () if e["reachable"] and e["type"]}
+    ran_on: dict[tuple[str, str], set[str]] = {}
     with _LOCK:
         before = _LAST_REQUEST.get(engine.name)
     asked: dict[str, Any] = {}     # only the loads this state lists
@@ -900,6 +904,10 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
         if at is not None:
             used = used or (before is not None and known != at)
         asked[load_id] = known if at is None else at
+        if load not in loading and isinstance(load.get("engine"), str) \
+                and load["engine"] in types:
+            ran_on.setdefault((_berth_text(load, "alias"), _berth_text(load, "revision")),
+                              set()).add(types[load["engine"]])
         for entry in (load, *_berth_list(load, "dependencies")):
             alias, revision = _berth_text(entry, "alias"), _berth_text(entry, "revision")
             seen = models.get((alias, revision), {})
@@ -914,6 +922,8 @@ def berth(engine: Engine, roots: Mapping[str, Path], http: httpx.Client) -> dict
                 "backend": ", ".join(runs) or None}
             if load in loading:
                 models[alias, revision]["loading"] = True
+    for key, kinds in ran_on.items():
+        models[key]["ran_on"] = sorted(kinds)
     used_since = _berth_requests(engine, state)
     if used_since is not None:
         for key, m in models.items():

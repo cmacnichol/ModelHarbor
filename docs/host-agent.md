@@ -375,6 +375,7 @@ Built 2026-12-13 (issue 139). A section of the app beside Agents, read by `GET /
 | Web UI | A link to `ui_url` from the engine's entry in `agent.yml` (`engines` in `harbor.yml` for the local agent), only when the user configured one: the agent reports it with each engine and never calls it, and the service keeps it only as an `http(s)` URL that fits its column whole, else no link |
 | Views not listed | A badge on an oMLX that answers but lists none of the [views](#views-for-builds-omlx-cannot-reach) made for it, with the folder to add as its second model folder. Behind Berth it can also mean that Berth has not had oMLX look again yet |
 | Models | The in-use guard's own rows (`engine_state`), each with the artifact it was matched to or "unknown model" (see the [guard](tiering.md#guards)), loaded and busy, and for a loaded one the engine that really runs it where the report says so |
+| Engines (a front door's card only) | The engines Berth says it has, each with its type, whether it answers, and the models in its memory that Berth did not load ([why they matter](#front-door-hooks)). When Berth does not know those for an engine, the card says what that holds back. With an older Berth or agent it says that an oMLX behind it needs an entry of its own. In the answer: `behind`, and `past_front_door` on a model |
 | Workloads (a front door's card only) | What its workloads point to, which the guard keeps in use also while nothing is loaded: the name, the alias and the draft's alias, each marked when no artifact in the Library has it. When the front door did not answer its agent's last read, or no read came, how old its last answer is. "It has no workloads" is what it answered; "Not reported yet" means that it never said |
 | Active profile | The active engine profile its reports made, or one written by hand for that host, with its artifact |
 
@@ -988,7 +989,7 @@ A request for a missing model fails at oMLX until the copy is verified and oMLX 
 
 #### oMLX behind Berth
 
-**Set `front_door:` on the entry of an oMLX that Berth sends requests to** ("Engines behind Berth", [Front door hooks](#front-door-hooks)). Berth alone refreshes that oMLX (user decision 2026-12-22, [#242](https://github.com/cmacnichol/ModelHarbor/issues/242)): when a request needs a model oMLX does not list, Berth has it rescan by its own rules, which spare running answers and resident models. Without `front_door:` ModelHarbor goes on refreshing it, and can unload a model Berth is loading or using.
+An oMLX behind Berth needs no entry ([when](#front-door-hooks), "Engines behind Berth"). **If it has one, set `front_door:` on it**. Berth alone refreshes that oMLX (user decision 2026-12-22, [#242](https://github.com/cmacnichol/ModelHarbor/issues/242)): when a request needs a model oMLX does not list, Berth has it rescan by its own rules, which spare running answers and resident models. Without `front_door:` ModelHarbor goes on refreshing it, and can unload a model Berth is loading or using.
 
 - **No reload.** With `front_door:` set, ModelHarbor never calls oMLX's reload: not after a change on the serving tier, and not while Berth does not answer. The service offers the agent no refresh and refuses an approval (`409`). An approval given before is dropped. The agent also asks for none, by its own entry, so it holds when either of the two is an older version. The service goes by the agent's list in `hello` or its last report, whichever names a front door.
 - **Any name counts.** In `harbor.yml` a `front_door:` that names no `berth` entry is not refused, and it stops the refresh too.
@@ -1131,7 +1132,8 @@ An entry that already exists keeps the engines it has, also through an update; t
 
 - The engine reported the model by path, and that path is the artifact's own model in its verified copy: a weight file of a GGUF artifact, or the model folder of any other. Another quantization or build in the same folder, a folder two artifacts share, a folder without a file name for GGUF, and a match by alias verify nothing.
 - The load is finished. An agent reports a model an engine is still loading with `loading: true` (optional, no protocol change). It guards as a loaded one, and verifies nothing. An older agent does not send it.
-- It counts for the engine that reported it. Berth's report never counts, also when only Berth reports the load, since it names engines as its host config does and not by type. Neither does llama-swap's, which starts another engine. For Splash the evidence is what its report rests on: the process answers, and its profile or `models:` names the artifact.
+- It counts for the engine that reported it. llama-swap's report never counts, since it starts another engine. For Splash the evidence is what its report rests on: the process answers, and its profile or `models:` names the artifact.
+- Berth names the exact revision and, from `1.0.0rc2`, the type of its engines. A finished load of its own (in `loaded`) counts for the type of the engine it is on, while that engine answers and the artifact has a verified copy on the serving tier (issue 321). The agent sends these types as `ran_on`. A model Berth did not load and a dependency of a load, such as its draft, verify nothing. Nor does any load of an older Berth, or one an older agent reports.
 - It is kept for the exact artifact, in the `engine_evidence` table. A new revision, another quantization and another conversion start without any, and so does a registry entry that is locked to other files.
 - A model's load says nothing of its draft. A draft in the model's own files is always listed for `omlx`, unless that type is marked.
 
@@ -1202,7 +1204,12 @@ An entry that already exists keeps the engines it has, also through an update; t
 - **Mixed versions.** With a Berth, an agent or a service from before this, the guard is as it was, without these models. An older service does not read `behind`, and they are never listed among Berth's own loads, which a release may end.
 - A [read speed](#read-speed) test waits for them too, since Berth does not say whether they are answering.
 
-**Engines behind Berth.** Keep the direct entry of an engine Berth sends requests to: it shows what was loaded past Berth, and which models oMLX lists. Give it `front_door:` with the name of the `berth` entry in the same list. For oMLX this is required: it leaves the [refresh](#omlx-behind-berth) to Berth. A model both report loaded, matched to the same artifact, is then one load:
+**Engines behind Berth.** From Berth `1.0.0rc2` on, an engine Berth sends requests to needs no entry of its own, when the agent and the service are as new as this version (issue 321). The Engines page says when one of them is too old. Without the entry these are lost:
+
+- Token counts, which Berth does not have.
+- The folders oMLX lists: whether it has found a new copy, and the badge **Views not listed**.
+
+With an older Berth, or an older agent or service, keep the entry of an oMLX: nothing else shows what was loaded past Berth. An entry that is there goes on working. Give it `front_door:` with the name of the `berth` entry in the same list. For oMLX this is required: it leaves the [refresh](#omlx-behind-berth) to Berth. A model both report loaded, matched to the same artifact, is then one load:
 
 - Berth's report alone says what is in use, so a linked draft Berth does not name is free. The direct report still guards what Berth does not report loaded, with every linked draft.
 - **Berth's request counts are the only ones** for every model of an engine behind it, loaded or not, once Berth sends counts (`1.0.0rc2` and later; decided 2027-01-01). The engine's own entry adds tokens and the time loaded. A request sent straight to the engine, past Berth, counts toward no use. While Berth does not answer, its last answer says whether it sends counts, so the engine's do not step in: two counters read at different moments count some requests twice.

@@ -32,6 +32,7 @@ from modelharbor.catalog.models import (
     EngineStatus,
     FrontDoorWorkload,
     Tier,
+    TierRole,
     TransferJob,
     UsageEvent,
     UsageHour,
@@ -67,6 +68,7 @@ class ModelReport:
     view: str | None = None         # the view it was listed under; `dir` is what that shows
     revision: str | None = None     # the exact artifact, as the inventory named it (Berth)
     backend: str | None = None      # the engine that really runs it, where the report says
+    ran_on: list[str] | None = None     # a front door's own load: the types that finished it
     discovered: bool = False        # oMLX reported model_path under a tier root
     loaded: bool = True
     loading: bool = False           # counted as loaded, but not seen to have loaded yet
@@ -82,6 +84,8 @@ class ModelReport:
         self.tokens_out = _count(self.tokens_out)
         if not isinstance(self.backend, str) or not self.backend.strip():
             self.backend = None
+        self.ran_on = [t for t in self.ran_on if isinstance(t, str)] \
+            if isinstance(self.ran_on, list) else None
 
 
 def _count(v: object) -> int:
@@ -295,20 +299,28 @@ def resolve_model(session: Session, model: ModelReport) -> tuple[Artifact | None
 
 
 def ran_exactly(report: EngineReport, model: ModelReport,
-                artifact: Artifact | None, alias_only: bool) -> bool:
-    """Whether this report shows that an engine of its type loaded this exact artifact: a
-    finished load, from the path of the artifact's own model in its verified copy. What is
-    good enough for the in-use guard (an alias, a shared folder) is not enough here."""
-    if (artifact is None or alias_only or model.dir is None or model.loaded is not True
-            or model.loading or report.type not in engine_support.ENGINE_TYPES):
-        return False
+                artifact: Artifact | None, alias_only: bool) -> list[str]:
+    """The engine types this report shows to have loaded this exact artifact: a finished load,
+    from the path of the artifact's own model in its verified copy. What is good enough for
+    the in-use guard (an alias, a shared folder) is not enough here. A front door names the
+    exact revision in place of a path, and the types of the engines that answer and finished
+    a load of it (`ran_on`); it has them from the serving tier."""
+    if artifact is None or alias_only or model.loaded is not True:
+        return []
+    if report.type == FRONT_DOOR:
+        here = any(c.tier.role == TierRole.serving and c.state == CopyState.verified
+                   for c in artifact.copies)
+        return list(model.ran_on or ()) if here else []
+    if model.dir is None or model.loading or report.type not in engine_support.ENGINE_TYPES:
+        return []
     from modelharbor.tiers.dispatch import folder_of
 
     copy = next((c for c in artifact.copies if c.tier.name == model.tier
                  and c.state == CopyState.verified), None)
     folder = folder_of(copy) if copy is not None else None
     path = f"{model.dir}/{model.file}" if model.file else model.dir
-    return folder is not None and engine_support.is_model_path(artifact, folder, path)
+    exact = folder is not None and engine_support.is_model_path(artifact, folder, path)
+    return [report.type] if exact else []
 
 
 def fresh_guard(session: Session, job: TransferJob, reports: list[dict], *,
@@ -470,10 +482,15 @@ def reported_twice(session: Session) -> set[tuple[int | None, str, int]]:
         .where(EngineState.loaded.is_(True), EngineState.scoped.is_not(True)))}
 
 
+def past_front_door(row: EngineState, doors: set[tuple[int | None, str]]) -> bool:
+    """Whether a front door reported this model as one that it did not load: it is in the
+    memory of the engine `backend`, where a release does not reach it."""
+    return row.scoped is not True and bool(row.backend) and (row.agent_id, row.engine) in doors
+
+
 def holder(row: EngineState, doors: set[tuple[int | None, str]]) -> str:
-    """The engine that has a reported model loaded, as the user is told. A model that a front
-    door did not load is in the engine behind it, where a release does not reach it."""
-    if row.scoped is not True and row.backend and (row.agent_id, row.engine) in doors:
+    """The engine that has a reported model loaded, as the user is told."""
+    if past_front_door(row, doors):
         return f"{row.backend} behind {row.engine}"
     return row.engine
 
@@ -635,8 +652,8 @@ def record(session: Session, agent: Agent | None, host: str, reports: list[Engin
     timed = {(r.front_door, a.id) for r, models in resolved if r.front_door in counting
              for m, a, _ in models if a is not None and m.loaded}
     engine_support.record(session, [
-        (a, report.type) for report, models in resolved for m, a, alias_only in models
-        if ran_exactly(report, m, a, alias_only)], now)
+        (a, kind) for report, models in resolved for m, a, alias_only in models
+        for kind in ran_exactly(report, m, a, alias_only)], now)
     for report, models in resolved:
         old = session.scalars(select(EngineState).where(
             EngineState.agent_id.is_(None) if agent_id is None else

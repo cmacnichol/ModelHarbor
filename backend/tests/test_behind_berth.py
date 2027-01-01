@@ -28,6 +28,7 @@ from modelharbor.catalog.models import (
     CopyState,
     Dependency,
     DependencyKind,
+    EngineEvidence,
     EngineState,
     EngineStatus,
     JobState,
@@ -544,3 +545,102 @@ def test_others_hold_a_read_speed_test():
     assert hold() is None and hold(quiet, {**quiet, "others": []}) is None
     assert "omlx behind berth" in hold({**quiet, "others": None})
     assert "omlx behind berth" in hold({**quiet, "others": [{"model": "m"}]})
+
+
+# ------------------------------------------------------------------ the engine type of a load
+def _evidence() -> dict[str, str]:
+    with new_session() as session:
+        return {e.engine_type: session.get(Artifact, e.artifact_id).alias
+                for e in session.scalars(select(EngineEvidence))}
+
+
+def test_a_finished_load_verifies_the_type_of_its_engine(quiet):
+    quiet.installed()
+    quiet.berth.engines = [_engine([]), _engine([], "second", type="llama-server")]
+    quiet.berth.load()
+    quiet.watch()
+    assert _evidence() == {"omlx": "m"}
+    quiet.berth.load(engine="second")      # the same model in both
+    quiet.watch()
+    assert _evidence() == {"omlx": "m", "llama-server": "m"}
+
+
+@pytest.mark.parametrize("engine,load", [
+    (_engine([]), {"loading": True}), (_engine([], reachable=False), {}),
+    (_engine([], type=None), {}), (_engine([], "another"), {}), (_engine([]), {"engine": None}),
+    (_engine([], type="some-engine"), {}), (_engine([]), {"revision": "m@" + "b" * 40})])
+def test_a_load_that_proves_nothing_verifies_no_type(quiet, engine, load):
+    """Not finished, its engine silent, of no known type or not listed, another revision."""
+    quiet.installed()
+    quiet.berth.engines = [engine]
+    quiet.berth.load(**load)
+    quiet.watch()
+    assert _evidence() == {}
+
+
+def test_a_draft_and_a_model_berth_did_not_load_verify_nothing(quiet):
+    art = quiet.installed()
+    _needs(art, "helper", "draft")
+    quiet.berth.engines = [_engine([_loaded(quiet)])]
+    quiet.watch()
+    assert _evidence() == {}
+    quiet.berth.load(dependencies=[
+        {"alias": "helper", "revision": f"helper@{REV}", "role": "draft"}])
+    quiet.watch()
+    assert _evidence() == {"omlx": "m"}
+
+
+def test_a_load_without_a_verified_serving_copy_verifies_nothing(quiet):
+    art = quiet.installed()
+    with new_session() as session:
+        for copy in session.scalars(select(Copy).join(Tier).where(
+                Copy.artifact_id == art, Tier.name == "ssd")):
+            copy.state = CopyState.partial
+        session.commit()
+    quiet.berth.load()
+    quiet.watch()
+    assert _evidence() == {}
+
+
+@pytest.mark.parametrize("ran_on", [None, 7, "omlx", [7], {"omlx": 1}])
+def test_a_report_without_readable_types_verifies_nothing(quiet, ran_on):
+    """An older agent sends none."""
+    quiet.installed()
+    report = {"name": "berth", "type": "berth", "workloads": [], "models": [
+        {"model": "m", "alias": "m", "revision": f"m@{REV}", "ran_on": ran_on}]}
+    with new_session() as session:
+        record(session, session.scalars(select(Agent)).first(), "ai-01",
+               [EngineReport.from_dict(report)], 15)
+    assert _evidence() == {}
+
+
+# ------------------------------------------------------------------ the Engines page
+def _card(scene) -> dict:
+    page = scene.client.get("/api/engines").json()
+    return next(e for h in page["hosts"] for e in h["engines"] if e["name"] == "berth")
+
+
+def test_the_engines_page_names_what_berth_did_not_load(quiet):
+    quiet.installed()
+    quiet.berth.load()
+    quiet.berth.engines = [_engine([_loaded(quiet), _other(None, "odd")]),
+                           _engine([], "llama", type="llama-server", reachable=False),
+                           _engine(None, "third")]
+    quiet.watch()
+    card = _card(quiet)
+    assert card["behind"] == [
+        {"name": "omlx", "type": "omlx", "reachable": True, "others": "known"},
+        {"name": "llama", "type": "llama-server", "reachable": False, "others": "known"},
+        {"name": "third", "type": "omlx", "reachable": True, "others": "unknown"}]
+    assert [(m["model"], m["artifact"], m["backend"], m["past_front_door"])
+            for m in card["models"]] == [
+        ("m", "m", "omlx", False), ("m-GGUF", "m", "omlx", True), ("odd", None, "omlx", True)]
+
+
+def test_the_engines_page_tells_an_older_berth_from_one_that_says(quiet):
+    quiet.installed()
+    for engines in (None, [{"name": "omlx", "kind": "multi-model", "reachable": True}]):
+        quiet.berth.engines = engines
+        quiet.watch()
+        assert _card(quiet)["behind"] == (engines and [
+            {"name": "omlx", "type": None, "reachable": True, "others": None}])

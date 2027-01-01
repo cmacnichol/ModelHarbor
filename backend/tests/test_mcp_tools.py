@@ -160,7 +160,8 @@ def test_list_engines_shows_what_agents_report(env):  # noqa: F811
     assert (engine["name"], engine["type"], engine["status"]) == (
         "llama", "llama-server", "reachable")
     assert engine["models"] == [{"model": "x.gguf", "artifact": None, "loaded": True,
-                                 "busy": False}]
+                                 "busy": False, "past_front_door": False}]
+    assert engine["behind"] is None
 
 
 def test_search_and_source_model_read_the_source(env, hub):  # noqa: F811

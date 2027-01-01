@@ -40,7 +40,9 @@
 #               calls it, and the page shows no link without it (an http(s) URL only).
 #               `front_door` (optional) names the `berth` engine in this list that sends the
 #               engine its requests, so a model both report counts as one load
-#               (docs/host-agent.md, "Front door hooks"). Set it for an oMLX behind Berth:
+#               (docs/host-agent.md, "Front door hooks"). From Berth 1.0.0rc2 on, such an
+#               engine needs no entry here; without one its tokens are not counted and the
+#               folders oMLX lists are not seen. Set it on the entry of an oMLX behind Berth:
 #               ModelHarbor then never has that oMLX reload, which would unload what Berth
 #               is using. Berth has it look for new models itself.
 #               `client_url` and `restrictions` (optional, any engine) say where clients may
@@ -104,7 +106,7 @@ engines:
     # Start it with --metrics, or ModelHarbor cannot count its use.
   # The front door (docs/host-agent.md, "Front door hooks"). Add it only once Berth runs: until
   # it answers, nothing on the serving tier is removed or replaced. An engine it sends requests
-  # to then gets `front_door: berth`.
+  # to then needs no entry (Berth 1.0.0rc2 and later), or gets `front_door: berth`.
   # - name: berth
   #   type: berth
   #   url: http://127.0.0.1:8767        # its hook address, not the one clients use
