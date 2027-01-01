@@ -113,6 +113,10 @@ class Refused(Exception):
         self.status, self.detail = status, detail
 
 
+def _roles(roles: str | None) -> dict | None:
+    return None if roles is None else {"roles": roles}
+
+
 class ServiceClient:
     def __init__(self, service: str, token: str, http: httpx.Client | None = None,
                  timeout: float = 30):
@@ -152,11 +156,12 @@ class ServiceClient:
             raise Refused(r.status_code, str(detail))
         return r.status_code, data
 
-    def serving_inventory(self) -> dict:
-        return self._call("GET", "/api/agent/serving/inventory")[1]
+    def serving_inventory(self, roles: str | None = None) -> dict:
+        """`roles`: what the front door says it knows, as it wrote it; None when it does not."""
+        return self._call("GET", "/api/agent/serving/inventory", params=_roles(roles))[1]
 
-    def serving_prepare(self, body: dict) -> tuple[int, dict]:
-        return self._call("POST", "/api/agent/serving/prepare", body)
+    def serving_prepare(self, body: dict, roles: str | None = None) -> tuple[int, dict]:
+        return self._call("POST", "/api/agent/serving/prepare", body, _roles(roles))
 
     def hello(self, body: dict) -> dict:
         return self._call("POST", "/api/agent/hello", body)[1]

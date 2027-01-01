@@ -30,6 +30,7 @@ from modelharbor.catalog.importer import import_registry
 from modelharbor.catalog.models import (
     NOTE_MAX,
     OPEN_JOB_STATES,
+    Agent,
     Artifact,
     ArtifactFile,
     Copy,
@@ -186,6 +187,14 @@ def _offered_from(session: Session) -> Tier | None:
         Tier.role == TierRole.serving)).first() if front_doors(session) else None
 
 
+def _front_door_roles(session: Session) -> frozenset[str]:
+    """The roles a front door knew when it last asked, for the reasons shown here."""
+    from modelharbor.tiers.engines import front_doors
+
+    agents = [session.get(Agent, i) for i, _ in front_doors(session) if i is not None]
+    return serving.BASE_ROLES.union(*(a.front_door_roles or () for a in agents if a))
+
+
 @dataclass
 class Usage:
     requests: dict[int, int]
@@ -194,6 +203,7 @@ class Usage:
     offered_from: Tier | None = None   # the serving tier, when an agent lists a front door
     unwatched: unwatched.Unwatched | None = None
     settings: Settings | None = None
+    roles: frozenset[str] = serving.BASE_ROLES   # those the front door knows
 
     @classmethod
     def read(cls, session: Session, cfg: Settings) -> Usage:
@@ -209,7 +219,8 @@ class Usage:
         return cls(requests=requests_since(session, since), loaded=loaded,
                    in_use=with_dependencies(session, in_use_reasons(session)),
                    offered_from=_offered_from(session),
-                   unwatched=unwatched.serving_tier(session, cfg), settings=cfg)
+                   unwatched=unwatched.serving_tier(session, cfg), settings=cfg,
+                   roles=_front_door_roles(session))
 
     def unknown(self, a: Artifact) -> str | None:
         return self.unwatched.reason if removal.use_unknown(
@@ -347,7 +358,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         removed_at=a.removed_at.isoformat() if a.removed_at else None,
         update=update_out(a),
         not_offered=serving.withheld(a, usage.offered_from, users.get(a.id, []),
-                                     usage.settings)
+                                     usage.settings, usage.roles)
         if usage and usage.offered_from and usage.settings else None,
         choose_projector=[] if a.superseded or a.removed else [
             FileOut(path=f.path, size=f.size, sha256=f.sha256)
@@ -593,9 +604,10 @@ def automatic_preview(ids: Annotated[list[int], Query(min_length=1, max_length=1
     Changes nothing."""
     p = automatic.preview(session, ids, cfg.policy.idle_days)
     serving_tier = _offered_from(session)
+    roles = _front_door_roles(session)
     kept_back = [f"Automatic alone does not offer {a.label} to the front door: {why}"
                  for a in p.models if not p.refusals and serving_tier is not None
-                 and (why := serving.refusal(a, serving_tier, cfg)) is not None]
+                 and (why := serving.refusal(a, serving_tier, cfg, roles)) is not None]
     return AutomaticOut(
         allowed=not p.refusals, refusals=p.refusals,
         models=[AutomaticModelOut(id=a.id, label=a.label, assigned_tier=(

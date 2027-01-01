@@ -131,7 +131,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._answer(200, {"alias": alias} | {k: out.get(k) for k in FIELDS})
 
-    def _berth(self, path: str) -> None:
+    def _berth(self, path: str, query: str) -> None:
+        # Passed on as it is, for the service to judge: it may know more roles than this agent.
+        roles = ",".join(parse_qs(query).get("roles", [])) or None
         token = self.server.berth_token
         if token is None:
             self._answer(404, {"error": "Berth hooks are disabled"})
@@ -142,7 +144,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             if path == "/v1/inventory":
-                data = self.server.client.serving_inventory()
+                data = self.server.client.serving_inventory(roles)
                 tier = data.pop("tier")
                 for item in data["models"]:
                     self._absolute_files(item, tier)
@@ -159,7 +161,7 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw)
             if not isinstance(body, dict) or set(body) != {"alias", "draft", "request_id"}:
                 raise ValueError("expected alias, draft and request_id")
-            status, data = self.server.client.serving_prepare(body)
+            status, data = self.server.client.serving_prepare(body, roles)
             if status == 200:
                 self._absolute_files(data, data.pop("tier"))
             self._answer(status, data)
@@ -187,11 +189,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._body_read = 0
         if not self._local():
             return
-        path = urlsplit(self.path).path
-        if path == "/v1/prepare":
-            self._berth(path)
+        url = urlsplit(self.path)
+        if url.path == "/v1/prepare":
+            self._berth(url.path, url.query)
             return
-        if path != "/ready":
+        if url.path != "/ready":
             self._answer(404, {"error": "only /ready is served here"})
             return
         # JSON only: a browser cannot send it across origins without a preflight, which is
@@ -227,7 +229,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         if url.path == "/v1/inventory":
-            self._berth(url.path)
+            self._berth(url.path, url.query)
             return
         if url.path != "/ready":
             self._answer(404, {"error": "only /ready is served here"})
