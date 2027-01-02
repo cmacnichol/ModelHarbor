@@ -43,8 +43,8 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Added:
-    """What `add` did: the draft the model is linked to and the download queued for it, or
-    why there is none."""
+    """What `add` did: the draft (or the codec) the model is linked to and the download queued
+    for it, or why there is none."""
 
     alias: str | None = None
     job: TransferJob | None = None
@@ -88,14 +88,14 @@ def add(session: Session, source: Source, artifact: Artifact, tier: Tier,
         if draft is None:
             if not artifact.revision or artifact.source != "huggingface":
                 return None   # a local artifact: there is no card to read
-            detail = detail or _repo_detail(source, artifact.repo, artifact.revision)
+            detail = detail or repo_detail(source, artifact.repo, artifact.revision)
             family = find_family(source, artifact.repo, artifact.revision, artifact.format,
                                  detail, build_folder(f.path for f in artifact.files))
             if family is None:
                 return None
             draft = _entry(session, source, family, artifact)
             artifact.dependencies.append(Dependency(requires=draft, kind=DependencyKind.draft))
-        out = _download(session, artifact, draft, tier)
+        out = fetch(session, draft, tier, f"Splash draft of {artifact.alias}")
         session.commit()
         return out
     except (SourceError, EntryError, removal.RemovalError, IntegrityError) as e:
@@ -106,7 +106,7 @@ def add(session: Session, source: Source, artifact: Artifact, tier: Tier,
         return Added(note=f"Its Splash draft was not added: {why}")
 
 
-def _repo_detail(source: Source, repo: str, revision: str | None) -> ModelDetail:
+def repo_detail(source: Source, repo: str, revision: str | None) -> ModelDetail:
     read = getattr(source, "repo_detail", None) or source.detail
     return read(repo, revision, 0)
 
@@ -119,7 +119,7 @@ def _entry(session: Session, source: Source, family: Family, model: Artifact) ->
         func.lower(Artifact.repo) == repo.lower(), Artifact.superseded_by_id.is_(None),
         Artifact.format != "gguf").order_by(Artifact.folder.is_not(None), Artifact.id)).first()
     if draft is None:
-        detail = _repo_detail(source, repo, None)
+        detail = repo_detail(source, repo, None)
         variant = next((v for v in detail.variants if v.format != "gguf"), None)
         if variant is None or not detail.revision:
             raise EntryError(502, f"the source lists no draft files in {repo}")
@@ -138,8 +138,9 @@ def _entry(session: Session, source: Source, family: Family, model: Artifact) ->
     return draft
 
 
-def _download(session: Session, model: Artifact, draft: Artifact, tier: Tier) -> Added:
-    """Queue the draft's download unless the library has it or is getting it."""
+def fetch(session: Session, draft: Artifact, tier: Tier, reason: str) -> Added:
+    """Queue the download of a model's draft, or of its codec (catalog/codecs.py), unless the
+    library has it or is getting it."""
     if draft.removed:
         removal.check_restorable(session, draft.alias)
         removal.restore(session, draft)
@@ -168,5 +169,5 @@ def _download(session: Session, model: Artifact, draft: Artifact, tier: Tier) ->
         except ValueError as e:
             log.info("job %s was not approved: %s", waiting.id, e)
     row = next((c for c in draft.copies if c.tier_id == tier.id), None)
-    job = jobq.queue_download(session, draft, tier, row, reason=f"Splash draft of {model.alias}")
+    job = jobq.queue_download(session, draft, tier, row, reason=reason)
     return Added(draft.alias, job)

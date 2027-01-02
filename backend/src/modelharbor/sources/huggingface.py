@@ -54,6 +54,7 @@ from modelharbor.sources.model_type import (
     type_by_config,
     type_by_library,
 )
+from modelharbor.sources.speech_parts import needs, part_of
 from modelharbor.sources.variants import (
     RepoFile,
     Variant,
@@ -135,6 +136,9 @@ log = logging.getLogger(__name__)
 _FORMAT_TAGS = ("gguf", "mlx", "safetensors", "onnx")
 _EXPAND = ["author", "downloads", "likes", "lastModified", "pipeline_tag", "library_name",
            "tags", "gated"]
+# What a search also reads of each repository for the labels of a model for sound
+# (`_sound_facts`): with the same request, and not for a type that has none.
+_EXPAND_SOUND = ["gguf", "siblings"]
 # A search for a model type (docs/model-browser.md, "Filtering by model type").
 TYPE_ROWS = 100         # read per task and format: some are of another type and are dropped
 MAX_SIZE_READS = 120    # with a size limit: what three formats' searches of 40 come to
@@ -166,6 +170,25 @@ def _summary(m: Any) -> ModelSummary:
         gated=getattr(m, "gated", None),
         tags=tags,
     )
+
+
+def _sound_facts(m: Any, s: ModelSummary) -> ModelSummary:
+    """`s` with what its GGUF files are and need (sources/speech_parts.py), from what the
+    search itself read: no request. Nothing for other formats, whose config it does not read."""
+    paths = [f.rfilename for f in (getattr(m, "siblings", None) or [])
+             if f.rfilename.lower().endswith(".gguf")]
+    if not paths:
+        return s
+    if part := part_of(paths, s.repo):
+        s.part = part
+        return s
+    if s.model_type not in SOUND:
+        return s
+    architecture = (getattr(m, "gguf", None) or {}).get("architecture")
+    s.engines = engines_for(s.repo, "gguf", s.tags, s.model_type, architecture, paths,
+                            any(is_projector(p) for p in paths))
+    s.needs = needs(s.model_type, s.engines, architecture, paths, s.repo, variant=False)
+    return s
 
 
 def _chat_template(gguf: dict, config: dict) -> str:
@@ -230,6 +253,9 @@ def group_families(results: list[ModelSummary]) -> list[ModelSummary]:
         head.formats = sorted(set(head.formats) | set(m.formats))
         if head.model_type == "unknown":  # the best-ranked member that has a type
             head.model_type = m.model_type
+        head.engines = list(dict.fromkeys([*head.engines, *m.engines]))
+        head.needs = head.needs or m.needs
+        head.part = head.part if head.part == m.part else None
         if m.smallest_bytes is not None:
             head.smallest_bytes = min(head.smallest_bytes or m.smallest_bytes, m.smallest_bytes)
     return list(groups.values())
@@ -317,12 +343,14 @@ class HuggingFaceSource:
     ) -> list[list[ModelSummary]]:
         lists = []
         for fmt in wanted:
-            kwargs: dict[str, Any] = {"search": query or None, "limit": limit, "expand": _EXPAND}
+            kwargs: dict[str, Any] = {"search": query or None, "limit": limit,
+                                      "expand": [*_EXPAND, *_EXPAND_SOUND]}
             if fmt:
                 kwargs["filter"] = fmt
             if _SORT[sort]:
                 kwargs["sort"] = _SORT[sort]
-            lists.append([_summary(m) for m in self.api.list_models(**kwargs)])
+            lists.append([_sound_facts(m, _summary(m))
+                          for m in self.api.list_models(**kwargs)])
         return lists
 
     def _typed(
@@ -333,9 +361,10 @@ class HuggingFaceSource:
         default order). What a list holds of another type is dropped by the same mapping as
         the badge. At most `MAX_SIZE_READS` rows."""
         field = _SORT[sort] or "trending_score"
+        expand = [*_EXPAND, *(_EXPAND_SOUND if kind in SOUND else ()), "trendingScore"]
         asks: list[dict[str, Any]] = [
             {"search": f"{query} {word}".strip() or None, "filter": [t for t in (fmt, task) if t],
-             "limit": TYPE_ROWS, "expand": [*_EXPAND, "trendingScore"], "sort": field}
+             "limit": TYPE_ROWS, "expand": expand, "sort": field}
             for task, word in search_tasks(kind) for fmt in wanted]
         with ThreadPoolExecutor(max_workers=8) as pool:
             lists = list(pool.map(
@@ -343,7 +372,7 @@ class HuggingFaceSource:
         found = {m.id: m for rank in zip_longest(*lists) for m in rank if m is not None}
         ranked = sorted(found.values(), reverse=True, key=lambda m: (
             getattr(m, field, None) is not None, getattr(m, field, None) or 0))
-        rows = (s for s in map(_summary, ranked) if s.model_type == kind)
+        rows = (_sound_facts(m, s) for m in ranked if (s := _summary(m)).model_type == kind)
         return list(islice(rows, MAX_SIZE_READS))
 
     def smallest_variant(self, repo: str) -> int | None:
@@ -485,6 +514,7 @@ class HuggingFaceSource:
         variants = [_variant_info(v, memory_budget_gb).model_copy(update={
                         "architecture": (gguf.get("architecture") if v.format == "gguf"
                                          else None),
+                        "kind": summary.model_type,
                         "engines": engines_for(
                             repo, v.format, tags, summary.model_type,
                             (v.format == "gguf" and gguf.get("architecture")) or named,

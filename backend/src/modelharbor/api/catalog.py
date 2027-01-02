@@ -172,6 +172,9 @@ class ArtifactOut(BaseModel):
     # The vision projectors to choose one of, the default first; empty when its lock has none
     # or one (docs/tiering.md, "Choosing one projector").
     choose_projector: list[FileOut] = []
+    # A speech model: "codec" while it needs one and none is linked, "more" when nothing says
+    # that its own files are all it needs.
+    needs: Literal["codec", "more"] | None = None
     engine_support: list[EngineSupportOut] = []  # every engine type, with its state
 
 
@@ -369,6 +372,7 @@ def _out(a: Artifact, labels: dict[int, str], users: dict[int, list[Artifact]],
         choose_projector=[] if a.superseded or a.removed else [
             FileOut(path=f.path, size=f.size, sha256=f.sha256)
             for f in serving.projectors_to_choose(a)],
+        needs=speech_files.needs(a),
         engine_support=[EngineSupportOut(
             type=s.type, state=s.state.value,
             last_seen=s.last_seen.isoformat() if s.last_seen else None, works=s.works,

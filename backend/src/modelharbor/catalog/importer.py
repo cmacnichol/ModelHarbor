@@ -203,6 +203,7 @@ def supersede(session: Session, old: Artifact, revived: Artifact | None = None) 
     new.compatible_engines = list(old.compatible_engines or []) or None
     if new.repo == old.repo:
         artifact_type.inherit(new, old)
+        new.sound_needs = old.sound_needs
     new.engines, new.purpose = list(old.engines or []), list(old.purpose or [])
     session.flush()
     old.superseded_by_id = new.id
@@ -332,7 +333,7 @@ def import_registry(session: Session, repo_root: Path) -> ImportReport:
             art.incompatible_engines = art.compatible_engines = None
             art.context_length = art.context_bytes_per_token = None
         if art.repo != entry["repo"]:   # another repository: its type is not known yet
-            art.model_type = None
+            art.model_type = art.sound_needs = None
         art.repo = entry["repo"]
         art.format = entry.get("format", "unknown")
         art.role = entry.get("role", "target")

@@ -187,7 +187,17 @@ def listed(artifact: Artifact) -> bool:
     """Whether inventory lists the artifact, as far as its copies go: it has a verified one, or
     it is an update of a model that was here, so an older revision of its alias has or had one.
     Such a model comes by itself, and the front door holds a request only for a model that is
-    listed (issue 368). A first download is not listed before its copy is verified."""
+    listed (issue 368). A first download is not listed before its copy is verified, nor a model
+    before its codec's is: that download can fail on its own (issue 472)."""
+    return _came(artifact) and _codec_to_come(artifact) is None
+
+
+def _codec_to_come(artifact: Artifact) -> Artifact | None:
+    return next((d.requires for d in artifact.dependencies
+                 if d.kind == DependencyKind.codec and not _came(d.requires)), None)
+
+
+def _came(artifact: Artifact) -> bool:
     if has_copy(artifact):
         return True
     session = object_session(artifact)
@@ -410,7 +420,12 @@ def withheld(artifact: Artifact, tier: Tier, users: list[Artifact],
             _primary(artifact, Role.draft, dependency=True)
         except MoveError as error:
             return str(error)
-    return None if users else refusal(artifact, tier, settings, roles)
+    if users:
+        return None
+    why = refusal(artifact, tier, settings, roles)
+    if why is None and has_copy(artifact) and (codec := _codec_to_come(artifact)):
+        return f"its codec {codec.label} has no verified copy yet"
+    return why
 
 
 def _is_projector(path: str) -> bool:
@@ -525,6 +540,10 @@ def _described(artifact: Artifact, tier: Tier, settings: Settings, roles: frozen
                     f"required {role} {dep.label} is unavailable on the serving tier")
             seen.add(dep.id)
             pending.append(dep)
+
+    if artifact.sound_needs == artifact_type.NEEDS_CODEC and "codec" not in needs:
+        raise MoveError(f"{artifact.label} needs a codec and none is linked: get it in the "
+                        "Library, under Codec and voice")
 
     # `bytes` counts each file once: a part in the model's own files is listed by itself.
     projectors = [f for f in artifact.files if _is_projector(f.path)]

@@ -298,8 +298,7 @@ def test_a_codec_that_cannot_be_named_keeps_its_model_back(env, spoil):  # noqa:
         with new_session() as session:
             session.delete(session.scalars(select(Copy).where(Copy.artifact_id == codec)).one())
             session.commit()
-    listed = _ask(client, token, ROLES)
-    assert listed == {} if spoil != "no copy" else not listed["small"]["on_serving_tier"]
+    assert _ask(client, token, ROLES) == {}
     assert _prepare(client, token, "small", ROLES).status_code != 200
 
 

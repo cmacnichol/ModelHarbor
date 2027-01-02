@@ -6,6 +6,7 @@ import {
   gb,
   heldRefusal,
   type Artifact,
+  type CodecInfo,
   type DownloadOptions,
   type HeldRefusal,
   type Job,
@@ -44,6 +45,9 @@ export default function DownloadPanel({
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null); // what the last click did about a Splash draft
+  const [codec, setCodec] = useState<CodecInfo | null>(null); // what a speech model is served with
+  const [codecPath, setCodecPath] = useState("");
+  const [codecSaid, setCodecSaid] = useState<string | null>(null); // what the last click did about it
   const [adding, setAdding] = useState(false); // the last click added model files to the copies
   const [held, setHeld] = useState<HeldRefusal | null>(null); // the last click met a held entry
   const [busy, setBusy] = useState(false);
@@ -67,6 +71,7 @@ export default function DownloadPanel({
     setError(null);
     setHeld(null);
     setDraft(null);
+    setCodecSaid(null);
     setAdding(false);
     artifactId.current = existing?.id ?? null;
     setAlias(existing?.alias ?? "");
@@ -84,6 +89,26 @@ export default function DownloadPanel({
     refreshJob().catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [variant.id, existing?.id]);
+
+  // An entry with a codec linked keeps it: the service then reports no need on the entry.
+  const architecture = variant.needs === "codec" && !(existing && !existing.needs && existing.dependencies.length > 0)
+    ? variant.architecture : null;
+  useEffect(() => {
+    let current = true;
+    setCodec(null);
+    setCodecPath("");
+    if (architecture) {
+      api.codecFor(architecture).then(
+        (c) => {
+          if (!current) return;
+          setCodec(c);
+          setCodecPath(c.choices.find((x) => x.default)?.path ?? "");
+        },
+        (e) => current && setCodecSaid(`Its codec could not be looked up: ${e instanceof Error ? e.message : String(e)}`),
+      );
+    }
+    return () => { current = false; };
+  }, [architecture, variant.id]);
 
   const open = job !== null && OPEN.includes(job.state);
   useEffect(() => {
@@ -124,12 +149,14 @@ export default function DownloadPanel({
         new_alias: newAlias !== undefined,
         table: table ?? null,
         projector: projector ?? null,
+        codec: codecPath || null,
       });
       artifactId.current = out.artifact.id;
       lastState.current = out.job.state;
       setJob(out.job);
       setAdding(out.job.op === "repair");
       setDraft(out.draft ? draftText(out.draft) : null);
+      setCodecSaid(out.codec ? draftText(out.codec, "codec") : null);
     });
 
   if (!options) return error ? <div className="error">{error}</div> : <div className="muted small">Loading tiers…</div>;
@@ -232,6 +259,25 @@ export default function DownloadPanel({
               <> · then copied to <span className="mono">{archive.name}</span>, the archive tier; usable before that copy is done</>
             )}
           </p>
+          {codec?.library && (
+            <p className="small muted wide">
+              Served with the codec <span className="mono">{codec.library}</span>, which the library has: Download links it.
+            </p>
+          )}
+          {codec && codec.choices.length > 0 && (
+            <label className="wide">
+              Its codec, downloaded with it
+              <select value={codecPath} onChange={(e) => setCodecPath(e.target.value)}>
+                {codecPath === "" && <option value="">Choose a codec…</option>}
+                {codec.choices.map((c) => (
+                  <option key={c.path} value={c.path}>
+                    {c.path} · {gb(c.bytes)}{c.default ? " (default)" : ""}
+                  </option>
+                ))}
+              </select>
+              <span className="small muted">From {codec.repo}, stored once for all models that use it.</span>
+            </label>
+          )}
           {added && <p className="small warn-text wide">{added}</p>}
           {tooBig && !have && (
             <p className="small warn-text wide">
@@ -319,6 +365,7 @@ export default function DownloadPanel({
       )}
       {adding && <p className="note">The model files are being added to every copy; the Library shows when it is done.</p>}
       {draft && <p className="small muted">{draft}</p>}
+      {codecSaid && <p className="small muted">{codecSaid}</p>}
       {held && (
         <HeldOffer
           key={held.requested}

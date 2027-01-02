@@ -97,7 +97,7 @@ def test_the_requests_of_a_type_are_its_tasks_times_the_formats():
 # ------------------------------------------------------------------ Any
 def test_any_sends_the_requests_a_search_always_sent():
     expand = ["author", "downloads", "likes", "lastModified", "pipeline_tag", "library_name",
-              "tags", "gated"]
+              "tags", "gated", "gguf", "siblings"]
     for args in ((), ("any",)):
         src = _source(("a", "text-generation", ["gguf"], 9, 1), ("b", None, ["mlx"], 5, 1))
         found = src.search("", ["mlx", "gguf"], "downloads", 30, None, *args)

@@ -39,6 +39,7 @@ flowchart LR
 | `catalog/context_length.py` | The context length of artifacts with a source and the memory each token of it takes, read from their own files there, for the inventory | Later |
 | `catalog/context_bytes.py` | That memory worked out from a GGUF file's metadata or a `config.json`, for the architectures known to fit the formula (pure) | Later |
 | `catalog/gguf_header.py`, `catalog/on_demand.py` | The part of a GGUF model that llama.cpp reads from its file as needed: the rule and the headers kept by file hash; the fit on a model page and the number in the inventory | Later |
+| `catalog/codecs.py`, `sources/speech_parts.py` | A speech model's codec: the family table, linking and downloading it with the model, and the labels in Discover | 2 |
 | `catalog/speech_files.py` | Linking a codec or voice file to the speech models that use it | Later |
 | `catalog/serving.py` | What the front door may serve, by alias: files per role, required dependencies, matching drafts, exact revisions | Later |
 | `sources/` | `Source` protocol; `huggingface.py` search, card, file listing; `variants.py` groups files into variants and parses quantization | 0 |

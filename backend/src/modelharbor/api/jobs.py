@@ -11,7 +11,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from modelharbor.api import deps
-from modelharbor.catalog import drafts
+from modelharbor.catalog import codecs, drafts
 from modelharbor.catalog.found import found_entries
 from modelharbor.catalog.models import TransferJob
 from modelharbor.config import Settings
@@ -178,8 +178,9 @@ def approve(job_id: int, request: Request, session: SessionDep, cfg: SettingsDep
         jobq.approve(session, job, cfg.policy.idle_days)
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
-    if requested:   # approving it is the Download click, which brings the Splash draft
+    if requested:   # approving it is the Download click, which brings the draft and the codec
         drafts.add(session, src, job.artifact, job.tier)
+        codecs.add(session, src, job.artifact, job.tier)
     wake(request)
     return _out(job, cfg)
 

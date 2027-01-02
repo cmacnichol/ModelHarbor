@@ -100,7 +100,7 @@ _Avoid_: "manifest" alone
 An artifact whose role is draft: a speculative-decoding draft, served only with a model that depends on it, never on its own. Every other artifact has the role model (`target` in the API and the registry). ModelHarbor marks a new entry it can tell is one; the user corrects it.
 
 **Dependency**:
-Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a projector for images or sound (`mmproj`), a companion table, a tokenizer, an adapter, or a **codec**: whatever turns a speech model's output into sound (a vocoder too). A ready-made **voice file** is a dependency as well, the only one its model is served without. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
+Another artifact an artifact needs to serve: a speculative-decoding draft (a model Splash runs gets its DFlash2 draft with its download), a projector for images or sound (`mmproj`), a companion table, a tokenizer, an adapter, or a **codec**: whatever turns a speech model's output into sound (a vocoder too; a speech model of a known family gets its codec with its download). A ready-made **voice file** is a dependency as well, the only one its model is served without. Dependencies move with their artifact: a dependency has no tier of its own and takes the hottest assignment of the artifacts that use it.
 
 **Note**:
 The user's own free text about one artifact, written in the Library. Only the user writes or clears it, directly or through an MCP client; a superseded artifact's note is read-only.

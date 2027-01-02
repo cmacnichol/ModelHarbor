@@ -15,6 +15,7 @@ import { isRecordedAs, pickVariant, type ModelAt } from "../modelLink";
 import { initialProjector, lockedProjectors, projectorFixed, projectorReads, requestedProjector, withProjector } from "../projectorChoice";
 import { MODEL_TYPE_HINT, modelTypeLabel } from "../modelType";
 import { otherVersionsText, separateFilesText, stillLacked } from "../separateFiles";
+import { soundNotices } from "../soundLabels";
 import { appliesItself, asksFirstText, missingFiles, missingText, updateWarning } from "../updateText";
 import { initialTable, tableName, withTable } from "../variantTable";
 import { api, ago, compact, gb, since, type Artifact, type Mode, type ModelDetail, type Usage, type Variant } from "../api";
@@ -352,6 +353,9 @@ export default function ModelPage({ repo, at, onBack }: { repo: string; at: Mode
                     {chosenVariant.files.length + chosenVariant.dependencies.length} files
                   </span>
                 </div>
+                {soundNotices(chosenVariant).map(({ text, warn }) => (
+                  <p key={text} className={`small ${warn ? "warn-text" : "muted"}`}>{text}</p>
+                ))}
                 {separateFiles && <p className="small warn-text">{separateFiles}</p>}
                 {(chosenVariant.tables?.length ?? 0) > 0 && (
                   <label className="table-choice small">

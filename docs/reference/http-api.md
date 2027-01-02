@@ -769,6 +769,28 @@ Body (application/json): [DownloadIn](#downloadin)
 
 Answers: `201` [DownloadOut](#downloadout) (application/json).
 
+### `GET /api/downloads/codec`
+
+Access: open (a read).
+
+The codec a download of a speech model with this architecture brings, for a variant whose `needs` is "codec".
+
+| Parameter | In | Type | Required | Default |
+|---|---|---|---|---|
+| `architecture` | query | string | yes |  |
+
+Answers: `200` [CodecOut](#codecout) (application/json).
+
+### `POST /api/downloads/codecs`
+
+Access: admin token or a signed-in browser, when either is set up.
+
+Get the codec of a speech model the library already has: linked, and downloaded unless the library has it. The click approves that download.
+
+Body (application/json): [modelharbor__api__downloads__DraftIn](#modelharbor__api__downloads__draftin)
+
+Answers: `200` [DraftOut](#draftout) (application/json).
+
 ### `POST /api/downloads/drafts`
 
 Access: admin token or a signed-in browser, when either is set up.
@@ -1326,6 +1348,7 @@ Whether the artifact has its archive copy (docs/tiering.md, "Archive tier").
 | `update` | [UpdateOut](#updateout) \| null | no |  |
 | `not_offered` | string \| null | no |  |
 | `choose_projector` | list[[FileOut](#fileout)] | no | `[]` |
+| `needs` | "codec" \| "more" \| null | no |  |
 | `engine_support` | list[[EngineSupportOut](#enginesupportout)] | no | `[]` |
 
 ### ArtifactPatch
@@ -1492,6 +1515,24 @@ One action setting the models to automatic causes, for one of them or another mo
 | `cleaned` | list[integer] | no |  |
 | `asks` | boolean | no | `false` |
 
+### CodecChoice
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `bytes` | integer | yes |  |
+| `default` | boolean | yes |  |
+
+### CodecOut
+
+The codec the speech models of one architecture are served with.
+
+| Field | Type | Required | Default |
+|---|---|---|---|
+| `repo` | string | yes |  |
+| `library` | string \| null | yes |  |
+| `choices` | list[[CodecChoice](#codecchoice)] | yes |  |
+
 ### CopyOut
 
 | Field | Type | Required | Default |
@@ -1523,6 +1564,7 @@ One action setting the models to automatic causes, for one of them or another mo
 | `alias` | string \| null | no |  |
 | `table` | string \| null | no |  |
 | `projector` | string \| null | no |  |
+| `codec` | string \| null | no |  |
 | `tier_id` | integer \| null | no |  |
 | `assignment` | integer \| "automatic" \| null | no |  |
 | `personal_use` | boolean \| null | no |  |
@@ -1535,6 +1577,7 @@ One action setting the models to automatic causes, for one of them or another mo
 | `artifact` | [ArtifactOut](#artifactout) | yes |  |
 | `job` | [JobOut](#jobout) | yes |  |
 | `draft` | [DraftOut](#draftout) \| null | no |  |
+| `codec` | [DraftOut](#draftout) \| null | no |  |
 
 ### DownloadRequestIn
 
@@ -1554,7 +1597,7 @@ A request for a download, from an MCP client or an API client: it waits for the 
 
 ### DraftOut
 
-The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash has none for it.
+The Splash draft (catalog/drafts.py) or the codec (catalog/codecs.py) that goes with a model. All empty: there is none for it.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
@@ -1966,6 +2009,9 @@ What notes and tags leave ModelHarbor through, and whether an MCP client may rep
 | `members` | list[string] | no | `[]` |
 | `quantizations` | list[string] | no | `[]` |
 | `smallest_bytes` | integer \| null | no |  |
+| `engines` | list[string] | no | `[]` |
+| `part` | "codec" \| "voice" \| null | no |  |
+| `needs` | "codec" \| "more" \| null | no |  |
 
 ### MoveIn
 
@@ -2682,6 +2728,8 @@ The last update check (docs/tiering.md, "Updates").
 | `separate_files` | integer | no | `0` |
 | `architecture` | string \| null | no |  |
 | `engines` | list[string] | no | `[]` |
+| `part` | "codec" \| "voice" \| null | no |  |
+| `needs` | "codec" \| "more" \| null | no |  |
 | `library_format` | string \| null | no |  |
 | `library_lacks` | list[[OtherFile](#otherfile)] | no | `[]` |
 | `memory_bytes` | integer | yes |  |
