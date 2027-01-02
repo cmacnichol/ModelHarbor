@@ -74,8 +74,8 @@ def role_of(path: str, tables: Iterable[str] | None = None) -> Role | None:
     if quant is None and _CALIBRATION.search(name):
         return Role.calibration
     bare = re.sub(rf"[-_.]{re.escape(quant.lower())}$", "", name) if quant else name
-    if _CODEC.search(bare):
-        return Role.codec
+    if (found := _CODEC.search(bare)) and gguf_quant(bare[:found.start()]) is None:
+        return Role.codec   # `tts_q8_0_codec_f16` names two precisions: a model with its codec
     return Role.voice if _VOICE.search(bare) else Role.model
 
 

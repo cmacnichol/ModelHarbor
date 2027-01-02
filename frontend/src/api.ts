@@ -1,5 +1,6 @@
 // Typed wrappers over the ModelHarbor API (backend/src/modelharbor/api).
 import type { ModelType, TypeFilter } from "./modelType";
+import type { SoundFacts } from "./soundLabels";
 
 export type Format = "gguf" | "mlx" | "safetensors"; // none selected: any format
 // Search filters, as the assistant suggests them and the Discover screen runs them.
@@ -16,7 +17,7 @@ export interface LibraryEntry {
 }
 export type Sort = "best" | "downloads" | "likes" | "updated" | "trending";
 
-export interface ModelSummary {
+export interface ModelSummary extends SoundFacts {
   repo: string;
   author: string | null;
   downloads: number | null;
@@ -44,7 +45,7 @@ export interface FileInfo {
 // not tell the memory it needs (a video model).
 export type Fit = "fits" | "tight" | "too-large" | null;
 
-export interface Variant {
+export interface Variant extends SoundFacts {
   id: string; // unique on a model page
   repo: string; // the repository this variant downloads from
   revision: string | null;
@@ -70,6 +71,7 @@ export interface Variant {
   // older service.
   projectors?: ProjectorInfo[];
   projector?: string | null;
+  architecture?: string | null; // as the source names it; absent from an older service
   // How many model files it holds that are not parts of one numbered set, when several;
   // else 0 (see separateFiles.ts). Absent from an older service.
   separate_files?: number;
@@ -163,10 +165,18 @@ export interface RevisionEntry {
 }
 
 // The Splash draft that goes with a model. No alias and no job: see `note`.
+// The Splash draft or the codec that goes with a model.
 export interface Draft {
   alias: string | null;
-  job: Job | null; // null: the library has the draft or is getting it
+  job: Job | null; // null: the library has it or is getting it
   note: string | null;
+}
+
+// The codec that a download of a speech model brings.
+export interface CodecInfo {
+  repo: string;
+  library: string | null; // the library's, which the download uses
+  choices: { path: string; bytes: number; default: boolean }[]; // empty when the library has one
 }
 
 export interface Artifact {
@@ -224,6 +234,8 @@ export interface Artifact {
   not_offered?: string | null; // why the front door is not offered it; null too with no front door
   // The vision projectors to choose one of, the default first; empty when there is no choice.
   choose_projector?: { path: string; size: number }[];
+  // A speech model: a codec it needs and is not linked to, or whether it may need more files.
+  needs?: "codec" | "more" | null;
   engine_support?: EngineSupport[]; // every engine type and its state; absent from an older service
 }
 
@@ -457,6 +469,7 @@ export interface DownloadRequest {
   new_alias?: boolean; // Add as a new alias, beside a held entry of the variant
   table?: string | null; // a split build: the path of the companion table chosen for it
   projector?: string | null; // the path of the vision projector chosen for it
+  codec?: string | null; // a speech model: the codec file chosen to come with it
 }
 
 // A download or import refused because the variant's entry is held at another commit.
@@ -1074,11 +1087,14 @@ export const api = {
         (quantization ? `&quantization=${encodeURIComponent(quantization)}` : ""),
     ),
   startDownload: (body: DownloadRequest) =>
-    req<{ artifact: Artifact; job: Job; draft?: Draft | null }>("/api/downloads", {
+    req<{ artifact: Artifact; job: Job; draft?: Draft | null; codec?: Draft | null }>("/api/downloads", {
       method: "POST",
       body: JSON.stringify(body),
     }),
   getDraft: (artifactId: number) => req<Draft>("/api/downloads/drafts", post({ artifact_id: artifactId })),
+  codecFor: (architecture: string) =>
+    req<CodecInfo>(`/api/downloads/codec?architecture=${encodeURIComponent(architecture)}`),
+  getCodec: (artifactId: number) => req<Draft>("/api/downloads/codecs", post({ artifact_id: artifactId })),
   modelDrafts: (id: number) => req<ModelDrafts>(`/api/catalog/artifacts/${id}/drafts`),
   linkDraft: (id: number, draftId: number) =>
     req<Artifact>(`/api/catalog/artifacts/${id}/drafts`, post({ draft_id: draftId })),

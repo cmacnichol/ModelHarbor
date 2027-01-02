@@ -5,6 +5,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { gb, type Variant } from "../api";
 import { inMemory, MEMORY_TITLE } from "../memorySize";
+import SoundBadges from "./SoundBadges";
 import { dependencyBadge } from "../variantBadge";
 import { variantSource } from "../variantSource";
 
@@ -126,6 +127,7 @@ function OptionList({ rows, variants, chosen, onChoose, family, bestFit, tags, k
                 <span className="badge lib" title="The largest option that fits the memory budget">best fit</span>
               )}
               {tags?.(v)}
+              <SoundBadges facts={v} />
               {v.dependencies.length > 0 && (
                 <span className="badge" title={v.dependencies.map((d) => d.path).join(", ")}>{dependencyBadge(v)}</span>
               )}

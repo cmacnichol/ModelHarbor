@@ -2,6 +2,7 @@
 // and voice files"). The service holds the rules and says what linking would take away.
 import { useEffect, useState } from "react";
 import { api, type Artifact, type SpeechFile } from "../api";
+import { draftText } from "../draftText";
 import { shownSpeechFiles } from "../speechFiles";
 
 const NAMES = { codec: "codec", voice: "voice file" };
@@ -11,6 +12,7 @@ export default function SpeechFiles({ artifact: a, onChanged }: { artifact: Arti
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
   const open = a.format === "gguf" && a.role !== "draft" && !a.superseded && a.removed === null;
   const linked = a.dependencies.join("\n"); // read again when the links change
@@ -41,11 +43,26 @@ export default function SpeechFiles({ artifact: a, onChanged }: { artifact: Arti
     setBusy(false);
   }
 
+  async function getCodec() {
+    setSaid(null);
+    await change(async () => setSaid(draftText(await api.getCodec(a.id), "codec")));
+  }
+
   const shown = open ? shownSpeechFiles(a, files) : [];
-  if (shown.length === 0 && error === null) return null;
+  if (shown.length === 0 && error === null && said === null && !a.needs) return null;
   return (
     <>
       <h3>Codec and voice</h3>
+      {a.needs === "codec" && (
+        <div className="row">
+          <button disabled={busy} onClick={getCodec}>Get codec</button>
+          <span className="small muted">This speech model needs a codec and none is linked. It is downloaded if the library does not have it.</span>
+        </div>
+      )}
+      {a.needs === "more" && (
+        <p className="small muted">May need more files: ModelHarbor does not know whether this speech model is complete. See its model card.</p>
+      )}
+      {said && <p className="small muted">{said}</p>}
       {shown.map((f) => {
         const name = NAMES[f.kind];
         const pick = chosen[f.kind] ?? "";

@@ -191,7 +191,7 @@ A draft is marked **draft** in the list, has the Library filter Draft, and is ne
 
 ## Codecs and voice files
 
-Some speech models need a file from another repository: a codec, which turns their output into sound, and sometimes a ready-made voice file. Several models can share one. Each is an artifact of its own in the Library, and the user links it (issue 471; `catalog/speech_files.py`) in the model's inspector under **Codec and voice** (`/api/catalog/artifacts/{id}/speech-files`), or through MCP (`list_speech_files`, `link_speech_file`, `unlink_speech_file`).
+Some speech models need a file from another repository: a codec, which turns their output into sound, and sometimes a ready-made voice file. Several models can share one. Each is an artifact of its own in the Library, linked by a download (below) or by the user (issue 471; `catalog/speech_files.py`) in the model's inspector under **Codec and voice** (`/api/catalog/artifacts/{id}/speech-files`), or through MCP (`list_speech_files`, `link_speech_file`, `unlink_speech_file`).
 
 - **What can be linked**: to a GGUF model, a GGUF artifact that is no draft, needs no other file and whose lock has exactly one file that can be it. Files named as a codec or voice file come first, and any other model file is offered apart, since a name may say nothing. A model has at most one of each. The section is shown for a speech or audio model, and for another one when something is linked or the library has a file named as one.
 - **A linked file is a dependency**: stored once, it follows the hottest of its models, leaves a tier or the library with the last of them, is in use while one of them is, and is no longer offered as a model. An update of either side keeps the link.
@@ -200,6 +200,40 @@ Some speech models need a file from another repository: a codec, which turns the
 - **Unlinking** moves nothing. It is refused while the model is loaded, but not because a workload points to it, so that a wrong link can be undone.
 
 Recordings of people are not managed here.
+
+### The codec comes with the model
+
+Built 2027-01-02 (issue 472; `catalog/codecs.py`, the table in `sources/speech_parts.py`). Downloading a GGUF speech model whose codec is in another repository brings that codec: the click on Download approves both, as does approving a [requested download](tiering.md#move-requests).
+
+| Family, by the architecture in the file | Codec, the file CrispASR's own list names |
+|---|---|
+| Qwen3-TTS, Breeze TTS 2 | `cstr/qwen3-tts-tokenizer-12hz-GGUF`, `qwen3-tts-tokenizer-12hz.gguf` |
+| Orpheus | `cstr/snac-24khz-GGUF`, `snac-24khz.gguf` |
+| Zonos 0.1 | `cstr/dac-44khz-GGUF`, `dac-44khz-f16.gguf` |
+
+The table was read in CrispASR 0.8.61's model list on 2027-01-02. ModelHarbor does not read that list when it runs; look at it again with each version. Chatterbox and CosyVoice 3 are left out, since they need more than one file. A variant with several models gets no codec.
+
+- **Choice.** The download form shows the codec with its size. Another precision in the same repository can be chosen (`codec` in the request, one of `GET /api/downloads/codec`). A codec that is already in the library is used, and the form says so.
+- **A codec the model has stays**, whoever linked it.
+- **The link is made with the download**, and the codec goes to the same tier. If its download fails, the model stays in the Library. It is not offered to the front door before the codec has a verified copy.
+- **If the codec cannot be added** (the source does not answer), the model's download goes on and the answer says why. The entry records that it needs a codec (`Artifact.sound_needs`) and is not offered until one is linked. **Get codec** in the Library tries again (`POST /api/downloads/codecs`).
+- **An entry from before** is recognised by the update check and gets the same button. It stays offered without a codec, since it may work with one copied beside it by hand.
+- **May need more files** is shown in the Library for a speech model for CrispASR of a family that is not known. It is offered all the same, and the remark goes once a codec or a voice file is linked.
+
+An import or an update fetches no codec; an update keeps the link.
+
+### Engine and codec labels
+
+Built 2027-01-02 (issue 476; `sources/speech_parts.py`, `soundLabels.ts`). Discover says what is known of a variant before the download: on a search result, on each download option, and in words above Download. The labels are hints and block nothing. An MCP client gets the same as `engines`, `part` and `needs`. Where no engine is known, nothing is said (decided 2027-01-02): a label would read as "will not run".
+
+| Label | When |
+|---|---|
+| for CrispASR (or another engine) | The [engine hint](host-agent.md#engine-support) names it |
+| codec, not a model; voice file, not a model | Every GGUF file of the variant is one, by the names that keep them from the front door ([host-agent.md](host-agent.md#front-door-hooks), "Which file is the model") |
+| needs a codec | A GGUF speech model for CrispASR of a family whose codec is in another repository, unless its own files hold one ([the table above](#the-codec-comes-with-the-model)) |
+| may need more files | Any other GGUF speech model for CrispASR, unless its family is known to be a single file, such as F5-TTS, Pocket TTS or Supertonic |
+
+**In the search results** only GGUF repositories are labelled. The source's list carries their architecture and file names, so the labels cost no further request; the configuration an MLX model is known by is not in it. A family's result has the engines of all its members.
 
 ## Repository author and dates
 

@@ -281,6 +281,9 @@ class Artifact(Base):
     # The bytes one more token of one request takes in the KV cache, worked out from the same
     # read (catalog/context_bytes.py). 0: read, and no number is known for such a model.
     context_bytes_per_token: Mapped[int | None] = mapped_column()
+    # What a speech model needs beside its own files (catalog/artifact_type.py): "codec",
+    # "codec-earlier" or "more". Empty: nothing, or not known.
+    sound_needs: Mapped[str | None] = mapped_column(String(20))
     include: Mapped[list[str] | None] = mapped_column(JSON)
     engines: Mapped[list[str]] = mapped_column(JSON, default=list)
     purpose: Mapped[list[str]] = mapped_column(JSON, default=list)

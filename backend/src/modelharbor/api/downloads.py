@@ -16,7 +16,7 @@ from modelharbor.api.catalog import out_one as artifact_out
 from modelharbor.api.jobs import JobOut, wake
 from modelharbor.api.jobs import _out as job_out
 from modelharbor.api.sources import reading_source
-from modelharbor.catalog import drafts, limits, updates
+from modelharbor.catalog import codecs, drafts, limits, updates
 from modelharbor.catalog.artifact_type import SourceType
 from modelharbor.catalog.models import (
     OPEN_JOB_STATES,
@@ -40,6 +40,7 @@ from modelharbor.catalog.registry import (
 from modelharbor.config import Settings
 from modelharbor.db import get_session
 from modelharbor.sources.base import ModelDetail, Source, VariantInfo
+from modelharbor.sources.speech_parts import codec_for
 from modelharbor.sources.variants import companion_tables, is_projector
 from modelharbor.tiers import dispatch, missing_files, removal
 from modelharbor.tiers import jobs as jobq
@@ -64,6 +65,9 @@ class DownloadIn(BaseModel):
     # one of the variant's `projectors`. When omitted: the one an entry of this variant is
     # locked with, else the default (docs/model-browser.md, "Variant parsing").
     projector: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
+    # A speech model whose codec is in another repository only: the codec file to download with
+    # it, one of `GET /codec`. When omitted: the library's, else the one CrispASR names.
+    codec: str | None = Field(default=None, max_length=limits.size(ArtifactFile.path))
     tier_id: int | None = None    # destination; the default tier when omitted
     # A tier id assigns the artifact to that tier, "automatic" clears the assignment, and
     # None leaves an existing artifact's assignment alone (a new one starts automatic).
@@ -75,11 +79,11 @@ class DownloadIn(BaseModel):
 
 
 class DraftOut(BaseModel):
-    """The Splash draft that goes with a model (catalog/drafts.py). All empty: Splash has
-    none for it."""
+    """The Splash draft (catalog/drafts.py) or the codec (catalog/codecs.py) that goes with a
+    model. All empty: there is none for it."""
 
     alias: str | None = None
-    job: JobOut | None = None   # None: the library has the draft or is getting it
+    job: JobOut | None = None   # None: the library has it or is getting it
     note: str | None = None     # why it was not added
 
 
@@ -87,6 +91,21 @@ class DownloadOut(BaseModel):
     artifact: ArtifactOut
     job: JobOut
     draft: DraftOut | None = None
+    codec: DraftOut | None = None
+
+
+class CodecChoice(BaseModel):
+    path: str
+    bytes: int
+    default: bool   # the one CrispASR's own model list names
+
+
+class CodecOut(BaseModel):
+    """The codec the speech models of one architecture are served with."""
+
+    repo: str
+    library: str | None   # the library's, which a download without a choice uses
+    choices: list[CodecChoice]   # empty when the library has one
 
 
 class DraftIn(BaseModel):
@@ -115,6 +134,24 @@ class OptionsOut(BaseModel):
     default_tier_id: int | None
     alias: str  # suggested for a new registry entry of the repo and quantization asked about
     tiers: list[TierChoice]
+
+
+@router.get("/codec", response_model=CodecOut)
+def codec(architecture: str, session: SessionDep, src: SourceDep) -> CodecOut:
+    """The codec a download of a speech model with this architecture brings, for a variant
+    whose `needs` is "codec"."""
+    row = codec_for(architecture)
+    if row is None:
+        raise HTTPException(404, f"no codec is known for {architecture}")
+    here = codecs.in_library(session, row)
+    if here is not None and not here.removed:
+        return CodecOut(repo=row.repo, library=here.alias, choices=[])
+    with reading_source():
+        found = codecs.choices(drafts.repo_detail(src, row.repo, None))
+    return CodecOut(repo=row.repo, library=None, choices=[
+        CodecChoice(path=v.files[0].path, bytes=v.total_bytes,
+                    default=v.files[0].path == row.file)
+        for v in sorted(found, key=lambda v: v.files[0].path != row.file)])
 
 
 def destinations(session: Session) -> list[Tier]:
@@ -363,9 +400,10 @@ def start(body: DownloadIn, request: Request, session: SessionDep, cfg: Settings
     job = added_to if there else jobq.queue_download(session, art, tier, row)
     session.commit()
     added = drafts.add(session, src, art, tier, detail)
+    with_codec = codecs.add(session, src, art, tier, detail, body.codec)
     wake(request)
     return DownloadOut(artifact=artifact_out(art, cfg), job=job_out(job, cfg),
-                       draft=draft_out(added, cfg))
+                       draft=draft_out(added, cfg), codec=draft_out(with_codec, cfg))
 
 
 @router.post("/drafts", response_model=DraftOut)
@@ -381,6 +419,21 @@ def get_draft(body: DraftIn, request: Request, session: SessionDep, cfg: Setting
     added = drafts.add(session, src, art, _tier(session, body.tier_id))
     wake(request)
     return draft_out(added, cfg) or DraftOut(note="Splash has no draft for this model")
+
+
+@router.post("/codecs", response_model=DraftOut)
+def get_codec(body: DraftIn, request: Request, session: SessionDep, cfg: SettingsDep,
+              src: SourceDep) -> DraftOut:
+    """Get the codec of a speech model the library already has: linked, and downloaded unless
+    the library has it. The click approves that download."""
+    art = session.get(Artifact, body.artifact_id)
+    if art is None:
+        raise HTTPException(404, f"no artifact {body.artifact_id}")
+    if art.removed or art.superseded:
+        raise HTTPException(409, f"{art.label} is not a current model of the library")
+    added = codecs.add(session, src, art, _tier(session, body.tier_id))
+    wake(request)
+    return draft_out(added, cfg) or DraftOut(note="No codec is known for this model")
 
 
 class DownloadRequestIn(BaseModel):

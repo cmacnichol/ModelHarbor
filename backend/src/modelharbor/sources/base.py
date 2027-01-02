@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, computed_field, model_validator
 from modelharbor.agent import gguf
 from modelharbor.sources.engine_hint import engines_for
 from modelharbor.sources.model_type import SOUND, ModelType
+from modelharbor.sources.speech_parts import Needs, Part, needs, part_of
 from modelharbor.sources.variants import best_fit, projector_precision, says_vision
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,11 @@ class ModelSummary(BaseModel):
     # The smallest variant across the members, in bytes; read only for a search with a
     # size limit, None otherwise.
     smallest_bytes: int | None = None
+    # What a search says of the GGUF files of a model for sound, as `VariantInfo` does of a
+    # variant; empty on a model page, where each variant says it.
+    engines: list[str] = []
+    part: Part | None = None
+    needs: Needs | None = None
 
 
 class FileInfo(BaseModel):
@@ -140,6 +146,13 @@ class VariantInfo(BaseModel):
     # The engines the repository says it is for (sources/engine_hint.py), by the registry's
     # names; empty: it names none, and a new entry starts with the format's default.
     engines: list[str] = []
+    # What a page says of it before a download (sources/speech_parts.py), set by `read_model`:
+    # its GGUF files are a codec or a voice file and no model; it needs a codec from another
+    # repository, or may need more files.
+    part: Part | None = None
+    needs: Needs | None = None
+    # The model type of its own repository, which on a family's page may be another one.
+    kind: ModelType = Field(default="unknown", exclude=True)
     # The format this variant's entry in the library is recorded with, when that is not
     # `format` (catalog/updates.library_format). Set by the API, never by a source.
     library_format: str | None = None
@@ -473,13 +486,25 @@ def _unprecise(path: str) -> str:
     return path.lower().replace((projector_precision(path) or "").lower(), "")
 
 
+def _labelled(detail: ModelDetail, v: VariantInfo) -> VariantInfo:
+    """`v` with what the page says of it as a model for sound (sources/speech_parts.py)."""
+    kind = detail.summary.model_type if v.repo == detail.summary.repo else v.kind
+    paths = [f.path for f in v.files]
+    part = part_of(paths, v.repo) if v.format == "gguf" else None
+    return v.model_copy(update={
+        "part": part,
+        "needs": None if part else needs(kind, v.engines, v.architecture, paths, v.repo)})
+
+
 def read_model(source: Source, repo: str, revision: str | None,
                memory_budget_gb: float) -> ModelDetail:
     """A model as it is shown or recommended: its type settled first (`fill_model_type`), then
-    whether it sees and which projector comes first (`check_projectors`), and its verdicts. A
-    video model has none, on any variant (docs/model-browser.md, "Fit badge")."""
+    whether it sees and which projector comes first (`check_projectors`), what a model for
+    sound needs (`_labelled`), and its verdicts. A video model has none, on any variant
+    (docs/model-browser.md, "Fit badge")."""
     detail = check_projectors(source, fill_model_type(
         source, source.detail(repo, revision, memory_budget_gb)))
+    detail.variants = [_labelled(detail, v) for v in detail.variants]
     if detail.summary.model_type != "video":
         return detail
     no_verdict = {"fit": None}

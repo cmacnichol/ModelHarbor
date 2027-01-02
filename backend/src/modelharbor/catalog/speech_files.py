@@ -5,10 +5,12 @@ models can share one: stored once, it follows the hottest of them (catalog/follo
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from modelharbor.catalog import artifact_type
 from modelharbor.catalog.draft_links import DRAFT, LinkError
 from modelharbor.catalog.follow import dependents
 from modelharbor.catalog.models import Artifact, Dependency, DependencyKind
@@ -29,11 +31,24 @@ def linked(model: Artifact, kind: DependencyKind) -> Artifact | None:
     return next((d.requires for d in model.dependencies if d.kind == kind), None)
 
 
+def needs(model: Artifact) -> Literal["codec", "more"] | None:
+    """What the Library says a speech model still needs; nothing once one is linked."""
+    if model.superseded or model.removed or not model.sound_needs:
+        return None
+    if model.sound_needs == artifact_type.MORE:
+        return None if any(d.kind in KINDS for d in model.dependencies) else "more"
+    return None if linked(model, DependencyKind.codec) else "codec"
+
+
+def names_codec(path: str, repo: str) -> bool:
+    return bool(assign([path], repo=repo).files.get(Role.codec))
+
+
 def _paths(artifact: Artifact) -> list[str]:
     return [f.path for f in artifact.files]
 
 
-def _file(artifact: Artifact, kind: DependencyKind) -> str | None:
+def file_of(artifact: Artifact, kind: DependencyKind) -> str | None:
     """The one file `artifact` would be linked for, or None when its lock does not say. A file
     named as something else than `kind` or a model is not one."""
     found = assign(_paths(artifact), _ROLE[kind], dependency=True, repo=artifact.repo)
@@ -72,7 +87,7 @@ def _file_refusal(model: Artifact, file: Artifact, kind: DependencyKind) -> str 
         return f"{file.label} is a draft"
     if file.dependencies:
         return f"{file.label} needs other files itself"
-    if file.format != "gguf" or _file(file, kind) is None:
+    if file.format != "gguf" or file_of(file, kind) is None:
         return f"the lock of {file.label} does not have exactly one file that can be a {kind.value}"
     return None
 
@@ -94,7 +109,7 @@ def candidates(session: Session, model: Artifact, kind: DependencyKind) -> list[
         Artifact.format == "gguf", Artifact.superseded_by_id.is_(None),
         Artifact.removed_at.is_(None)).order_by(Artifact.alias).options(
             selectinload(Artifact.files), selectinload(Artifact.dependencies)))
-    found = [Candidate(a, role_of(_file(a, kind) or "") is _ROLE[kind])
+    found = [Candidate(a, role_of(file_of(a, kind) or "") is _ROLE[kind])
              for a in rows if _file_refusal(model, a, kind) is None]
     return sorted(found, key=lambda c: not c.named)
 

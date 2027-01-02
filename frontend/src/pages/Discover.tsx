@@ -13,6 +13,7 @@ import {
 } from "../api";
 import type { ModelAt } from "../modelLink";
 import { MODEL_TYPE_HINT, TYPE_FILTERS, knownTypeLabel, type TypeFilter } from "../modelType";
+import SoundBadges from "../components/SoundBadges";
 import ModelPage from "./ModelPage";
 
 // A search for a type costs up to 33 requests to the source, which limits how many it takes:
@@ -242,6 +243,7 @@ export default function Discover({
                       ))
                     : null}
                   {type && <span className="badge type" title={MODEL_TYPE_HINT}>{type}</span>}
+                  <SoundBadges facts={m} />
                   {m.gated ? <span className="badge warn">gated</span> : null}
                 </div>
               </button>
